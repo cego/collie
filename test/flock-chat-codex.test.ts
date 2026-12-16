@@ -5,7 +5,7 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { platformLayer } from "../src/platform";
 import type { Path, Scope } from "effect";
 import { Effect, Fiber, FileSystem, Schema, Stream, flow, Result } from "effect";
@@ -16,6 +16,7 @@ import type { DriverContext } from "../desktop/src/bun/driver";
 import { ends } from "../desktop/src/shared/agui";
 import type { AguiEvent } from "../desktop/src/shared/agui";
 import { aboutNote } from "../desktop/src/shared/chat-view";
+import type { ChatScope } from "../desktop/src/shared/chat-view";
 import { offersOf, opensOn } from "../desktop/src/bun/chat-choices";
 import { harnessLists } from "../desktop/src/bun/harness-lists";
 import { changeSettings } from "../desktop/src/bun/settings";
@@ -25,12 +26,16 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { stringifyJson } from "../src/json";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
+// WARNING: Bun resets the preload's timeout between files in a shared test process.
+setDefaultTimeout(30_000);
+
 const FIXTURE = ["bun", `${import.meta.dir}/fixtures/codex-app-server.ts`];
 let answers: Readonly<Record<string, string>> | null = null;
 
 interface Configured {
   readonly servers?: (issues: IssueServers) => UserMcpServers;
   readonly codexConfig?: (issues: IssueServers) => string;
+  readonly scope?: ChatScope | "flock";
 }
 interface IssueServers {
   readonly signedIn: string;
@@ -148,6 +153,9 @@ const withCodex = <A, E>(
         flock: {
           machines: () => [],
           conversation: "flock@test",
+          ...(configured.scope !== "flock" && {
+            scope: configured.scope ?? { installation: "inst-payments", id: "project-payments" },
+          }),
           said: () => "Hi",
           attachments: () => undefined,
           uploaded: new Map(),
@@ -257,6 +265,45 @@ test("Codex streams a turn's reasoning, text and one row per tool, refuses what 
     }),
   ));
 
+const startedAndResumed = (scope: ChatScope | "flock") =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const first = yield* driver.open("codex-profile", "default", null);
+        yield* first.offer("inspect");
+        const started = inspected(yield* turn(first)).start;
+        yield* first.close;
+        const again = yield* driver.open("codex-profile", "default", null);
+        yield* Effect.addFinalizer(() => again.close);
+        yield* again.offer("inspect");
+        return [started, inspected(yield* turn(again)).start] as const;
+      }),
+    { scope },
+  );
+
+test("the Flock chat's Codex thread starts and resumes with a Project chat's sandbox, approval policy and shell, and Desktop's own tools pre-approved", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const flock = yield* Effect.promise(() => startedAndResumed("flock"));
+      const project = yield* Effect.promise(() =>
+        startedAndResumed({ installation: "inst-payments", id: "project-payments" }),
+      );
+      expect(flock[1]).toHaveProperty("threadId");
+      for (const [index, start] of flock.entries()) {
+        expect(start).toMatchObject({
+          sandbox: "danger-full-access",
+          approvalPolicy: "never",
+        });
+        expect(start.sandbox).toBe(project[index]?.sandbox);
+        expect(start.approvalPolicy).toBe(project[index]?.approvalPolicy);
+        expect(start.config).not.toHaveProperty(["features.shell_tool"]);
+        expect(threadServers({ start }).collie_desktop).toMatchObject({
+          default_tools_approval_mode: "approve",
+        });
+      }
+    }),
+  ));
+
 test("Codex runs in Desktop's directory unasked and unsandboxed, with Collie's prompt, Collie's tools by token, the set model and effort, the human's images and Desktop's note", () =>
   withCodex((driver, context) =>
     Effect.gen(function* () {
@@ -282,6 +329,7 @@ test("Codex runs in Desktop's directory unasked and unsandboxed, with Collie's p
             url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/),
             bearer_token_env_var: "COLLIE_CHAT_MCP_TOKEN",
             tool_timeout_sec: 86_400,
+            default_tools_approval_mode: "approve",
           },
         },
       });
@@ -427,7 +475,12 @@ test("A conversation reopened resumes its Codex thread, and its transcript and h
       const again = yield* driver.open("codex-again", "default", null);
       yield* Effect.addFinalizer(() => again.close);
       yield* again.offer("inspect");
-      expect(inspected(yield* turn(again)).thread).toBe(thread);
+      const resumed = inspected(yield* turn(again));
+      expect(resumed.thread).toBe(thread);
+      expect(resumed.start).toHaveProperty("threadId", thread);
+      expect(threadServers(resumed).collie_desktop).toMatchObject({
+        default_tools_approval_mode: "approve",
+      });
       const transcript = yield* driver.transcript("codex-again");
       expect(Arr.map(transcript, ({ role }) => role)).toEqual([
         "user",
@@ -686,6 +739,9 @@ test("A server Codex already has, by name or by URL, is Codex's own, which works
         yield* session.offer("inspect");
         const details = inspected(yield* turn(session));
         expect(Rec.keys(threadServers(details))).toEqual(["linear-server", "collie_desktop"]);
+        expect(threadServers(details)["linear-server"]).not.toHaveProperty(
+          "default_tools_approval_mode",
+        );
         const told = Str.isString(details.start.developerInstructions)
           ? details.start.developerInstructions
           : "";

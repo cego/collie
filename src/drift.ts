@@ -9,6 +9,7 @@ import type { Constraint, Intent, RuleSpec } from "./intent";
 import {
   appendJournal,
   appendRunJournal,
+  appendRunJournalMany,
   readJournal,
   readRunJournal,
   runJournal,
@@ -52,6 +53,13 @@ export const readDrift = Effect.fn("Drift.read")(function* (runDir: string) {
 
 export const appendDrift = Effect.fn("Drift.append")(function* (runDir: string, line: DriftLine) {
   yield* appendRunJournal(driftPath(runDir), LineJson, line);
+});
+
+export const appendDrifts = Effect.fn("Drift.appendMany")(function* (
+  runDir: string,
+  lines: ReadonlyArray<DriftLine>,
+) {
+  yield* appendRunJournalMany(driftPath(runDir), LineJson, lines);
 });
 
 export function currentReports(lines: ReadonlyArray<DriftLine>) {

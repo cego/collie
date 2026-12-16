@@ -1,9 +1,17 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Clock, Effect, Fiber, FileSystem } from "effect";
+import { Clock, Deferred, Effect, Fiber, FileSystem } from "effect";
 import { TestClock } from "effect/testing";
-import { CONNECTION_TIMEOUT_MS, readConnections, connectionsOnMachine } from "../src/connections";
+import {
+  CONNECTION_TIMEOUT_MS,
+  FORGE_PROBE_CACHE_TTL_MS,
+  clearConnectionProbeCache,
+  connectionProbes,
+  readConnections,
+  connectionsOnMachine,
+} from "../src/connections";
+import type { Runner } from "../src/mr";
 import { Rig } from "./support/recorder";
 import { answerLinear, standIn } from "./support/linear-standin";
 import { LINEAR_MCP_FIX } from "../src/connection-probes";
@@ -158,4 +166,149 @@ test("a fast-forwarded Connection read waits for a probe that takes real time", 
         },
       ]),
     ).pipe(Effect.map((found) => expect(found[0]?.reading).toMatchObject({ state: "ok" }))),
+  ));
+
+test("probeGithub and probeGitlab cache results within TTL and re-probe after expiry", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearConnectionProbeCache();
+      const rig = yield* Effect.acquireRelease(Rig.make(), (rig) => rig.close().pipe(Effect.orDie));
+      let ghCalls = 0;
+      let glabCalls = 0;
+      const run: Runner<never> = (cmd, args) =>
+        Effect.sync(() => {
+          if (cmd === "gh") {
+            ghCalls += 1;
+            return {
+              code: 0,
+              stdout: "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n",
+            };
+          }
+          if (cmd === "glab" && args[0] === "config") {
+            return { code: 0, stdout: "glpat-test-token\n" };
+          }
+          if (cmd === "glab" && args[0] === "api") {
+            glabCalls += 1;
+            return { code: 0, stdout: '{"username":"mk"}' };
+          }
+          return { code: 127, stdout: "" };
+        });
+
+      const envA = rig.pluginEnv();
+      const envB = { ...envA, cwd: `${rig.root}/other-dir` };
+      const readForge = (env: typeof envA) =>
+        readConnections(
+          Arr.filter(
+            connectionProbes(env, run),
+            (probe) => probe.id === "github" || probe.id === "gitlab",
+          ),
+        );
+
+      const first = yield* readForge(envA);
+      expect(first).toMatchObject([
+        { id: "gitlab", reading: { state: "ok", account: "mk" } },
+        { id: "github", reading: { state: "ok", account: "octocat" } },
+      ]);
+      expect(ghCalls).toBe(1);
+      expect(glabCalls).toBe(1);
+
+      const second = yield* readForge(envB);
+      expect(second).toEqual(first);
+      expect(ghCalls).toBe(1);
+      expect(glabCalls).toBe(1);
+
+      yield* TestClock.adjust(FORGE_PROBE_CACHE_TTL_MS);
+      const third = yield* readForge(envA);
+      expect(third).toEqual(first);
+      expect(ghCalls).toBe(2);
+      expect(glabCalls).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  ));
+
+test("concurrent probeGithub and probeGitlab calls deduplicate in-flight probes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearConnectionProbeCache();
+      const rig = yield* Effect.acquireRelease(Rig.make(), (rig) => rig.close().pipe(Effect.orDie));
+      const gate = yield* Deferred.make<void>();
+      let ghCalls = 0;
+      let glabCalls = 0;
+      const run: Runner<never> = (cmd, args) =>
+        Effect.gen(function* () {
+          if (cmd === "gh") {
+            ghCalls += 1;
+            yield* Deferred.await(gate);
+            return {
+              code: 0,
+              stdout: "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n",
+            };
+          }
+          if (cmd === "glab" && args[0] === "config") {
+            return { code: 0, stdout: "glpat-test-token\n" };
+          }
+          if (cmd === "glab" && args[0] === "api") {
+            glabCalls += 1;
+            yield* Deferred.await(gate);
+            return { code: 0, stdout: '{"username":"mk"}' };
+          }
+          return { code: 127, stdout: "" };
+        });
+
+      const env = rig.pluginEnv();
+      const readForge = () =>
+        readConnections(
+          Arr.filter(
+            connectionProbes(env, run),
+            (probe) => probe.id === "github" || probe.id === "gitlab",
+          ),
+        );
+
+      const f1 = yield* Effect.forkChild(readForge());
+      const f2 = yield* Effect.forkChild(readForge());
+      const f3 = yield* Effect.forkChild(readForge());
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(gate, undefined);
+
+      const [r1, r2, r3] = yield* Effect.all([Fiber.join(f1), Fiber.join(f2), Fiber.join(f3)]);
+      expect(r1).toEqual(r2);
+      expect(r2).toEqual(r3);
+      expect(ghCalls).toBe(1);
+      expect(glabCalls).toBe(1);
+    }),
+  ));
+
+test("probeGithub does not cache non-ok readings so post-login retries succeed immediately", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearConnectionProbeCache();
+      const rig = yield* Effect.acquireRelease(Rig.make(), (rig) => rig.close().pipe(Effect.orDie));
+      let loggedIn = false;
+      let ghCalls = 0;
+      const run: Runner<never> = (cmd) =>
+        Effect.sync(() => {
+          if (cmd === "gh") {
+            ghCalls += 1;
+            return loggedIn
+              ? {
+                  code: 0,
+                  stdout: "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n",
+                }
+              : { code: 1, stdout: "You are not logged into any GitHub hosts.\n" };
+          }
+          return { code: 127, stdout: "" };
+        });
+
+      const env = rig.pluginEnv();
+      const readGithub = () =>
+        readConnections(Arr.filter(connectionProbes(env, run), (probe) => probe.id === "github"));
+
+      const first = yield* readGithub();
+      expect(first[0]?.reading).toMatchObject({ state: "absent" });
+      expect(ghCalls).toBe(1);
+
+      loggedIn = true;
+      const second = yield* readGithub();
+      expect(second[0]?.reading).toMatchObject({ state: "ok", account: "octocat" });
+      expect(ghCalls).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
   ));

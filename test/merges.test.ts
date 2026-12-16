@@ -1548,6 +1548,22 @@ test("a withdrawn landing, or one of another merge request, spares nothing", () 
     }),
   ));
 
+test("the watch withdraws an interrupted attempt if the same login merged into another branch or the approved target is unknown", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      for (const saved of [attempt({ target: "main" }), attempt()]) {
+        const { stateDir, stops, round } = yield* merging(RELEASE, MERGED_AT, undefined, {
+          mr: { mergedBy: "mk", head: LANDED_HEAD, targetBranch: "other", mergedSha: "m1" },
+        });
+        const dir = runDir(stateDir, "r-release");
+        yield* writeLanding(dir, saved);
+        yield* round(TEN);
+        expect(stoppedIds(stops)).toEqual(EVERY_RUN);
+        expect((yield* readLanding(dir))?.state).toBe("withdrawn");
+      }
+    }),
+  ));
+
 test("an interrupted attempt is someone else's where another login, an earlier merge or another head merged it: withdrawn, and every Run stopped", () =>
   runWithForge(
     Effect.gen(function* () {
@@ -1557,9 +1573,9 @@ test("an interrupted attempt is someone else's where another login, an earlier m
         { mergedBy: "mk", head: "head-2", mergedAt: "2026-10-15T09:00:00Z" },
       ]) {
         const { stateDir, stops, round } = yield* merging(RELEASE, mr.mergedAt, undefined, {
-          mr: { ...mr, mergedSha: "m1" },
+          mr: { ...mr, targetBranch: "main", mergedSha: "m1" },
         });
-        yield* writeLanding(runDir(stateDir, "r-release"), attempt());
+        yield* writeLanding(runDir(stateDir, "r-release"), attempt({ target: "main" }));
         yield* round(TEN);
         expect(stoppedIds(stops)).toEqual(EVERY_RUN);
         expect(yield* readLanding(runDir(stateDir, "r-release"))).toMatchObject({
@@ -1579,14 +1595,14 @@ test("an interrupted attempt merged by Collie's login at its head after it was w
         "2026-10-15T08:54:30Z",
         undefined,
         {
-          mr: { mergedBy: "mk", head: LANDED_HEAD, mergedSha: "m1" },
+          mr: { mergedBy: "mk", head: LANDED_HEAD, targetBranch: "main", mergedSha: "m1" },
         },
       );
-      yield* writeLanding(runDir(stateDir, "r-release"), attempt());
+      yield* writeLanding(runDir(stateDir, "r-release"), attempt({ target: "main" }));
       yield* round(TEN);
       expect(stoppedIds(stops)).toEqual(["r-review"]);
       expect(yield* readLanding(runDir(stateDir, "r-release"))).toEqual(
-        attempt({ state: "landed", sha: "m1" }),
+        attempt({ state: "landed", sha: "m1", target: "main" }),
       );
       expect(yield* fs.readFileString(`${runDir(stateDir, "r-release")}/log.txt`)).toContain(
         `landing: merged ${MR} at ${LANDED_HEAD} as m1`,
@@ -1607,15 +1623,15 @@ test("an interrupted attempt on a legacy bare merge request is settled as the MR
         "2026-10-15T08:54:30Z",
         undefined,
         {
-          mr: { mergedBy: "mk", head: LANDED_HEAD, mergedSha: "m1" },
+          mr: { mergedBy: "mk", head: LANDED_HEAD, targetBranch: "main", mergedSha: "m1" },
           named: bare,
           forge: { origin: "git@gitlab.cego.dk:mk/collie.git" },
         },
       );
-      yield* writeLanding(runDir(stateDir, "r-release"), attempt({ mr: bare }));
+      yield* writeLanding(runDir(stateDir, "r-release"), attempt({ mr: bare, target: "main" }));
       yield* round(TEN);
       expect(yield* readLanding(runDir(stateDir, "r-release"))).toEqual(
-        attempt({ mr: bare, state: "landed", sha: "m1" }),
+        attempt({ mr: bare, target: "main", state: "landed", sha: "m1" }),
       );
       expect(stoppedIds(stops)).toEqual(["r-review"]);
     }),

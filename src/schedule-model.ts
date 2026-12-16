@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { Cron, DateTime, Result, Schema } from "effect";
-import { VerifySpecSchema } from "./verify-spec";
+import { VerifySpecSchema } from "./verify-model";
 
 export const SCHEDULE_NAME = /^[a-z0-9-]{1,40}$/;
 
@@ -18,6 +18,7 @@ export type SavedStart = typeof SavedStart.Type;
 
 export const OccurrenceOutcome = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("started"), run: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("woke"), terminal: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("waiting-for-herdr") }),
   Schema.Struct({ kind: Schema.Literal("refused"), reason: Schema.String }),
 ]);

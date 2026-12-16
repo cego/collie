@@ -13,6 +13,7 @@ import { loopbackTools } from "../desktop/src/bun/chat-endpoint";
 import type { DriverContext } from "../desktop/src/bun/driver";
 import { openFlockChat } from "../desktop/src/bun/chat";
 import { aboutNote } from "../desktop/src/shared/chat-view";
+import type { ChatScope } from "../desktop/src/shared/chat-view";
 import { FLOCK_TOOLS } from "../desktop/src/bun/flock-tools";
 import { FILE_TOOLS } from "../desktop/src/bun/file-tools";
 import { piPrompt } from "../desktop/src/bun/pi-transcript";
@@ -36,6 +37,7 @@ import { stringifyJson } from "../src/json";
 let direction: { readonly text: string; readonly at: string } | undefined;
 let userServers: UserMcpServers = {};
 const FIXTURE = ["bun", `${import.meta.dir}/fixtures/pi-chat.ts`];
+const PAYMENTS: ChatScope = { installation: "inst-payments", id: "project-payments" };
 
 const withPi = <A, E>(
   body: (
@@ -46,6 +48,7 @@ const withPi = <A, E>(
     E,
     Scope.Scope | SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path
   >,
+  scope: ChatScope | "flock" = PAYMENTS,
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -73,6 +76,7 @@ const withPi = <A, E>(
         flock: {
           machines: () => [],
           conversation: "flock@test",
+          ...(scope !== "flock" && { scope }),
           said: () => "Hi",
           attachments: () => undefined,
           uploaded: new Map(),
@@ -306,6 +310,32 @@ const startedWith = (
     const { args } = inspected(events);
     return args.slice(args.indexOf("--no-context-files") + 3);
   });
+
+const piTools = (scope: ChatScope | "flock") =>
+  withPi(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("pi-overseer", "openai-codex/gpt-6.1-sol", "medium");
+        yield* session.offer("inspect");
+        const events = yield* Stream.runCollect(session.events.pipe(Stream.takeUntil(ends)));
+        yield* session.close;
+        const { args } = inspected(events);
+        return Str.split(args[args.indexOf("--tools") + 1] ?? "", ",");
+      }),
+    scope,
+  );
+
+test("the Flock chat's Pi has a Project chat's tools, bash, edit and write included", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const flock = yield* Effect.promise(() => piTools("flock"));
+      const project = yield* Effect.promise(() => piTools(PAYMENTS));
+      expect(flock).toEqual(project);
+      for (const name of ["bash", "edit", "write"]) {
+        expect(flock).toContain(name);
+      }
+    }),
+  ));
 
 test("Pi starts at the chat's set effort, and with nothing configured on its own model at medium", () =>
   withPi((driver, context) =>

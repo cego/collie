@@ -262,6 +262,23 @@ export default defineWorkflow({
           `${set.unresolved} is not a merge request this Run can find, so nothing was staged`,
         );
       }
+      const shared = yield* Activity.make({
+        name: "shared-target",
+        success: Schema.NullOr(Schema.String),
+        execute: Effect.gen(function* () {
+          const { cwd } = yield* host.place(runId);
+          for (const given of set === null ? [asked.mr] : Arr.map(set.mrs, (one) => one.target)) {
+            const found = yield* host.sharedTarget(given, cwd);
+            if (found !== null) {
+              return found.branch;
+            }
+          }
+          return null;
+        }),
+      });
+      if (shared !== null) {
+        return yield* fail(`Release and Stage happen on ${shared}'s final merge request`);
+      }
       if (set !== null && set.mrs.length > 1) {
         return yield* stageEach(set.mrs);
       }
@@ -463,6 +480,7 @@ export default defineWorkflow({
         runId,
         cwd,
         jobs,
+        links: true,
         stage: (name, head, only) =>
           agentWork({
             ...as(name),

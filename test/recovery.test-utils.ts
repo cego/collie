@@ -41,7 +41,7 @@ import { Herdr } from "../src/herdr";
 import { Rig } from "./support/recorder";
 import { SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 
-export const SHARES = 3;
+export const SHARES = 6;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);
@@ -1657,6 +1657,32 @@ export const register = (share: number) => {
         expect(yield* recheck).toEqual({
           cleared: true,
           note: "origin lists master",
+          error: false,
+        });
+        const forge = fakeForge("gitlab", {
+          installed: true,
+          loggedIn: [FORGE_HOST.gitlab],
+          login: "me",
+          mrs: [{ project: PROJECT.gitlab, iid: "31", state: "open", targetBranch: "shared/x" }],
+        });
+        const shared = recheckPark(
+          {
+            runId: "r1",
+            cwd: repo,
+            branch: null,
+            mr: null,
+            input: { change: RED_MR },
+            strategies: { change: "diff-target" },
+            park: { cause: "remote-unavailable", kind: "rechecks" },
+          },
+          root,
+          { agentList: () => Effect.die("a remote's recheck asks core nothing") },
+        ).pipe(Effect.provide(forge.layer));
+        expect(yield* shared).toMatchObject({ cleared: false });
+        yield* git("push", "-q", "origin", "master:refs/heads/shared/x");
+        expect(yield* shared).toEqual({
+          cleared: true,
+          note: "origin lists shared/x",
           error: false,
         });
       }).pipe(Effect.scoped, Effect.provide(forgeHttpOnPath)),

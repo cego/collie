@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import { Data, Effect, FileSystem, Option, Schema } from "effect";
+import { Data, Effect, FileSystem, Option, Order, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -68,8 +68,9 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
   creds: LinearCredentials,
   operation: string,
   query: string,
-  variables: Readonly<Record<string, string | number | null>>,
+  variables: Readonly<Record<string, string | number | ReadonlyArray<string> | null>>,
   schema: S,
+  writes = false,
 ) {
   const hidden = (text: string) => redact(pipe(text, Str.replaceAll(creds.key, "<linear key>")));
   const failed = (message: string, fix: string, refused = false) =>
@@ -111,6 +112,13 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
     return yield* failed(
       `Linear did not accept the API key in ${creds.file}`,
       `replace LINEAR_API_KEY in ${creds.file} with a current personal API key`,
+      true,
+    );
+  }
+  if (writes && (response.status === 403 || codes.has("FORBIDDEN"))) {
+    return yield* failed(
+      `Linear refused ${operation}: ${said}`,
+      "give this Machine's Linear key write access",
       true,
     );
   }
@@ -235,7 +243,7 @@ const issueRefOf = (typed: string) => {
 const ISSUE_INTAKE = `query IssueIntake($id: ID!, $team: String!, $number: Float!) {
   organization { id name urlKey }
   issues(first: 2, filter: { or: [{ id: { eq: $id } }, { team: { key: { eq: $team } }, number: { eq: $number } }] }) {
-    nodes { id identifier title url }
+    nodes { id identifier title url project { id name url } }
   }
 }`;
 
@@ -258,6 +266,11 @@ export const resolveLinearIssue = Effect.fn("Linear.resolveIssue")(function* (
             identifier: Schema.String,
             title: Schema.String,
             url: Schema.String,
+            project: Schema.optionalKey(
+              Schema.NullOr(
+                Schema.Struct({ id: Schema.String, name: Schema.String, url: Schema.String }),
+              ),
+            ),
           }),
         ),
       }),
@@ -477,6 +490,27 @@ export const createLinearComment = Effect.fn("Linear.createComment")(function* (
   return commentOf(made.commentCreate.comment);
 });
 
+const readable = <P>(
+  link: LinearLink,
+  organization: { readonly id: string; readonly name: string },
+  project: P | null,
+) =>
+  organization.id !== link.workspace
+    ? Effect.fail(
+        new LinearError({
+          message: `the API key on this Machine is for Linear workspace "${organization.name}", but this Project is linked to "${link.name}" in "${link.workspace_name}"`,
+          fix: `give this Machine a key for "${link.workspace_name}", or link a project in "${organization.name}"`,
+        }),
+      )
+    : project === null
+      ? Effect.fail(
+          new LinearError({
+            message: `Linear has no project "${link.name}" for this key any more`,
+            fix: "link the Project to the Linear project it now uses",
+          }),
+        )
+      : Effect.succeed(project);
+
 const BACKLOG = `query Backlog($project: String!, $first: Int!, $after: String) {
   organization { id name }
   project(id: $project) {
@@ -524,23 +558,163 @@ export const linearBacklog = Effect.fn("Linear.backlog")(function* (
       ),
     }),
   );
-  if (read.organization.id !== link.workspace) {
-    return yield* new LinearError({
-      message: `the API key on this Machine is for Linear workspace "${read.organization.name}", but this Project is linked to "${link.name}" in "${link.workspace_name}"`,
-      fix: `give this Machine a key for "${link.workspace_name}", or link a project in "${read.organization.name}"`,
-    });
-  }
-  if (read.project === null) {
-    return yield* new LinearError({
-      message: `Linear has no project "${link.name}" for this key any more`,
-      fix: "link the Project to the Linear project it now uses",
-    });
-  }
-  const issues = read.project.issues;
+  const issues = (yield* readable(link, read.organization, read.project)).issues;
   return {
     issues: issues.nodes,
     next: issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null,
   };
+});
+
+const ISSUES_BY_ID = `query IssuesById($ids: [ID!]!, $first: Int!) {
+  organization { id name }
+  issues(first: $first, filter: { id: { in: $ids } }) {
+    nodes { id identifier title url project { id } }
+  }
+}`;
+
+const IssuesById = Schema.Struct({
+  organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  issues: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        identifier: Schema.String,
+        title: Schema.String,
+        url: Schema.String,
+        project: Schema.NullOr(Schema.Struct({ id: Schema.String })),
+      }),
+    ),
+  }),
+});
+
+export const linearIssuesById = Effect.fn("Linear.issuesById")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+  ids: ReadonlyArray<string>,
+) {
+  const read = yield* ask(
+    creds,
+    "IssuesById",
+    ISSUES_BY_ID,
+    { ids, first: ids.length },
+    IssuesById,
+  );
+  yield* readable(link, read.organization, true);
+  return read.issues.nodes;
+});
+
+const ISSUE_STATE = `query IssueState($id: String!) {
+  organization { id name }
+  issue(id: $id) {
+    id identifier state { id name type }
+    team { states(filter: { type: { eq: "completed" } }) { nodes { id name position } } }
+  }
+}`;
+
+const StateRef = Schema.Struct({ id: Schema.String, name: Schema.String });
+const IssueState = Schema.Struct({
+  organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  issue: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      identifier: Schema.String,
+      state: Schema.Struct({ ...StateRef.fields, type: Schema.String }),
+      team: Schema.Struct({
+        states: Schema.Struct({
+          nodes: Schema.Array(Schema.Struct({ ...StateRef.fields, position: Schema.Finite })),
+        }),
+      }),
+    }),
+  ),
+});
+
+// WARNING: the target is the team's completed state of lowest position, never one assumed to be "Done".
+export const linearIssueState = Effect.fn("Linear.issueState")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+  id: string,
+) {
+  const read = yield* ask(creds, "IssueState", ISSUE_STATE, { id }, IssueState);
+  yield* readable(link, read.organization, true);
+  const issue = read.issue;
+  if (issue === null) {
+    return yield* new LinearError({
+      message: `Linear has no issue ${id} for this key any more`,
+      fix: "check the issue in Linear",
+    });
+  }
+  const [completed] = Arr.sortWith(issue.team.states.nodes, (one) => one.position, Order.Number);
+  return {
+    identifier: issue.identifier,
+    state: issue.state,
+    completed: completed === undefined ? null : { id: completed.id, name: completed.name },
+  };
+});
+
+const MOVE_ISSUE = `mutation MoveIssue($id: String!, $stateId: String!) {
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+}`;
+
+// WARNING: the move is read back by the issue's id, so a success Linear does not show is no move.
+export const moveLinearIssue = Effect.fn("Linear.moveIssue")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+  id: string,
+  stateId: string,
+) {
+  yield* ask(
+    creds,
+    "MoveIssue",
+    MOVE_ISSUE,
+    { id, stateId },
+    Schema.Struct({ issueUpdate: Schema.Struct({ success: Schema.Boolean }) }),
+    true,
+  );
+  const now = yield* linearIssueState(creds, link, id);
+  if (now.state.id !== stateId) {
+    return yield* new LinearError({
+      message: `Linear shows ${now.identifier} in ${now.state.name} after the move`,
+      fix: "check the issue in Linear, and ask again",
+    });
+  }
+  return now.state;
+});
+
+const PROJECT_OVERVIEW = `query ProjectOverview($id: String!) {
+  organization { id name }
+  project(id: $id) { name content description }
+}`;
+
+export const linearOverview = Effect.fn("Linear.overview")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+) {
+  const read = yield* ask(
+    creds,
+    "ProjectOverview",
+    PROJECT_OVERVIEW,
+    { id: link.id },
+    Schema.Struct({
+      organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+      project: Schema.NullOr(
+        Schema.Struct({
+          name: Schema.String,
+          content: Schema.NullOr(Schema.String),
+          description: Schema.String,
+        }),
+      ),
+    }),
+  );
+  const project = yield* readable(link, read.organization, read.project);
+  const text =
+    Str.trim(project.content ?? "") === "" ? project.description : (project.content ?? "");
+  if (Str.trim(text) === "") {
+    return yield* new LinearError({
+      message: `Linear project "${link.name}" has no description`,
+      fix: "write one in Linear, or write the description here",
+    });
+  }
+  return text;
 });
 
 export const backlogText = (

@@ -24,6 +24,7 @@ export const MR_STATES_FILE = "board/mr-states.json";
 
 const StateSchema = Schema.Literals(["open", "merged", "closed", "on-stage", "in-prod"]);
 export const MrEntry = Schema.Struct({
+  fork: Schema.optionalKey(Schema.Boolean),
   state: Schema.optionalKey(StateSchema),
   checks: Schema.optionalKey(ForgeChecks),
   head: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -159,6 +160,7 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
                     } else if (next.state === "open" && prior.read !== next.read) {
                       // WARNING: a newer open answer can overturn a recorded merge even when its payload repeats.
                       latestMerge ??=
+                        // oxlint-disable-next-line collie/no-n-plus-one-query, collie/no-json-extract-in-where -- Memoized once via ??= across the loop; replaced by projection in Wave 2.
                         (yield* sql<{ readonly at: number | null }>`
                         WITH live AS (
                           SELECT runs.run FROM collie_archive archive CROSS JOIN collie_runs runs
@@ -225,6 +227,7 @@ export const importMrStates = Effect.fn("RecordsImport.mrStates")(function* (sta
     () => ({}),
   );
   for (const [id, entry] of Rec.toEntries(entries)) {
+    // oxlint-disable-next-line collie/no-n-plus-one-query -- One-time migration import inside caller's transaction.
     yield* sql`INSERT OR REPLACE INTO collie_merge_requests (id, entry) VALUES (${id}, ${encodeEntry(entry)})`;
   }
 });

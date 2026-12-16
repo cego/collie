@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { Option, Schema } from "effect";
@@ -14,16 +15,31 @@ export const WORKTREES_DIRECTORY = "~/.collie/worktrees";
 // WARNING: auto is the default: an unwatched prompt would stop the Run rather than protect it.
 export const PERMISSION_MODES = ["auto", "bypass", "harness"] as const;
 
-export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi"] as const;
+export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi", "antigravity"] as const;
+
+export const WORK_DOMAINS = [
+  "frontend",
+  "design",
+  "backend",
+  "devops",
+  "performance",
+  "general",
+] as const;
+export type WorkDomain = (typeof WORK_DOMAINS)[number];
+export const isWorkDomain = (value: string): value is WorkDomain =>
+  Arr.some(WORK_DOMAINS, (domain) => domain === value);
 
 // WARNING: absolute, not a percent of a window: the four harnesses measure different windows.
 export const COMPACT_AT_TOKENS = 150_000;
 export const COMPACTION_OFF = 0;
 
+export const MANAGER_AGENT = "claude/opus";
+export const MANAGER_EFFORT = "high";
+
 export type AutoCompactWindow = number | "auto";
 export const AUTO_COMPACT_WINDOW = 300_000;
-const AUTO_COMPACT_LEAST = 100_000;
-const AUTO_COMPACT_MOST = 1_000_000;
+export const AUTO_COMPACT_LEAST = 100_000;
+export const AUTO_COMPACT_MOST = 1_000_000;
 const STANDING_DIRECTION_MOST = 4000;
 
 export interface Defaults {
@@ -34,15 +50,21 @@ export interface Defaults {
   handoffTimeoutMs: number;
   quietMs: number;
   boardQuietMs: number;
+  doneDays: number;
   idleCloseMs: number;
   runModel: boolean;
   memoryHold: number;
+  cpuHold: number | "off";
   checkConcurrency: number | "auto";
   // WARNING: read as written, never coerced: a fallback would silently compact an agent meant to be left alone.
   compactAtTokens: number;
   claudeAutoCompactWindow: number | string;
   models: Readonly<Record<string, ReadonlyArray<string>>>;
+  modelPool: ReadonlyArray<string>;
+  roleModels: Readonly<Record<string, ReadonlyArray<string>>>;
   fallbacks: ReadonlyArray<string>;
+  decisionApiKey: string;
+  decisionModel: string;
   trust: "auto" | "never";
   permissions: string;
   notifications: Readonly<Record<string, boolean>>;
@@ -59,14 +81,20 @@ export const FALLBACK_DEFAULTS: Defaults = {
   handoffTimeoutMs: 2 * 60 * 60 * 1000,
   quietMs: 10 * 60 * 1000,
   boardQuietMs: 5 * 60 * 1000,
+  doneDays: 1,
   idleCloseMs: 60 * 60 * 1000,
   runModel: true,
   memoryHold: 10,
+  cpuHold: 1.5,
   checkConcurrency: "auto",
   compactAtTokens: COMPACT_AT_TOKENS,
   claudeAutoCompactWindow: AUTO_COMPACT_WINDOW,
   models: {},
+  modelPool: [],
+  roleModels: {},
   fallbacks: [],
+  decisionApiKey: "",
+  decisionModel: "gemini-decision-2",
   trust: "auto",
   permissions: "auto",
   notifications: {},
@@ -87,7 +115,7 @@ export const SETTING_GROUPS = [
 ] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
 
-export type SettingUnit = "minutes" | "tokens" | "percent";
+export type SettingUnit = "minutes" | "tokens" | "percent" | "days";
 
 export interface Setting {
   readonly key: string;
@@ -133,11 +161,12 @@ const of = (key: string, kind: SettingKind, fallback: string, explained: Explain
 });
 const D = FALLBACK_DEFAULTS;
 
-const HARNESS_TITLES = {
+export const HARNESS_TITLES = {
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
   pi: "Pi",
+  antigravity: "Antigravity",
 } satisfies Record<(typeof HARNESS_NAMES)[number], string>;
 
 const NOTIFICATION_WORDS = {
@@ -179,6 +208,31 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "How hard every step's agent thinks, unless the step names its own. Unset leaves it to the harness.",
   }),
+  of("models", "list", "", {
+    group: "Agents",
+    label: "Model pool",
+    description:
+      "Enabled harnesses or harness/model entries that auto-routing may pick from, separated by commas. Empty keeps the single harness/model default.",
+  }),
+  of("role_models", "json", "", {
+    group: "Agents",
+    label: "Role model overrides",
+    description:
+      'Optional JSON object mapping "<role>" or "<role>:<domain>" to an ordered list of harness or harness/model entries that override auto-routing.',
+  }),
+  of("decision_api_key", "text", D.decisionApiKey, {
+    group: "Agents",
+    label: "Decision classifier API key",
+    description:
+      "Optional Gemini API key for classifying ambiguous work domains when repository stack detection returns general. Empty uses GEMINI_API_KEY if set, or skips classification.",
+    machine: true,
+  }),
+  of("decision_model", "text", D.decisionModel, {
+    group: "Agents",
+    label: "Decision classifier model",
+    description:
+      "Gemini Decision model used to classify ambiguous work domains when an API key is configured.",
+  }),
   ...Arr.map(HARNESS_NAMES, (harness) =>
     of(`models.${harness}`, "list", "", {
       group: "Agents",
@@ -191,6 +245,23 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     label: "Fall back to",
     description:
       "When the agent a step would run on has used up its subscription, the step runs on the first of these with usage left: a harness, or harness/model, in order. Empty keeps it waiting for the reset.",
+  }),
+  of("manager.agent", "text", MANAGER_AGENT, {
+    group: "Agents",
+    label: "Project Manager",
+    description:
+      "The harness, or harness/model, every Project's Manager runs on, unless its Project overrides it.",
+  }),
+  of("manager.effort", "text", MANAGER_EFFORT, {
+    group: "Agents",
+    label: "Project Manager's reasoning effort",
+    description: "How hard every Project's Manager thinks, unless its Project overrides it.",
+  }),
+  of("manager.fallbacks", "list", "", {
+    group: "Agents",
+    label: "Project Manager falls back to",
+    description:
+      "When a Project Manager's agent has used up its subscription, the first of these with usage left: a harness, or harness/model, in order.",
   }),
   choice("permissions", PERMISSION_MODES, D.permissions, {
     group: "Agents",
@@ -226,7 +297,7 @@ export const SETTINGS: ReadonlyArray<Setting> = [
   of("claude_auto_compact_window", "text", String(D.claudeAutoCompactWindow), {
     group: "Agents",
     label: "Claude Code's auto-compact window",
-    description: `Where Claude Code compacts by itself: a whole number of tokens from ${AUTO_COMPACT_LEAST} to ${AUTO_COMPACT_MOST}, or auto for the model's own window. Claude Code agents only, from the next one started.`,
+    description: `Where Claude Code and OpenCode compact by themselves: a whole number of tokens from ${AUTO_COMPACT_LEAST} to ${AUTO_COMPACT_MOST}, or auto for the model's own window. Applies to Claude Code and OpenCode agents, from the next one started.`,
     unit: "tokens",
   }),
   of("quiet_ms", "number", String(D.quietMs), {
@@ -279,6 +350,13 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "While available memory is under this percent of the Machine's total, a new agent, Check pass or collie verify waits. Memory pressure alone never holds work. 0 never holds.",
     unit: "percent",
+  }),
+  of("cpu_hold", "text", String(D.cpuHold), {
+    group: "Runs",
+    label: "Hold Checks at high CPU load",
+    description:
+      "Check passes and collie verify wait when the one-minute load reaches this multiple of the Machine's effective cores. Set off to disable the wait.",
+    machine: true,
   }),
   of("check_concurrency", "text", "auto", {
     group: "Runs",
@@ -335,11 +413,24 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description: "How long a running Run may write nothing before its card calls it quiet.",
     unit: "minutes",
   }),
+  of("board.done_days", "number", String(D.doneDays), {
+    group: "Board",
+    label: "Days in Done",
+    description:
+      "How many whole days a Finished Task stays in Done after its last activity. Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks stay until you see them. Raising it leaves archived Tasks archived.",
+    unit: "days",
+  }),
   of("run_model", "boolean", String(D.runModel), {
     group: "Board",
     label: "Run model",
     description:
       "Whether the host keeps every Run in memory and serves the board from it. Off reads every Run from disk on each change, as before. Read when the host starts.",
+  }),
+  of("projects.create_suggested", "boolean", "false", {
+    group: "Board",
+    label: "Suggested Projects",
+    description:
+      "Whether Collie creates a suggested Project and moves its Tasks in by itself (create them), or leaves it suggested for you to create or dismiss (ask me). A suggestion a Project was ever created from or names is never created again.",
   }),
   of("flock_chat.proactive", "boolean", "true", {
     group: "Chat",
@@ -379,13 +470,71 @@ export const SETTINGS: ReadonlyArray<Setting> = [
   }),
 ];
 
-function fallbackProblem(entry: string) {
+export function fallbackProblem(entry: string) {
   const at = Option.getOrElse(pipe(entry, Str.indexOf("/")), () => -1);
   const harness = at === -1 ? entry : pipe(entry, Str.slice(0, at));
   if (!Arr.some(HARNESS_NAMES, (name) => name === harness)) {
     return `"${entry}" names no harness Collie has (${Arr.join(HARNESS_NAMES, ", ")})`;
   }
   return at === entry.length - 1 ? `"${entry}" names no model after its /` : null;
+}
+
+const RoleModelsJson = Schema.fromJsonString(
+  Schema.Record(Schema.String, Schema.Array(Schema.String)),
+);
+const decodeRoleModelsJson = Schema.decodeUnknownResult(RoleModelsJson);
+const ROLE_NAME_PATTERN = /^[a-z0-9-]+$/;
+
+export function roleModelsProblem(map: Readonly<Record<string, ReadonlyArray<string>>>) {
+  for (const [key, entries] of Rec.toEntries(map)) {
+    const parts = Str.split(key, ":");
+    if (parts.length > 2 || !ROLE_NAME_PATTERN.test(parts[0] ?? "")) {
+      return `"${key}" must be <role> or <role>:<domain>`;
+    }
+    if (parts.length === 2 && !isWorkDomain(parts[1] ?? "")) {
+      return `"${key}" names unknown domain "${parts[1]}" (${Arr.join(WORK_DOMAINS, ", ")})`;
+    }
+    if (entries.length === 0) {
+      return `"${key}" must list at least one harness or harness/model entry`;
+    }
+    for (const raw of entries) {
+      const entry = Str.trim(raw);
+      const bad = fallbackProblem(entry);
+      if (bad !== null) {
+        return `"${key}": ${bad}`;
+      }
+    }
+  }
+  return null;
+}
+
+export function parseRoleModels(text: string) {
+  const decoded = decodeRoleModelsJson(text);
+  if (decoded._tag === "Failure") {
+    const returned:
+      | { readonly roleModels: Readonly<Record<string, ReadonlyArray<string>>> }
+      | { readonly refused: string } = {
+      refused: `role_models must be a JSON object mapping roles to model arrays: ${String(decoded.failure)}`,
+    };
+    return returned;
+  }
+  const problem = roleModelsProblem(decoded.success);
+  if (problem !== null) {
+    const returned:
+      | { readonly roleModels: Readonly<Record<string, ReadonlyArray<string>>> }
+      | { readonly refused: string } = {
+      refused: `role_models: ${problem}`,
+    };
+    return returned;
+  }
+  const cleaned: Record<string, ReadonlyArray<string>> = {};
+  for (const [key, entries] of Rec.toEntries(decoded.success)) {
+    cleaned[key] = Arr.map(entries, (entry) => Str.trim(entry));
+  }
+  const returned:
+    | { readonly roleModels: Readonly<Record<string, ReadonlyArray<string>>> }
+    | { readonly refused: string } = { roleModels: cleaned };
+  return returned;
 }
 
 export function autoCompactWindowOf(typed: string) {
@@ -430,6 +579,13 @@ export function parseSetting(key: string, typed: string) {
   }
   switch (setting.kind) {
     case "number":
+      if (key === "board.done_days") {
+        return /^\d+$/.test(said) && Number(said) >= 1 && Number.isSafeInteger(Number(said))
+          ? { value: Number(said) }
+          : {
+              refused: `board.done_days has to be a whole number of days, at least 1, not "${typed}"`,
+            };
+      }
       // WARNING: within the safe integers too: a threshold no Run can use fails every launch.
       return /^\d+$/.test(said) && Number.isSafeInteger(Number(said))
         ? { value: Number(said) }
@@ -448,24 +604,35 @@ export function parseSetting(key: string, typed: string) {
         (item) => item !== "",
       );
       const bad =
-        key === "fallbacks"
+        key === "models" || key === "fallbacks" || key === "manager.fallbacks"
           ? Option.getOrUndefined(
               Arr.findFirst(Arr.map(items, fallbackProblem), (one) => one !== null),
             )
           : null;
       if (bad !== undefined && bad !== null) {
-        return { refused: `fallbacks: ${bad}` };
+        return { refused: `${key}: ${bad}` };
       }
       return { value: items.length === 0 ? null : items };
     }
     case "json": {
-      const parsed = key === "claude_subagents" ? parseSubagents(said) : parseProfile(said);
+      const parsed =
+        key === "claude_subagents"
+          ? parseSubagents(said)
+          : key === "role_models"
+            ? parseRoleModels(said)
+            : parseProfile(said);
       return "refused" in parsed ? parsed : { value: said };
     }
     case "text": {
       if (key === "claude_auto_compact_window") {
         const window = autoCompactWindowOf(typed);
         return "refused" in window ? window : { value: window.window };
+      }
+      if (key === "cpu_hold") {
+        const hold = said === "off" ? said : Number(said);
+        return hold === "off" || (Number.isFinite(hold) && hold > 0)
+          ? { value: hold }
+          : { refused: `cpu_hold has to be a positive number or off, not "${typed}"` };
       }
       if (key === "check_concurrency") {
         return said === "auto" ||
@@ -474,6 +641,10 @@ export function parseSetting(key: string, typed: string) {
           : {
               refused: `check_concurrency has to be auto or a whole number of at least 1, not "${typed}"`,
             };
+      }
+      if (key === "manager.agent") {
+        const bad = fallbackProblem(said);
+        return bad === null ? { value: said } : { refused: `manager.agent: ${bad}` };
       }
       if (key === "standing_direction" && said.length > STANDING_DIRECTION_MOST) {
         return {

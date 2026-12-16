@@ -26,7 +26,7 @@ export const ReviewStandingSchema = Schema.Union([
     comments: Schema.Array(OpenCommentSchema),
     approvers: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
-  Schema.TaggedStruct("Moved", { head: Schema.String }),
+  Schema.TaggedStruct("Moved", { head: Schema.String, target: Schema.optionalKey(Schema.String) }),
   Schema.TaggedStruct("Conflicting", { head: Schema.String }),
   Schema.TaggedStruct("FailedCi", {
     head: Schema.String,
@@ -84,7 +84,11 @@ export function standingOf(
     return returned;
   }
   if (read.head !== against.proved) {
-    const returned: ReviewStanding = { _tag: "Moved", head: read.head };
+    const returned: ReviewStanding = {
+      _tag: "Moved",
+      head: read.head,
+      ...(read.target && { target: read.target }),
+    };
     return returned;
   }
   const open = Arr.filter(read.comments, (one) => one.external && !one.answered);

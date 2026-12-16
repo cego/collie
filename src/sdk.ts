@@ -105,6 +105,9 @@ export { repoArgs } from "./forge/gitlab";
 export { COLLIE_REPOSITORY, mrForgeFacts } from "./forge/forge";
 /** How much of a Subscription is used, as the host reads it (ADR-0049). */
 export { subscriptionOf, usedFor, type UsageReading } from "./usage-model";
+/** Work domains used by dynamic model routing. */
+export { WORK_DOMAINS, isWorkDomain, providerOf, type WorkDomain } from "./routing";
+export { detectRepoDomain, ProjectConfigError } from "./repo-domain";
 export {
   forgeOfRef,
   mrLabel,
@@ -118,7 +121,7 @@ export {
 export type { WatchChange, WatchCursor, Woke } from "./mr-watch-model";
 import { AuthoredSolution, Mergeability } from "./board-model";
 import type { Solution } from "./board-model";
-/** What merging the default branch into a Run's branch did (`HostApi.integrate`). */
+/** What merging a Run's target branch into its branch did (`HostApi.integrate`). */
 export { IntegrationSchema, type Integration } from "./integrate";
 /** A Measurement as the host recorded it (`HostApi.measure`), an infinite ratio kept as JSON. */
 export {
@@ -311,15 +314,19 @@ export {
   changeKey,
   checksIn,
   criteriaIn,
+  domainIn,
   isSingleRepo,
   orderedTickets,
   orderedTicketsOf,
+  parseDomain,
   planReposOf,
   readPlanRepos,
   stackedBranch,
+  type DomainParse,
   type PlanRefusal,
   type PlanRepo,
   type PlanRepos,
+  type PlanReposOptions,
   type Slice,
 } from "./plan";
 
@@ -640,6 +647,8 @@ export interface Declarations {
   readonly heals?: true;
   /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
+  /** The input that accepts a space-separated set of merge requests with separately reviewed heads. */
+  readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   /**
@@ -927,7 +936,7 @@ export interface HostApi {
     /** What a pass looks like; `fail` is how a reproduction is proved to reproduce. */
     readonly expect?: "pass" | "fail";
     /**
-     * Run it at the merge-base of this checkout and the default branch, in the same
+     * Run it at the merge-base of this checkout and the Run's target branch, in the same
      * checkout, then put it back. Refused on a checkout with changes of its own. This is
      * the `baseline` pass, whatever `pass` says.
      */
@@ -994,7 +1003,9 @@ export interface HostApi {
     readonly skipCi?: boolean | undefined;
     /** Replace an open merge request's description with the file instead of posting it as a note. */
     readonly replaceDescription?: boolean | undefined;
-    /** The commit to push, where not the checkout's HEAD when it pushes. */
+    /** Push with a lease at the head this Run's Task last published, for a rebased branch the Task created and the forge leaves unprotected. */
+    readonly forceWithLease?: boolean | undefined;
+    /** The commit or ref to resolve before screening. Defaults to the checkout's HEAD. */
     readonly head?: string | undefined;
     /** The branch `head` was read on; a checkout since moved to another is refused. */
     readonly branch?: string | undefined;
@@ -1036,6 +1047,15 @@ export interface HostApi {
     readonly runId: string;
     readonly cwd: string;
   }) => Effect.Effect<TargetFailure | null>;
+  /** Reserves repair of this request for the Run before checkout, or names its existing owner. */
+  readonly claimRepair: (runId: string, mr: string) => Effect.Effect<void, WorkflowError>;
+  /** Reads the target tip and saves it for a conflict park's recheck. */
+  readonly conflictTarget: (
+    runId: string,
+    cwd: string,
+    mr: string,
+    branch: string,
+  ) => Effect.Effect<string | null>;
   /**
    * What a Release that saw a failure its target shared at `head` does now: `Moved` where the
    * merge request's head is no longer `head`; `Retried` where `head` already has the target
@@ -1113,12 +1133,17 @@ export interface HostApi {
    * its card links it, says it waits on it, and follows what the forge says of it.
    */
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+  /** The Project's shared branch a merge request merges into, by its forge or a Run carrying it; null where none is shared. */
+  readonly sharedTarget: (
+    mr: string,
+    cwd: string,
+  ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
   /** The merge request this Run recorded, or null where it recorded none. */
   readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
   /** The child Run this Run started as `invocation`, or null where it started none. */
   readonly startedChild: (runId: string, invocation: string) => Effect.Effect<string | null>;
   /**
-   * Fetches the default branch and, where it has moved, merges it into the branch checked
+   * Fetches the Run's target branch and, where it has moved, merges it into the branch checked
    * out at `cwd`: a merge commit, never a rebase or a push. A checkout with uncommitted
    * changes is left alone (`waiting`); a conflict leaves the merge in progress, naming its
    * files, for the builder to finish. Each merge is recorded in the Run log as
@@ -1150,7 +1175,7 @@ export interface HostApi {
    */
   readonly defaultHead: (cwd: string) => Effect.Effect<string, WorkflowError>;
   /**
-   * Where the checkout at `cwd` has no commits over its merge-base with the default branch,
+   * Where the checkout at `cwd` has no commits over its merge-base with the Run's target branch,
    * the base a `default-base` verify runs at, and nothing uncommitted: records on this Run's
    * card and in its log that it had nothing to land, and answers why. Otherwise, or where
    * that base cannot be read, null. Take it inside an Activity.
@@ -1168,6 +1193,8 @@ export interface HostApi {
    * settles an attempt an earlier host left on the forge's word rather than merging again.
    */
   readonly merge: (options: {
+    /** Refuse a changed destination under the same guard as retargeting. */
+    readonly target?: string;
     readonly runId: string;
     readonly cwd: string;
     readonly head: string;
@@ -1297,8 +1324,8 @@ export interface HostApi {
   }) => Effect.Effect<boolean, WorkflowError>;
   /**
    * One read of whether the Changes the ticket at `ticket` names on its `**Needs merged:**`
-   * line have landed: merged, with the merge commit on origin's default branch as fetched in
-   * `cwd`. `Landed` where every one has, or none is named; `Waiting` with the card's line
+   * line have landed: merged, with the merge commit on the Run's target branch as origin has it,
+   * fetched in `cwd`. `Landed` where every one has, or none is named; `Waiting` with the card's line
    * otherwise; `Never` where one never can, saying why. Take it inside an Activity.
    */
   readonly prerequisites: (options: {
@@ -1406,14 +1433,16 @@ export interface HostApi {
    * passed on its head's pipeline, and the newest successful deployment of every stage
    * environment that pipeline deployed to, one at least, carries `head`, with each job's
    * address and those environments; `Moved` where its head is no longer `head`; else `Failed`
-   * with why, and the environments the pipeline reached where they could be read. Take it
-   * inside an Activity.
+   * with why, and the environments the pipeline reached where they could be read. With
+   * `links`, each environment it proves carries `head` is kept on the Run as a `stage` link
+   * Artefact at the forge's address for it, where it has one. Take it inside an Activity.
    */
   readonly readStage: (options: {
     readonly runId: string;
     readonly cwd: string;
     readonly head: string;
     readonly jobs: ReadonlyArray<string>;
+    readonly links?: boolean;
   }) => Effect.Effect<StageRead>;
   /**
    * A merge request as its forge reads it now, from `cwd`: its state and the branches it
@@ -1425,6 +1454,18 @@ export interface HostApi {
     /** Locate a foreign repository's checkout under the Projects root for a child Run. */
     readonly checkout?: boolean;
   }) => Effect.Effect<MergeRequestRead>;
+  /** The default branch of the merge request's repository, as its forge reads it now. Take it inside an Activity. */
+  readonly readDefaultBranch: (options: {
+    readonly cwd: string;
+    readonly mr: string;
+  }) => Effect.Effect<string, WorkflowError>;
+  /** Retargets the merge request onto `onto` through its forge. Take it inside an Activity. */
+  readonly retargetMergeRequest: (options: {
+    readonly from: string;
+    readonly cwd: string;
+    readonly mr: string;
+    readonly onto: string;
+  }) => Effect.Effect<Posted>;
   /**
    * Whether the forge shows stage rolled back: the newest successful deployment of each of
    * `environments` carries none of `off` and carries what production's has. Where
@@ -2092,6 +2133,7 @@ export interface WorkflowMetadata {
   readonly closes?: "reported";
   readonly heals?: true;
   readonly slices?: true;
+  readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   readonly path?: ReadonlyArray<StepMeta>;
@@ -2152,6 +2194,8 @@ export interface ActionFacts {
   readonly diffTarget: string | null;
   /** The shared claims it still holds, by the projects claimed; null where it holds none. */
   readonly claim: string | null;
+  /** The shared branch its merge request merges into, where a Project here names one; Release and Stage wait for that branch's final merge request. */
+  readonly sharedTarget?: string;
 }
 
 /**
@@ -2195,6 +2239,8 @@ export const RESERVED_INPUTS = {
   harness: "The harness this Run's agents run on, over the workflow's own preference",
   model: "The model this Run's agents run on, over the workflow's own preference",
   effort: "The effort this Run's agents are asked for, over the workflow's own preference",
+  domain:
+    "The work domain for model routing (frontend, design, backend, devops, performance, general), over repository detection",
 } as const;
 
 const IDENTITY = /^[a-z][a-z0-9-]*$/;
@@ -2236,6 +2282,7 @@ const DeclaredMetadata = Schema.Struct({
   closes: Schema.optionalKey(Schema.Literal("reported")),
   heals: Schema.optionalKey(Schema.Literal(true)),
   slices: Schema.optionalKey(Schema.Literal(true)),
+  releaseSet: Schema.optionalKey(Schema.NonEmptyString),
   outcome: Schema.optionalKey(
     Schema.Struct({
       fixed: Schema.optionalKey(Schema.String),
@@ -2324,6 +2371,9 @@ export function checkEntry(entry: WorkflowEntry) {
     problems.push(`checkout ${stringifyJson(checkout)} is not branch or roaming`);
   }
   problems.push(...offerProblems(entry.metadata, entry.id));
+  if (entry.metadata?.releaseSet !== undefined && !fields.has(entry.metadata.releaseSet)) {
+    problems.push(`releaseSet names "${entry.metadata.releaseSet}", which is not an input`);
+  }
   for (const id of repeatedIds(entry.metadata?.path ?? [])) {
     problems.push(`path lists the Step "${id}" more than once`);
   }

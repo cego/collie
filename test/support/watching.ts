@@ -19,7 +19,7 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcServer from "effect/rpc/RpcServer";
 import type * as RpcMessage from "effect/rpc/RpcMessage";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
-import type { Scope } from "effect";
+import type { Duration, Scope } from "effect";
 import type { PlatformServices } from "../../src/platform";
 import type { Rig } from "./recorder";
 import { fastForward, runEffect as runLive } from "./effect";
@@ -38,7 +38,7 @@ import { buildBoard } from "../../src/board";
 import { FrontDoorRpcs, mrId } from "../../src/board-model";
 import type { Toasted } from "../../src/board-model";
 import { factsOfView } from "../../src/runs";
-import { askingOf, mergeWatch } from "../../src/side-jobs";
+import { askingOf, mergeWatch, repairOver } from "../../src/side-jobs";
 import { requestedOver, startRequested } from "../../src/review-requests";
 import type { Intake } from "../../src/review-requests";
 import { recoverParks } from "../../src/park-recovery";
@@ -69,6 +69,7 @@ export const watching = (
   slack?: typeof slackApi,
   agentsOver: Partial<AgentHost> = {},
   modelled = false,
+  messagePoll?: Duration.Input,
 ) => {
   const env = () => rig.pluginEnv({ COLLIE_ROOT: ROOT });
   const dir = () => env().stateDir;
@@ -123,6 +124,7 @@ export const watching = (
       Layer.provideMerge(
         foundationLayer({
           dir: dir(),
+          messagePoll,
           slack,
           userDir: rig.userDir,
           placing: { herdr: new Herdr(env()), env: env() },
@@ -210,6 +212,7 @@ export const watching = (
               registry.wake(run, name, woke).pipe(Effect.provideContext(hosted)),
             outstanding: store.outstanding,
           },
+          repair: repairOver(registry, env(), hosted),
           requested: requestedOver(
             (suffix) => Effect.map(store.requestedEnding(suffix), (row) => row !== null),
             registry,
@@ -268,6 +271,7 @@ export const watching = (
     entry: string,
     request: string,
     input: Readonly<Record<string, Schema.Json>>,
+    task: string | null = null,
   ) {
     const registry = yield* Registry;
     const generation: Generation = yield* registry.load(entry);
@@ -277,7 +281,7 @@ export const watching = (
       project: rig.projectDir,
       input,
       text: {},
-      task: null,
+      task,
     });
   });
 
@@ -298,7 +302,7 @@ export const watching = (
         ).pipe(
           Layer.provideMerge(
             Layer.mergeAll(
-              usageLayer,
+              usageLayer(dir()),
               catalogueLayer(rig.projectDir),
               collectingLayer,
               foregroundLayer,
@@ -331,22 +335,24 @@ export const watching = (
       );
     });
   const doorHandlers = doorHandlersWith();
-  const doorWith = (toasted?: PubSub.PubSub<Toasted>) =>
+  // WARNING: a door's declaration is kept by client id, so two doors over one handlers set need ids of their own.
+  let doors = 0;
+  const doorOver = (handlers: Effect.Success<typeof doorHandlers>) =>
     Effect.gen(function* () {
+      const id = doors++;
       let answered: (response: RpcMessage.FromServer<DoorRpcs>) => Effect.Effect<void> = () =>
         Effect.void;
-      const handlers = yield* doorHandlersWith(toasted);
       const served = yield* RpcServer.makeNoSerialization(FrontDoorRpcs, {
         onFromServer: (response) => answered(response),
       }).pipe(Effect.provideContext(handlers));
       const client = yield* RpcClient.makeNoSerialization(FrontDoorRpcs, {
         supportsAck: true,
-        onFromClient: ({ message }) => served.write(0, message),
+        onFromClient: ({ message }) => served.write(id, message),
       });
       answered = client.write;
       return client.client;
     });
-  const door = doorWith();
+  const door = Effect.flatMap(doorHandlers, doorOver);
 
   const recovering = Effect.gen(function* () {
     const registry = yield* Registry;
@@ -358,6 +364,7 @@ export const watching = (
         views: registry.scoped({ _tag: "live" }),
         reconnects: Effect.succeed(0),
         panels: new Map(),
+        targetBranch: registry.targetBranch,
         resume: (view, _request, park) => registry.resume(view.runId, park),
       }).pipe(Effect.provideContext(services)),
     );
@@ -381,6 +388,7 @@ export const watching = (
   const runEffect = <A, E>(
     effect: Effect.Effect<A, E, PlatformServices | Scope.Scope>,
     paced = true,
+    ticking?: () => boolean,
   ) =>
     runLive(
       fastForward(
@@ -389,6 +397,7 @@ export const watching = (
         ),
         250,
         paced,
+        ticking,
       ),
     );
 
@@ -414,8 +423,9 @@ export const watching = (
     mergeWatchedWith,
     reviewRound,
     door,
-    doorWith,
+    doorOver,
     doorHandlers,
+    doorHandlersWith,
     recovering,
     started,
     status,

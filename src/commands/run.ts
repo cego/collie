@@ -25,6 +25,7 @@ import {
   Result as SchemaResult,
 } from "effect";
 import { CommandLine } from "effect/process";
+import { WORK_DOMAINS, isWorkDomain } from "../routing";
 import { redactedField, withNotice } from "../redact";
 import type { PlatformServices } from "../platform";
 import { Argument, Command, Flag } from "effect/cli";
@@ -134,7 +135,7 @@ import { outOfReach, readRunLines } from "../run-read";
 import { DEFAULT_LINES } from "../text-lines";
 import { callTool } from "../tools";
 
-const inputPairs = (pairs: ReadonlyArray<string>) =>
+export const inputPairs = (pairs: ReadonlyArray<string>) =>
   Rec.fromEntries(
     Arr.flatMap(pairs, (pair) => {
       const at = Option.getOrElse(pipe_(pair, Str.indexOf("=")), () => -1);
@@ -253,6 +254,12 @@ const runStart = Command.make(
       Flag.withDescription("Continue this Task instead of starting a new one, by its id"),
       Flag.optional,
     ),
+    onto: Flag.String("onto").pipe(
+      Flag.withDescription(
+        "The branch its merge request merges into, for a Workflow that takes one; the default branch otherwise",
+      ),
+      Flag.optional,
+    ),
     verify: Flag.String("verify").pipe(
       Flag.withDescription(
         'A check Collie may run to prove this Run, repeatable: one verify.json entry, {"name","executable","argv","cwd"}',
@@ -271,6 +278,12 @@ const runStart = Command.make(
       Flag.withDescription("The effort this Run's agents are asked for, over the workflow's own"),
       Flag.optional,
     ),
+    domain: Flag.String("domain").pipe(
+      Flag.withDescription(
+        `The work domain for model routing (${Arr.join(WORK_DOMAINS, ", ")}), over repository detection`,
+      ),
+      Flag.optional,
+    ),
     attach: attachFlag,
     requestId: requestIdFlag,
   },
@@ -284,10 +297,12 @@ const runStart = Command.make(
     constraint,
     severity,
     task: taskId,
+    onto,
     verify,
     harness,
     model,
     effort,
+    domain,
     attach,
     requestId: request,
   }) =>
@@ -305,7 +320,10 @@ const runStart = Command.make(
           if (resolved._tag === "ContextFailure") {
             return withId(resolved.result);
           }
-          const explicit = yield* parseInput(input, inputsJson);
+          const explicit = yield* parseInput(
+            Option.isSome(onto) ? [...input, `onto=${onto.value}`] : input,
+            inputsJson,
+          );
           if (!explicit.ok) {
             return withId(explicit.error);
           }
@@ -316,6 +334,15 @@ const runStart = Command.make(
           const given = givenVerifications(verify);
           if (!given.ok) {
             return withId(err("invalid_input", given.error));
+          }
+          const askedDomain = Option.map(domain, (value) => Str.toLowerCase(Str.trim(value)));
+          if (Option.isSome(askedDomain) && !isWorkDomain(askedDomain.value)) {
+            return withId(
+              err(
+                "invalid_input",
+                `unknown domain "${askedDomain.value}"; expected one of ${Arr.join(WORK_DOMAINS, ", ")}`,
+              ),
+            );
           }
           return yield* mutation(
             base.env,
@@ -337,6 +364,7 @@ const runStart = Command.make(
                 harness: Option.getOrNull(harness),
                 model: Option.getOrNull(model),
                 effort: Option.getOrNull(effort),
+                domain: Option.getOrNull(askedDomain),
               },
             },
             Option.some(id),
@@ -359,7 +387,7 @@ const runStart = Command.make(
                   // WARNING: the host's own options are kept apart from the author's payload, so a module's input never gets host values.
                   const launch = hostOptions(explicit.given);
                   const agent = Arr.flatMap(
-                    Rec.toEntries({ harness, model, effort }),
+                    Rec.toEntries({ harness, model, effort, domain: askedDomain }),
                     ([name, value]) => (Option.isSome(value) ? [[name, value.value] as const] : []),
                   );
                   if ("inputs" in saved) {
@@ -1217,11 +1245,12 @@ const waitForRun = Effect.fn("collie.waitForRun")(function* (
     if (!options.follow) {
       return;
     }
+    const encodeUnknownJson = Schema.encodeEffect(UnknownJson);
     const now = { view: yield* Ref.get(seen), progress: yield* Ref.get(progressed) };
     for (const event of followEvents(yield* Ref.getAndSet(told, now), now)) {
       yield* say(
         global.json
-          ? yield* Schema.encodeEffect(UnknownJson)({ ...event, run: runId }).pipe(Effect.orDie)
+          ? yield* encodeUnknownJson({ ...event, run: runId }).pipe(Effect.orDie)
           : followLine(runId, event),
       );
     }
@@ -1572,9 +1601,10 @@ const runPublish = Command.make(
     pushOnly: Flag.Boolean("push-only").pipe(Flag.withDefault(false)),
     skipCi: Flag.Boolean("skip-ci").pipe(Flag.withDefault(false)),
     replaceDescription: Flag.Boolean("replace-description").pipe(Flag.withDefault(false)),
+    forceWithLease: Flag.Boolean("force-with-lease").pipe(Flag.withDefault(false)),
     requestId: requestIdFlag,
   },
-  ({ runId, title, file, onto, pushOnly, skipCi, replaceDescription, requestId }) =>
+  ({ runId, title, file, onto, pushOnly, skipCi, replaceDescription, forceWithLease, requestId }) =>
     Effect.gen(function* () {
       const global = yield* root;
       yield* attempt(
@@ -1613,7 +1643,11 @@ const runPublish = Command.make(
             {
               operation: "run-publish",
               run: runId,
-              args: replaceDescription ? { ...asked, replaceDescription } : asked,
+              args: {
+                ...asked,
+                ...(replaceDescription && { replaceDescription }),
+                ...(forceWithLease && { forceWithLease }),
+              },
             },
             Option.some(id),
             (request) =>
@@ -1626,6 +1660,7 @@ const runPublish = Command.make(
                 pushOnly,
                 skipCi,
                 replaceDescription,
+                forceWithLease,
                 head: pin.head,
                 branch: pin.branch,
                 request,

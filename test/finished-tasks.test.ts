@@ -18,7 +18,7 @@ import { tasksLayer } from "../src/task";
 import type { Admission } from "../src/store";
 import { epochMs } from "../src/time";
 import { memoryRecords, runEffect } from "./support/effect";
-import { madeRun } from "./support/records";
+import { issued, madeRun } from "./support/records";
 
 const HOUR_MS = 60 * 60_000;
 const FINISHED = "2026-09-14T10:00:00Z";
@@ -124,6 +124,8 @@ test("a Task archived a day after it lands is listed Finished in its Project and
             label: "Handle duplicate refunds",
             projectId: PAYMENTS,
             archivedAt: A_DAY_LATER,
+            ending: "finished",
+            archivedBy: "age",
             run: "r2-build",
             runs: 2,
             workflow: "implement",
@@ -203,4 +205,25 @@ test("with 5,000 archived Tasks a page reads only its own rows, newest first, an
       expect(payments.tasks[0]?.task).toBe("task-5000");
       expect(payments.next).not.toBeNull();
     }).pipe(Effect.provide(seeded)),
+  ));
+
+test("archiving more Tasks at once reads their last cards in one statement, adding only each Task's write", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const archiving = (tasks: ReadonlyArray<string>) =>
+        issued(
+          CardRows.use((rows) =>
+            rows.write(
+              [],
+              [],
+              Arr.map(tasks, (task) => ({ task, at: A_DAY_LATER, by: "hand" as const })),
+            ),
+          ),
+        );
+      const one = yield* archiving(["task-1"]);
+      const three = yield* archiving(["task-2", "task-3", "task-4"]);
+      expect(three.statements - one.statements).toBe(2);
+      const archived = yield* CardRows.use((rows) => rows.archive);
+      expect([...archived.keys()].sort()).toEqual(["task-1", "task-2", "task-3", "task-4"]);
+    }).pipe(Effect.provide(memoryRecords)),
   ));

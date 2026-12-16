@@ -41,7 +41,12 @@ export const HARNESS_MODELS: ModelCatalogue = {
   opencode: {
     // WARNING: Empty: provider qualification names the Subscription as well as the model.
     models: [],
-    modelPattern: /^[a-z0-9-]+\/[A-Za-z0-9._:-]+$/,
+    modelPattern: /^[a-z0-9-]+\/[A-Za-z0-9._:-]+(?:#[A-Za-z0-9._-]+)?$/,
+  },
+  antigravity: {
+    models: [],
+    modelPattern: /^(?:gemini|claude)-[a-z0-9.-]+$/,
+    efforts: ["none", "low", "medium", "high", "xhigh", "max"],
   },
 };
 

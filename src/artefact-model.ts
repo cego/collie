@@ -1,3 +1,4 @@
+import * as Str from "effect/String";
 import { Schema } from "effect";
 
 export const ArtefactDate = Schema.Struct({
@@ -16,7 +17,9 @@ export type ProviderObservation = typeof ProviderObservation.Type;
 export const Artefact = Schema.Struct({
   installation: Schema.optionalKey(Schema.String),
   id: Schema.String,
-  run: Schema.String,
+  // WARNING: a Project-owned artefact has no run; only a request naming a Project or asking for Projects is sent one.
+  run: Schema.optionalKey(Schema.String),
+  owner: Schema.optionalKey(Schema.String),
   kind: Schema.String,
   role: Schema.String,
   title: Schema.String,
@@ -44,8 +47,11 @@ export const Artefact = Schema.Struct({
   url: Schema.optionalKey(Schema.String),
   provider: Schema.optionalKey(ProviderObservation),
   export: Schema.optionalKey(Schema.Struct({ source: Schema.String, availability: Schema.String })),
+  removed: Schema.optionalKey(Schema.Struct({ at: Schema.String, by: Schema.String })),
 });
 export type Artefact = typeof Artefact.Type;
+export const isProjectOwner = Str.startsWith("project-");
+export const ownerOf = (item: Artefact) => item.owner ?? item.run ?? "";
 export const ArtefactCollection = Schema.Struct({ items: Schema.Array(Artefact) });
 export type ArtefactCollection = typeof ArtefactCollection.Type;
 
@@ -71,8 +77,18 @@ export const RegisterArtefact = Schema.Struct({
   updated: Schema.optional(Schema.String),
 });
 export type RegisterArtefact = typeof RegisterArtefact.Type;
+// WARNING: exactly one is given; the host refuses both or neither.
+export const ArtefactOwner = {
+  runId: Schema.optional(Schema.String),
+  project: Schema.optional(Schema.String),
+};
 export const ArtefactRegistered = Schema.Struct({
-  address: Schema.Struct({ installation: Schema.String, run: Schema.String, id: Schema.String }),
+  address: Schema.Struct({
+    installation: Schema.String,
+    owner: Schema.optionalKey(Schema.String),
+    run: Schema.optionalKey(Schema.String),
+    id: Schema.String,
+  }),
   item: Artefact,
   retained: Schema.Struct({ revision: Schema.Int, digest: Schema.String, size: Schema.Int }),
 });
@@ -87,6 +103,10 @@ export type ArtefactKey = typeof ArtefactKey.Type;
 export const ArtefactSearch = Schema.Struct({
   query: Schema.optional(Schema.String),
   run: Schema.optional(Schema.String),
+  project: Schema.optional(Schema.String),
+  projects: Schema.optional(
+    Schema.Boolean.annotate({ description: "Include every Project's own artefacts" }),
+  ),
   kind: Schema.optional(Schema.String),
   role: Schema.optional(Schema.String),
   unseen: Schema.optional(Schema.Boolean),

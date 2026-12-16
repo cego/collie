@@ -128,7 +128,8 @@ ongoing Measurements stay background.
 
 A read awaiting a fresh board temporarily suspends only its own lease, so the build can
 advance. The lease is restored only while live, including after errors or cancellation.
-The answer keeps the board's read-your-writes coverage and updated readiness and merge-request facts.
+Board subscriptions keep read-your-writes coverage. The `progress` RPC and `collie_run`
+use the latest completed board to pick the Run's card, even when writes are still pending.
 Slice boundaries hold for at most 250 ms, and for no longer than the pass worked since it was
 last held; a pass that has worked less than 10 ms is not held. Answers that never stop, as on a
 Machine with many agents asking at once, therefore leave a background pass at least half the
@@ -180,8 +181,8 @@ To see what the host spends its CPU on, ask it: `collie host profile` samples th
 through the runtime's own inspector Profiler for a window, 60 s unless `--for` says otherwise and
 at most 10 minutes, and answers its functions ranked by self time, with the process's and the main
 thread's CPU over the window. It needs no environment variable, no restart and no collector, so it
-still answers when motel has stopped ingesting from a loaded host or a restart has lost the OTLP
-environment; use OTLP for latency and span trees, and the profile for where the CPU goes. One
+still answers when an OTLP collector is unreachable or unconfigured; use OTLP for metrics,
+latency and span trees, and the profile for where the CPU goes. One
 profile runs at a time: a second asked for while one runs is refused with `invalid_state` and the
 first runs on. The sampler waits out the window outside the front door's hold, so background passes
 run while it samples. The host keeps each profile at
@@ -191,26 +192,41 @@ sampling intervals (1 ms each): Bun records no idle samples, so a longer gap is 
 thread spent outside JavaScript and is charged to no function. The profile sees only the main
 thread's JavaScript: the door's thread and native work show only in the process's CPU.
 
-A host makes no spans unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, since making them was most
-of what an idle host allocated. When it is set, the host sends its spans and logs as OTLP/JSON
-to that base URL, under the service `collie-host`. It sends only spans that took at least
-`COLLIE_TRACE_MIN_MS` (5 ms by default). A busy host makes thousands of sub-millisecond file
-reads a second, and that many spans stalled the exporter within a minute. A span's parent
-always lasts at least as long as the span, so every span sent arrives with its parents. Every `Effect.fn` name becomes a span, for
-example `Board.build`, `Engine.viewOf` and each RPC, so a trace shows where a slow board build
-or a slow answer spends its time, on the live host and without a benchmark.
-[motel](https://github.com/kitlangton/motel) is a local OTLP store that serves this. Run it from
-a clone with `bun install && bun src/motel.ts daemon`, which listens on `127.0.0.1:27686`. Then
-restart the host with the variable set:
+A host makes no spans unless telemetry is configured — either in machine-local
+`~/.collie/user/telemetry.json` (mode `0600`, not Flock-synced, surviving restarts and upgrades)
+or via `OTEL_EXPORTER_OTLP_ENDPOINT`, since making spans was most of what an idle host allocated.
+Setting `OTEL_EXPORTER_OTLP_ENDPOINT=""` explicitly disables export even when `telemetry.json` is
+present (for example in benchmarks). When configured, the host exports OTLP metrics (`/v1/metrics`,
+delta temporality), spans (`/v1/traces`), and `Info`+ logs (`/v1/logs`) as gzip-compressed
+OTLP/HTTP protobuf by default (or `protocol: "json"` / `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`),
+under service `collie-host`, with optional `headers` / `OTEL_EXPORTER_OTLP_HEADERS` for auth.
+Host metrics (`src/host-metrics.ts`) cover process RSS/heap, CPU %, event-loop lag, live Runs,
+tasks, alive agents, active streams, board builds, unary RPCs, stream first-value latency, and
+background passes (`git_sync`, `tend_questions`, `reconcile_artefacts`). It sends only spans that
+took at least `COLLIE_TRACE_MIN_MS` (`traceMinMs`, 5 ms by default). A busy host makes thousands
+of sub-millisecond file reads a second, and that many spans stalled the exporter within a minute.
+A span's parent always lasts at least as long as the span, so every span sent arrives with its
+parents. Every `Effect.fn` name becomes a span, for example `Board.build`, `Engine.viewOf` and
+each RPC, so a trace shows where a slow board build or a slow answer spends its time, on the live
+host and without a benchmark.
 
-```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:27686 collie host restart
+Configure a persistent collector (for example Elastic APM) in `~/.collie/user/telemetry.json`
+(mode `0600`):
+
+```json
+{
+  "endpoint": "https://apm-server.example.com",
+  "headers": { "Authorization": "ApiKey <key>" },
+  "protocol": "protobuf",
+  "exportIntervalMs": 15000,
+  "traceMinMs": 5,
+  "logLevel": "Info",
+  "environment": "dev"
+}
 ```
 
-Read the spans with `bun src/motel.ts trace-stats operation count collie-host`, or with
-`search-traces` or the TUI. A host started any other way, such as by a client or by
-`collie upgrade`, starts without the variable and so stops tracing. Spans cost time of their
-own, so compare durations within one trace rather than against an untraced host.
+Then restart the host with `collie host restart`. Spans cost time of their own, so compare
+durations within one trace rather than against an untraced host.
 
 A workflow is a TypeScript module, and the host runs it on Effect's own engine
 ([ADR-0014](adr/0014-native-workflows-run-on-effects-own-engine.md)): a
@@ -403,7 +419,21 @@ The chats' agents start elsewhere, and never wait.
 A Check pass and `collie verify` also pass `checkSlot`, the scope that holds a slot under
 the Check cap (`src/cores.ts`) until the Check ends. Once memory and disk are free, the wait
 counts the running-Checks registry's rows and each slot this host holds whose Check has no
-row yet, and takes a slot in the same step, so Checks admitted together never pass the cap.
+row yet. It tests the CPU threshold and takes a free slot in the same step, so Checks
+admitted together never pass the cap.
+
+Only Checks wait for CPU. At a one-minute load average of at least `cpu_hold` times
+the effective cores from `machineShare`, the slot stays free. When a cgroup limits the
+Machine, the host compares `load × period` with `cpu_hold × quota` in decimal so rounding
+a fractional core count cannot admit a Check at equality. The Machine setting defaults
+to `1.5` and accepts `off` to disable this wait. The host uses `loadavg()[0]` on Linux
+and macOS. Tests supply the first field of `loadavg` under `COLLIE_PROC`. The same
+`memory-wait` control carries `cpu: true` and the reading for the card,
+`Waiting for CPU on vm-mk: load 62 on 24 cores.` The host reads again every 15 seconds,
+including the setting, and reports a change of wait reason in the Run's log and to
+`collie verify`. A stop ends the wait, a dead host's row expires as above and rising
+load never interrupts a running Check or holds an agent launch.
+
 `CurrentCheckSlot` (`src/check-slot.ts`) links a slot to the row its Check writes, so the
 two are counted once. A gate replayed after a handover waits for nothing before
 `CheckProcesses.run`: claiming the Check it was handed, whose row already holds a slot, needs
@@ -414,7 +444,7 @@ has its `running-check` row replaced by a `finished-check` row in `host.db` when
 an ended Check holds no slot and only `running-check` rows are counted, so a further handover
 still hands it on and the next host's replay claims its result instead of running it again.
 A claim removes both rows. A slot's
-release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
+release wakes those waiting for a slot at once. Otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the agents' Thread budget, which `launch` in `src/agents.ts` puts in every Run
 agent's environment. Agents are uncapped and can outlive the Checks running at their launch.
@@ -654,6 +684,20 @@ host was not reached, as opposed to a host that refused). A report still being w
 closed waits for the next round. The receiver's `once` makes a repeat change nothing.
 Nothing polls a Machine whose link is down. On one host, the Flow reads the requested Run's current facts
 directly, and its link's `asOf` is null.
+
+A News item about a Run whose Task is filed in a Project another Machine keeps is
+forwarded to that Machine's Manager ([ADR-draft-news-wakes-the-project-that-owns-it](adr/draft-news-wakes-the-project-that-owns-it.md)
+D11, `src/manager-forward.ts`). When the side-jobs round journals the item, the host copies
+it into an outbox, `forward/<installation>/<project>.jsonl` in the state directory, and
+offers what is owed there with the `managerNews` call. The receiver checks that the
+sender is paired and the Project is its own and not archived, adds each item to
+`projects/<project>/manager/inbox.jsonl` under the key `<sender installation>:<key>`, and
+wakes the Manager, which reads that inbox beside its own Herd's News and judges both alike.
+An item is settled in the outbox only once the receiver answers. One that was not taken
+stays owed: the reports layer offers it again each time the link comes up, with the
+notices and reports above. The receiver adds a key only once, so an offer repeated after a
+lost answer adds nothing and wakes nobody. An item whose Project this host keeps is never
+offered.
 
 Run records are served by their owning host through `run-record.ts`. Intent changes,
 remembered checks and override clearing take the caller's Actor and request id there;
@@ -1057,7 +1101,14 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   `agent_blocked`, and its `unavailable` (a terminal still starting) stays `unavailable`;
   the Dispatcher holds a step's send on either. A refused Enter, or either call left
   unanswered for two minutes, is `unknown`: the text may already be typed.
-- **Status** is read from one `events.subscribe` per socket, kept for the host's life.
+- **Status** reads and waits on an agent's moves, the roster and ended terminals (`told`
+  in `src/herdr.ts`) share one `events.subscribe` per socket. A status read holds it
+  until it drops, even when a wait already has it open; a wait holds it while open, and
+  one that joins late starts from a copy of the current agents. Each event is applied
+  once, in place, and carries only the agent it moved, which each roster wait applies to
+  its own copy. A subscription per wait made the host
+  apply each event once per wait, copying core's terminal map each time, which starved
+  the board.
   OpenCode reports none of its own, so its launch adds Collie's reporter plugin
   (`opencodeReporter` in `src/harness.ts`) to `OPENCODE_CONFIG_CONTENT`, after the
   operator's plugins, and edits no settings file. It reports its own session's OSC 7501,
@@ -1258,8 +1309,9 @@ allows, and `null` where the forge cannot say. Both forges are read over HTTP wi
 CLI's login. GitLab reads the project's default branch and every page of its protected
 branches, matching their wildcards; GitHub reads the default branch, the rules active for
 the name (`rules/branches/<name>`), and the classic protection rules' patterns through
-GraphQL. A Claude agent's launch reads it for the branch its Run created,
-and only `false` gives the agent the history allowance
+GraphQL. A Claude agent's launch reads it for the branch its Run's Task created, and only
+`false` gives the agent the history allowance, whose one way to push rewritten history is
+`collie run publish --force-with-lease`; that publish reads it again before pushing
 ([What a Claude agent's auto mode is told](using.md#what-a-claude-agents-auto-mode-is-told)).
 
 Three operations carry a merge request through its review and merge. Collie decides on
@@ -1275,7 +1327,7 @@ what the review read says, never on an agent's Output
   forges which are **external** (a person's, not by Collie's login) and **answered** (a
   later comment by Collie's login in its thread, any comment by Collie's login linking it,
   or a resolved thread). **Approved** means the forge's rules are met without Collie's
-  own approval: GitLab counts each approval rule again without Collie's login (the
+  own approval, except on a GitHub branch requiring code owners' review (below): GitLab counts each approval rule again without Collie's login (the
   approvals read is one rule where the tier has no approval state). Where GitLab returns
   approval rules, the reported approvers are the distinct usernames recorded on those
   same rules, excluding Collie's login. This binds a release go to the approvals used for
@@ -1284,8 +1336,34 @@ what the review read says, never on an agent's Output
   supplies the names. See GitLab's [approval details](https://docs.gitlab.com/api/merge_request_approvals/#retrieve-approval-details-for-a-merge-request).
   GitHub's `APPROVED`
   stands where Collie's login has no approving review, else only where others reach the
-  base branch's required count, from its protection and rulesets. A count that cannot be
-  read, or code owners' review, is not approved, and the read says why.
+  base branch's required count, from its protection and rulesets. Where the branch
+  requires code owners' review, `reviewDecision` decides: `APPROVED` is approved,
+  `REVIEW_REQUIRED` is not. There Collie's own approval counts when its login is a code
+  owner, so a merge request only Collie's login approved can read approved: no
+  independent approval is required beyond what GitHub requires. A count that cannot be
+  read is not approved, and the read says why.
+  An unapproved read also carries the **approval wait**: the target branch, each rule
+  still wanting approvals with its name, kind (`code_owner`, `rule` or `branch`),
+  required and given counts (Collie's login not counted), and `who` may give them, and
+  `mine`, whether the logged-in user may. GitLab's `mine` is the approvals endpoint's
+  `user_can_approve`; its rules and `who` (eligible users, then groups) come from
+  `approval_state`, and where that is refused (below Premium) the one rule is the merge
+  request's own count with `who` null; `mine` still comes from `user_can_approve`.
+  GitHub reads two rules apart: a `code_owner` rule while code owners' review requests
+  are outstanding, listing the users and teams requested (`who` null where any requested
+  reviewer cannot be read; where the requests themselves cannot be read no owner is
+  assumed outstanding, and on a branch requiring code owners' review `mine` is null),
+  and a `branch` rule while the other approvals are short of the base
+  branch's required count, with `who` null. Where the branch's protection cannot be
+  read, the wait keeps the branch and invents no count: only an outstanding code-owner
+  rule, or none. GitHub's `mine` is false for the pull request's author and for a login
+  whose approval already stands, since a second review by it adds nothing; true for a
+  requested code-owner user, or, with no code owner outstanding, where the count is short
+  and the login has write access; and null where only a team or an unreadable reviewer is
+  requested, where the rules cannot be read, or where GitHub does not say the login's
+  permission, since a team's members are not read. Null is **unknown**: it never puts
+  the Task in Needs you. A Task with several Runs waiting on approvals shows the one that
+  is the logged-in user's, else the first; a review that parks drops its approval wait.
 - **`reply(ref, comment, body)`** posts `body` as it is: in the comment's thread where it
   has one (a GitLab discussion, a GitHub review comment's replies), else as a new comment.
   It never resolves a thread.
@@ -1379,6 +1457,25 @@ PATH, and HTTP served on loopback for host-driven tests, all answering from the 
 contract against both. `test/forge-boundary.test.ts` fails on a `glab` or `gh` invocation
 in `src/` or `workflows/` outside its adapter, and on workflow content that names either; its
 allowlist names each file that still does, with the ticket that moves it.
+
+### Host migration order
+
+Effect's SQL Migrator applies only IDs above the highest recorded ID. A lower
+migration added later would silently disappear on upgrade. `test/migration-order.test.ts`
+checks the sorted IDs from `Migrator.fromRecord(migrations(...))`, including computed
+keys. Only 5, 25, 52 and 57 may be absent. The loader currently supplies 25, 52 and
+57 through constants. Reusing an ID or leaving another gap fails with that ID.
+
+On cego/collie the required `test` job runs the same test on the merge group's
+integration commit. Two branches can each pass with the next ID. Once the first
+lands, the second must pass against that target, which means renumbering and
+submitting the new head. The fake queue test feeds the combined loader result
+back through GitHub's queue removal and merge responses. The Release scenario
+keeps the feature checks green while the combined loader fails. Release gives
+back the claim and parks with the queue's reason. After a push and resume, it
+proves the new head and asks again before enqueuing it. Enforcement on GitHub
+depends on the ruleset below. Without a queue Collie refuses a direct merge when
+either `src/store.ts` or `src/run-records.ts` changed, or the diff cannot rule that out.
 
 ### Merging through a merge queue
 
@@ -1790,7 +1887,10 @@ working tree and commit it with the landing. With no drafts left it changes noth
 number the default branch already has twice is reported and left as it is.
 
 `test/docs-links.test.ts` fails on a plain-text `ADR-NNNN` or `ADR-draft-<slug>` in the
-docs, `src`, `workflows`, `test` or `desktop` that names no ADR file.
+docs, `src`, `workflows`, `test` or `desktop` that names no ADR file. With `COLLIE_ADR_BASE`
+naming the default branch, as in `COLLIE_ADR_BASE=origin/master bun test test/adr-number.test.ts`,
+that file also fails on a numbered ADR the default branch does not have; without it, as in CI,
+that test is skipped, so the commit that numbers a branch's drafts at landing still passes.
 
 Collie's native desktop is built from the release tag by `desktop-bundle`, which calls
 `.github/workflows/rune-bundle.yml` on Linux and macOS. The Rune shell and compiled
@@ -1930,10 +2030,12 @@ workers as the Machine has cores free (see [Keeping the suite and a start
 fast](#keeping-the-suite-and-a-start-fast)). The lock also covers
 builds so a queued suite cannot replace the executables an active suite runs. Tests within
 each file stay sequential: fixtures
-change environment variables and prototypes, so `--concurrent` is not safe here. A test's
-default timeout is 30 seconds rather than Bun's five: a test that starts processes is
-slower on a busy machine, and that is not a hang. The `test/support/hosts.ts` preload sets it,
-so every `bun test` gets it, the gate's and an agent's alike. For debugging, `bun test
+change environment variables and prototypes, so `--concurrent` is not safe here. The
+`test/support/hosts.ts` preload gives each test 30 seconds because process startup
+slows down on a busy Machine. In a plain multi-file `bun test`, Bun 1.4.5 resets that
+timeout to five seconds after the first file. The Codex chat tests set the same 30 seconds
+in their own file because reopening and reading a thread starts several App Servers.
+Use `--isolate` to run the preload for each file. For debugging, `bun test
 ./test/engine.test.ts` runs one file against the sources, without workers.
 
 One whole suite runs at a time on a Machine, per user. `bun run test` takes a lock,
@@ -2167,7 +2269,10 @@ its time.
   host writes before and after the write; a path another process wrote and told the host
   of through the front door's `wrote`; an agent's turn starting or ending, which reads its
   Run's directories again. host.db has one writer, the host's main connection, which checks
-  share; nothing reads `PRAGMA data_version`, and a row another process wrote is not seen.
+  share; the board reads no `PRAGMA data_version`, and a row another process wrote is not seen
+  by it. The writer reads its version when it links the door, before a held Run's kept read and
+  in `Registered.all`, and publishes each read to the door, whose kept answers all drop only
+  when that published version moves.
   Nothing is watched
   ([ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs](adr/draft-the-board-is-a-projection-of-facts-the-host-syncs.md)).
   A read overtaken by invalidation retries. A missing file is kept as its error's data, not
@@ -2283,6 +2388,11 @@ its time.
     their revision, or still going, when a record's Run has a merge request, or for the
     offers of a Run the board has not read.
   - A store write moves the revision of the Runs it names.
+  - A held Run's facts, controls and journal lines it keeps are dropped by that Run's revision
+    moving, and all of them when the engine's writer connection sees another connection's
+    commit: the engine publishes that connection's `PRAGMA data_version` in shared memory when
+    it links the door and each time it reads it after, so a host commit drops only the Runs it
+    moved.
   - A Step a record first showed finished is told to the engine, which judges acts.
   - At its first listing it reads the first ten Runs' records, for its JIT, and the engine
     logs how long that took ("the door has read 10 records to warm it").
@@ -3278,12 +3388,26 @@ Discovery fills the catalogue in the side jobs' pass over Live Runs and on a cat
 or refresh. Discovery processes at most eight source entries per Run per attempt. It saves
 its SQLite cursor after a catalogue change or when it reaches the discovery budget.
 An interrupted attempt can safely revisit entries since the last saved cursor.
-An unchanged file advances its last observation without writing a content revision or rebuilding its search entry.
+An unchanged file, or a source whose failure is unchanged, writes nothing: its observation time records when discovery last changed it.
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
 Explicit refresh has a five-second deadline, including the wait for that Run's permit, and returns retained metadata if it expires.
-The Task Runs read uses the host's own registry and reconciles each page's Runs under their own permits.
-Each attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
+The Task Runs read uses the host's registry and each Run's recorded artefacts, including prepared
+narratives. Each board update gives the background pass its Live Runs. Reading an archived Task
+queues background discovery for the Runs on the requested page in batches of eight. A Run
+that reaches its file budget rejoins the queue at its saved cursor, reusing its sorted
+collection listings for the rest of that drain. Overview
+follows catalogue writes for the Runs it shows and includes newly recorded evidence as it arrives.
+While Overview follows them, the host watches each archived Run's four collection roots, or a
+missing root's nearest parent until it appears, never the Run's own `.artefacts` store. Each
+root's parent is watched first and the root only once that watch is ready, so a root renamed,
+removed or replaced at any point is walked again and, once it exists, watched again. A watch
+becoming ready, or a change under it (debounced), marks the Run stale and drives its discovery
+through the same refresh jobs; the drain in flight finishes its walk, and the next slice starts a
+fresh one from new listings. A slice that times out is retried until a walk finishes with the
+Run no longer stale. So a file written before the watch was ready, between slices or after the
+drain is found. The watch ends with Overview's subscription.
+Each reconciliation attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
 Registered-source checks rotate between attempts; discovery keeps its durable cursor for both explicit and background work.
 
 `src/artefact-search.ts` merges host pages by installation identity, preserving each

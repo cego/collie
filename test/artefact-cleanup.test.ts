@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, Effect, FileSystem, Order } from "effect";
 import * as Arr from "effect/Array";
-import { Artefacts } from "../src/artefacts";
+import { Artefacts, projectOwner } from "../src/artefacts";
 import { sha256Hex } from "../src/attachments";
 import { retentionSweeper, sweep, uploadsSweeper } from "../src/cleanup";
 import { Store } from "../src/store";
@@ -123,5 +123,65 @@ test("Run cleanup removes only its own catalogue and copies, and upload cleanup 
           Order.String,
         ),
       ).toEqual(Arr.sort([ofKept.item.id, snapshot.item.id], Order.String));
+    }).pipe(Effect.provide(memoryRecords)),
+  ));
+
+test("cleaning up a Run in a Project leaves the Project's own artefacts readable", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const store = yield* Store;
+      const catalogue = yield* Artefacts;
+      const actor = { origin: "desktop", requestId: "r" } as const;
+      const gone = yield* madeRun(rig.stateDir, {
+        id: "r-gone",
+        task: "task-gone",
+        state: "succeeded",
+      });
+      yield* store.admit({
+        request: gone.id,
+        run: gone.id,
+        workflow: "plain",
+        project: rig.stateDir,
+        input: {},
+        provenance: {},
+        options: {},
+        generation: "g",
+        execution: "e",
+        task: gone.task,
+        parent: null,
+      });
+      yield* store.accepted(gone.id);
+      const brief = `${rig.stateDir}/brief.md`;
+      yield* fs.writeFileString(brief, "Refunds settle once.");
+      const payments = projectOwner(rig.stateDir, "project-payments");
+      const ofProject = yield* catalogue.register(payments, "inst", { path: brief }, "p", actor);
+      const ofRun = yield* catalogue.register(gone, "inst", { path: brief }, "g", actor);
+      expect(ofRun.item.digest).toBe(ofProject.item.digest);
+      yield* fs.remove(brief);
+
+      yield* writeTask({
+        id: "task-gone",
+        workspace: null,
+        label: "task-gone",
+        cwd: "/project",
+        created_at: "2026-09-01T00:00:00.000Z",
+        project: { installation: "inst", id: "project-payments" },
+      });
+      const archived = (yield* Clock.currentTimeMillis) - 366 * DAY_MS;
+      const retention = retentionSweeper({
+        stateDir: rig.stateDir,
+        sessions: [],
+        facts: Effect.succeed({
+          archived: new Map([["task-gone", { archived, revived: null }]]),
+          runs: [gone],
+        }),
+        retire: (ids) => store.retire(ids, () => Effect.void),
+      });
+      yield* sweep([retention], rig.stateDir, "host");
+      expect(yield* fs.exists(gone.dir)).toBe(false);
+
+      const read = yield* catalogue.read(payments, ofProject.item.id, 1, 0);
+      expect(Buffer.from(read.content, "base64").toString()).toBe("Refunds settle once.");
     }).pipe(Effect.provide(memoryRecords)),
   ));

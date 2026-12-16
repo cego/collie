@@ -99,8 +99,8 @@ test("merged but not on the default branch is still waiting; on it, landed", () 
     ["run-other", detail()],
     ["run-other.implement", detail({ mr: MR })],
   ] as const;
-  expect(judged(needs, details, [[MR, { _tag: "Merged", onDefault: false }]])._tag).toBe("Waiting");
-  expect(judged(needs, details, [[MR, { _tag: "Merged", onDefault: true }]])).toEqual({
+  expect(judged(needs, details, [[MR, { _tag: "Merged", onTarget: false }]])._tag).toBe("Waiting");
+  expect(judged(needs, details, [[MR, { _tag: "Merged", onTarget: true }]])).toEqual({
     _tag: "Landed",
   });
 });
@@ -116,7 +116,7 @@ test("a candidate is the named Run or a descendant in the asking Run's repositor
       ],
       [
         [OTHER_MR, { _tag: "Closed" }],
-        [MR, { _tag: "Merged", onDefault: true }],
+        [MR, { _tag: "Merged", onTarget: true }],
       ],
     ),
   ).toEqual({ _tag: "Landed" });
@@ -128,7 +128,7 @@ test("a ticket is Never before Waiting before Landed, and Landed when it names n
     ["run-other.implement", detail({ mr: MR })],
     ["run-third", detail()],
   ] as const;
-  const landed = [[MR, { _tag: "Merged", onDefault: true }]] as const;
+  const landed = [[MR, { _tag: "Merged", onTarget: true }]] as const;
   expect(judged([], [])).toEqual({ _tag: "Landed" });
   expect(judged([{ run: "run-other", change: null }], details, landed)).toEqual({
     _tag: "Landed",

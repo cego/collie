@@ -307,6 +307,7 @@ test("plan takes a goal and no ticket, and architecture needs a goal", () =>
       expect(inputsOf((yield* cli(["--json", "workflow", "show", "plan"])).stdout)).toEqual([
         ["goal", "goal"],
         ["then", "reach"],
+        ["onto", "target-branch"],
       ]);
       expect(inputsOf((yield* cli(["--json", "workflow", "show", "architecture"])).stdout)).toEqual(
         [["goal", "goal"]],
@@ -321,6 +322,8 @@ test("plan takes a goal and no ticket, and architecture needs a goal", () =>
         "goal=one registry",
         "--input",
         "then=",
+        "--input",
+        "onto=",
         "--input",
         "ticket=ENG-1",
       ]);
@@ -412,7 +415,7 @@ test("an agent's start names every Input, an optional one as empty, and is told 
       const plan = yield* cli(["--json", "run", "start", "plan", "--input", "goal=one registry"]);
       expect(yield* parseEnvelope(plan.stdout)).toMatchObject({
         ok: false,
-        error: { code: "needs_input", details: { inputs: [{ name: "then" }] } },
+        error: { code: "needs_input", details: { inputs: [{ name: "then" }, { name: "onto" }] } },
       });
     }),
   ));
@@ -614,6 +617,7 @@ test("the names the host settles are published beside the ones a module declares
         "harness",
         "model",
         "effort",
+        "domain",
       ]);
 
       const human = yield* cli(["workflow", "show", "implement"]);
@@ -718,7 +722,12 @@ test("forking a module writes a file that imports what it keeps, and the merge f
       const described = (yield* Schema.decodeEffect(ShownModule)(shown.stdout).pipe(Effect.orDie))
         .data.workflow;
       expect(described.layer).toBe("project");
-      expect(Arr.map(described.inputs, (one) => one.name)).toEqual(["plan", "recovery", "then"]);
+      expect(Arr.map(described.inputs, (one) => one.name)).toEqual([
+        "plan",
+        "recovery",
+        "onto",
+        "then",
+      ]);
 
       const merged = yield* cli(
         [
@@ -1143,6 +1152,11 @@ test("usage is each Subscription's reading in the standard envelope, and says wh
               source: "codex-app-server",
               problem: "Codex is not installed on this Machine",
             },
+            {
+              subscription: "antigravity",
+              source: "agy-usage",
+              problem: "Antigravity is not installed on this Machine",
+            },
           ],
         },
       });
@@ -1153,6 +1167,7 @@ test("usage is each Subscription's reading in the standard envelope, and says wh
       expect(Str.split(Str.trim(human.stdout), "\n")).toEqual([
         "claude  Claude Code's login expired; it refreshes when Claude Code next runs",
         "chatgpt Codex is not installed on this Machine",
+        "antigravity Antigravity is not installed on this Machine",
       ]);
       const trail = yield* readAudit(join(state, "usage"));
       expect(Arr.map(trail, ({ operation, actor }) => [operation, actor.origin])).toEqual([

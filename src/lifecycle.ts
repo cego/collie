@@ -89,7 +89,7 @@ import type { OfferView, Declaration, StaleAct } from "./board-model";
 import { err, ExpectedError, HostUnread, newRequestId, taskFor } from "./operations";
 import type { Failure, OpResult } from "./operations";
 import { nowIso } from "./time";
-import { voiceOf } from "./proposals";
+import { LEFT_AS_IT_IS, voiceOf } from "./proposals";
 import type { Asker, ProposalLine } from "./proposals";
 import type { TaskChoice, TaskRecord } from "./task";
 import type { ProjectRecord } from "./project";
@@ -451,6 +451,23 @@ export const hostProjects: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<ProjectRecord>, HostUnread, Client> = (env) =>
   hostRead(env, (client) => client.projects());
+
+export const hostProjectRepositories = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectRepositories());
+
+export const hostSharedBranches = (env: PluginEnv, project: string) =>
+  hostRead(env, (client) => client.sharedBranches({ project }));
+
+export const hostProjectSuggestions = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectSuggestions());
+
+export const hostProjectBacklog = (env: PluginEnv, project: string, after?: string) =>
+  hostRead(env, (client) =>
+    client.projectBacklog(after === undefined ? { project } : { project, after }),
+  );
+
+export const hostProjectAbout = (env: PluginEnv, project: string) =>
+  hostRead(env, (client) => client.projectAbout({ project }));
 
 export const hostRegistered: (
   env: PluginEnv,
@@ -936,6 +953,33 @@ export const asksArtefactRun = <A>(
     ),
   );
 
+export const asksArtefactOwner = <A>(
+  env: PluginEnv,
+  named: { readonly run?: string; readonly project?: string },
+  question: (
+    client: HostClient,
+    owner: { readonly runId?: string; readonly project?: string },
+  ) => Effect.Effect<A, HostFailure>,
+  door?: Door,
+) => {
+  if (named.project === undefined) {
+    return asksArtefactRun(
+      env,
+      named.run ?? "",
+      (client, runId) => question(client, { runId }),
+      door,
+    );
+  }
+  const [first, ...rest] = Str.split(named.project, ":");
+  const machine = rest.length === 0 ? undefined : first;
+  const project = rest.length === 0 ? first : Arr.join(rest, ":");
+  return asks(
+    { ...env, machine: machine === machineName() ? undefined : machine },
+    (client) => question(client, { project }),
+    door,
+  );
+};
+
 // WARNING: The first state is the current one, not a replay of what changed.
 export const watchRun: <R>(
   env: PluginEnv,
@@ -1140,6 +1184,7 @@ export const publishRun = (
     readonly pushOnly?: boolean | undefined;
     readonly skipCi?: boolean | undefined;
     readonly replaceDescription?: boolean | undefined;
+    readonly forceWithLease?: boolean | undefined;
     readonly head: string;
     readonly branch: string;
     readonly request: string;
@@ -1157,6 +1202,7 @@ export const publishRun = (
         pushOnly: options.pushOnly,
         skipCi: options.skipCi,
         replaceDescription: options.replaceDescription,
+        forceWithLease: options.forceWithLease,
         head: options.head,
         branch: options.branch,
         request: options.request,
@@ -1368,6 +1414,7 @@ export const steerRun: (
     readonly agent?: string;
     readonly mode?: "boundary" | "now" | "interrupt";
     readonly attachments?: ReadonlyArray<string> | undefined;
+    readonly plan?: boolean | undefined;
     readonly door: Door;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
@@ -1386,6 +1433,7 @@ export const steerRun: (
           agent: options.agent,
           mode: options.mode,
           attachments: options.attachments,
+          plan: options.plan,
         });
         // WARNING: Only a gone agent is carried on elsewhere: a refused send to a live one may still be working the text.
         const route =
@@ -1484,7 +1532,12 @@ export const carriedResult: ({ proposal, results }: ProposalCarried) => OpResult
     Arr.map(results, (r) => `${r.index} ${r.kind}: ${r.state}${r.note ? ` — ${r.note}` : ""}`),
     "\n",
   );
-  if (Arr.some(results, (r) => r.state !== "applied")) {
+  if (
+    Arr.some(
+      results,
+      (r) => r.state !== "applied" && !(r.state === "skipped" && r.note === LEFT_AS_IT_IS),
+    )
+  ) {
     const changed = Arr.some(results, (r) => r.state === "applied" && r.kind !== "none");
     // WARNING: needs_input is retryable without a receipt only when nothing has happened yet.
     const code =
@@ -1589,6 +1642,7 @@ export const invokeOffer: (
     readonly door: Door;
     readonly runId: string;
     readonly offer: string;
+    readonly reviewed?: Readonly<Record<string, string>> | undefined;
     readonly input: Readonly<Record<string, Schema.Json>>;
     readonly request: string;
     readonly attachments?: ReadonlyArray<string> | undefined;
@@ -1601,6 +1655,7 @@ export const invokeOffer: (
       client.invoke({
         runId: options.runId,
         offer: options.offer,
+        reviewed: options.reviewed,
         input: options.input,
         request: options.request,
         attachments: options.attachments,
@@ -1653,21 +1708,25 @@ export const confirmProposed: (
     readonly hash: string;
     readonly request: string;
     readonly text?: string | undefined;
+    readonly skip?: ReadonlyArray<number> | undefined;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
   asks(
     env,
-    (client) =>
-      client.confirm(
-        options.text === undefined
-          ? { proposal: options.proposal, hash: options.hash, request: options.request }
-          : {
-              proposal: options.proposal,
-              hash: options.hash,
-              request: options.request,
-              text: options.text,
-            },
-      ),
+    (client) => {
+      let asked: Parameters<HostClient["confirm"]>[0] = {
+        proposal: options.proposal,
+        hash: options.hash,
+        request: options.request,
+      };
+      if (options.text !== undefined) {
+        asked = { ...asked, text: options.text };
+      }
+      if (options.skip !== undefined && options.skip.length > 0) {
+        asked = { ...asked, skip: options.skip };
+      }
+      return client.confirm(asked);
+    },
     options.door,
   ).pipe(Effect.map((answered) => (answered.ok ? carriedResult(answered.value) : answered)));
 
@@ -2110,7 +2169,7 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const percentOf = (part: number, whole: number) =>
   `${whole === 0 ? 0 : Math.round((part / whole) * 100)}%`;
 
-const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile) =>
+const profileSaid = ({ path, windowMs, cpu, functions, statements, turns }: HostProfile) =>
   Arr.join("\n")([
     `Profiled the host for ${seconds(windowMs)}: the process used ${seconds(cpu.processMs)} of CPU (${percentOf(cpu.processMs, windowMs)} of a core), its main thread ${seconds(cpu.mainThreadMs)} (${percentOf(cpu.mainThreadMs, windowMs)}).`,
     `Kept at ${path}.`,
@@ -2126,6 +2185,16 @@ const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile
       statements,
       (one) =>
         `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(7, " ")(String(one.calls))}  ${Str.padStart(9, " ")(String(one.rows))}  ${one.span}  ${Str.replaceAll(/\s+/g, " ")(one.sql)}`,
+    ),
+    ...(turns.length === 0
+      ? []
+      : [
+          "Main-thread time in scheduler turns, per span of the fiber that ran (ms, share of the main thread, span):",
+        ]),
+    ...Arr.map(
+      turns,
+      (one) =>
+        `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(5, " ")((one.share * 100).toFixed(1))}%  ${one.span}`,
     ),
   ]);
 

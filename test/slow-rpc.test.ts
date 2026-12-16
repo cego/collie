@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test";
-import { Clock, Effect, Fiber, Layer, Logger, Option, PubSub, Schema, Stream } from "effect";
+import {
+  Clock,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  PubSub,
+  Schema,
+  Stream,
+  String as Str,
+} from "effect";
 import { TestClock } from "effect/testing";
 import * as Rpc from "effect/rpc/Rpc";
 import type * as RpcClient from "effect/rpc/RpcClient";
@@ -102,18 +113,20 @@ test("a Desktop's toasts stream waits past the slow mark for its first toast and
       const toast = { runId: "run-late", title: "late", body: "", sound: "done" as const };
       const warned: Array<string> = [];
       const logger = Logger.make(({ logLevel, message }) => {
-        if (logLevel === "Warn") {
+        if (logLevel === "Warn" && Str.includes("toasts")(String(message))) {
           warned.push(String(message));
         }
       });
       yield* host.session(
         forge,
         Effect.gen(function* () {
+          const toasted = yield* PubSub.unbounded<Toasted>();
+          // WARNING: built off the TestClock, so the board's own build timing cannot see its jump.
+          const handlers = yield* host.doorHandlersWith(toasted);
           const clock = yield* TestClock.make();
           yield* clock.setTime(yield* Clock.currentTimeMillis);
           yield* Effect.gen(function* () {
-            const toasted = yield* PubSub.unbounded<Toasted>();
-            const desktop = yield* host.doorWith(toasted);
+            const desktop = yield* host.doorOver(handlers);
             const heard = yield* desktop.toasts().pipe(Stream.runHead, Effect.forkScoped);
             yield* Effect.yieldNow.pipe(
               Effect.repeat({ until: () => toasted.subscribers.size > 0, times: 10_000 }),

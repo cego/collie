@@ -32,6 +32,7 @@ import {
 } from "effect";
 import type { Scope } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import type * as Reactivity from "effect/reactivity/Reactivity";
 import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
 import { FrontDoor, HostRefused } from "./board-model";
 import type {
@@ -507,6 +508,7 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
     | Path.Path
     | SecureRandom.SecureRandom
     | ChildProcessSpawner.ChildProcessSpawner
+    | Reactivity.Reactivity
   >();
   // WARNING: port 0 is chosen once and kept, so every later opening binds the same port.
   const keptPort = `${link.dir}/peer-port`;

@@ -9,6 +9,7 @@ export const controlSet = (runId: string, ...controls: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const records = yield* RunRecords;
     for (const control of controls) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Checks at most 2 control flags on one held Run; served from HeldRecords.
       if ((yield* records.control(control, runId)) !== null) {
         return true;
       }

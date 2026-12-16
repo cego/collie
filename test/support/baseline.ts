@@ -7,6 +7,7 @@ import * as Arr from "effect/Array";
 import { RunRecords } from "../../src/run-records";
 import { FEATURES_FILE, recordFeatures } from "../../src/run-features";
 import { nowIso } from "../../src/time";
+import { writeProject } from "../../src/project";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as Rec from "effect/Record";
@@ -40,6 +41,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { Rig } from "./recorder";
 import { exec } from "./command";
 import { fastForward, runEffect as runShared } from "./effect";
+import { migrationSteps, problem as migrationProblem } from "./migration-order.fixture";
+import * as Migrator from "effect/sql/Migrator";
 import { FakeBin } from "./bin";
 import {
   FORGE_HOST,
@@ -97,6 +100,7 @@ import {
   declaredByModule,
   evidenceDir,
   foundationLayer,
+  keepTarget,
   loadEntry,
   pollStatus,
   registryLayer,
@@ -111,10 +115,11 @@ import { VerifySpecSchema } from "../../src/verify-spec";
 import { findingsIn } from "../../src/output";
 import { collect, fingerprint, readVerifications } from "../../src/verify";
 import { inputsFor, offersFrom } from "../../src/offers";
-import { Store } from "../../src/store";
+import { migrations, Store } from "../../src/store";
 import { readStageProof } from "../../src/shipping";
 import type { ShippingGo } from "../../src/shipping";
 import { hostDatabase, recordsAt } from "../../src/records";
+import { Artefacts } from "../../src/artefacts";
 import type { Records } from "../../src/records";
 import { registerAgent, scopeFor } from "../../src/registry";
 import type { Registered } from "../../src/registry";
@@ -141,6 +146,7 @@ const UNRELATED = {
   stage: "try-it-out",
   "tune-up": "make-haste",
   heal: "mend-it",
+  "shared-branch": "keep-in-step",
 } as const;
 type Shipped = keyof typeof UNRELATED;
 
@@ -377,7 +383,10 @@ const loaded = (entry: string, runId: string) =>
     Effect.tap((described) =>
       described.metadata?.slices === true ? featuresOnce(runId, true) : Effect.void,
     ),
-    Effect.map((described) => described.make(`${described.id}@${runId}`)),
+    Effect.map((described) => ({
+      ...described.make(`${described.id}@${runId}`),
+      hints: described.metadata?.hints,
+    })),
     Effect.tap(() => Effect.sync(() => modules.set(runId, entry))),
     Effect.orDie,
   );
@@ -406,6 +415,7 @@ const runChild = (
     yield* admit({
       runId,
       workflow: made.workflow.name,
+      hints: made.hints,
       input: ask.input,
       options: ask.options ?? {},
       parent,
@@ -532,6 +542,7 @@ const laneWhen = (options: {
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
       });
@@ -591,6 +602,7 @@ const undeclaredWork = () =>
           "self-improve",
           "tune-up",
           "heal",
+          "shared-branch",
         ] as const,
         shipped,
       ),
@@ -616,6 +628,7 @@ const admit = (options: {
   readonly options?: Readonly<Record<string, string>>;
   readonly parent?: string;
   readonly task?: string;
+  readonly hints?: Readonly<Record<string, string>>;
 }) =>
   Store.pipe(
     Effect.flatMap((store) =>
@@ -633,6 +646,7 @@ const admit = (options: {
         parent: options.parent ?? null,
       }),
     ),
+    Effect.andThen(keepTarget(options.runId, options.hints, options.input)),
     Effect.orDie,
   );
 
@@ -652,6 +666,7 @@ const parked = (options: {
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
         parent: options.parent,
@@ -1275,6 +1290,7 @@ const repositories = (
   tickets: ReadonlyArray<{
     readonly file: string;
     readonly repo: string;
+    readonly domain?: string;
     readonly blockedBy?: string;
   }>,
 ) =>
@@ -1287,7 +1303,7 @@ const repositories = (
       yield* fs.makeDirectory(`${rig.projectDir}/${ticket.repo}/.git`, { recursive: true });
       yield* fs.writeFileString(
         `${issues}/${ticket.file}`,
-        `# ${ticket.file}\n\n**Repo:** ${ticket.repo}\n\n**Blocked by:** ${ticket.blockedBy ?? "None"}\n`,
+        `# ${ticket.file}\n\n**Repo:** ${ticket.repo}\n\n**Domain:** ${ticket.domain ?? "general"}\n\n**Blocked by:** ${ticket.blockedBy ?? "None"}\n`,
       );
     }
   });
@@ -1718,6 +1734,7 @@ const ticketed = (
           `# ${title}`,
           "",
           "**Blocked by:** None",
+          `**Domain:** ${benchmark === undefined ? "general" : "performance"}`,
           ...(benchmark === undefined ? [] : ["", `**Benchmark:** ${named}`]),
           "",
           "**Checks:** unit",
@@ -3450,6 +3467,56 @@ scenario(
     ),
 );
 
+scenario(
+  "an onto Run's Keep going and its plan's Implement now carry its onto, and a plan chained into implement passes it on",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const facts: ActionFacts = {
+          outcome: "feature",
+          succeeded: true,
+          branch: "feature",
+          mrUrl: null,
+          planIssues: 2,
+          disposed: false,
+          openFindings: 0,
+          diffTarget: null,
+          claim: null,
+        };
+        const carried = (entry: string, id: string, input: Readonly<Record<string, string>>) =>
+          Effect.gen(function* () {
+            const declared = yield* loadEntry(entry).pipe(
+              Effect.map((described) => declaredByModule(described.metadata)),
+              Effect.orDie,
+            );
+            const offer = Option.getOrUndefined(
+              Arr.findFirst(offersFrom(declared, facts), (one) => one.id === id),
+            )!;
+            return inputsFor(offer, { runId: "r", runDir: "/r", facts, input }).onto;
+          });
+        expect(
+          yield* carried(shipped("implement"), "follow-up", { plan: "/p", onto: "shared/x" }),
+        ).toBe("shared/x");
+        expect(
+          yield* carried(shipped("plan"), "implement-now", { goal: "g", onto: "shared/x" }),
+        ).toBe("shared/x");
+        expect(yield* carried(shipped("implement"), "follow-up", { plan: "/p" })).toBeUndefined();
+
+        yield* sharedBranch();
+        yield* rig.queueOutputs([SPEC, TICKETS]);
+        yield* ran({
+          entry: shipped("plan"),
+          runId: "r-plan-onto",
+          // oxlint-disable-next-line unicorn/no-thenable -- Workflow input selects the next workflow; its value is a string.
+          input: { ...GOAL, then: "implement", onto: "shared/x" },
+        });
+        expect(Arr.map(started, (one) => one.input)).toEqual([
+          { plan: `${runDir(dir, "r-plan-onto")}/plan`, ...FINISH, onto: "shared/x" },
+        ]);
+      }),
+    ),
+);
+
 scenario("implement offers Stage as a follow-up on a succeeded Run with its merge request", () =>
   runEffect(
     Effect.gen(function* () {
@@ -3682,32 +3749,34 @@ once("moved to a directory of its own, a shipped module is the same workflow", (
   ),
 );
 
-const ran = (options: {
+const execute = (options: {
   readonly entry: string;
   readonly runId: string;
   readonly input: Readonly<Record<string, Schema.Json>>;
   readonly options?: Readonly<Record<string, string>>;
-  readonly host?: HostOverride;
-  readonly agents?: Partial<AgentHost>;
   readonly task?: string;
 }) =>
-  session(
-    Effect.gen(function* () {
-      const made = yield* loaded(options.entry, options.runId);
-      yield* admit({
-        runId: options.runId,
-        workflow: made.workflow.name,
-        input: options.input,
-        options: options.options,
-        task: options.task,
-      });
-      const payload = { runId: options.runId, input: options.input };
-      // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Authored modules expose Schema.Unknown failures; this test records their actual result.
-      return yield* made.workflow.execute(payload).pipe(Effect.result, Effect.provide(made.layer));
-    }),
-    options.host,
-    options.agents,
-  );
+  Effect.gen(function* () {
+    const made = yield* loaded(options.entry, options.runId);
+    yield* admit({
+      runId: options.runId,
+      workflow: made.workflow.name,
+      hints: made.hints,
+      input: options.input,
+      options: options.options,
+      task: options.task,
+    });
+    const payload = { runId: options.runId, input: options.input };
+    // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Authored modules expose Schema.Unknown failures; this test records their actual result.
+    return yield* made.workflow.execute(payload).pipe(Effect.result, Effect.provide(made.layer));
+  });
+
+const ran = (
+  options: Parameters<typeof execute>[0] & {
+    readonly host?: HostOverride;
+    readonly agents?: Partial<AgentHost>;
+  },
+) => session(execute(options), options.host, options.agents);
 
 scenario("Flow: investigate's reported work is one completed Investigate Step", () =>
   runEffect(
@@ -5137,6 +5206,85 @@ scenario(
     ),
 );
 
+const mergedOnlyInto = (runId: string, onto: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const { git, bin, forge, open, other, run } = yield* awaitingPrerequisite(runId);
+    const upstream = `${rig.root}/upstream`;
+    yield* git(rig.projectDir, "update-ref", "refs/remotes/origin/shared", "master");
+    yield* git(upstream, "branch", "shared/x");
+    yield* git(upstream, "push", "-q", "origin", "shared/x");
+    yield* git(
+      rig.projectDir,
+      "config",
+      "remote.origin.fetch",
+      "+refs/heads/master:refs/remotes/origin/master",
+    );
+    const waiting = yield* Effect.forkChild(ran({ ...run, input: { ...run.input, ...onto } }));
+    const line = `${other}'s Change to merge`;
+    yield* until(
+      () => awaitingOn(runId),
+      (on) => on === line,
+    );
+    yield* git(upstream, "switch", "-qc", "side");
+    yield* (yield* FileSystem.FileSystem)
+      .writeFileString(`${upstream}/side.txt`, "side\n")
+      .pipe(Effect.orDie);
+    yield* git(upstream, "add", "side.txt");
+    yield* git(upstream, "commit", "-qm", "the other Run's Change");
+    const merged = yield* git(upstream, "rev-parse", "HEAD");
+    const into = (branch: string) =>
+      Effect.gen(function* () {
+        yield* git(upstream, "switch", "-q", branch);
+        yield* git(upstream, "merge", "-q", "--no-edit", "side");
+        yield* git(upstream, "push", "-q", "origin", branch);
+      });
+    yield* into(onto.onto === undefined ? "shared/x" : "master");
+    yield* forge.set({ ...open, mrs: [{ ...open.mrs[0]!, state: "merged", mergedSha: merged }] });
+    const asked = forge.requests().length;
+    yield* until(
+      () => Effect.sync(() => forge.requests().length),
+      (now) => now >= asked + 2,
+    );
+    return { bin, line, waiting, into };
+  });
+
+scenario(
+  "a ticket onto a shared branch waits through its prerequisite's merge into master, and lands once the shared branch has it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-prerequisite-onto";
+        const { bin, line, waiting, into } = yield* mergedOnlyInto(runId, { onto: "shared/x" });
+        expect(yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"))).toEqual(
+          Option.none(),
+        );
+        expect(yield* awaitingOn(runId)).toBe(line);
+
+        yield* into("shared/x");
+        const result = yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"));
+        yield* bin.restore();
+        expect(Option.map(result, said)).toEqual(Option.some("Landed"));
+      }),
+    ),
+);
+
+scenario(
+  "a default-branch ticket waits on while its prerequisite is merged only into a shared branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-prerequisite-shared-only";
+        const { bin, line, waiting } = yield* mergedOnlyInto(runId, {});
+        expect(yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"))).toEqual(
+          Option.none(),
+        );
+        expect(yield* awaitingOn(runId)).toBe(line);
+        yield* Fiber.interrupt(waiting);
+        yield* bin.restore();
+      }),
+    ),
+);
+
 scenario("a hold ends a ticket's wait on another Run's Change, and clears what it awaited", () =>
   runEffect(
     Effect.gen(function* () {
@@ -5330,6 +5478,7 @@ const builtUntilDelivering = (
   tickets: ReadonlyArray<string>,
   outputs: ReadonlyArray<Schema.Json | null>,
   hands: ReadonlyArray<{ readonly operation: string; readonly step: Step }>,
+  given: Readonly<Record<string, string>> = {},
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -5345,7 +5494,7 @@ const builtUntilDelivering = (
     // WARNING: a Slice pushes its branch, which must not be the default branch that moves under it.
     yield* exec(["git", "checkout", "-q", "-b", "feature"], { cwd: rig.projectDir });
     const running = yield* Effect.forkChild(
-      ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } }),
+      ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH, ...given } }),
     );
     const agents = `${dir}/agents/${runId}`;
     for (const { operation, step } of hands) {
@@ -5399,6 +5548,92 @@ scenario("implement merges a moved default branch before the next Slice", () =>
       expect(yield* asked("r-drift", "02-second.md")).not.toContain("conflicts in");
     }),
   ),
+);
+
+const sharedBranch = () =>
+  Effect.gen(function* () {
+    const origin = yield* withOrigin();
+    const upstream = `${rig.root}/upstream`;
+    const fs = yield* FileSystem.FileSystem;
+    const moveShared = (file: string, body: string) =>
+      Effect.gen(function* () {
+        yield* origin.git(upstream, "checkout", "-q", "shared/x");
+        yield* fs.writeFileString(`${upstream}/${file}`, body);
+        yield* origin.git(upstream, "add", file);
+        yield* origin.git(upstream, "commit", "-qm", `change ${file}`);
+        yield* origin.git(upstream, "push", "-q", "origin", "shared/x");
+        const sha = yield* origin.git(upstream, "rev-parse", "HEAD");
+        yield* origin.git(upstream, "checkout", "-q", "master");
+        return sha;
+      }).pipe(Effect.orDie);
+    yield* origin.git(upstream, "branch", "shared/x");
+    const shared = yield* moveShared("shared.txt", "shared\n");
+    yield* origin.git(rig.projectDir, "fetch", "-q", "origin");
+    yield* origin.git(rig.projectDir, "checkout", "-q", "-B", "start", "origin/shared/x");
+    return { ...origin, shared, moveShared };
+  });
+
+scenario(
+  "implement onto a shared branch integrates that branch and never the moved default branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { git, moveMaster, moveShared } = yield* sharedBranch();
+        let master = "";
+        let shared = "";
+        const { log } = yield* builtUntilDelivering(
+          "r-onto-drift",
+          TWO_TICKETS,
+          [null, CLEAN_SYNTHESIS, slicedAs("made the second"), CLEAN_SYNTHESIS],
+          [
+            {
+              operation: "01-first.md",
+              step: Effect.gen(function* () {
+                master = yield* moveMaster("upstream.txt", "theirs\n");
+                shared = yield* moveShared("feature.txt", "shared\n");
+              }),
+            },
+          ],
+          { onto: "shared/x" },
+        );
+
+        expect(log).toContain(`integrated shared/x@${shared}`);
+        expect(log).not.toContain("integrated master@");
+        yield* git(rig.projectDir, "merge-base", "--is-ancestor", shared, "HEAD");
+        yield* git(rig.projectDir, "fetch", "-q", "origin");
+        const carried = yield* exec(["git", "merge-base", "--is-ancestor", master, "HEAD"], {
+          cwd: rig.projectDir,
+        });
+        expect(carried.exitCode).toBe(1);
+      }),
+    ),
+);
+
+scenario(
+  "implement onto a shared branch with no commits over it has nothing to land, though the default branch differs",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-onto-nothing";
+        const { bin } = yield* onSlices(runId, ["unit"], () =>
+          Effect.gen(function* () {
+            const { moveMaster } = yield* sharedBranch();
+            yield* moveMaster("upstream.txt", "theirs\n");
+          }),
+        );
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([slicedAs("found it already met"), CLEAN_SYNTHESIS]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, onto: "shared/x", ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toStartWith("nothing to land: no commits over ");
+        expect(said(result)).toContain("where this branch leaves shared/x");
+      }),
+    ),
 );
 
 scenario("a conflict with the moved default branch is the next Slice's first work", () =>
@@ -5659,6 +5894,231 @@ scenario(
 
         expect(said(result)).toBe(SLICES_MR);
         expect(started).toEqual([]);
+      }),
+    ),
+);
+
+const SHARED_BRANCH = "feature/checkout-v2";
+const deliveredShared = (runId: string) =>
+  Effect.gen(function* () {
+    const bin = yield* FakeBin.make(`${rig.root}/bin`);
+    const forge = yield* noGitlabMrs(bin);
+    yield* repository();
+    yield* exec(["git", "push", "-q", "origin", `HEAD:${SHARED_BRANCH}`], { cwd: rig.projectDir });
+    yield* workBranch();
+    yield* session(
+      writeProject({
+        id: "project-shop",
+        name: "Shop",
+        created_at: "2026-12-11T00:00:00.000Z",
+        repository: PROJECT.gitlab,
+        shared_branches: [
+          {
+            name: "Checkout v2",
+            branch: SHARED_BRANCH,
+            created_at: "2026-12-11T00:00:00.000Z",
+            by: "mk",
+          },
+        ],
+      }),
+    );
+    const plan = yield* planOf([{ file: "01-only.md", title: "the only one", checks: "unit" }]);
+    yield* approve(runId, ["unit"]);
+    yield* rig.queueOutputs([
+      slicedAs("made the only one"),
+      CLEAN_SYNTHESIS,
+      deliveredAs(forge, "passed", SLICES_OPENED, "", "yes", {
+        name: "gitlab",
+        mr: { targetBranch: SHARED_BRANCH },
+      }),
+    ]);
+    return { bin, plan };
+  });
+
+for (const then of ["", "release"] as const) {
+  scenario(
+    `implement then=${then || "empty"} on a merge request into a Project's shared branch asks Merge or Finish, saying Release and Stage wait for its final merge request, and Merge starts the release with ship merge`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const runId = `r-impl-shared-${then || "ask"}`;
+          const { bin, plan } = yield* deliveredShared(runId);
+          // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+          const input = { plan, then };
+          const rows = yield* parked({
+            entry: shipped("implement"),
+            runId,
+            input,
+            decision: "next",
+          });
+          expect(optionsOf(rows, "next")).toEqual(["Merge", "Finish"]);
+          expect(
+            Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "next"))?.prompt,
+          ).toContain(`Release and Stage happen on ${SHARED_BRANCH}'s final merge request`);
+
+          yield* answered({
+            entry: shipped("implement"),
+            runId,
+            input,
+            decision: "next",
+            value: "Merge",
+          });
+          yield* bin.restore();
+
+          expect(started).toEqual([
+            { invocation: "release", workflow: "release", input: { mr: SLICES_MR, ship: "merge" } },
+          ]);
+        }),
+      ),
+  );
+}
+
+const KEPT = "feature/checkout-v2";
+// WARNING: the Run is placed on the shared branch by the host; here the checkout is put there by hand.
+const keptCurrent = (runId: string, unit = "true") =>
+  Effect.gen(function* () {
+    const bin = yield* FakeBin.make(`${rig.root}/bin`);
+    const forge = yield* noGitlabMrs(bin);
+    const { git, moveMaster } = yield* withOrigin();
+    const fs = yield* FileSystem.FileSystem;
+    const origin = `${rig.root}/origin.git`;
+    const upstream = `${rig.root}/upstream`;
+    yield* git(rig.projectDir, "remote", "add", "upstream", `https://${PROJECT.gitlab}.git`);
+    yield* git(upstream, "checkout", "-q", "-b", KEPT);
+    yield* fs.writeFileString(`${upstream}/feature.txt`, "merged in\n");
+    yield* git(upstream, "add", "feature.txt");
+    yield* git(upstream, "commit", "-qm", "A Task merged in");
+    yield* git(upstream, "push", "-q", "origin", KEPT);
+    yield* git(upstream, "checkout", "-q", "master");
+    const before = yield* git(origin, "rev-parse", KEPT);
+    yield* git(rig.projectDir, "fetch", "-q", "origin");
+    yield* git(rig.projectDir, "checkout", "-q", "-B", KEPT, `origin/${KEPT}`);
+    yield* freeze(runId, [{ name: "unit", executable: unit, argv: [], cwd: rig.projectDir }]);
+    return { bin, forge, git, moveMaster, origin, before };
+  });
+
+scenario(
+  "shared-branch merges the moved default branch into the shared branch and pushes the merge commit to origin without force",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-shared-current";
+        const { bin, git, moveMaster, origin, before } = yield* keptCurrent(runId);
+        const master = yield* moveMaster("upstream.txt", "theirs\n");
+
+        const result = yield* ran({
+          entry: shipped("shared-branch"),
+          runId,
+          input: { shared: KEPT },
+        });
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Success");
+        const head = yield* git(origin, "rev-parse", KEPT);
+        expect(
+          Str.split(yield* git(origin, "rev-list", "--parents", "-n", "1", head), " ").slice(1),
+        ).toEqual([before, master]);
+        const kept = yield* exec(["git", "merge-base", "--is-ancestor", before, head], {
+          cwd: origin,
+        });
+        expect(kept.exitCode).toBe(0);
+      }),
+    ),
+);
+
+scenario(
+  "shared-branch hands a conflict with the default branch to its builder, and origin's shared branch moves only once the builder commits and its Checks pass",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-shared-conflict";
+        const fs = yield* FileSystem.FileSystem;
+        const { bin, git, moveMaster, origin, before } = yield* keptCurrent(runId);
+        const master = yield* moveMaster("feature.txt", "theirs\n");
+        yield* rig.queueOutputs(byHand([null]));
+        const running = yield* Effect.forkChild(
+          ran({ entry: shipped("shared-branch"), runId, input: { shared: KEPT } }),
+        );
+        const agents = `${dir}/agents/${runId}`;
+        yield* until(
+          () => fs.readFileString(`${agents}/agents.log`).pipe(Effect.orElseSucceed(() => "")),
+          (said) => pipe(said, Str.includes(": launched for merge\n")),
+        );
+
+        expect(yield* asked(runId, "merge")).toContain("conflicts in: feature.txt");
+        expect(yield* git(origin, "rev-parse", KEPT)).toBe(before);
+        yield* fs.writeFileString(`${rig.projectDir}/feature.txt`, "merged in, and theirs\n");
+        yield* git(rig.projectDir, "add", "feature.txt");
+        yield* git(rig.projectDir, "commit", "-q", "--no-edit");
+        yield* fs.writeFileString(`${agents}/merge.json`, asJson({ summary: "kept both" }));
+        const result = yield* Fiber.join(running);
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Success");
+        const head = yield* git(origin, "rev-parse", KEPT);
+        expect(
+          Str.split(yield* git(origin, "rev-list", "--parents", "-n", "1", head), " ").slice(1),
+        ).toEqual([before, master]);
+        expect(yield* git(origin, "show", `${head}:feature.txt`)).toBe("merged in, and theirs");
+      }),
+    ),
+);
+
+scenario(
+  "shared-branch whose Check fails on the merge ends failed and leaves origin's shared branch where it was",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-shared-red";
+        const { bin, git, moveMaster, origin, before } = yield* keptCurrent(runId, "false");
+        yield* moveMaster("upstream.txt", "theirs\n");
+
+        const result = yield* ran({
+          entry: shipped("shared-branch"),
+          runId,
+          input: { shared: KEPT },
+        });
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Failure");
+        expect(String(result._tag === "Failure" ? result.failure : "")).toContain(
+          `Nothing was pushed to ${KEPT}`,
+        );
+        expect(yield* git(origin, "rev-parse", KEPT)).toBe(before);
+      }),
+    ),
+);
+
+scenario(
+  "shared-branch with final opens one merge request from the shared branch onto master, a second final Run finds it, and neither merges it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge, moveMaster } = yield* keptCurrent("r-shared-final");
+        yield* moveMaster("upstream.txt", "theirs\n");
+        yield* freeze("r-shared-final-again", [
+          { name: "unit", executable: "true", argv: [], cwd: rig.projectDir },
+        ]);
+
+        const first = yield* ran({
+          entry: shipped("shared-branch"),
+          runId: "r-shared-final",
+          input: { shared: KEPT, final: "true" },
+        });
+        const again = yield* ran({
+          entry: shipped("shared-branch"),
+          runId: "r-shared-final-again",
+          input: { shared: KEPT, final: "true" },
+        });
+        yield* bin.restore();
+
+        const finals = Arr.filter((yield* forge.model()).mrs, (one) => one.sourceBranch === KEPT);
+        expect(Arr.map(finals, (one) => [one.targetBranch, one.state])).toEqual([
+          ["master", "open"],
+        ]);
+        const url = `https://${PROJECT.gitlab}/-/merge_requests/${finals[0]?.iid}`;
+        expect(said(first)).toContain(url);
+        expect(said(again)).toContain(url);
       }),
     ),
 );
@@ -6081,6 +6541,7 @@ const plannedAs = (
     title: string;
     blockedBy: string;
     repo?: string;
+    domain?: string;
     criteria?: ReadonlyArray<string>;
   }>,
   spec = "# The spec\n",
@@ -6089,7 +6550,7 @@ const plannedAs = (
     { path: `${runDir(dir, runId)}/plan/SPEC.md`, text: spec },
     ...Arr.map(tickets, (one) => ({
       path: `${runDir(dir, runId)}/plan/issues/${one.file}`,
-      text: `# ${one.title}\n\n**Repo:** ${one.repo ?? "."}\n\n**Blocked by:** ${one.blockedBy}\n\n**Checks:** unit\n${Arr.join(
+      text: `# ${one.title}\n\n**Repo:** ${one.repo ?? "."}\n\n**Domain:** ${one.domain ?? "general"}\n\n**Blocked by:** ${one.blockedBy}\n\n**Checks:** unit\n${Arr.join(
         Arr.map(one.criteria ?? [], (criterion) => `\n- [ ] ${criterion}`),
         "",
       )}\n`,
@@ -6382,6 +6843,7 @@ const outcomeChangedAtChecks = (
   how: {
     readonly recovery?: boolean;
     readonly stacked?: boolean;
+    readonly onto?: boolean;
     readonly slices?: ReadonlyArray<Schema.Json>;
     readonly first?: Readonly<Record<string, string>>;
     readonly last?: Readonly<Record<string, string>>;
@@ -6405,6 +6867,11 @@ const outcomeChangedAtChecks = (
       yield* committed("blocker");
       yield* exec(["git", "push", "-q", "origin", "HEAD:mk/one-registry"], { cwd: rig.projectDir });
     }
+    if (how.onto === true) {
+      yield* committed("shared");
+      yield* exec(["git", "push", "-q", "origin", "HEAD:shared/x"], { cwd: rig.projectDir });
+      yield* committed("ours");
+    }
     // WARNING: the default branch moves on origin, so the first Slice integrates it.
     if (how.masterMoves === true) {
       yield* exec(["git", "checkout", "-q", "-b", "mover", "master"], { cwd: rig.projectDir });
@@ -6424,6 +6891,7 @@ const outcomeChangedAtChecks = (
                 body: how.stacked === true ? "\n**Repo:** .\n\n**Change:** schema\n" : "",
               },
             ]),
+            onto: how.onto === true ? "shared/x" : "",
             ...FINISH,
           };
     const host = how.stacked === true ? placedOn("mk/one-registry--schema") : undefined;
@@ -6637,6 +7105,32 @@ scenario(
         ]);
         expect(yield* shaOf(["git", "rev-list", `${base}..feature`])).not.toContain(moved);
         expect(reviewing).toContain(`git diff ${base} HEAD`);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: an onto Run's whole-change review reads from its shared branch, never the moved default branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-onto";
+        const { said: result } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [
+            { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+          { onto: true, masterMoves: true },
+        );
+
+        expect(result).toBe(SLICES_MR);
+        const shaOf = (argv: ReadonlyArray<string>) =>
+          exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
+        const shared = yield* shaOf(["git", "rev-parse", "origin/shared/x"]);
+        const reviewing = yield* asked(runId, "gate.review-3.review-1");
+        expect(reviewing).toContain(`the whole change since ${shared}`);
+        expect(yield* shaOf(["git", "diff", "--name-only", `${shared}..feature`])).toBe("ours");
       }),
     ),
 );
@@ -7708,7 +8202,7 @@ const ciOn: (head: string, job: FakeJob, base?: FakeJob["state"], target?: strin
   head: string,
   job: FakeJob,
   base?: FakeJob["state"],
-  target = "main",
+  target = "master",
 ) => ({
   installed: true,
   loggedIn: [FORGE_HOST.gitlab],
@@ -8077,6 +8571,7 @@ const running = <A, E>(
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
       });
@@ -10051,6 +10546,89 @@ const releasable = (name: MrForge, over: Partial<FakeMr> = {}, tagged = true) =>
     return { bin, forge, head, base, merged, reviewed, changed };
   });
 
+scenario("release waits for renumbering after a queue rejects competing migrations", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const project = "github.com/cego/collie";
+      const { bin, forge, head } = yield* releasable("github", { project }, false);
+      yield* exec(["git", "remote", "set-url", "upstream", "git@github.com:cego/collie.git"], {
+        cwd: rig.projectDir,
+      });
+      const ready = yield* forge.model();
+      const pull = ready.mrs[0]!;
+      const migrationRecord = migrations(migrationSteps);
+      const next =
+        Math.max(...Arr.map(yield* Migrator.fromRecord(migrationRecord), ([id]) => id)) + 1;
+      const landed = { ...migrationRecord, [`${next}_first`]: Effect.void };
+      const rejected = yield* migrationProblem({ ...landed, [`${next}_second`]: Effect.void });
+      expect(rejected).toBe(`duplicate migration ${next}`);
+      yield* forge.set({ ...ready, mergeQueues: ["main"] });
+      const runId = "r-queue-migration";
+      yield* rig.queueOutputs([PACKAGED]);
+      const wall = yield* Clock.Clock;
+      const status = yield* fastForward(
+        driven(
+          {
+            entry: shipped("release"),
+            runId,
+            input: { mr: `mr:${project}#30`, ship: "merge" },
+            host: releaseHost(),
+          },
+          (run) =>
+            Effect.gen(function* () {
+              const start = yield* until(
+                () => Effect.all({ status: run.status, asked: run.asked, why: parkedWhy(runId) }),
+                (one) => one.status.status === "failed" || one.why !== "" || one.asked.length > 0,
+              );
+              expect(start.asked[0]?.decision, stringifyJson(start)).toBe("go-1");
+              yield* run.answer("go-1", "Merge");
+              const first = yield* until(
+                () => forge.model(),
+                (model) => model.mrs[0]?.queued === head,
+              );
+              yield* forge.set({ ...first, mrs: [{ ...pull, dequeuedFor: rejected! }] });
+              const stopped = yield* until(
+                () => Effect.all({ status: run.status, why: parkedWhy(runId) }),
+                ({ status, why }) =>
+                  status.status === "failed" || (status.status === "suspended" && why !== ""),
+              );
+              expect(stopped.status.status, stringifyJson(stopped)).toBe("suspended");
+              expect(stopped.why).toContain(rejected!);
+              const moved = yield* pushedBySomebody(head);
+              const fixed = { ...pull, head: moved };
+              yield* forge.set({ ...first, mrs: [fixed] });
+              yield* run.resume;
+              const go = yield* goAsked(run.asked, "go-2");
+              expect(go.prompt).toContain(pipe(moved, Str.slice(0, 8)));
+              yield* run.answer("go-2", "Merge");
+              const second = yield* until(
+                () => forge.model(),
+                (model) => model.mrs[0]?.queued === moved,
+              );
+              expect(
+                yield* migrationProblem({ ...landed, [`${next + 1}_second`]: Effect.void }),
+              ).toBeNull();
+              yield* forge.set({
+                ...second,
+                mrs: [
+                  { ...fixed, state: "merged", mergedBy: "github-merge-queue", mergedSha: moved },
+                ],
+              });
+              return yield* ended(run.status);
+            }).pipe(Effect.provideService(Clock.Clock, wall)),
+        ),
+        250,
+      );
+      const model = yield* forge.model();
+      yield* bin.restore();
+      expect(status.status, outcomeText(status)).toBe("complete");
+      expect(outcomeText(status)).toContain(`merged at ${model.mrs[0]?.head}`);
+      expect(model.enqueued).toHaveLength(2);
+      expect(model.merges ?? []).toEqual([]);
+    }),
+  ),
+);
+
 const mergingAfter: <E>(before: Effect.Effect<void, E, FileSystem.FileSystem>) => HostOverride = <
   E,
 >(
@@ -10231,6 +10809,7 @@ const driven = <A, E>(
         yield* admit({
           runId: options.runId,
           workflow: made.workflow.name,
+          hints: made.hints,
           input: options.input,
           options: options.options,
         });
@@ -10802,7 +11381,7 @@ const setOnForge = (mrs: ReadonlyArray<Member>) =>
           ),
         });
       });
-    return { bin, merged };
+    return { bin, forge, merged };
   });
 
 const startedChild = (one: Member, workflow: "release" | "stage") => {
@@ -11072,42 +11651,22 @@ scenario(
 );
 
 scenario(
-  "release of app!12 and api!7, where api!7 targets app!12's branch, starts app!12's Release Run first and api!7's only once app!12's merged it",
+  "release of app!12 and api!7, where api!7 targets a branch only app!12's repository has, leaves api!7 out and still releases and tags app!12",
   () =>
     runEffect(
       Effect.gen(function* () {
         const app = member("app", "12", "app-schema");
         const api = member("api", "7", "api-schema", "app-schema");
-        const { bin, merged } = yield* setOnForge([app, api]);
-        const appReleased = yield* Deferred.make<void>();
-        childWaits.set(app.invocation("release"), appReleased);
+        const { bin } = yield* tagsOnlySet([app, api], [app]);
         const status = yield* driven(
           { entry: shipped("release"), runId: "r-set", input: { mr: `${api.ref}, ${app.ref}` } },
-          (run) =>
-            Effect.gen(function* () {
-              yield* until(
-                () => Effect.sync(() => started),
-                (now) => now.length > 0,
-              );
-              expect(started).toEqual([startedChild(app, "release")]);
-              yield* merged(app);
-              yield* merged(api);
-              yield* Deferred.succeed(appReleased, undefined);
-              return yield* ended(run.status);
-            }),
+          (run) => ended(run.status),
         );
         yield* bin.restore();
-        expect(new Set(started)).toEqual(
-          new Set([
-            startedChild(app, "release"),
-            startedChild(api, "release"),
-            startedTag(app),
-            startedTag(api),
-          ]),
-        );
-        expect(status.status).toBe("complete");
+        expect(new Set(started)).toEqual(new Set([startedChild(app, "release"), startedTag(app)]));
+        expect(status.status).toBe("failed");
         expect(outcomeText(status)).toContain(
-          `2 released, 0 failed, 0 not started: ${app.url} released: done; ${api.url} released: done`,
+          `1 released, 0 failed, 0 not started, 1 left out: ${app.url} released: done; ${api.url} left out: it lands on app-schema, and the set tags main`,
         );
       }),
     ),
@@ -11295,6 +11854,208 @@ scenario(
         expect(outcomeText(status)).toBe(
           "add-picker is not a merge request this Run can find, so nothing was released",
         );
+      }),
+    ),
+);
+
+const stackedSet = (retargetsOnMerge: boolean) =>
+  Effect.gen(function* () {
+    const made = yield* releasableSet();
+    const model = yield* made.forge.model();
+    yield* made.forge.set({
+      ...model,
+      retargetsOnMerge,
+      mrs: [model.mrs[0]!, { ...model.mrs[1]!, targetBranch: made.first.source }],
+    });
+    return made;
+  });
+
+const releasedStack = (runId: string, retargetsOnMerge: boolean) =>
+  Effect.gen(function* () {
+    const { bin, forge, first, second, lastMerge } = yield* stackedSet(retargetsOnMerge);
+    const status = yield* driven(
+      {
+        entry: shipped("release"),
+        runId,
+        input: { mr: `${first.ref} ${second.ref}` },
+        host: releaseHost(),
+        runsChildren: true,
+      },
+      (run) =>
+        Effect.gen(function* () {
+          const a = yield* childDriven(first.invocation("release"));
+          const goA = yield* goAsked(a.asked, "go-1");
+          yield* a.answer("go-1", optionsOf([goA], "go-1")[0]!);
+          yield* ended(a.status);
+          yield* Deferred.await(startSignal(second.invocation("release")));
+          const atStart = Arr.findFirst(
+            (yield* forge.model()).mrs,
+            (one) => one.iid === second.iid,
+          );
+          expect(Option.map(atStart, (one) => one.targetBranch)).toEqual(Option.some("main"));
+          const b = yield* childDriven(second.invocation("release"));
+          const goB = yield* goAsked(b.asked, "go-1");
+          yield* b.answer("go-1", optionsOf([goB], "go-1")[0]!);
+          return yield* ended(run.status);
+        }),
+    );
+    const model = yield* forge.model();
+    yield* bin.restore();
+    expect(status).toMatchObject({ status: "complete" });
+    expect(model.tags).toEqual([
+      {
+        project: first.project,
+        run: `${runId}-${second.invocation("tag")}`,
+        sha: lastMerge,
+        merged: [`${first.project}!1`, `${second.project}!2`],
+      },
+    ]);
+    expect(Arr.map(model.merges ?? [], (one) => one.key)).toEqual([
+      `${first.project}!1`,
+      `${second.project}!2`,
+    ]);
+    const fs = yield* FileSystem.FileSystem;
+    return { model, second, log: yield* fs.readFileString(`${runDir(dir, runId)}/log.txt`) };
+  });
+
+scenario(
+  "release of a set retargets a stacked merge request onto the default branch before its Release Run starts, where the forge has not",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { model, second, log } = yield* releasedStack("r-set-retarget", false);
+        expect(model.retargets).toEqual([{ key: `${second.project}!2`, onto: "main" }]);
+        expect(log).toContain(`retargeted ${second.url} from feature to main`);
+      }),
+    ),
+);
+
+scenario("release of a set leaves a stacked merge request the forge retargeted as it is", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { model, log } = yield* releasedStack("r-set-forge-retargeted", true);
+      expect(model.retargets ?? []).toEqual([]);
+      expect(log).not.toContain("retargeted");
+    }),
+  ),
+);
+
+const tagsOnlySet = (members: ReadonlyArray<Member>, merged: ReadonlyArray<Member>) =>
+  Effect.gen(function* () {
+    const set = yield* setOnForge(members);
+    for (const one of merged) {
+      yield* set.merged(one);
+    }
+    return set;
+  });
+
+scenario(
+  "release of a set leaves out a merge request whose stack lands on a branch no member merges, and still releases and tags the rest",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const c = member("app", "3", "app-picker", "elsewhere");
+        const d = member("app", "4", "app-schema");
+        const { bin } = yield* tagsOnlySet([c, d], [d]);
+        const status = yield* driven(
+          {
+            entry: shipped("release"),
+            runId: "r-set-left-out",
+            input: { mr: `${c.ref} ${d.ref}` },
+          },
+          (run) => ended(run.status),
+        );
+        yield* bin.restore();
+        expect(new Set(started)).toEqual(new Set([startedChild(d, "release"), startedTag(d)]));
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain(
+          `1 released, 0 failed, 0 not started, 1 left out: ${c.url} left out: it lands on elsewhere, and the set tags main`,
+        );
+      }),
+    ),
+);
+
+scenario(
+  "release of a set leaves out a stacked merge request whose retarget the forge refuses, naming the forge's reason",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const a = member("app", "5", "app-schema");
+        const b = member("app", "6", "app-picker", "app-schema");
+        const { bin, forge } = yield* tagsOnlySet([a, b], [a]);
+        yield* forge.set({ ...(yield* forge.model()), refusesRetarget: "403 Forbidden" });
+        const status = yield* driven(
+          { entry: shipped("release"), runId: "r-set-refused", input: { mr: `${a.ref} ${b.ref}` } },
+          (run) => ended(run.status),
+        );
+        yield* bin.restore();
+        expect(new Set(started)).toEqual(new Set([startedChild(a, "release"), startedTag(a)]));
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain(`${b.url} left out: could not retarget`);
+        expect(outcomeText(status)).toContain("403 Forbidden");
+      }),
+    ),
+);
+
+scenario(
+  "release of a set leaves out a stacked merge request someone retargeted elsewhere while it waited, and retargets nothing",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const a = member("app", "7", "app-schema");
+        const b = member("app", "8", "app-picker", "app-schema");
+        const { bin, forge } = yield* tagsOnlySet([a, b], [a]);
+        const waiting = Deferred.makeUnsafe<void>();
+        childWaits.set(a.invocation("release"), waiting);
+        const status = yield* driven(
+          { entry: shipped("release"), runId: "r-set-moved", input: { mr: `${a.ref} ${b.ref}` } },
+          (run) =>
+            Effect.gen(function* () {
+              yield* Deferred.await(startSignal(a.invocation("release")));
+              const now = yield* forge.model();
+              yield* forge.set({
+                ...now,
+                mrs: Arr.map(now.mrs, (one) =>
+                  one.iid === b.iid ? { ...one, targetBranch: "release-2" } : one,
+                ),
+              });
+              yield* Deferred.succeed(waiting, undefined);
+              return yield* ended(run.status);
+            }),
+        );
+        const model = yield* forge.model();
+        yield* bin.restore();
+        expect(new Set(started)).toEqual(new Set([startedChild(a, "release"), startedTag(a)]));
+        expect(model.retargets ?? []).toEqual([]);
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain(
+          `${b.url} left out: it now targets release-2, and the set tags main`,
+        );
+      }),
+    ),
+);
+
+scenario(
+  "release of a set whose repository's default branch cannot be read starts no Release Run, naming the repository",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const a = member("app", "9", "app-schema");
+        const b = member("app", "10", "app-picker");
+        const { bin, forge } = yield* tagsOnlySet([a, b], []);
+        yield* forge.set({ ...(yield* forge.model()), protectionDown: true });
+        const status = yield* driven(
+          {
+            entry: shipped("release"),
+            runId: "r-set-no-default",
+            input: { mr: `${a.ref} ${b.ref}` },
+          },
+          (run) => ended(run.status),
+        );
+        yield* bin.restore();
+        expect(started).toEqual([]);
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain(`${a.project}'s default branch could not be read`);
       }),
     ),
 );
@@ -11552,7 +12313,12 @@ const refusingCheckout: (refused: string) => HostOverride = (refused) =>
   );
 
 const goGiven: (
-  given: { readonly started?: "board"; readonly answered?: "board" | "agent" },
+  given: {
+    readonly started?: "board";
+    readonly answered?: "board" | "agent";
+    readonly reviewed?: Readonly<Record<string, string>>;
+    readonly approvers?: Readonly<Record<string, ReadonlyArray<string>>>;
+  },
   afterStart?: Effect.Effect<void, never, FileSystem.FileSystem>,
 ) => HostOverride = (given, afterStart = Effect.void) =>
   Layer.effect(Host)(
@@ -11568,7 +12334,17 @@ const goGiven: (
               lineage: [runId, "r-implement"],
               authority: {
                 ...place.authority,
-                started: given.started === undefined ? null : { door: given.started, words: "" },
+                started:
+                  runId === "r-implement" && given.reviewed !== undefined
+                    ? {
+                        door: "desktop",
+                        words: "",
+                        reviewed: given.reviewed,
+                        ...(given.approvers !== undefined && { approvers: given.approvers }),
+                      }
+                    : given.started === undefined
+                      ? null
+                      : { door: given.started, words: "" },
               },
             })),
           ),
@@ -11588,6 +12364,84 @@ const goGiven: (
 
 {
   const { mr, target } = RELEASING.gitlab;
+
+  scenario("a reviewed release set gives a child its own Go only for its selected head", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge, head, merged } = yield* releasable("gitlab");
+        const other = `${mr}99`;
+        const release = (runId: string, reviewed: Readonly<Record<string, string>>) =>
+          driven(
+            {
+              entry: shipped("release"),
+              runId,
+              input: { mr: target, merge_only: true },
+              host: Layer.provide(
+                goGiven({ reviewed, approvers: { [mr]: ["alice"], [other]: ["bob"] } }),
+                releaseHost(),
+              ),
+            },
+            (run) =>
+              Effect.gen(function* () {
+                const result = yield* until(
+                  () => Effect.all([run.status, run.asked]),
+                  ([status, asks]) =>
+                    status.status === "complete" || status.status === "failed" || asks.length > 0,
+                );
+                expect(result[1]).toEqual([]);
+                return result[0];
+              }),
+          );
+        const stale = yield* release("r-set-stale", { [mr]: "deadbeef", [other]: head });
+        expect(stale.status).toBe("failed");
+        expect(outcomeText(stale)).toContain("as reviewed");
+        expect((yield* forge.model()).merges ?? []).toEqual([]);
+        yield* rig.queueOutputs([PACKAGED]);
+        const shippedAt = yield* release("r-set-reviewed", { [mr]: head, [other]: "deadbeef" });
+        expect(outcomeText(shippedAt)).toBe(`${mr} merged at ${merged}`);
+        expect(Arr.map((yield* forge.model()).merges ?? [], (one) => one.sha)).toEqual([head]);
+        yield* bin.restore();
+      }),
+    ),
+  );
+
+  for (const lost of ["withdrawn", "unknown"]) {
+    scenario(`a reviewed release set asks a delayed child again when its approval is ${lost}`, () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, head } = yield* releasable("gitlab", { approvers: ["bob"] });
+          const other = `${mr}99`;
+          const given = {
+            reviewed: { [other]: "deadbeef", [mr]: head },
+            approvers: { [other]: ["bob"], ...(lost === "withdrawn" && { [mr]: ["alice"] }) },
+          };
+          yield* rig.queueOutputs([PACKAGED]);
+          yield* driven(
+            {
+              entry: shipped("release"),
+              runId: `r-set-${lost}`,
+              input: { mr: target, merge_only: true },
+              host: Layer.provide(goGiven(given), releaseHost()),
+            },
+            (run) =>
+              Effect.gen(function* () {
+                const [, asked] = yield* until(
+                  () => Effect.all([run.status, run.asked]),
+                  ([status, asks]) =>
+                    status.status === "complete" || status.status === "failed" || asks.length > 0,
+                );
+                expect(asked).toHaveLength(1);
+                expect(asked[0]!.prompt).toContain("approved by bob");
+                yield* run.answer("go-1", "Finish");
+                yield* ended(run.status);
+              }),
+          );
+          expect((yield* forge.model()).merges ?? []).toEqual([]);
+          yield* bin.restore();
+        }),
+      ),
+    );
+  }
 
   for (const given of [{ answered: "board" }, { started: "board" }] as const) {
     scenario(
@@ -11656,37 +12510,47 @@ const goGiven: (
       ),
   );
 
-  scenario(
-    "release: a human's Release given while the pipeline ran is asked again once an approver of it is gone",
-    () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { bin, changed } = yield* releasable("gitlab", STILL_RUNNING);
-          claimed.length = 0;
-          const runId = "r-release-go-unapproved";
-          yield* rig.queueOutputs([PACKAGED]);
-          const swapped = changed({ ...PIPELINE_PASSED, approvers: ["bob"] }).pipe(Effect.orDie);
-          const status = yield* driven(
-            {
-              entry: shipped("release"),
-              runId,
-              input: { mr: target },
-              host: Layer.provide(goGiven({ answered: "board" }, swapped), releaseHost()),
-            },
-            (run) =>
-              Effect.gen(function* () {
-                const go = yield* goAsked(run.asked, "go-1");
-                expect(go.prompt).toContain("approved by bob");
-                yield* run.answer("go-1", "Finish");
-                return yield* ended(run.status);
-              }),
-          );
-          yield* bin.restore();
-          expect(outcomeText(status)).toBe(`${mr} was left open`);
-        }),
-      ),
-  );
-
+  for (const retarget of [true, false]) {
+    scenario(
+      `release: a human's Release given while the pipeline ran is asked again once ${retarget ? "the target changes during assessment" : "an approver of it is gone"}`,
+      () =>
+        runEffect(
+          Effect.gen(function* () {
+            const { bin, changed, forge } = yield* releasable("gitlab", STILL_RUNNING);
+            claimed.length = 0;
+            const runId = "r-release-go-unapproved";
+            yield* rig.queueOutputs([PACKAGED]);
+            const swapped = changed({
+              ...PIPELINE_PASSED,
+              ...(retarget ? { targetBranch: "other" } : { approvers: ["bob"] }),
+            }).pipe(Effect.orDie);
+            const status = yield* driven(
+              {
+                entry: shipped("release"),
+                runId,
+                input: { mr: target },
+                host: Layer.provide(goGiven({ answered: "board" }, swapped), releaseHost()),
+              },
+              (run) =>
+                Effect.gen(function* () {
+                  const seen = yield* until(
+                    () =>
+                      Effect.all({ asked: run.asked, status: run.status, model: forge.model() }),
+                    ({ asked, status, model }) =>
+                      asked.length > 0 || status.status === "failed" || !!model.merges?.length,
+                  );
+                  expect(seen.model.merges ?? []).toEqual([]);
+                  expect(seen.asked[0]?.prompt).toContain(retarget ? "other" : "approved by bob");
+                  yield* run.answer("go-1", "Finish");
+                  return yield* ended(run.status);
+                }),
+            );
+            yield* bin.restore();
+            expect(outcomeText(status)).toBe(`${mr} was left open`);
+          }),
+        ),
+    );
+  }
   scenario(
     "release: a human's Release at the head it reviewed merges at that head without asking again",
     () =>
@@ -13359,6 +14223,112 @@ for (const name of ["gitlab", "github"] as const) {
     );
   }
 
+  if (name === "gitlab") {
+    for (const late of [false, true]) {
+      scenario(
+        `release rechecks a retarget at the same head ${late ? "at merge submission" : "before merging"}`,
+        () =>
+          runEffect(
+            Effect.gen(function* () {
+              const { bin, forge, changed } = yield* releasable(name, {}, false);
+              const runId = "r-retarget-before-merge";
+              yield* checkedBy(runId, "check");
+              yield* rig.queueOutputs([PACKAGED]);
+              yield* driven(
+                {
+                  entry: shipped("release"),
+                  runId,
+                  input: { mr: target, ship: "merge" },
+                  host: late
+                    ? Layer.provide(mergingAfter(changed({ targetBranch: "other" })), releaseHost())
+                    : releaseHost({}, changed({ targetBranch: "other" })),
+                },
+                (run) =>
+                  Effect.gen(function* () {
+                    yield* goAsked(run.asked, "go-1");
+                    yield* run.answer("go-1", "Merge");
+                    const seen = yield* until(
+                      () => Effect.all({ asked: run.asked, status: run.status }),
+                      ({ asked, status }) =>
+                        Arr.some(asked, (one) => one.decision === "go-2") ||
+                        status.status === "complete" ||
+                        status.status === "failed",
+                    );
+                    expect((yield* forge.model()).merges ?? []).toEqual([]);
+                    expect(Arr.some(seen.asked, (one) => one.decision === "go-2")).toBe(true);
+                    yield* run.answer("go-2", "Finish");
+                    yield* ended(run.status);
+                  }),
+              );
+              yield* bin.restore();
+            }),
+          ),
+      );
+    }
+    scenario("release repairs four conflicts per target and rechecks the exhausted target", () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, reviewed } = yield* releasable(
+            name,
+            { mergeable: "conflict" },
+            false,
+          );
+          const runId = "r-moving-conflict";
+          yield* checkedBy(runId, "check");
+          const model = yield* forge.model();
+          const again = conflictRepair(forge, model, reviewed, "main", true);
+          const moved = { ...again, sh: again.sh + " && git push -q origin HEAD:main" };
+          yield* rig.queueOutputs([
+            PACKAGED,
+            moved,
+            again,
+            again,
+            again,
+            again,
+            conflictRepair(forge, model, reviewed),
+          ]);
+          const wall = yield* Clock.Clock;
+          const status = yield* fastForward(
+            driven(
+              { entry: shipped("release"), runId, input: { mr: target }, host: releaseHost() },
+              (run) =>
+                Effect.gen(function* () {
+                  const stopped = yield* Effect.all({
+                    status: run.status,
+                    why: parkedWhy(runId),
+                  }).pipe(
+                    Effect.repeat({
+                      schedule: Schedule.spaced("100 millis"),
+                      until: ({ status, why }) =>
+                        status.status === "failed" || (status.status === "suspended" && why !== ""),
+                    }),
+                  );
+                  expect(
+                    Arr.filter(yield* prompts(), (one) => pipe(one, Str.includes("/fix-"))),
+                  ).toHaveLength(5);
+                  expect(stopped.why).toContain("after 4 repair rounds");
+                  expect(yield* wasAsked(runId, "fix-6")).toBe(false);
+                  expect(yield* parkedCause(runId)).toBe("target-conflict");
+                  expect((yield* parkRecheck(runId, mr, reviewed)).cleared).toBe(false);
+                  yield* exec(["git", "push", "-q", "origin", "HEAD:main"], { cwd: reviewed });
+                  expect((yield* parkRecheck(runId, mr, reviewed)).cleared).toBe(true);
+                  yield* run.resume;
+                  yield* goAsked(run.asked, "go-1");
+                  expect(yield* wasAsked(runId, "fix-6")).toBe(true);
+                  yield* run.answer("go-1", "Finish");
+                  return yield* ended(run.status);
+                }).pipe(Effect.provideService(Clock.Clock, wall)),
+            ),
+            250,
+          );
+          yield* bin.restore();
+          expect(outcomeText(status)).toContain("left open");
+          expect((yield* forge.model()).merges ?? []).toEqual([]);
+        }),
+      ),
+    );
+  }
+
   for (const advances of [false, true]) {
     scenario(
       `release on ${name}: a target conflict ${advances ? "still present after four pushed repairs" : "whose fixer leaves the remote head unchanged"} stops visibly without release go`,
@@ -14015,6 +14985,43 @@ for (const name of ["gitlab", "github"] as const) {
             sha: merged,
             from: first,
           });
+        }),
+      ),
+  );
+
+  scenario(
+    `release on ${name}: a tag agent reporting findings with no tag fails with its findings and reads no tag on origin`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, merged } = yield* releasable(name, {}, false);
+          claimed.length = 0;
+          const runId = `r-tag-findings-${name}`;
+          yield* rig.queueOutputs([
+            PACKAGED,
+            {
+              verdict: "findings",
+              tag: "",
+              findings: [{ severity: "blocker", title: "no merged commit carries every merge" }],
+            },
+          ]);
+          const status = yield* driven(
+            { entry: shipped("release"), runId, input: { mr: target }, host: releaseHost() },
+            (run) =>
+              Effect.gen(function* () {
+                yield* goAsked(run.asked, "go-1");
+                yield* run.answer("go-1", "Release");
+                return yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+          const failure = outcomeText(status);
+          expect(failure).toBe(
+            `${mr} merged at ${merged}, but nothing was released: - [blocker] no merged commit carries every merge`,
+          );
+          expect(failure).not.toContain("is not on origin");
+          expect(failure).not.toContain("but  is");
+          expect(claimed).toEqual([`claim ${runId}`]);
         }),
       ),
   );
@@ -16310,6 +17317,82 @@ for (const name of ["gitlab", "github"] as const) {
   );
 
   scenario(
+    `release on ${name}: a stage agent reporting findings with no tag fails with its findings and sends nothing to production`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, merged } = yield* stageable(name);
+          claimed.length = 0;
+          const runId = `r-app-findings-${name}`;
+          yield* rig.queueOutputs([
+            APP_ASSESSED,
+            {
+              verdict: "findings",
+              tag: " ",
+              findings: [{ severity: "blocker", title: "the tag pipeline would not start" }],
+            },
+          ]);
+          const status = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "go-1");
+              yield* run.answer("go-1", "Merge, tag and stage");
+              const end = yield* ended(run.status);
+              expect(Arr.map(yield* run.asked, (row) => row.decision)).not.toContain("production");
+              return end;
+            }),
+          );
+          yield* bin.restore();
+          expect(outcomeText(status)).toBe(
+            `${mr} merged at ${merged}, but nothing was released: - [blocker] the tag pipeline would not start`,
+          );
+          expect(yield* clearance(runId, "production")).toBe("");
+          expect(yield* clearance(runId, "rollback")).toBe("");
+        }),
+      ),
+  );
+
+  scenario(
+    `release on ${name}: a stage agent that pushed its tag and reports findings is still read, rolled back and gives the claim back`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, base, merged, model } = yield* stageable(name, {
+            "e2e-stage": "failed",
+          });
+          claimed.length = 0;
+          const runId = `r-app-tagged-findings-${name}`;
+          yield* rig.queueOutputs([
+            APP_ASSESSED,
+            {
+              ...stagedTag(name),
+              verdict: "findings",
+              findings: [{ severity: "blocker", title: "e2e-stage failed on stage" }],
+            },
+            {
+              writes: [forge.holding({ ...model, environments: deploys(base, base) })],
+              output: { verdict: "clean", stage: "v1.1.0" },
+            },
+          ]);
+          const status = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "go-1");
+              yield* run.answer("go-1", "Merge, tag and stage");
+              const end = yield* ended(run.status);
+              expect(Arr.map(yield* run.asked, (row) => row.decision)).not.toContain("production");
+              return end;
+            }),
+          );
+          yield* bin.restore();
+          expect(outcomeText(status)).toBe(
+            `${mr} merged at ${merged}, but stage failed after the merge: \`e2e-stage\` failed on v1.2.0's pipeline at ${PIPELINE_OF[name]}. Stage is back on what production carries, nothing went to production, and the merge stands: the fix is a new merge request`,
+          );
+          expect(yield* asked(runId, "rollback")).toContain("`e2e-stage` failed");
+          expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+        }),
+      ),
+  );
+
+  scenario(
     `release on ${name}: a rollback the forge cannot show fails the Run, keeps the claim and offers Release again`,
     () =>
       runEffect(
@@ -16882,6 +17965,74 @@ for (const name of ["gitlab", "github"] as const) {
       ),
   );
 
+  if (name === "gitlab") {
+    for (const late of [true, false]) {
+      scenario(
+        `release retargeted ${late ? "after staging rolls back" : "while claiming skips staging"} before another go`,
+        () =>
+          runEffect(
+            Effect.gen(function* () {
+              const { bin, forge, base, model, changed, staging } = yield* testable();
+              claimed.length = 0;
+              const runId = "r-retarget-stage";
+              const move = changed({ targetBranch: "other" });
+              const rollback = {
+                ...model,
+                mrs: Arr.map(model.mrs, (one) => ({ ...one, targetBranch: "other" })),
+              };
+              yield* rig.queueOutputs([
+                MR_STAGED,
+                staging,
+                { writes: [forge.holding(rollback)], output: UNSTAGED },
+              ]);
+              yield* driven(
+                {
+                  ...options(runId),
+                  host: late
+                    ? Layer.provide(mergingAfter(move), releaseHost())
+                    : releaseHost({}, move),
+                },
+                (run) =>
+                  Effect.gen(function* () {
+                    yield* goAsked(run.asked, "go-1");
+                    yield* run.answer("go-1", "Stage the merge request");
+                    const next = yield* until(
+                      () => run.asked,
+                      (rows) =>
+                        Arr.some(rows, (row) => row.decision !== "go-1" && row.answer === null),
+                    );
+                    expect(next.at(-1)?.decision).toBe(late ? "production" : "go-2");
+                    if (late) {
+                      yield* run.answer("production", "Send to production");
+                      const seen = yield* until(
+                        () =>
+                          Effect.all({
+                            asked: run.asked,
+                            status: run.status,
+                            why: parkedWhy(runId),
+                          }),
+                        ({ asked, status, why }) =>
+                          Arr.some(asked, (one) => one.decision === "go-2") ||
+                          status.status === "failed" ||
+                          why !== "",
+                      );
+                      expect(yield* wasAsked(runId, "unstage"), stringifyJson(seen)).toBe(true);
+                    }
+                    yield* run.answer("go-2", "Finish");
+                    yield* ended(run.status);
+                  }),
+              );
+              const current = yield* forge.model();
+              yield* bin.restore();
+              expect(current.environments).toEqual(deploys(base, base));
+              expect(current.merges ?? []).toEqual([]);
+              expect(yield* wasAsked(runId, "unstage")).toBe(late);
+              expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+            }),
+          ),
+      );
+    }
+  }
   scenario(
     `release on ${name}: failed CI after the production go rolls stage back and returns its claim before repair and a fresh go`,
     () =>
@@ -17700,6 +18851,110 @@ for (const name of ["gitlab", "github"] as const) {
       ),
   );
 
+  const stageLinks = (runId: string) =>
+    Effect.map(
+      Artefacts.use((artefacts) => artefacts.list(runId)),
+      (items) =>
+        Arr.map(
+          Arr.filter(items, (one) => one.role === "stage"),
+          (one) => ({ kind: one.kind, title: one.title, url: one.url ?? null }),
+        ),
+    );
+  const addressed = (model: ForgeModel, address?: string) => ({
+    ...model,
+    environments: Arr.map(model.environments ?? [], (env) =>
+      env.tier === "staging" && address !== undefined ? { ...env, url: address } : env,
+    ),
+  });
+
+  scenario(
+    `stage on ${name}: each environment stage carries is left as a stage link at the forge's address, kept after the rollback`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, onStage, unstaging } = yield* stageOn();
+          const runId = `r-stage-link-${name}`;
+          const address = "https://app.stage.example.com/";
+          yield* rig.queueOutputs([
+            MR_STAGED,
+            { writes: [forge.holding(addressed(onStage(), address))], output: STAGED_MR },
+            unstaging(),
+          ]);
+          const links = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "staged-1");
+              yield* run.answer("staged-1", "Done");
+              yield* ended(run.status);
+              return yield* stageLinks(runId);
+            }),
+          );
+          yield* bin.restore();
+          expect(links).toEqual([{ kind: "link", title: "stage", url: address }]);
+        }),
+      ),
+  );
+
+  scenario(
+    `stage on ${name}: staging again at an address seen before moves the one link back to it`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, onStage, unstaging } = yield* stageOn();
+          const runId = `r-stage-readdressed-${name}`;
+          const first = "https://a.stage.example.com/";
+          const at = (address: string) => ({
+            writes: [forge.holding(addressed(onStage(), address))],
+            output: STAGED_MR,
+          });
+          yield* rig.queueOutputs([
+            MR_STAGED,
+            at(first),
+            at("https://b.stage.example.com/"),
+            at(first),
+            unstaging(),
+          ]);
+          const links = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "staged-1");
+              yield* run.answer("staged-1", "Stage again");
+              yield* goAsked(run.asked, "staged-2");
+              yield* run.answer("staged-2", "Stage again");
+              yield* goAsked(run.asked, "staged-3");
+              yield* run.answer("staged-3", "Done");
+              yield* ended(run.status);
+              return yield* stageLinks(runId);
+            }),
+          );
+          yield* bin.restore();
+          expect(links).toEqual([{ kind: "link", title: "stage", url: first }]);
+        }),
+      ),
+  );
+
+  scenario(
+    `stage on ${name}: an environment with no address is linked without one, and staging it again keeps one link`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, staging, unstaging } = yield* stageOn();
+          const runId = `r-stage-unaddressed-${name}`;
+          yield* rig.queueOutputs([MR_STAGED, staging(), staging(), unstaging()]);
+          const links = yield* driven(options(runId), (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "staged-1");
+              yield* run.answer("staged-1", "Stage again");
+              yield* goAsked(run.asked, "staged-2");
+              yield* run.answer("staged-2", "Done");
+              yield* ended(run.status);
+              return yield* stageLinks(runId);
+            }),
+          );
+          yield* bin.restore();
+          expect(links).toEqual([{ kind: "link", title: "stage", url: null }]);
+        }),
+      ),
+  );
+
   scenario(
     `stage on ${name}: a checkout holding a commit the forge never had parks branch-force-pushed before any claim`,
     () =>
@@ -18490,7 +19745,7 @@ scenario("a general Run launches one generalist on the goal and ends with its su
       expect(said(result)).toBe(DONE.summary);
       const agents = yield* launched();
       expect(agents).toHaveLength(1);
-      expect(agents[0]?.args).toContain("--model opus --effort high");
+      expect(agents[0]?.args).toContain("--model opus --effort medium");
       const work = yield* asked("r-general", "task");
       expect(work).toContain(CHORE);
       expect(work).toContain(`Project root: ${rig.projectDir}`);
@@ -18500,21 +19755,105 @@ scenario("a general Run launches one generalist on the goal and ends with its su
   ),
 );
 
-scenario("a general Run whose agent was blocked fails with the agent's reason", () =>
+const APPROVAL = "restarting the VM's host needs the operator's approval";
+const WAITING = { summary: "The upgrade is staged.", blocked: APPROVAL };
+
+scenario(
+  "a blocked general Run asks Resume or Finish instead of failing, and Resume sends the same generalist back with its blocker",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([WAITING, DONE]);
+        const status = yield* driven(
+          { entry: shipped("general"), runId: "r-general-blocked", input: { goal: CHORE } },
+          (run) =>
+            Effect.gen(function* () {
+              const first = yield* goAsked(run.asked, "blocked");
+              expect((yield* run.status).status).not.toBe("failed");
+              expect(optionsOf([first], "blocked")).toEqual(["Resume", "Finish"]);
+              expect(recommendedOf([first], "blocked")).toEqual({
+                recommended: "Resume",
+                shortfall: null,
+              });
+              expect(first.prompt).toContain(APPROVAL);
+              yield* run.answer("blocked", "Resume");
+              return yield* ended(run.status);
+            }),
+        );
+
+        expect(status).toMatchObject({ status: "complete", value: DONE.summary });
+        expect(yield* asked("r-general-blocked", "task-2")).toContain(APPROVAL);
+        expect(yield* launched()).toHaveLength(1);
+      }),
+    ),
+);
+
+scenario("a general Run blocked again after Resume asks a second time under a new name", () =>
   runEffect(
     Effect.gen(function* () {
-      yield* rig.queueOutputs([{ summary: "Nothing upgraded.", blocked: "the VM is down" }]);
-      const result = yield* ran({
-        entry: shipped("general"),
-        runId: "r-general-blocked",
-        input: { goal: CHORE },
-      });
+      yield* rig.queueOutputs([WAITING, WAITING, DONE]);
+      const status = yield* driven(
+        { entry: shipped("general"), runId: "r-general-blocked-2", input: { goal: CHORE } },
+        (run) =>
+          Effect.gen(function* () {
+            yield* goAsked(run.asked, "blocked");
+            yield* run.answer("blocked", "Resume");
+            yield* goAsked(run.asked, "blocked-2");
+            yield* run.answer("blocked-2", "Resume");
+            return yield* ended(run.status);
+          }),
+      );
 
-      expect(result._tag === "Failure" && result.failure).toBeInstanceOf(WorkflowError);
-      expect(reasonOf(result)).toBe("the VM is down");
+      expect(status).toMatchObject({ status: "complete", value: DONE.summary });
     }),
   ),
 );
+
+scenario("finishing a blocked general Run completes it with the blocker in its result", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([WAITING]);
+      const status = yield* driven(
+        { entry: shipped("general"), runId: "r-general-finish", input: { goal: CHORE } },
+        (run) =>
+          Effect.gen(function* () {
+            yield* goAsked(run.asked, "blocked");
+            yield* run.answer("blocked", "Finish");
+            return yield* ended(run.status);
+          }),
+      );
+
+      expect(status.status).toBe("complete");
+      expect(outcomeText(status)).toContain(WAITING.summary);
+      expect(outcomeText(status)).toContain(APPROVAL);
+    }),
+  ),
+);
+
+for (const [named, output] of [
+  ["failed", { summary: "Nothing upgraded.", failed: "the VM is down" }],
+  [
+    "both blocked and failed",
+    { summary: "Nothing upgraded.", blocked: APPROVAL, failed: "the VM is down" },
+  ],
+] as const) {
+  scenario(
+    `a general Run whose agent reported ${named} fails with the failed reason and asks nothing`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const runId = `r-general-failed-${named.length}`;
+          yield* rig.queueOutputs([output]);
+          const result = yield* ran({ entry: shipped("general"), runId, input: { goal: CHORE } });
+
+          expect(result._tag === "Failure" && result.failure).toBeInstanceOf(WorkflowError);
+          expect(reasonOf(result)).toBe("the VM is down");
+          expect(yield* wasAsked(runId, "task-2")).toBe(false);
+          expect(yield* questions(runId)).toEqual([]);
+        }),
+      ),
+  );
+}
 
 scenario(
   "a general Run at the Projects root is told the root is not a repository, and elsewhere is not",
@@ -18666,10 +20005,9 @@ const improved = (
     Effect.gen(function* () {
       const made = yield* loaded(shipped("self-improve"), runId);
       yield* admit({ runId, workflow: made.workflow.name, input });
+      const payload = { runId, input };
       // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Authored modules expose Schema.Unknown failures; this test records their actual result.
-      return yield* made.workflow
-        .execute({ runId, input })
-        .pipe(Effect.result, Effect.provide(made.layer));
+      return yield* made.workflow.execute(payload).pipe(Effect.result, Effect.provide(made.layer));
     }),
     host,
   );
@@ -20807,13 +22145,19 @@ const TUNE_REVIEWED = {
   measurement_valid: true,
 };
 
+const TUNE_MR = {
+  project: "gitlab.example.com/group/project",
+  iid: "7",
+  state: "open",
+  targetBranch: "master",
+} as const;
 const tuneForge = Effect.gen(function* () {
   const bin = yield* FakeBin.make(`${rig.root}/bin`);
   const forge = yield* forgeOnPath(bin, "gitlab", {
     installed: true,
     loggedIn: [FORGE_HOST.gitlab],
     login: "tester",
-    mrs: [],
+    mrs: [TUNE_MR],
   });
   yield* forgeOnPath(bin, "github", { installed: true, loggedIn: [], login: null, mrs: [] });
   return { bin, forge };
@@ -21156,7 +22500,13 @@ const openedOn = (
     output,
   };
 };
-const MR_31 = { project: PROJECT.gitlab, iid: "31", state: "open", head: "OPENED_AT" } as const;
+const MR_31 = {
+  project: PROJECT.gitlab,
+  iid: "31",
+  state: "open",
+  head: "OPENED_AT",
+  targetBranch: "master",
+} as const;
 const onGitlab = (mrs: ForgeModel["mrs"], more: Partial<ForgeModel> = {}) =>
   ({
     installed: true,
@@ -21348,7 +22698,15 @@ scenario(
           (yield* exec(["git", "branch", "--show-current"], { cwd: rig.projectDir })).stdout,
         );
         yield* forge.set(
-          onGitlab([{ project: PROJECT.gitlab, iid: "31", state: "open", sourceBranch: branch }]),
+          onGitlab([
+            {
+              project: PROJECT.gitlab,
+              iid: "31",
+              state: "open",
+              sourceBranch: branch,
+              targetBranch: "master",
+            },
+          ]),
         );
         const minor = (title: string) => ({
           ...OPENED_CI,
@@ -21997,7 +23355,7 @@ scenario(
         expect(reasonOf(result)).toContain(`accepted tradeoff: ${tradeoff}`);
         expect(yield* wasAsked(runId, "drop")).toBe(false);
         expect(yield* wasAsked(runId, "mr")).toBe(false);
-        expect((yield* forge.model()).mrs ?? []).toEqual([]);
+        expect((yield* forge.model()).mrs ?? []).toEqual([TUNE_MR]);
         const body = yield* readText(`${runDir(dir, runId)}/handoffs/tune-up-merge-request.md`);
         const [table, rest] = Str.split(body, "### Accepted tradeoffs");
         expect(table).toContain("| bench.size | guardrail |");
@@ -22626,7 +23984,7 @@ const withForges = (body: () => Promise<void>) =>
     }),
   );
 
-export const SHARES = 12;
+export const SHARES = 64;
 
 // WARNING: Hashing each name means adding one moves no other share.
 export const split = (names: ReadonlyArray<string>, of: number) => {

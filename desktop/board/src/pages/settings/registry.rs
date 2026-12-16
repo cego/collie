@@ -46,16 +46,17 @@ pub struct Setting {
     pub group: &'static str,
     pub label: String,
     pub description: String,
-    /// `minutes`, `tokens` or `percent`.
+    /// `minutes`, `tokens`, `percent` or `days`.
     pub unit: Option<&'static str>,
     /// This Machine's alone: never shared with the Flock.
     pub machine: bool,
 }
 
-pub const HARNESS_NAMES: [&str; 4] = ["claude", "codex", "opencode", "pi"];
+pub const HARNESS_NAMES: [&str; 5] = ["claude", "codex", "opencode", "pi", "antigravity"];
 
 fn harness_title(harness: &str) -> &'static str {
     match harness {
+        "antigravity" => "Antigravity",
         "claude" => "Claude Code",
         "codex" => "Codex",
         "opencode" => "OpenCode",
@@ -192,6 +193,47 @@ pub fn settings() -> Vec<Setting> {
                 "How hard every step's agent thinks, unless the step names its own. Unset leaves it to the harness.",
             ),
         ),
+        of(
+            "models",
+            List,
+            "",
+            words(
+                "Agents",
+                "Model pool",
+                "Enabled harnesses or harness/model entries that auto-routing may pick from, separated by commas. Empty keeps the single harness/model default.",
+            ),
+        ),
+        of(
+            "role_models",
+            Json,
+            "",
+            words(
+                "Agents",
+                "Role model overrides",
+                "Optional JSON object mapping \"<role>\" or \"<role>:<domain>\" to an ordered list of harness or harness/model entries that override auto-routing.",
+            ),
+        ),
+        of(
+            "decision_api_key",
+            Text,
+            "",
+            words(
+                "Agents",
+                "Decision classifier API key",
+                "Optional Gemini API key for classifying ambiguous work domains when repository stack detection returns general. Empty uses GEMINI_API_KEY if set, or skips classification.",
+            )
+            .machine(),
+        ),
+        of(
+            "decision_model",
+            Text,
+            "gemini-decision-2",
+            words(
+                "Agents",
+                "Decision classifier model",
+                "Gemini Decision model used to classify ambiguous work domains when an API key is configured.",
+            ),
+        ),
     ];
     for harness in HARNESS_NAMES {
         let title = harness_title(harness);
@@ -217,6 +259,36 @@ pub fn settings() -> Vec<Setting> {
                 "Agents",
                 "Fall back to",
                 "When the agent a step would run on has used up its subscription, the step runs on the first of these with usage left: a harness, or harness/model, in order. Empty keeps it waiting for the reset.",
+            ),
+        ),
+        of(
+            "manager.agent",
+            Text,
+            "claude/opus",
+            words(
+                "Agents",
+                "Project Manager",
+                "The harness, or harness/model, every Project's Manager runs on, unless its Project overrides it.",
+            ),
+        ),
+        of(
+            "manager.effort",
+            Text,
+            "high",
+            words(
+                "Agents",
+                "Project Manager's reasoning effort",
+                "How hard every Project's Manager thinks, unless its Project overrides it.",
+            ),
+        ),
+        of(
+            "manager.fallbacks",
+            List,
+            "",
+            words(
+                "Agents",
+                "Project Manager falls back to",
+                "When a Project Manager's agent has used up its subscription, the first of these with usage left: a harness, or harness/model, in order.",
             ),
         ),
         choice(
@@ -277,7 +349,7 @@ pub fn settings() -> Vec<Setting> {
             words(
                 "Agents",
                 "Claude Code's auto-compact window",
-                "Where Claude Code compacts by itself: a whole number of tokens from 100000 to 1000000, or auto for the model's own window. Claude Code agents only, from the next one started.",
+                "Where Claude Code and OpenCode compact by themselves: a whole number of tokens from 100000 to 1000000, or auto for the model's own window. Applies to Claude Code and OpenCode agents, from the next one started.",
             )
             .unit("tokens"),
         ),
@@ -365,6 +437,17 @@ pub fn settings() -> Vec<Setting> {
                 "While available memory is under this percent of the Machine's total, a new agent, Check pass or collie verify waits. Memory pressure alone never holds work. 0 never holds.",
             )
             .unit("percent"),
+        ),
+        of(
+            "cpu_hold",
+            Text,
+            "1.5",
+            words(
+                "Runs",
+                "Hold Checks at high CPU load",
+                "Check passes and collie verify wait when the one-minute load reaches this multiple of the Machine's effective cores. Set off to disable the wait.",
+            )
+            .machine(),
         ),
         of(
             "check_concurrency",
@@ -459,6 +542,17 @@ pub fn settings() -> Vec<Setting> {
             .unit("minutes"),
         ),
         of(
+            "board.done_days",
+            Number,
+            "1",
+            words(
+                "Board",
+                "Days in Done",
+                "How many whole days a Finished Task stays in Done after its last activity. Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks stay until you see them. Raising it leaves archived Tasks archived.",
+            )
+            .unit("days"),
+        ),
+        of(
             "run_model",
             Boolean,
             "true",
@@ -466,6 +560,16 @@ pub fn settings() -> Vec<Setting> {
                 "Board",
                 "Run model",
                 "Whether the host keeps every Run in memory and serves the board from it. Off reads every Run from disk on each change, as before. Read when the host starts.",
+            ),
+        ),
+        of(
+            "projects.create_suggested",
+            Boolean,
+            "false",
+            words(
+                "Board",
+                "Suggested Projects",
+                "Whether Collie creates a suggested Project and moves its Tasks in by itself (create them), or leaves it suggested for you to create or dismiss (ask me). A suggestion a Project was ever created from or names is never created again.",
             ),
         ),
         of(

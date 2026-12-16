@@ -37,7 +37,25 @@ const cliProgram = Effect.promise(() =>
   ),
 );
 
-const chosen = args[0] === "herdr" && args[1] === "compaction" ? compactionProgram : cliProgram;
+const agyHookProgram = Effect.gen(function* () {
+  const controlDir = args[2] ?? "";
+  const sessionFile = args[3] ?? "";
+  const tty = args[4] ?? "/dev/tty";
+  const [stdin, { recordAgyEvent }, { writeEvent }] = yield* Effect.promise(() =>
+    Promise.all([Bun.stdin.text(), import("./antigravity"), import("./compactors")]),
+  );
+  const line = yield* recordAgyEvent(controlDir, sessionFile, tty, stdin, { writeEvent }).pipe(
+    Effect.orElseSucceed(() => "{}"),
+  );
+  yield* Console.log(line);
+});
+
+const chosen =
+  args[0] === "herdr" && args[1] === "compaction"
+    ? compactionProgram
+    : args[0] === "herdr" && args[1] === "agy-hook"
+      ? agyHookProgram
+      : cliProgram;
 
 // WARNING: Written out here so this file loads no Collie module.
 if (args[0] === "supervise-check") {

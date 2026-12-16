@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
-import { Data, Effect, Option, Queue, Schema, flow, Result } from "effect";
+import * as Str from "effect/String";
+import { Clock, Data, Effect, Option, Queue, Schema, flow, Result } from "effect";
 
 const CLIENT_INFO = { name: "collie", version: "0", title: "Collie" };
 
@@ -35,6 +36,7 @@ export interface CodexParams {
 }
 
 export interface CodexClient {
+  readonly url?: string;
   call(method: string, params: CodexParams): Effect.Effect<unknown, CodexError>;
   readonly notifications: Queue.Dequeue<{ method: string; params: unknown }>;
 }
@@ -124,6 +126,7 @@ const open = (url: string) =>
           resume(
             Effect.succeed({
               client: {
+                url,
                 call,
                 notifications,
               },
@@ -216,11 +219,55 @@ const decoded = <S extends Schema.Top>(what: string, schema: S, value: Reply["re
     Effect.mapError((cause) => failed(`${what}: ${String(cause)}`)),
   );
 
+const CODEX_CACHE_MAX = 512;
+const ASKED_QUESTIONS_TTL_MS = 1000;
+
+const boundThreadCache = new Map<string, string>();
+const boundThreadKey = (url: string, cwd: string) => `${url}\0${cwd}`;
+
+interface CachedAskedQuestions {
+  readonly at: number;
+  readonly questions: ReadonlyArray<{
+    readonly id: string;
+    readonly questions: ReadonlyArray<typeof AsyncQuestion.Type>;
+  }>;
+}
+const askedQuestionsCache = new Map<string, CachedAskedQuestions>();
+const askedQuestionsKey = (url: string, threadId: string) => `${url}\0${threadId}`;
+
+export const cachedBoundThread = (url: string, cwd: string) =>
+  boundThreadCache.get(boundThreadKey(url, cwd)) ?? null;
+
+export const invalidateBoundThread = (url: string, cwd?: string) => {
+  if (cwd !== undefined) {
+    const threadId = boundThreadCache.get(boundThreadKey(url, cwd));
+    boundThreadCache.delete(boundThreadKey(url, cwd));
+    if (threadId !== undefined) {
+      askedQuestionsCache.delete(askedQuestionsKey(url, threadId));
+    }
+    return;
+  }
+  const prefix = `${url}\0`;
+  for (const key of boundThreadCache.keys()) {
+    if (Str.startsWith(prefix)(key)) {
+      boundThreadCache.delete(key);
+    }
+  }
+  for (const key of askedQuestionsCache.keys()) {
+    if (Str.startsWith(prefix)(key)) {
+      askedQuestionsCache.delete(key);
+    }
+  }
+};
+
 // WARNING: more than one of the agent's own threads is refused, not guessed at; ephemeral and sub-agent threads do not count.
-export const boundThread = Effect.fn("Codex.boundThread")(function* (
-  client: CodexClient,
-  cwd: string,
-) {
+export const boundThread = Effect.fnUntraced(function* (client: CodexClient, cwd: string) {
+  if (client.url !== undefined) {
+    const cached = boundThreadCache.get(boundThreadKey(client.url, cwd));
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
   const loaded = yield* decoded(
     "thread/loaded/list",
     LoadedList,
@@ -259,8 +306,47 @@ export const boundThread = Effect.fn("Codex.boundThread")(function* (
           `no thread of this agent's on this endpoint: ${Arr.join(elsewhere, ", ")} — not ${cwd}`,
         );
   }
+  if (client.url !== undefined) {
+    if (boundThreadCache.size >= CODEX_CACHE_MAX) {
+      boundThreadCache.clear();
+    }
+    boundThreadCache.set(boundThreadKey(client.url, cwd), threadId);
+  }
   return threadId;
 });
+
+export const withBoundThread = <A, E, R>(
+  client: CodexClient,
+  cwd: string,
+  use: (threadId: string) => Effect.Effect<A, E | CodexError, R>,
+) =>
+  Effect.gen(function* () {
+    const hadCached =
+      client.url !== undefined && boundThreadCache.has(boundThreadKey(client.url, cwd));
+    const threadId = yield* boundThread(client, cwd);
+    if (threadId === null) {
+      return null;
+    }
+    if (!hadCached) {
+      return yield* use(threadId);
+    }
+    return yield* use(threadId).pipe(
+      Effect.catchIf(
+        (cause): cause is CodexError => cause instanceof CodexError,
+        () =>
+          Effect.gen(function* () {
+            if (client.url !== undefined) {
+              invalidateBoundThread(client.url, cwd);
+            }
+            const fresh = yield* boundThread(client, cwd);
+            if (fresh === null) {
+              return null;
+            }
+            return yield* use(fresh);
+          }),
+      ),
+    );
+  });
 
 // WARNING: null is not zero: no model request yet, or usage invalidated by a compaction.
 export const currentContext = Effect.fn("Codex.currentContext")(function* (
@@ -304,20 +390,31 @@ export const compactionItems = Effect.fn("Codex.compactionItems")(function* (
 });
 
 // WARNING: Codex's question tool returns at once, so this message is all there is of a question.
-export const askedQuestions = Effect.fn("Codex.askedQuestions")(function* (
-  client: CodexClient,
-  threadId: string,
-) {
+export const askedQuestions = Effect.fnUntraced(function* (client: CodexClient, threadId: string) {
+  const now = yield* Clock.currentTimeMillis;
+  if (client.url !== undefined) {
+    const cached = askedQuestionsCache.get(askedQuestionsKey(client.url, threadId));
+    if (cached !== undefined && now - cached.at < ASKED_QUESTIONS_TTL_MS) {
+      return cached.questions;
+    }
+  }
   const items = yield* decoded(
     "thread/items/list",
     ItemsList,
     yield* client.call("thread/items/list", { threadId, sortDirection: "desc", limit: 100 }),
   );
-  return Arr.reverse(
+  const questions = Arr.reverse(
     Arr.flatMap(items.data, ({ item }) =>
       item.questions?.length ? [{ id: item.id, questions: item.questions }] : [],
     ),
   );
+  if (client.url !== undefined) {
+    if (askedQuestionsCache.size >= CODEX_CACHE_MAX) {
+      askedQuestionsCache.clear();
+    }
+    askedQuestionsCache.set(askedQuestionsKey(client.url, threadId), { at: now, questions });
+  }
+  return questions;
 });
 
 // WARNING: read the turn's own terminal status; never infer completion from idleness.

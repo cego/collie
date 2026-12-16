@@ -37,6 +37,11 @@ Rules:
 - Set `forge: true` on a finding about the merge request's description, which no commit
   changes, and cite the requirement that asks for the text as its `file` and `line`.
 - Finding nothing is a real answer: an empty findings list with a `clean` verdict.
+- On changes touching SQLite schemas, queries, caches, or Schema decoding, check the five
+  **Data & Query Rules** in `AGENTS.md`: no wide `WITHOUT ROWID` tables or unindexed
+  `json_extract` predicates, no full-log replays on hot paths, no N+1 queries inside loops, no
+  unhoisted `Schema.decode*` inside loops, and `EXPLAIN QUERY PLAN` / statement-count coverage for
+  new hot queries.
 
 ## Fallback
 

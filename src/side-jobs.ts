@@ -14,7 +14,12 @@ import { SESSIONS_EVERY, liveHerds } from "./herds";
 import type { LiveHerd } from "./herds";
 import { landingNow } from "./landing";
 import { settleMerges } from "./merges";
-import type { MrPanels } from "./merges";
+import { recordAudit } from "./audit";
+import { Started } from "./board-model";
+import { runDir } from "./engine";
+import type { HostServices, RegistryApi } from "./engine";
+import type { Context } from "effect";
+import type { MrPanels, Repair } from "./merges";
 import { settleWatches } from "./mr-watch";
 import type { Watches } from "./mr-watch";
 import { startRequested } from "./review-requests";
@@ -24,12 +29,16 @@ import type { WatchRow } from "./store";
 import { shell } from "./mr";
 import { append as appendNews, newsPath, read as readNews, retired, supersede } from "./news";
 import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember } from "./proactive";
+import { MANAGER_REPLY, managerTurns, managersHear } from "./manager-wake";
+import { forwardHeard } from "./manager-forward";
+import { hostInstallation } from "./project";
+import type { ProjectRef } from "./project";
 import { latest, readDispositions } from "./disposition";
 import { readSeen } from "./seen";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { herdDir, machineHerd } from "./steering";
-import { listTasks } from "./task";
+import { listLiveTasks } from "./task";
 import { nowIso } from "./time";
 import { sweepJoining } from "./cleanup";
 import type { Sweeper } from "./cleanup";
@@ -42,6 +51,7 @@ import { ConnectionRows } from "./connection-rows";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
 import { gitSyncRead, syncer } from "./costs";
+import { recordPass } from "./host-metrics";
 import { everyOnForge } from "./syncers/forge";
 import { BACKSTOP_EVERY, everyOnGit, gitBackstop } from "./syncers/git";
 import { everyOnModules } from "./syncers/modules";
@@ -84,6 +94,7 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   for (const event of disputes) {
     held.add(event.key);
   }
+  const heard: Array<string> = [];
   for (const event of [...eventsIn(runs, drifting, ready, done), ...disputes]) {
     if (!held.has(event.key) || (said.has(event.key) && !gone.has(event.key))) {
       continue;
@@ -98,11 +109,18 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
     if (queued !== null) {
       yield* remember(dir, event.key, yield* nowIso);
     }
+    if (queued === true) {
+      heard.push(event.run);
+    }
   }
   yield* supersede(
     file,
-    (item) => Str.startsWith("recovery-failing:")(item.key) || held.has(item.key),
+    (item) =>
+      Str.startsWith("recovery-failing:")(item.key) ||
+      Str.startsWith(MANAGER_REPLY)(item.key) ||
+      held.has(item.key),
   );
+  return heard;
 });
 
 const disposed = Effect.fn("SideJobs.disposed")(function* (runs: ReadonlyArray<RunFacts>) {
@@ -131,7 +149,10 @@ const news = Effect.fn("SideJobs.news")(function* (
     return;
   }
   // WARNING: unread Tasks would put every Run in the host's own Herd and retire the rest's News.
-  const herdOfTask = new Map(Arr.map(yield* listTasks, (task) => [task.id, task.herd ?? null]));
+  const tasks = yield* listLiveTasks;
+  const herdOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.herd ?? null]));
+  const here = yield* hostInstallation(env.stateDir);
+  const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project ?? null]));
   const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   for (const { herd } of sessions) {
     if (herd === null) {
@@ -141,7 +162,19 @@ const news = Effect.fn("SideJobs.news")(function* (
       runs,
       (run) => ((run.task === null ? null : herdOfTask.get(run.task)) ?? own) === herd,
     );
-    yield* sayWhatHappened(env.stateDir, herd, mine, views, done);
+    const elsewhere = new Map<string, ProjectRef>();
+    const owners = Arr.map(mine, (run) => {
+      const ref = run.task === null ? null : (projectOfTask.get(run.task) ?? null);
+      if (ref !== null && here !== null && ref.installation !== here) {
+        elsewhere.set(run.id, ref);
+      }
+      return { id: run.id, project: ref === null || elsewhere.has(run.id) ? null : ref.id };
+    });
+    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done);
+    yield* managersHear(env, owners, heard);
+    if (here !== null && elsewhere.size > 0) {
+      yield* forwardHeard(env, here, yield* newsPath(env.stateDir, herd), elsewhere, heard);
+    }
   }
 });
 
@@ -267,6 +300,7 @@ export const gitSync = <E, R>(
       }
       const took = (yield* Clock.currentTimeMillis) - start;
       gitSyncRead(took);
+      yield* recordPass("git_sync", took);
       if (took >= GIT_SLOW_MS) {
         yield* Effect.logWarning(`git sync read ${due.size} branches in ${took} ms`);
       }
@@ -339,6 +373,39 @@ const demanding = (rows: ReadonlyArray<WatchRow>) => {
   return demand;
 };
 
+export const repairOver = (
+  registry: RegistryApi,
+  env: PluginEnv,
+  hosted: Context.Context<HostServices>,
+) => {
+  const repair: Repair = (owner, mr, head) =>
+    Effect.gen(function* () {
+      const request = `repair:${mr}:${head}`;
+      const generation = yield* registry.resolve({ project: owner.project, id: "repair" });
+      const admitted = yield* registry.start({
+        generation,
+        request,
+        project: owner.project,
+        task: owner.task ?? owner.id,
+        input: { mr },
+      });
+      if (admitted.fresh) {
+        yield* recordAudit(runDir(env.stateDir, admitted.runId), {
+          operation: "start",
+          request,
+          origin: "host",
+          reason: `${mr} conflicts with its target at ${head}`,
+          result: Started,
+          value: admitted,
+        });
+      }
+    }).pipe(
+      Effect.provideContext(hosted),
+      Effect.catch(({ reason }) => Effect.logWarning(`could not repair ${mr}`, reason)),
+    );
+  return repair;
+};
+
 export const mergeWatch = <E, R>(opts: {
   readonly env: PluginEnv;
   readonly board: Effect.Effect<
@@ -350,6 +417,7 @@ export const mergeWatch = <E, R>(opts: {
   readonly record: (runId: string, url: string) => Effect.Effect<void>;
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
   readonly watches: Watches;
+  readonly repair?: Repair;
   readonly requested: Requested;
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
@@ -387,6 +455,7 @@ export const mergeWatch = <E, R>(opts: {
       views,
       runs,
       record: opts.record,
+      repair: opts.repair,
       stop: opts.stop,
       gitlabHost,
       now: yield* Clock.currentTimeMillis,
@@ -451,6 +520,7 @@ export const sideJobs = <E, R>(opts: {
   readonly record: (runId: string, url: string) => Effect.Effect<void>;
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
   readonly watches: Watches;
+  readonly repair?: Repair;
   readonly requested: Requested;
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
@@ -491,6 +561,7 @@ export const sideJobs = <E, R>(opts: {
           }),
         ),
         keepTerminals(env, herdr),
+        managerTurns(env, herdr),
       ],
       { concurrency: "unbounded", discard: true },
     ),

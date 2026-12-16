@@ -16,6 +16,7 @@ import type { TrialRecords } from "./trial-model";
 const ReviewedOutput = Schema.fromJsonString(
   Schema.Struct({ findings: Schema.optionalKey(Schema.Array(ReviewedFinding)) }),
 );
+const decodeReviewedOutput = Schema.decodeUnknownEffect(ReviewedOutput);
 
 export const trialRecordsOf = Effect.fn("Trial.records")(function* (
   stateDir: string,
@@ -28,7 +29,7 @@ export const trialRecordsOf = Effect.fn("Trial.records")(function* (
     Arr.filter(yield* readLaunches(runId), (one) => one.role === REVIEW_ROLE),
     (one) =>
       fs.readFileString(one.output).pipe(
-        Effect.flatMap(Schema.decodeUnknownEffect(ReviewedOutput)),
+        Effect.flatMap(decodeReviewedOutput),
         Effect.map((read) => Option.some(read.findings ?? [])),
         Effect.orElseSucceed(() => Option.none()),
       ),

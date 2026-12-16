@@ -2,9 +2,11 @@ import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import * as Arr from "effect/Array";
 import {
+  Clock,
   Deferred,
   Duration,
   Effect,
+  Cause,
   Exit,
   Fiber,
   FileSystem,
@@ -62,7 +64,7 @@ import {
   projectFocus,
   worthSpeaking,
 } from "./flock-tools";
-import type { FlockBatch, FlockChat } from "./flock-tools";
+import type { DescriptionTold, FlockBatch, FlockChat } from "./flock-tools";
 import { actionsLog } from "./sent";
 
 const SessionFile = Schema.fromJsonString(
@@ -126,6 +128,9 @@ interface Voice {
 const SETTLE = "3 seconds";
 
 const LOOK_AGAIN = "2 minutes";
+
+// WARNING: ponytail: one prompt-cache lifetime for every harness; a value per harness if one is known to differ.
+const WARM = Duration.minutes(5);
 
 export const MANAGER_DEADLINE = Duration.minutes(10);
 
@@ -231,6 +236,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   readonly dir: string;
   readonly conversation: string;
   readonly machines: FlockChat["machines"];
+  readonly projects?: FlockChat["projects"];
   readonly proactive: () => boolean;
   readonly machineRule: FlockChat["machineRule"];
   readonly setMachineRule: FlockChat["setMachineRule"];
@@ -273,6 +279,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   // WARNING: absent is a Project's focus; a Task's chat reads its Task context through Desktop.
   readonly focus?: (
     flock: FlockChat,
+    told: DescriptionTold,
   ) => Effect.Effect<
     string | undefined,
     never,
@@ -305,6 +312,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   let carried: ReadonlyArray<Staged> | undefined;
   let noticed: FlockBatch | undefined;
   let focus: string | undefined;
+  let told: DescriptionTold & { readonly session: string } = { session: "", last: undefined };
   const asking = new Map<string, Deferred.Deferred<Answers>>();
   const questions = new Set<string>();
   const clicked = new Map<string, Answers>();
@@ -320,6 +328,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   let hereFor: string | undefined;
   const flock: FlockChat = {
     machines: opts.machines,
+    projects: opts.projects,
     conversation:
       opts.scope === undefined ? opts.conversation : `${opts.conversation}/${scopeKey(opts.scope)}`,
     ...(opts.scope !== undefined && { scope: opts.scope, projectName: opts.projectName }),
@@ -350,6 +359,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   // WARNING: grows by one key per item spoken of, for as long as Desktop runs.
   const spoken = new Set<string>();
   let resting = false;
+  let lastEnded: number | undefined;
   const ask = (toolUseID: string, signal: AbortSignal) => {
     // WARNING: a Desktop turn has nobody to click an answer, so it gets none.
     if (said === undefined) {
@@ -525,7 +535,8 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     const heard = yield* PubSub.subscribe(running.events);
     let finished = false;
     yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
+      Effect.map(Clock.currentTimeMillis, (now) => {
+        lastEnded = now;
         said = undefined;
         carried = undefined;
         noticed = undefined;
@@ -552,7 +563,10 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     said = voice.said;
     carried = voice.files;
     noticed = voice.said === undefined ? undefined : voice.news;
-    focus = yield* (opts.focus ?? projectFocus)(flock).pipe(Effect.provideContext(services));
+    if (told.session !== id) {
+      told = { session: id, last: undefined };
+    }
+    focus = yield* (opts.focus ?? projectFocus)(flock, told).pipe(Effect.provideContext(services));
     turning = running;
     yield* tell;
     yield* running.session.offer(content);
@@ -586,21 +600,19 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     );
   });
 
-  // WARNING: News is the whole Flock's, so a Project's chat neither hears it nor speaks first.
-  const waiting =
-    opts.scope === undefined
-      ? heardNews(flock).pipe(
-          Effect.map(({ batch }) => batch),
-          Effect.provideContext(services),
-          Effect.orElseSucceed(() => flockBatch([])),
-        )
-      : Effect.succeed(flockBatch([]));
+  const waiting = heardNews(flock).pipe(
+    Effect.map(({ batch }) => batch),
+    Effect.provideContext(services),
+    Effect.orElseSucceed(() => flockBatch([])),
+  );
 
   const speakFirst: Effect.Effect<void> = Effect.gen(function* () {
-    if (opts.scope !== undefined || !opts.proactive() || resting) {
+    if (!opts.proactive() || resting) {
       return;
     }
-    const fresh = worthSpeaking(yield* waiting, spoken);
+    const now = yield* Clock.currentTimeMillis;
+    const warmCache = lastEnded !== undefined && now - lastEnded < Duration.toMillis(WARM);
+    const fresh = worthSpeaking(yield* waiting, spoken, warmCache);
     if (fresh === null) {
       return;
     }
@@ -744,10 +756,19 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
       Effect.gen(function* () {
         // WARNING: forked into the chat's own scope, so a Manager past the deadline keeps its turn and its reply lands in its conversation.
         const answering = yield* consulting(question).pipe(Effect.forkIn(scope));
-        return yield* Fiber.join(answering).pipe(
-          Effect.timeoutOption(MANAGER_DEADLINE),
-          Effect.map(Option.getOrElse(() => ({ session: id, unanswered: true as const }))),
-        );
+        const ended = yield* Fiber.await(answering).pipe(Effect.timeoutOption(MANAGER_DEADLINE));
+        const consulted: Consulted = Option.match(ended, {
+          onNone: () => ({ session: id, unanswered: true as const }),
+          onSome: Exit.match({
+            onSuccess: (answered) => answered,
+            onFailure: (cause) => ({
+              refused: Cause.hasInterruptsOnly(cause)
+                ? "its chat closed before it answered, since its host's Manager now listens; ask again to reach that Manager"
+                : `its chat failed before it answered: ${Str.split(Cause.pretty(cause), "\n")[0]}`,
+            }),
+          }),
+        });
+        return consulted;
       }),
     transcript: Effect.suspend(() => drivers[heldOn]?.transcript(id) ?? Effect.succeed([])),
     conversations: Effect.suspend(() =>

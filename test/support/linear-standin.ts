@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
+import * as Option from "effect/Option";
 import { pipe } from "effect/Function";
 import { Schema } from "effect";
 
@@ -9,7 +10,7 @@ export interface StandInIssue {
   readonly title: string;
   readonly url: string;
   readonly priority: number;
-  readonly state: { readonly name: string; readonly type: string };
+  readonly state: { readonly id?: string; readonly name: string; readonly type: string };
   readonly assignee: { readonly name: string } | null;
   readonly project: string;
   readonly team: string;
@@ -29,15 +30,25 @@ export interface StandInTeam {
   readonly name: string;
 }
 
+export interface StandInState {
+  readonly id: string;
+  readonly name: string;
+  readonly type: string;
+  readonly position: number;
+  readonly team: string;
+}
+
 export interface StandInProject {
   readonly id: string;
   readonly slugId: string;
   readonly name: string;
   readonly url: string;
+  content?: string;
+  description?: string;
 }
 
-// WARNING: lost makes the issue and then answers 500, as a reply dropped after Linear acted would.
-export type StandInFault = "partial" | "rate" | "forbidden" | "lost";
+// WARNING: lost makes the issue and then answers 500, as a reply dropped after Linear acted would; scope refuses only a write.
+export type StandInFault = "partial" | "rate" | "forbidden" | "lost" | "scope";
 
 // WARNING: one workspace, as one key sees Linear; a key for another workspace is a changed organization.
 export interface LinearStandIn {
@@ -46,9 +57,11 @@ export interface LinearStandIn {
   readonly viewer: { readonly id: string; readonly name: string; readonly email: string };
   readonly projects: Array<StandInProject>;
   readonly teams: Array<StandInTeam>;
+  readonly states: Array<StandInState>;
   readonly issues: Array<StandInIssue>;
   readonly comments: Array<StandInComment>;
   readonly faults: Array<StandInFault>;
+  beforeStates?: () => Promise<void>;
   readonly seen: Array<{
     readonly operation: string;
     readonly authorization: string | null;
@@ -73,7 +86,9 @@ const Asked = Schema.Struct({
     description: Schema.optionalKey(Schema.String),
     projectId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     issueId: Schema.optionalKey(Schema.String),
+    stateId: Schema.optionalKey(Schema.String),
     body: Schema.optionalKey(Schema.String),
+    ids: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
 });
 const decodeAsked = Schema.decodeUnknownPromise(Asked);
@@ -99,7 +114,7 @@ export const standIn = () => {
     title: `Payments work ${n}`,
     url: `https://linear.app/cego/issue/PAY-${n}`,
     priority: n % 5,
-    state: { name: type === "completed" ? "Done" : "Todo", type },
+    state: { id: `state-${type}`, name: type === "completed" ? "Done" : "Todo", type },
     assignee: n % 2 === 0 ? { name: "Ann" } : null,
     project: project.id,
     team: "team-pay",
@@ -112,6 +127,12 @@ export const standIn = () => {
     teams: [
       { id: "team-pay", key: "PAY", name: "Payments" },
       { id: "team-ops", key: "OPS", name: "Operations" },
+    ],
+    states: [
+      { id: "state-unstarted", name: "Todo", type: "unstarted", position: 0, team: "team-pay" },
+      { id: "state-started", name: "In Progress", type: "started", position: 1, team: "team-pay" },
+      { id: "state-completed", name: "Done", type: "completed", position: 3, team: "team-pay" },
+      { id: "state-canceled", name: "Canceled", type: "canceled", position: 4, team: "team-pay" },
     ],
     issues: [
       ...Arr.map(Arr.range(1, 51), (n) => issue(projects[0]!, n, "unstarted")),
@@ -135,6 +156,7 @@ const errors = (
 
 const OPEN = 'type: { nin: ["completed", "canceled"] }';
 const CREATES = new Set(["PublishIssue", "ProgressCreate"]);
+const WRITES = new Set([...CREATES, "MoveIssue"]);
 const commentOf = (one: StandInComment) => ({ id: one.id, url: one.url, issue: { id: one.issue } });
 
 // WARNING: answers by operation name, as Linear would for the queries Collie sends; anything else is refused loudly.
@@ -142,7 +164,11 @@ export const answerLinear = (linear: LinearStandIn) => (request: Request) =>
   request
     .json()
     .then(decodeAsked)
-    .then((body) => answer(linear, request, body));
+    .then((body) =>
+      body.operationName === "IssueState" && linear.beforeStates !== undefined
+        ? linear.beforeStates().then(() => answer(linear, request, body))
+        : answer(linear, request, body),
+    );
 
 const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type) => {
   const operation = body.operationName;
@@ -152,8 +178,13 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
     return errors(400, "Authentication required, not authenticated", "AUTHENTICATION_ERROR");
   }
   // WARNING: a lost reply waits for the create it drops, so the reads before it are answered.
-  const fault =
-    linear.faults[0] === "lost" && !CREATES.has(operation) ? undefined : linear.faults.shift();
+  const waiting =
+    (linear.faults[0] === "lost" && !CREATES.has(operation)) ||
+    (linear.faults[0] === "scope" && !WRITES.has(operation));
+  const fault = waiting ? undefined : linear.faults.shift();
+  if (fault === "scope") {
+    return errors(400, "Invalid scope: `write` required", "FORBIDDEN");
+  }
   if (fault === "rate") {
     return errors(429, "Rate limit exceeded", "RATELIMITED", { "Retry-After": "30" });
   }
@@ -180,11 +211,33 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
       data: {
         organization: linear.organization,
         issues: {
-          nodes: Arr.map(nodes, ({ id, identifier, title, url }) => ({
+          nodes: Arr.map(nodes, ({ id, identifier, title, url, project }) => ({
             id,
             identifier,
             title,
             url,
+            project: pipe(
+              Arr.findFirst(linear.projects, (one) => one.id === project),
+              Option.map(({ id, name, url }) => ({ id, name, url })),
+              Option.getOrNull,
+            ),
+          })),
+        },
+      },
+    });
+  }
+  if (operation === "IssuesById") {
+    const nodes = Arr.filter(linear.issues, (one) => (variables.ids ?? []).includes(one.id));
+    return Response.json({
+      data: {
+        organization: linear.organization,
+        issues: {
+          nodes: Arr.map(nodes, ({ id, identifier, title, url, project }) => ({
+            id,
+            identifier,
+            title,
+            url,
+            project: { id: project },
           })),
         },
       },
@@ -288,6 +341,62 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
       return new Response("upstream reset", { status: 500 });
     }
     return Response.json({ data: { commentCreate: { success: true, comment: commentOf(made) } } });
+  }
+  if (operation === "IssueState") {
+    const issue = Arr.findFirst(linear.issues, (one) => one.id === variables.id);
+    return Response.json({
+      data: {
+        organization: { id: linear.organization.id, name: linear.organization.name },
+        issue:
+          issue._tag === "None"
+            ? null
+            : {
+                id: issue.value.id,
+                identifier: issue.value.identifier,
+                state: { id: issue.value.state.id ?? "", ...issue.value.state },
+                team: {
+                  states: {
+                    nodes: Arr.map(
+                      Arr.filter(
+                        linear.states,
+                        (one) => one.team === issue.value.team && one.type === "completed",
+                      ),
+                      ({ id, name, position }) => ({ id, name, position }),
+                    ),
+                  },
+                },
+              },
+      },
+    });
+  }
+  if (operation === "MoveIssue") {
+    const at = Arr.findFirstIndex(linear.issues, (one) => one.id === variables.id);
+    const state = Arr.findFirst(linear.states, (one) => one.id === variables.stateId);
+    if (at._tag === "None" || state._tag === "None") {
+      return errors(400, "Entity not found", "INVALID_INPUT");
+    }
+    const { id, name, type } = state.value;
+    const moved = { ...linear.issues[at.value]!, state: { id, name, type } };
+    linear.issues[at.value] = moved;
+    return Response.json({
+      data: { issueUpdate: { success: true, issue: { id: moved.id, state: moved.state } } },
+    });
+  }
+  if (operation === "ProjectOverview") {
+    const project = Arr.findFirst(linear.projects, (one) => one.id === variables.id);
+    return Response.json({
+      data: {
+        organization: linear.organization,
+        project:
+          project._tag === "None"
+            ? null
+            : {
+                name: project.value.name,
+                content: project.value.content ?? null,
+                description: project.value.description ?? "",
+              },
+      },
+    });
   }
   if (operation === "Backlog") {
     const project = Arr.findFirst(linear.projects, (one) => one.id === variables.project);

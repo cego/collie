@@ -181,7 +181,7 @@ export default defineWorkflow({
   hints: { improvements: "goal" },
   checkout: "roaming",
   output: Schema.String,
-  agents: { harness: "claude", model: "opus", effort: "high" },
+  agents: { effort: "high" },
   path: [windowStep, retroStep, triageStep, filing, improvementsStep],
   run: ({ input }) =>
     Effect.gen(function* () {

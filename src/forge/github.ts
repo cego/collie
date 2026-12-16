@@ -9,6 +9,9 @@ import type {
   ChangeDiff,
   ChangeDiffRead,
   ChangeThread,
+  ApprovalRule,
+  ApprovalWait,
+  Approver,
   ChangeThreadsRead,
   DiffLine,
   ThreadWrite,
@@ -25,6 +28,7 @@ import { epochMs } from "../time";
 import type {
   DeployTier,
   ProductionWaitRead,
+  ReleasedRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -67,6 +71,7 @@ import {
 import {
   changeFileOf,
   judgeComments,
+  mergeReadback,
   QUEUE_MERGERS,
   REVISION,
   shortSha,
@@ -867,6 +872,28 @@ const BranchRule = Schema.Struct({
   ),
 });
 
+const Requests = Schema.Struct({
+  repository: Schema.Struct({
+    viewerPermission: optionalText,
+    pullRequest: Schema.NullOr(
+      Schema.Struct({
+        reviewRequests: Schema.Struct({
+          nodes: Schema.Array(
+            Schema.Struct({
+              asCodeOwner: Schema.Boolean,
+              requestedReviewer: Schema.NullOr(
+                Schema.Struct({ login: optionalText, combinedSlug: optionalText }),
+              ),
+            }),
+          ),
+        }),
+      }),
+    ),
+  }),
+});
+const REQUESTS = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { viewerPermission pullRequest(number: $number) { reviewRequests(first: 100) { nodes { asCodeOwner requestedReviewer { ... on User { login } ... on Team { combinedSlug } } } } } } }`;
+const MAY_REVIEW = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
+
 const requiredReviews = (repo: string, base: string, cwd: string) =>
   Effect.gen(function* () {
     const [owner, name = ""] = Str.split(repo, "/");
@@ -889,14 +916,11 @@ const requiredReviews = (repo: string, base: string, cwd: string) =>
     }
     const rule = protection.value.repository.ref?.refUpdateRule ?? null;
     const pullRules = Arr.filter(rulesets.value, (one) => one.type === "pull_request");
-    if (
-      rule?.requiresCodeOwnerReviews === true ||
-      Arr.some(pullRules, (one) => one.parameters?.require_code_owner_review === true)
-    ) {
-      return { ok: false, reason: `${base} requires code owners' review` } as const;
-    }
     return {
       ok: true,
+      codeOwners:
+        rule?.requiresCodeOwnerReviews === true ||
+        Arr.some(pullRules, (one) => one.parameters?.require_code_owner_review === true),
       count: Math.max(
         rule?.requiredApprovingReviewCount ?? 0,
         ...Arr.map(pullRules, (one) => one.parameters?.required_approving_review_count ?? 0),
@@ -1037,7 +1061,14 @@ function readReview(ref: MrRef, cwd: string) {
       ([who, review]) => review.state === "CHANGES_REQUESTED" && !review.bot && who !== me,
     );
     const said = pull.value.pull;
+    const base = said.baseRefName ?? "";
     const decision = said.reviewDecision ?? "";
+    let ruled: Effect.Success<ReturnType<typeof requiredReviews>> | undefined;
+    const required = Effect.suspend(() =>
+      ruled === undefined
+        ? Effect.map(requiredReviews(repo, base, cwd), (read) => (ruled = read))
+        : Effect.succeed(ruled),
+    );
     const unapproved = yield* Effect.gen(function* () {
       if (decision === "CHANGES_REQUESTED") {
         return "changes were requested";
@@ -1051,13 +1082,85 @@ function readReview(ref: MrRef, cwd: string) {
       if (!approvers.includes(me)) {
         return "";
       }
-      const required = yield* requiredReviews(repo, said.baseRefName ?? "", cwd);
-      if (!required.ok) {
-        return `${required.reason}, and ${me}'s own approval stands`;
+      const rule = yield* required;
+      if (!rule.ok) {
+        return `${rule.reason}, and ${me}'s own approval stands`;
       }
-      return others.length >= required.count
+      return rule.codeOwners || others.length >= rule.count
         ? ""
-        : `${said.baseRefName} requires ${required.count} approval(s) and has ${others.length} besides ${me}'s own`;
+        : `${said.baseRefName} requires ${rule.count} approval(s) and has ${others.length} besides ${me}'s own`;
+    });
+    const approval = yield* Effect.gen(function* () {
+      if (unapproved === "" || decision === "CHANGES_REQUESTED" || changesRequested) {
+        return undefined;
+      }
+      const rule = yield* required;
+      const asked: Answered<typeof Requests.Type> = yield* graphqlAs(
+        Requests,
+        LOGIN,
+        cwd,
+        REQUESTS,
+        { owner, name, number: Number(ref.iid) },
+      );
+      const requests:
+        | NonNullable<typeof Requests.Type.repository.pullRequest>["reviewRequests"]["nodes"]
+        | null = asked.ok
+        ? (asked.value.repository.pullRequest?.reviewRequests.nodes ?? null)
+        : null;
+      const permission = asked.ok
+        ? (asked.value.repository.viewerPermission ?? undefined)
+        : undefined;
+      const ownerRequests = Arr.filter(requests ?? [], (one) => one.asCodeOwner);
+      const owners: ReadonlyArray<Approver> = Arr.flatMap(ownerRequests, (one) => {
+        const reviewer = one.requestedReviewer;
+        const found: ReadonlyArray<Approver> = reviewer?.combinedSlug
+          ? [{ kind: "team", name: reviewer.combinedSlug }]
+          : reviewer?.login
+            ? [{ kind: "user", name: reviewer.login }]
+            : [];
+        return found;
+      });
+      const unread = requests === null || owners.length < ownerRequests.length;
+      const ownersWanted = ownerRequests.length > 0 && (!rule.ok || rule.codeOwners);
+      const ownerRule: ReadonlyArray<ApprovalRule> = ownersWanted
+        ? [
+            {
+              name: "the code owners",
+              kind: "code_owner",
+              required: 1,
+              given: 0,
+              who: unread ? null : owners,
+            },
+          ]
+        : [];
+      const countRule: ReadonlyArray<ApprovalRule> =
+        rule.ok && others.length + ownerRule.length < rule.count
+          ? [
+              {
+                name: `${base}'s branch protection`,
+                kind: "branch",
+                required: rule.count,
+                given: others.length,
+                who: null,
+              },
+            ]
+          : [];
+      const mine =
+        said.author?.login === me || approvers.includes(me)
+          ? false
+          : ownerRule.length > 0
+            ? Arr.some(owners, (one) => one.kind === "user" && one.name === me)
+              ? true
+              : unread || Arr.some(owners, (one) => one.kind === "team")
+                ? null
+                : false
+            : countRule.length > 0 &&
+                permission !== undefined &&
+                (requests !== null || (rule.ok && !rule.codeOwners))
+              ? MAY_REVIEW.has(permission)
+              : null;
+      const returned: ApprovalWait = { branch: base, mine, rules: [...ownerRule, ...countRule] };
+      return returned;
     });
     const head = said.headRefOid ?? "";
     const state = said.state === "MERGED" ? "merged" : said.state === "OPEN" ? "open" : "closed";
@@ -1066,6 +1169,7 @@ function readReview(ref: MrRef, cwd: string) {
       login: me,
       state,
       head,
+      target: base,
       merged:
         state === "merged"
           ? {
@@ -1081,6 +1185,7 @@ function readReview(ref: MrRef, cwd: string) {
       mergeable: mergeabilityOf(said) ?? null,
       pipeline: rollupChecks(pull.value.rollup),
       comments: judgeComments(comments, me, resolved),
+      ...(approval !== undefined && { approval }),
     };
   });
   return answer;
@@ -1121,6 +1226,7 @@ const MergeQueue = Schema.Struct({
 const MERGE_QUEUE = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } } }`;
 const MergedPull = Schema.Struct({
   state: Schema.String,
+  baseRefName: optionalText,
   headRefOid: optionalText,
   mergeCommit: Schema.optionalKey(Schema.NullOr(Schema.Struct({ oid: Schema.String }))),
   mergedAt: optionalText,
@@ -1141,7 +1247,7 @@ const MergedPull = Schema.Struct({
 const MergedData = Schema.Struct({
   repository: Schema.NullOr(Schema.Struct({ pullRequest: Schema.NullOr(MergedPull) })),
 });
-const MERGED_PULL = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state headRefOid mergeCommit { oid } mergedAt mergedBy { login } mergeQueueEntry { headCommit { oid } } timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason } } } } } }`;
+const MERGED_PULL = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state baseRefName headRefOid mergeCommit { oid } mergedAt mergedBy { login } mergeQueueEntry { headCommit { oid } } timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { nodes { ... on RemovedFromMergeQueueEvent { reason } } } } } }`;
 const ENQUEUE = `mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) { clientMutationId } }`;
 const DEQUEUE = `mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }`;
 const Mutated = Schema.Struct({});
@@ -1162,29 +1268,22 @@ const unmerged: (
   reason,
 });
 
-const alreadyMerged: (pull: Merged) => MergeAnswer = (pull) => ({
-  _tag: "AlreadyMerged",
-  merged: pull.mergeCommit?.oid ?? "",
-  head: pull.headRefOid ?? "",
-  by: pull.mergedBy?.login ?? "",
-  at: pull.mergedAt ?? "",
-});
+const mergedPull = (pull: Merged, expectedTarget: string | undefined, ours = false) =>
+  mergeReadback(
+    expectedTarget,
+    {
+      target: pull.baseRefName ?? "",
+      sha: pull.mergeCommit?.oid ?? "",
+      head: pull.headRefOid ?? "",
+      by: pull.mergedBy?.login ?? "",
+      at: pull.mergedAt ?? "",
+    },
+    ours,
+  );
 
-// WARNING: a merge still queued after two hours is dequeued, so nothing merges unwatched.
-const mergeQueued: (
-  ref: MrRef,
-  id: string,
-  head: string,
-  cwd: string,
-) => Effect.Effect<MergeAnswer, never, ForgeHttp> = Effect.fnUntraced(function* (
-  ref: MrRef,
-  id: string,
-  head: string,
-  cwd: string,
-) {
-  const where = mrWords(ref).label;
+const readMergedPull = (ref: MrRef, cwd: string) => {
   const [owner, name = ""] = Str.split(mrPath(ref), "/");
-  const read = Effect.map(
+  return Effect.map(
     graphqlAs(MergedData, LOGIN, cwd, MERGED_PULL, {
       owner,
       name,
@@ -1192,15 +1291,48 @@ const mergeQueued: (
     }),
     (said) => (said.ok ? (said.value.repository?.pullRequest ?? null) : null),
   );
+};
+
+const targetChange: (
+  expected: string | undefined,
+  actual: string | null | undefined,
+  where: string,
+) => MergeAnswer | undefined = (expected, actual, where) => {
+  if (expected === undefined || actual === expected) {
+    return undefined;
+  }
+  return actual
+    ? { _tag: "TargetMoved", target: actual }
+    : { _tag: "Transient", reason: `GitHub did not report the target of ${where}` };
+};
+
+// WARNING: a merge still queued after two hours is dequeued, so nothing merges unwatched.
+const mergeQueued: (
+  ref: MrRef,
+  id: string,
+  head: string,
+  cwd: string,
+  expectedTarget?: string,
+) => Effect.Effect<MergeAnswer, never, ForgeHttp> = Effect.fnUntraced(function* (
+  ref: MrRef,
+  id: string,
+  head: string,
+  cwd: string,
+  expectedTarget?: string,
+) {
+  const where = mrWords(ref).label;
+  const read = readMergedPull(ref, cwd);
   const moved: (pull: Merged) => MergeAnswer | undefined = (pull) =>
     (pull.headRefOid ?? "") === head
       ? undefined
       : { _tag: "HeadMoved", head: pull.headRefOid ?? "" };
   const before = yield* read;
   if (before?.state === "MERGED") {
-    return alreadyMerged(before);
+    return mergedPull(before, expectedTarget);
   }
-  const movedBefore = before === null ? undefined : moved(before);
+  const movedBefore =
+    targetChange(expectedTarget, before?.baseRefName, where) ??
+    (before === null ? undefined : moved(before));
   if (movedBefore !== undefined) {
     return movedBefore;
   }
@@ -1212,7 +1344,7 @@ const mergeQueued: (
     if (!enqueued.ok) {
       const after = yield* read;
       if (after?.state === "MERGED") {
-        return alreadyMerged(after);
+        return mergedPull(after, expectedTarget);
       }
       return (
         (after === null ? undefined : moved(after)) ??
@@ -1226,9 +1358,11 @@ const mergeQueued: (
     yield* Effect.sleep(QUEUE_POLL);
     const pull = yield* read;
     if (pull?.state === "MERGED") {
-      return (pull.headRefOid ?? "") === head && QUEUE_MERGERS.has(pull.mergedBy?.login ?? "")
-        ? { _tag: "Merged", merged: pull.mergeCommit?.oid ?? "" }
-        : alreadyMerged(pull);
+      return mergedPull(
+        pull,
+        expectedTarget,
+        pull.headRefOid === head && QUEUE_MERGERS.has(pull.mergedBy?.login ?? ""),
+      );
     }
     const movedNow = pull === null ? undefined : moved(pull);
     if (movedNow !== undefined) {
@@ -1237,6 +1371,7 @@ const mergeQueued: (
     if (pull !== null && pull.mergeQueueEntry == null) {
       return {
         _tag: "Refused",
+        ...(Str.toLowerCase(mrPath(ref)) === "cego/collie" && { integration: true }),
         reason: tookOut
           ? `${where} was still in the merge queue after 2 hours, so Collie took it out`
           : `GitHub's merge queue removed ${where} without merging it: ${pull.timelineItems?.nodes.at(-1)?.reason ?? "no reason given"}`,
@@ -1248,7 +1383,7 @@ const mergeQueued: (
   }
 });
 
-function merge(ref: MrRef, head: string, cwd: string) {
+function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expectedTarget?: string) {
   const returned: Effect.Effect<MergeAnswer, never, ForgeHttp> = Effect.gen(function* () {
     const where = mrWords(ref).label;
     const repo = mrPath(ref);
@@ -1265,6 +1400,10 @@ function merge(ref: MrRef, head: string, cwd: string) {
       return { _tag: "Refused", reason: `gh would not say how ${repo} merges` };
     }
     const target = method.value.repository.pullRequest;
+    const changed = targetChange(expectedTarget, target?.baseRefName, where);
+    if (changed) {
+      return changed;
+    }
     if (target !== null) {
       const queue = yield* graphqlAs(MergeQueue, LOGIN, cwd, MERGE_QUEUE, {
         owner,
@@ -1278,28 +1417,45 @@ function merge(ref: MrRef, head: string, cwd: string) {
         );
       }
       if (queue.value.repository?.mergeQueue != null) {
-        return yield* mergeQueued(ref, target.id, head, cwd);
+        return yield* mergeQueued(ref, target.id, head, cwd, expectedTarget);
+      }
+    }
+    if (Str.toLowerCase(repo) === "cego/collie") {
+      const loaders = new Set(["src/store.ts", "src/run-records.ts"]);
+      const diff = yield* changeDiff(ref, null, cwd);
+      if (
+        diff._tag !== "ChangeDiff" ||
+        diff.head !== head ||
+        diff.omitted !== null ||
+        Arr.some(diff.files, (file) => loaders.has(file.path) || loaders.has(file.oldPath ?? ""))
+      ) {
+        return {
+          _tag: "Refused",
+          reason: `${where} needs the merge queue to prove migration order against the current target`,
+        };
+      }
+    }
+    const read = readMergedPull(ref, cwd);
+    if (expectedTarget !== undefined) {
+      const moved = targetChange(expectedTarget, (yield* read)?.baseRefName, where);
+      if (moved) {
+        return moved;
       }
     }
     const merging = yield* request(LOGIN, cwd, "PUT", `repos/${repo}/pulls/${ref.iid}/merge`, {
       sha: head,
       merge_method: Str.toLowerCase(method.value.repository.viewerDefaultMergeMethod),
     });
-    const after = yield* graphqlAs(MergedData, LOGIN, cwd, MERGED_PULL, {
-      owner,
-      name,
-      number: Number(ref.iid),
-    });
-    const pull = after.ok ? (after.value.repository?.pullRequest ?? null) : null;
+    const pull = yield* read;
+    if (pull?.state === "MERGED") {
+      return mergedPull(pull, expectedTarget, merging.ok && pull.headRefOid === head);
+    }
     if (merging.ok) {
-      return { _tag: "Merged", merged: pull?.mergeCommit?.oid ?? "" };
+      return { _tag: "Transient", reason: `GitHub has not confirmed the merge of ${where}` };
     }
     const refusal = unmerged(merging, `GitHub refused to merge ${where}: ${merging.reason}`);
     if (pull === null) {
       return refusal;
-    }
-    if (pull.state === "MERGED") {
-      return alreadyMerged(pull);
     }
     if ((pull.headRefOid ?? "") !== head) {
       return { _tag: "HeadMoved", head: pull.headRefOid ?? "" };
@@ -1429,7 +1585,9 @@ const Deployment = Schema.Struct({
   environment: Schema.String,
   production_environment: optionalFlag,
 });
-const Statuses = Schema.Array(Schema.Struct({ state: Schema.String, log_url: optionalText }));
+const Statuses = Schema.Array(
+  Schema.Struct({ state: Schema.String, log_url: optionalText, environment_url: optionalText }),
+);
 const Compare = Schema.Struct({ status: Schema.String });
 const RunState = Schema.Struct({ status: Schema.String, conclusion: optionalText });
 
@@ -1585,6 +1743,33 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
   return returned;
 }
 
+const LatestRelease = Schema.Struct({ tag_name: Schema.String });
+
+function releasedIn(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ReleasedRead, never, ForgeHttp> = Effect.gen(function* () {
+    if (mergedSha === "" || ref.project === null) {
+      return { ok: false, reason: "no merged commit to look for" };
+    }
+    const repo = `repos/${mrPath(ref)}`;
+    const latest = yield* rest(LatestRelease, cwd, `${repo}/releases/latest`);
+    if (!latest.ok) {
+      return latest.status === 404 ? { ok: true, tag: null } : latest;
+    }
+    const tag = latest.value.tag_name;
+    const compared = yield* rest(
+      Compare,
+      cwd,
+      `${repo}/compare/${mergedSha}...${encodeURIComponent(tag)}`,
+    );
+    if (!compared.ok) {
+      return compared;
+    }
+    const carries = compared.value.status === "identical" || compared.value.status === "ahead";
+    return { ok: true, tag: carries ? tag : null };
+  });
+  return returned;
+}
+
 const isStaging = (name: string) => /^(?:.+[-_/ ])?(?:stage|staging)(?:[-_/ ].+)?$/i.test(name);
 
 function stagingEnvironments<R>(
@@ -1656,6 +1841,7 @@ function stagingEnvironments<R>(
       }
       let live: string | null = null;
       let hasCommit = false;
+      let url: string | undefined;
       for (const deployment of all.value) {
         const candidate = deployment.sha === commit;
         if (live !== null && (!candidate || hasCommit)) {
@@ -1671,6 +1857,7 @@ function stagingEnvironments<R>(
         }
         if (live === null && latest.value[0]?.state === "success") {
           live = deployment.sha;
+          url = latest.value[0].environment_url || undefined;
         }
         const link =
           /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(
@@ -1688,7 +1875,7 @@ function stagingEnvironments<R>(
           hasCommit = true;
         }
       }
-      environments.push({ name, live, hasCommit });
+      environments.push(url ? { name, live, hasCommit, url } : { name, live, hasCommit });
     }
     return { ok: true, environments };
   });
@@ -2180,6 +2367,7 @@ export const github: Forge = {
     ),
   liveTier,
   productionWait,
+  releasedIn,
   deployed,
   stagingEnvironments,
   runStatus,
@@ -2228,6 +2416,22 @@ export const github: Forge = {
               ok: false,
               message: `could not replace the description of ${mrWords(ref).label}: ${replaced.reason}`,
             },
+    ),
+  retarget: (ref, onto, cwd) =>
+    Effect.map(
+      request(LOGIN, cwd, "PATCH", `repos/${mrPath(ref)}/pulls/${ref.iid}`, { base: onto }),
+      (retargeted) =>
+        retargeted.ok
+          ? { ok: true, message: `retargeted ${mrWords(ref).label} to ${onto}` }
+          : {
+              ok: false,
+              message: `could not retarget ${mrWords(ref).label} to ${onto}: ${retargeted.reason}`,
+            },
+    ),
+  defaultBranch: (ref, cwd) =>
+    Effect.map(
+      rest(DefaultBranch, cwd, `repos/${mrPath({ project: ref.project, iid: "" })}`),
+      (read) => (read.ok ? { ok: true, value: read.value.default_branch } : read),
     ),
   reviewRequests: (_host, login, cwd) => reviewRequests(login, cwd),
   mine: (project, cwd) =>

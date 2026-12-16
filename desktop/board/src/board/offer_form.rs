@@ -15,6 +15,9 @@ pub enum Control {
     Boolean,
     Number,
     Integer,
+    NumberOrText {
+        integer: bool,
+    },
     /// Strings, one per line.
     List,
     Enum(Vec<Value>),
@@ -37,6 +40,8 @@ pub struct OfferField {
     pub help: Option<String>,
     pub required: bool,
     pub control: Control,
+    /// Each enum option's own title, where its schema gives one.
+    pub titles: Vec<Option<String>>,
     /// What the form starts with, as an entry; none starts it unset.
     pub initial: Option<String>,
 }
@@ -67,9 +72,12 @@ pub fn offer_fields(arguments: Option<&Value>) -> Vec<OfferField> {
             };
             OfferField {
                 name: name.clone(),
-                label: label_of(name),
+                label: schema["title"]
+                    .as_str()
+                    .map_or_else(|| label_of(name), String::from),
                 help: schema["description"].as_str().map(String::from),
                 required: needed,
+                titles: titles_of(schema),
                 control,
                 initial,
             }
@@ -77,7 +85,7 @@ pub fn offer_fields(arguments: Option<&Value>) -> Vec<OfferField> {
         .collect()
 }
 
-fn control_of(schema: &Value) -> Control {
+pub fn control_of(schema: &Value) -> Control {
     if let Some(options) = schema["enum"].as_array() {
         return Control::Enum(options.clone());
     }
@@ -85,20 +93,28 @@ fn control_of(schema: &Value) -> Control {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if !any_of.is_empty() && any_of.iter().all(|one| one["enum"].is_array()) {
-        return Control::Enum(
-            any_of
-                .iter()
-                .flat_map(|one| one["enum"].as_array().into_iter().flatten().cloned())
-                .collect(),
-        );
+    if !any_of.is_empty() && any_of.iter().all(|one| choice_of(one).is_some()) {
+        return Control::Enum(any_of.iter().filter_map(choice_of).flatten().collect());
     }
-    let number = any_of.iter().any(|one| one["type"] == "number");
-    match if number {
-        "number"
-    } else {
-        schema["type"].as_str().unwrap_or("")
-    } {
+    let numeric = |one: &Value| matches!(one["type"].as_str(), Some("number" | "integer"));
+    let has_number = any_of.iter().any(|one| one["type"] == "number");
+    if !any_of.is_empty() && any_of.iter().all(numeric) {
+        return if has_number {
+            Control::Number
+        } else {
+            Control::Integer
+        };
+    }
+    if any_of.iter().any(numeric)
+        && any_of
+            .iter()
+            .any(|one| one["type"] == "string" && one["enum"].is_null())
+    {
+        return Control::NumberOrText {
+            integer: !has_number,
+        };
+    }
+    match schema["type"].as_str().unwrap_or("") {
         "string" => Control::Text,
         "boolean" => Control::Boolean,
         "integer" => Control::Integer,
@@ -108,6 +124,32 @@ fn control_of(schema: &Value) -> Control {
         "object" => Control::Json(Holds::Object),
         _ => Control::Json(Holds::Anything),
     }
+}
+
+fn choice_of(one: &Value) -> Option<Vec<Value>> {
+    match (one["enum"].as_array(), one.get("const")) {
+        (Some(options), _) => Some(options.clone()),
+        (None, Some(only)) => Some(vec![only.clone()]),
+        (None, None) => None,
+    }
+}
+
+fn titles_of(schema: &Value) -> Vec<Option<String>> {
+    if schema["enum"].is_array() {
+        return Vec::new();
+    }
+    let any_of = schema["anyOf"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    any_of
+        .iter()
+        .flat_map(|one| match (one["enum"].as_array(), one.get("const")) {
+            (Some(options), _) => vec![None; options.len()],
+            (None, Some(_)) => vec![one["title"].as_str().map(String::from)],
+            (None, None) => Vec::new(),
+        })
+        .collect()
 }
 
 fn label_of(name: &str) -> String {
@@ -155,7 +197,7 @@ fn entry_of(control: &Control, value: &Value) -> String {
             Some(at) => option_entries(options).swap_remove(at),
             None => value.to_string(),
         },
-        (Control::Text, Value::String(text)) => text.clone(),
+        (Control::Text | Control::NumberOrText { .. }, Value::String(text)) => text.clone(),
         _ => value.to_string(),
     }
 }
@@ -173,8 +215,14 @@ pub fn offer_choices(field: &OfferField) -> Vec<(String, Option<String>)> {
             choices.push(("No".into(), Some("false".into())));
         }
         Control::Enum(options) => {
-            for entry in option_entries(options) {
-                choices.push((option_label(&entry), Some(entry)));
+            for (at, entry) in option_entries(options).into_iter().enumerate() {
+                let label = field
+                    .titles
+                    .get(at)
+                    .cloned()
+                    .flatten()
+                    .unwrap_or_else(|| option_label(&entry));
+                choices.push((label, Some(entry)));
             }
         }
         _ => return Vec::new(),
@@ -213,19 +261,32 @@ fn read_entry(field: &OfferField, entry: Option<&str>) -> Read {
             "false" => Read::Value(Value::Bool(false)),
             _ => Read::Refused("must be yes or no".into()),
         },
-        Control::Number | Control::Integer => match text.parse::<f64>() {
-            Ok(n) if n.is_finite() => {
-                let whole = n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0;
-                if field.control == Control::Integer && !whole {
-                    Read::Refused("must be a whole number".into())
-                } else if whole {
-                    Read::Value(Value::from(n as i64))
+        Control::Number | Control::Integer | Control::NumberOrText { .. } => {
+            let integer = matches!(
+                field.control,
+                Control::Integer | Control::NumberOrText { integer: true }
+            );
+            let text_or_refusal = |why: &str| {
+                if matches!(field.control, Control::NumberOrText { .. }) {
+                    Read::Value(Value::String(entry.into()))
                 } else {
-                    Read::Value(Value::from(n))
+                    Read::Refused(why.into())
                 }
+            };
+            match text.parse::<f64>() {
+                Ok(n) if n.is_finite() => {
+                    let whole = n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0;
+                    if whole {
+                        Read::Value(Value::from(n as i64))
+                    } else if integer {
+                        text_or_refusal("must be a whole number")
+                    } else {
+                        Read::Value(Value::from(n))
+                    }
+                }
+                _ => text_or_refusal("must be a number"),
             }
-            _ => Read::Refused("must be a number".into()),
-        },
+        }
         Control::List => Read::Value(Value::Array(
             entry
                 .lines()
@@ -307,6 +368,32 @@ impl OfferEntry {
             error: None,
             field,
         }
+    }
+
+    pub(super) fn keep_choice_from(&mut self, previous: &Self) {
+        if !matches!(self.field.control, Control::Boolean | Control::Enum(_))
+            || !matches!(previous.field.control, Control::Boolean | Control::Enum(_))
+        {
+            return;
+        }
+        match read_entry(&previous.field, previous.choice.as_deref()) {
+            Read::Unset if !self.field.required => self.choice = None,
+            Read::Value(value) => {
+                let entry = entry_of(&self.field.control, &value);
+                if matches!(read_entry(&self.field, Some(&entry)), Read::Value(accepted) if accepted == value)
+                {
+                    self.choice = Some(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.entry().is_some_and(|e| {
+            matches!(self.field.control, Control::Boolean | Control::Enum(_))
+                || !e.trim().is_empty()
+        })
     }
 
     fn entry(&self) -> Option<String> {
@@ -407,7 +494,10 @@ pub fn controls(
                     })
                     .on_edit(move |app: &mut App| &mut of(app)[at].edit)
                     .build(k),
-                Control::Text | Control::Number | Control::Integer => TextInput::new(&entry.edit)
+                Control::Text
+                | Control::Number
+                | Control::Integer
+                | Control::NumberOrText { .. } => TextInput::new(&entry.edit)
                     .width(None)
                     .label(field.label.clone())
                     .invalid(entry.error.is_some())

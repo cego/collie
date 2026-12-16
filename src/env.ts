@@ -40,6 +40,14 @@ function first(env: Record<string, string | undefined>, ...keys: Array<string>) 
   return null;
 }
 
+export function cwdAsGiven(env: PluginEnv) {
+  const explicit = first(env.raw, "COLLIE_CWD");
+  if (explicit === null || paths.isAbsolute(explicit)) {
+    return explicit ?? env.cwd;
+  }
+  return `${process.cwd()}/${explicit}`;
+}
+
 // WARNING: execPath is the runner itself only under Bun's /$bunfs/ single-file build; otherwise it is bun.
 export function ownRoot(
   modulePath: string = import.meta.path,
@@ -117,6 +125,7 @@ const environmentKeys = [
   "COLLIE_CWD",
   "COLLIE_RUN",
   "COLLIE_AGENT",
+  "COLLIE_MANAGER",
   "COLLIE_OWNER_STATE_DIR",
   "COLLIE_OWNER_RUN",
   "COLLIE_OWNER_AGENT",
@@ -125,6 +134,8 @@ const environmentKeys = [
   "OPENCODE_CONFIG_CONTENT",
   "HELLE_ENV_FILE",
   "CLAUDE_CONFIG_DIR",
+  "CODEX_HOME",
+  "PI_CODING_AGENT_DIR",
   "COLLIE_HELLE_URL",
   "COLLIE_PROC",
   "COLLIE_CGROUP",
@@ -145,6 +156,7 @@ const environmentKeys = [
   "XDG_RUNTIME_DIR",
   "XDG_CONFIG_HOME",
   "HC_INSTALL_DIR",
+  "GEMINI_API_KEY",
 ] as const;
 
 export const currentEnv = Effect.gen(function* () {

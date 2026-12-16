@@ -6,11 +6,15 @@
 pub mod answers;
 pub mod cards;
 pub mod clicks;
+mod details;
 mod dialogs;
-pub mod finished;
+pub(crate) mod hand_over;
 pub mod model;
+mod new_project;
+pub(crate) mod new_task;
 pub mod offer_form;
 pub mod questionnaire;
+mod receipts;
 pub mod view;
 
 use collie_desktop_protocol::generated::{About, LostState};
@@ -22,11 +26,11 @@ pub use view::{view, view_in};
 use crate::App;
 use crate::calls::{CallError, Failure, Stop};
 use answers::{Answering, Sitting, answer_key, open_questions};
-use cards::CardAction;
+use cards::{CardAction, Disposition};
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
-    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem,
-    Proposal, Question, WorkflowsSuccessItem,
+    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, KeptRecord,
+    OffersSuccessItem, Proposal, Question, ReleaseSet, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -37,6 +41,9 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// How long a card's answer waits for Undo before it is sent.
+pub const HOLD_MS: f64 = 5_000.0;
 
 /// Why the board's own subscription failed, which try comes next, and when (epoch ms).
 #[derive(Debug, Clone, PartialEq)]
@@ -51,8 +58,12 @@ pub struct Trouble {
 pub struct Notice {
     pub id: u64,
     pub title: String,
+    pub detail: Option<String>,
     pub ok: bool,
     again: Option<Again>,
+    /// What Undo sends: the inverse of the action it said went well.
+    undo: Vec<Again>,
+    receipt: bool,
     pub shown: crate::toasts::Shown,
 }
 
@@ -66,7 +77,10 @@ struct Again {
     /// A filing: what it carries is worked out again when it is actually sent, so a Machine
     /// that was away gets its own Projects.
     plan: Option<FilePlan>,
+    /// The action that undoes this one, offered once it has gone well.
+    undo: Option<Value>,
 }
+pub struct MovedCard(pub String);
 /// What a pick is to be filed into: the Project's identity on the Machine that owns it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
@@ -110,7 +124,7 @@ pub enum Words {
 pub struct Startable {
     pub id: String,
     pub title: String,
-    pub required: Vec<String>,
+    pub arguments: Value,
 }
 
 /// The board's one open dialog.
@@ -125,10 +139,16 @@ pub enum Dialog {
         edit: TextEdit,
         as_of: Option<f64>,
     },
+    ReleaseSet {
+        card: String,
+        set: ReleaseSet,
+        selected: HashSet<usize>,
+    },
     Offers {
         card: String,
         installation: String,
         run: String,
+        heads: HashMap<String, String>,
         as_of: Option<f64>,
         /// The offer a button named already, by its key.
         chosen: Option<String>,
@@ -149,25 +169,54 @@ pub enum Dialog {
         read: u64,
         read_for: Option<collie_desktop_protocol::generated::Check>,
     },
-    NewProject {
+    NewProject(Box<new_project::NewProject>),
+    Repository {
+        installation: String,
+        project: String,
+        read: Option<Result<Vec<collie_desktop_protocol::generated::CheckoutsSuccessItem>, String>>,
+    },
+    LinkLinear {
+        installation: String,
+        project: String,
         edit: TextEdit,
     },
-    FileTasks,
+    NewTask(Box<new_task::NewTask>),
+    HandOver(Box<hand_over::HandOverForm>),
+    /// Moves the picked cards, or only the card whose menu opened it.
+    FileTasks {
+        only: Option<String>,
+    },
     /// A queued Task's own view: the instruction as it was given, and what its first Run is
     /// started with. A queued Task has no Run to open a record on.
     Queued {
-        card: String,
+        /// None leaves Task placement to the host.
+        card: Option<String>,
         instruction: String,
         installation: String,
         /// The Workflows the Machine has, once they are read.
         workflows: Option<Vec<Startable>>,
         chosen: Option<String>,
         checkout: TextEdit,
-        inputs: Vec<(String, TextEdit)>,
+        inputs: Vec<offer_form::OfferEntry>,
         why: Option<String>,
         /// Which read of this checkout's Workflows is the one that counts.
         opened: u64,
         read_for: Option<String>,
+        /// The Workflow chosen again whenever this checkout's Workflows are read.
+        preset: Option<String>,
+    },
+    /// A Task's raw facts, and its record's where it was opened from one (`run`).
+    Details {
+        card: Option<String>,
+        installation: String,
+        machine: String,
+        task: String,
+        run: Option<String>,
+        runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+        /// Its Run's record, read for the drawer where no open record is that Run's.
+        facts: Option<Box<crate::record::Record>>,
+        /// Which opening of the drawer this is; a reply to an earlier one is dropped.
+        read: u64,
     },
     Proposal {
         card: String,
@@ -179,6 +228,16 @@ pub enum Dialog {
         shown: [f32; 2],
         end: f32,
     },
+}
+
+/// A card's answer Desktop holds until Undo can no longer take it back.
+struct Held {
+    key: String,
+    /// The questionnaire as it was before the answer, for Undo.
+    before: Questionnaire,
+    again: Again,
+    /// On the window's clock, in milliseconds; set by the first poll that sees it.
+    due: Option<f64>,
 }
 
 #[derive(Default)]
@@ -197,29 +256,38 @@ pub struct Board {
     /// The keys of the questions the last board showed open; none before the first board.
     on_board: Option<HashSet<String>>,
     sends: u64,
+    held: Vec<Held>,
     /// Each read of a queued Task's Workflows, so a late one lands only where it was asked for.
     lookups: u64,
     /// Each read of a card's Check detail, so a late one lands only in the dialog that asked.
     check_reads: u64,
+    details_reads: u64,
+    details_stop: Option<Stop>,
     pub dialog: Option<Dialog>,
+    /// Machines whose host answered that it takes no `task_start`, by installation.
+    pub no_task_start: HashSet<String>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
     /// The cards picked to be filed, by key, in the order they were picked.
     pub filing: Vec<String>,
     pub notices: Vec<Notice>,
+    /// The Projects Collie created whose receipt this Desktop has said, as its settings keep them.
+    receipts_shown: Option<HashSet<String>>,
+    receipts_waiting: std::collections::VecDeque<String>,
+    receipts_read: Option<Stop>,
     /// `kssh login` is running from a Machine's callout.
     pub logging_in: bool,
     /// Why the last `kssh login` failed.
     pub login_refused: Option<String>,
     told: usize,
-    pub finished_open: bool,
-    pub older_open: bool,
-    /// The scope's Tasks archived off the board, once asked for.
-    pub finished: finished::Finished,
+    /// Needs you only: every card that does not need the human is dimmed.
+    pub needs_only: bool,
     /// The board's width, for its columns.
     pub width: f32,
-    /// The columns last drawn, so a change of them lands at once rather than springing.
-    pub columns: std::cell::Cell<usize>,
+    /// The column width last drawn, so a change of it lands at once rather than springing.
+    pub lane: std::cell::Cell<f32>,
+    /// How far the columns are scrolled sideways, as their viewport last said.
+    pub lanes_x: std::rc::Rc<std::cell::Cell<f32>>,
     /// The control the keyboard last had, and the card and place it was in, as a frame drew it.
     pub focus_seen: std::cell::RefCell<Option<view::FocusSeen>>,
     /// A control to put focus back on once the card it is in shows again.
@@ -382,11 +450,14 @@ impl App {
         let seen = self.board.focus_seen.borrow().clone();
         self.pages.machines.heard(&item);
         let was_live = self.record_live();
+        let manager = self.scoped_manager().cloned();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
+        self.manager_heard(manager);
         if !was_live && self.record_live() {
             self.route_returned();
         }
         self.keep_focus(seen);
+        self.settle_task_chats();
         self.settle_answers();
         self.read_credentials();
         let notices = self.board.flock.notices.len();
@@ -397,6 +468,9 @@ impl App {
         self.board.told = notices;
         self.settle_dialog();
         self.settle_check();
+        self.about_heard();
+        self.shared_heard();
+        self.say_receipts();
         // A record closes when its card leaves the Flock, except a Task's whose Machine is still
         // listed: an archived Task's host still holds its records.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())
@@ -643,6 +717,10 @@ impl App {
                 }
                 self.board.opened = Some(key);
                 self.open_placed(installation, run, machine, task);
+                if self.nav.page == crate::shell::Page::Unsorted {
+                    self.nav.page = crate::shell::Page::Board;
+                    self.nav.returns_to = Some(crate::shell::Page::Unsorted);
+                }
             }
         }
     }
@@ -667,6 +745,142 @@ impl App {
         });
     }
 
+    /// Opens the Details drawer on the card `key`.
+    pub fn open_details(&mut self, key: &str) {
+        let Some(p) = self.placed_by(key) else {
+            return;
+        };
+        let (installation, machine, task) = (
+            p.installation.to_string(),
+            p.machine.clone(),
+            p.task.id.clone(),
+        );
+        let run = Some(p.task.run.clone()).filter(|run| !run.is_empty());
+        self.board.menu = None;
+        self.show_details(Some(key.to_string()), installation, machine, task, run);
+    }
+
+    pub(crate) fn show_details(
+        &mut self,
+        card: Option<String>,
+        installation: String,
+        machine: String,
+        task: String,
+        run: Option<String>,
+    ) {
+        self.stop_details();
+        self.board.details_reads += 1;
+        let asked = self.board.details_reads;
+        let unread = run.clone().filter(|run| {
+            self.record
+                .open
+                .as_ref()
+                .is_none_or(|open| open.run != *run)
+        });
+        self.board.dialog = Some(Dialog::Details {
+            card,
+            installation: installation.clone(),
+            machine: machine.clone(),
+            task: task.clone(),
+            run,
+            runs: None,
+            facts: unread.clone().map(|run| {
+                Box::new(crate::record::Record::new(
+                    installation.clone(),
+                    run,
+                    machine,
+                    0,
+                ))
+            }),
+            read: asked,
+        });
+        if let (Some(core), Some(run)) = (self.core.clone(), unread) {
+            let payload = json!({"installation": installation, "runId": run});
+            self.board.details_stop = Some(core.stream(
+                "runDetail",
+                payload,
+                move |app: &mut App, heard: Result<KeptRecord, CallError>| {
+                    if let (
+                        Some(Dialog::Details {
+                            facts: Some(record),
+                            read,
+                            ..
+                        }),
+                        Ok(kept),
+                    ) = (&mut app.board.dialog, heard)
+                        && *read == asked
+                    {
+                        record.kept = Some(kept);
+                    }
+                },
+            ));
+        }
+        if !task.is_empty() {
+            self.read_details_runs(installation, task, None, asked);
+        }
+    }
+
+    /// Ends the drawer's read of its Run's record.
+    pub(crate) fn stop_details(&mut self) {
+        if let Some(stop) = self.board.details_stop.take() {
+            stop();
+        }
+    }
+
+    /// Reads the Task's Runs a page at a time, newest first, until none older is left.
+    fn read_details_runs(
+        &mut self,
+        installation: String,
+        task: String,
+        before: Option<String>,
+        asked: u64,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let mut payload = json!({"installation": installation, "task": task});
+        if let Some(before) = before {
+            payload["before"] = json!(before);
+        }
+        core.request(
+            "taskRuns",
+            payload,
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
+                let Some(Dialog::Details {
+                    runs, read: open, ..
+                }) = &mut app.board.dialog
+                else {
+                    return;
+                };
+                if *open != asked {
+                    return;
+                }
+                let more = match (runs.as_mut(), read) {
+                    (Some(Ok(Some(had))), Ok(Some(page))) => {
+                        let more = !page.runs.is_empty();
+                        had.runs.extend(page.runs);
+                        had.older = page.older;
+                        had.unreadable = page.unreadable.or(had.unreadable.take());
+                        more
+                    }
+                    (_, read) => {
+                        *runs = Some(read.map_err(|failed| failed.0));
+                        true
+                    }
+                };
+                let next = match runs {
+                    Some(Ok(Some(had))) if more && had.older > 0.0 => {
+                        had.runs.last().map(|last| last.run.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(before) = next {
+                    app.read_details_runs(installation, task, Some(before), asked);
+                }
+            },
+        );
+    }
+
     pub fn open_card(&mut self, key: &str) {
         self.gesture(Gesture::Name(key.into()));
     }
@@ -682,8 +896,22 @@ impl App {
             unsent: None,
             tried: Tried::Plain,
             plan: None,
+            undo: None,
         });
         request
+    }
+
+    /// Acts as `act` does, and offers `undo` on the toast once the action has gone well.
+    pub fn act_undoable(&mut self, installation: &str, action: Value, undo: Value) {
+        self.send(Again {
+            installation: installation.into(),
+            action,
+            request: new_request(),
+            unsent: None,
+            tried: Tried::Plain,
+            plan: None,
+            undo: Some(undo),
+        });
     }
 
     /// Why a Machine's board cannot take an action now, if it cannot: a saved board, whose time
@@ -724,6 +952,40 @@ impl App {
         json!({ "_tag": "TaskFile", "filings": filings })
     }
 
+    /// A refused filing in names: each Task another move reached first says where it went.
+    fn filing_lost(&self, installation: &str, said: &str) -> String {
+        let named = |task: &str, project: &str| {
+            let task = self
+                .placed_at_installation(installation, task)
+                .unwrap_or_else(|| task.to_string());
+            let project = if project == "no Project" {
+                "Unsorted".to_string()
+            } else {
+                self.machines
+                    .iter()
+                    .flat_map(|shown| &shown.projects)
+                    .find(|one| one.id == project)
+                    .map_or_else(|| project.to_string(), |one| one.name.clone())
+            };
+            format!("“{task}” was moved to {project} first, so it stays there.")
+        };
+        said.split("; ")
+            .map(|part| {
+                part.split_once(": stale, in ")
+                    .and_then(|(task, rest)| {
+                        rest.rsplit_once(" at membership ")
+                            .map(|(project, _)| named(task, project))
+                    })
+                    .unwrap_or_else(|| part.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    fn placed_at_installation(&self, installation: &str, task: &str) -> Option<String> {
+        self.placed_by(&model::card_key(installation, task))
+            .map(|card| card.task.name.clone())
+    }
+
     pub(crate) fn offset(&self) -> i32 {
         self.board.utc_offset.unwrap_or_else(local_offset)
     }
@@ -740,6 +1002,17 @@ impl App {
             again.action = self.filings_of(plan);
         }
         self.tried(&again.tried, &again.request, None);
+        if again.action["_tag"] == "ManagerSet"
+            && let Some(id) = again.action["project"].as_str()
+        {
+            self.pages.manager.saving.insert(
+                again.request.clone(),
+                model::Scope {
+                    installation: again.installation.clone(),
+                    id: id.into(),
+                },
+            );
+        }
         let mut payload = json!({
             "installation": again.installation,
             "action": again.action,
@@ -758,15 +1031,68 @@ impl App {
     /// What came of an act is said; a host's refusal gets no Try again, since the same
     /// request would be refused again.
     fn acted(&mut self, again: Again, answer: Result<String, Failure>) {
+        let saved = self.pages.manager.saving.remove(&again.request);
         match answer {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
-                self.notify(said, true, None);
+                let tag = again.action["_tag"].as_str().unwrap_or_default();
+                if tag == "ProjectCreate" {
+                    self.new_project_answered(&again.request, Ok(&said));
+                }
+                if tag == "ManagerTell" {
+                    self.manager_told(&again.request, &again.action, true);
+                }
+                if (saved.is_some() && saved == self.nav.scope)
+                    || (tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager)
+                {
+                    crate::pages::manager::Manager::read(self);
+                }
+                let said = if tag == "ProjectArchive" {
+                    format!("{said} Its open Tasks stay on the board and keep running.")
+                } else if tag == "ProjectCreate" && again.action.get("suggestion").is_some() {
+                    self.created_from_suggestion(&again.installation, &again.action, &said)
+                } else if again.plan.is_some() {
+                    self.filing_lost(&again.installation, &said)
+                } else {
+                    said
+                };
+                let id = self.notify(said, true, None);
+                let undo = again.undo.clone().map(|action| Again {
+                    installation: again.installation.clone(),
+                    action,
+                    request: new_request(),
+                    unsent: None,
+                    tried: Tried::Plain,
+                    plan: None,
+                    undo: None,
+                });
+                if let Some(notice) = self.board.notices.iter_mut().find(|n| n.id == id) {
+                    notice.undo = undo.into_iter().collect();
+                }
+                let archived = Some(crate::shell::Page::Archived);
+                if (Some(self.nav.page) == archived || self.nav.returns_to == archived)
+                    && matches!(tag, "TaskArchive" | "TaskRestore")
+                {
+                    self.read_archived();
+                }
             }
             Err(failed) => {
                 self.tried(&again.tried, &again.request, Some(Err(failed.clone())));
+                if again.action["_tag"] == "ManagerTell" {
+                    self.manager_told(&again.request, &again.action, false);
+                }
+                if again.action["_tag"] == "ProjectCreate"
+                    && self.new_project_answered(&again.request, Err(&failed))
+                {
+                    return;
+                }
+                let said = if again.plan.is_some() {
+                    self.filing_lost(&again.installation, &failed.said)
+                } else {
+                    failed.said.clone()
+                };
                 let again = (!failed.refused).then_some(again);
-                self.notify(failed.said, false, again);
+                self.notify(said, false, again);
             }
         }
     }
@@ -808,31 +1134,54 @@ impl App {
         self.notify(title, false, None);
     }
 
-    fn notify(&mut self, title: String, ok: bool, again: Option<Again>) {
+    fn notify(&mut self, title: String, ok: bool, again: Option<Again>) -> u64 {
         // What went well is said once; the next news takes its place.
-        self.board.notices.retain(|n| !n.ok);
+        self.board.notices.retain(|n| !n.ok || n.receipt);
+        self.push_notice(title, None, ok, again, Vec::new(), false)
+    }
+
+    fn push_notice(
+        &mut self,
+        title: String,
+        detail: Option<String>,
+        ok: bool,
+        again: Option<Again>,
+        undo: Vec<Again>,
+        receipt: bool,
+    ) -> u64 {
         let id = self.board.notices.iter().map(|n| n.id).max().unwrap_or(0) + 1;
         self.board.notices.push(Notice {
             id,
             title,
+            detail,
             ok,
             again,
+            undo,
+            receipt,
             shown: Default::default(),
         });
         // WARNING: a notice with something to try again is kept until it is tried or dismissed.
-        let mut excess = self.board.notices.len().saturating_sub(3);
+        let mut excess = self
+            .board
+            .notices
+            .iter()
+            .filter(|n| !n.receipt)
+            .count()
+            .saturating_sub(3);
         self.board.notices.retain(|n| {
-            if excess > 0 && n.again.is_none() {
+            if excess > 0 && n.again.is_none() && !n.receipt {
                 excess -= 1;
                 false
             } else {
                 true
             }
         });
+        id
     }
 
     pub fn dismiss(&mut self, id: u64) {
         self.board.notices.retain(|n| n.id != id);
+        self.draw_receipts();
     }
 
     pub fn try_again(&mut self, id: u64) {
@@ -841,11 +1190,21 @@ impl App {
         };
         let notice = self.board.notices.remove(at);
         if let Some(again) = notice.again {
+            self.manager_retold(&again.request);
             self.send(again);
         }
     }
 
-    /// Opens a queued Task's own view, and reads the Workflows its Machine can start.
+    pub fn undo(&mut self, id: u64) {
+        let Some(at) = self.board.notices.iter().position(|n| n.id == id) else {
+            return;
+        };
+        for undo in self.board.notices.remove(at).undo {
+            self.send(undo);
+        }
+        self.draw_receipts();
+    }
+
     pub fn open_queued(&mut self, key: &str) {
         let Some(card) = self.placed_by(key) else {
             return;
@@ -855,7 +1214,7 @@ impl App {
         let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
         checkout.focused = false;
         self.board.dialog = Some(Dialog::Queued {
-            card: key.into(),
+            card: Some(key.into()),
             instruction,
             installation,
             workflows: None,
@@ -865,6 +1224,26 @@ impl App {
             why: None,
             opened: 0,
             read_for: None,
+            preset: None,
+        });
+        self.read_workflows();
+    }
+
+    pub fn start_workflow(&mut self, installation: &str, workflow: &str) {
+        let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
+        checkout.focused = false;
+        self.board.dialog = Some(Dialog::Queued {
+            card: None,
+            instruction: String::new(),
+            installation: installation.into(),
+            workflows: None,
+            chosen: None,
+            checkout,
+            inputs: Vec::new(),
+            why: None,
+            opened: 0,
+            read_for: None,
+            preset: Some(workflow.into()),
         });
         self.read_workflows();
     }
@@ -910,6 +1289,7 @@ impl App {
                     opened,
                     workflows,
                     why,
+                    preset,
                     ..
                 }) = &mut app.board.dialog
                 else {
@@ -918,6 +1298,7 @@ impl App {
                 if *opened != asked {
                     return;
                 }
+                let preset = preset.clone();
                 match read {
                     Ok(wanted) => {
                         let startable: Vec<Startable> = wanted
@@ -925,18 +1306,17 @@ impl App {
                             .map(|one| Startable {
                                 id: one.id,
                                 title: one.title,
-                                required: one
-                                    .inputs
-                                    .into_iter()
-                                    .filter(|input| input.required)
-                                    .map(|input| input.name)
-                                    .collect(),
+                                arguments: arguments_of(one.inputs),
                             })
                             .collect();
                         if startable.is_empty() {
                             *why = Some(format!("{named} has no Workflow to start"));
                         }
+                        let offered = preset.filter(|id| startable.iter().any(|one| one.id == *id));
                         *workflows = Some(startable);
+                        if let Some(id) = offered {
+                            app.choose_workflow(&id);
+                        }
                     }
                     Err(failed) => *why = Some(failed.0),
                 }
@@ -969,37 +1349,34 @@ impl App {
             return;
         };
         *chosen = Some(id.to_string());
-        let asked = workflows
+        let arguments = workflows
             .as_ref()
             .and_then(|all| all.iter().find(|one| one.id == id))
-            .map(|one| one.required.clone())
-            .unwrap_or_default();
-        let only = asked.len() == 1;
-        *inputs = asked
-            .into_iter()
-            .enumerate()
-            .map(|(at, name)| {
-                let typed = inputs
-                    .iter()
-                    .find(|(one, _)| *one == name)
-                    .map(|(_, edit)| edit.text.clone());
-                // WARNING: what a Task is was said once, so its goal — or a Workflow's only Input — is the instruction.
-                let text = typed.unwrap_or_else(|| match name.as_str() {
-                    "goal" => instruction.clone(),
-                    _ if only && at == 0 => instruction.clone(),
-                    _ => String::new(),
-                });
-                let mut edit = TextEdit::new(text);
-                edit.focused = false;
-                (name, edit)
-            })
-            .collect();
+            .map(|one| one.arguments.clone());
+        let mut fresh = offer_form::entries_for(arguments.as_ref());
+        let only = fresh.iter().filter(|e| e.field.required).count() == 1;
+        for entry in &mut fresh {
+            entry.edit.focused = false;
+            if let Some(typed) = inputs.iter().find(|one| one.field.name == entry.field.name) {
+                entry.edit.text = typed.edit.text.clone();
+                entry.keep_choice_from(typed);
+            } else if matches!(
+                entry.field.control,
+                offer_form::Control::Text | offer_form::Control::NumberOrText { .. }
+            ) && (entry.field.name == "goal" || (only && entry.field.required))
+            {
+                // WARNING: what a Task is was said once, so its goal — or a Workflow's only required Input — is the instruction.
+                entry.edit.text = instruction.clone();
+            }
+        }
+        *inputs = fresh;
     }
 
     pub fn start_queued(&mut self) {
         let Some(Dialog::Queued {
             card,
             installation,
+            workflows,
             chosen,
             checkout,
             inputs,
@@ -1018,33 +1395,49 @@ impl App {
             *why = Some("Name the checkout the Run starts in".into());
             return;
         }
-        let asked: Vec<(String, String)> = inputs
-            .iter()
-            .map(|(name, edit)| (name.clone(), edit.text.trim().to_string()))
-            .collect();
-        if let Some((name, _)) = asked.iter().find(|(_, text)| text.is_empty()) {
-            *why = Some(format!("Say what {name} is"));
+        let arguments = workflows
+            .as_ref()
+            .and_then(|all| all.iter().find(|one| one.id == workflow))
+            .map(|one| one.arguments.clone());
+        let Some(Value::Object(mut asked)) = offer_form::read_form(arguments.as_ref(), inputs)
+        else {
+            *why = inputs.iter().find_map(|entry| entry.error.clone());
             return;
+        };
+        for entry in inputs.iter() {
+            if matches!(
+                entry.field.control,
+                offer_form::Control::NumberOrText { .. }
+            ) && let Some(number @ Value::Number(_)) = asked.get_mut(&entry.field.name)
+            {
+                *number = Value::String(entry.edit.text.clone());
+            }
         }
         let (card, installation) = (card.clone(), installation.clone());
-        let Some(task) = self.placed_by(&card).map(|one| one.task.id.clone()) else {
-            return;
+        let task = match &card {
+            Some(card) => match self.placed_by(card) {
+                Some(one) => Some(one.task.id.clone()),
+                None => return,
+            },
+            None => None,
         };
         self.board.dialog = None;
         let mut input = json!({ "workspace": checkout });
-        for (name, text) in asked {
-            input[name] = json!(text);
+        for (name, value) in asked {
+            input[name] = match value {
+                text @ Value::String(_) => text,
+                other => Value::String(other.to_string()),
+            };
         }
-        self.act(
-            &installation,
-            json!({
-                "_tag": "Start",
-                "workflow": workflow,
-                "task": task,
-                "input": input,
-            }),
-            None,
-        );
+        let mut action = json!({
+            "_tag": "Start",
+            "workflow": workflow,
+            "input": input,
+        });
+        if let Some(task) = task {
+            action["task"] = json!(task);
+        }
+        self.act(&installation, action, None);
     }
 
     /// A card's action, as this board does it.
@@ -1054,14 +1447,16 @@ impl App {
             return;
         };
         let installation = card.installation.to_string();
-        let (run, name, as_of, unseen) = (
+        let (run, name, as_of, unseen, task) = (
             card.task.run.clone(),
             card.task.name.clone(),
             card.as_of,
             card.task.unseen == Some(true),
+            card.task.id.clone(),
         );
         match action {
             CardAction::OpenTask => self.open_card(key),
+            CardAction::HandToCollie => self.open_hand_over(key),
             // The chat sits beside its Task, so going back brings the board's own.
             CardAction::ChatAboutTask => {
                 self.open_card(key);
@@ -1120,6 +1515,17 @@ impl App {
                 self.open_offers(key, installation, run, as_of, Some(offer.id.clone()))
             }
             CardAction::Offers => self.open_offers(key, installation, run, as_of, None),
+            CardAction::ReleaseSet => {
+                if as_of.is_none()
+                    && let Some(set) = card.task.release_set.clone()
+                {
+                    self.board.dialog = Some(Dialog::ReleaseSet {
+                        card: key.into(),
+                        set,
+                        selected: HashSet::new(),
+                    });
+                }
+            }
             CardAction::Resume => {
                 self.act(&installation, json!({"_tag": "Resume", "runId": run}), None);
             }
@@ -1138,6 +1544,13 @@ impl App {
                 );
             }
             CardAction::Dispose {
+                disposition: Disposition::Superseded,
+                r#ref,
+                ..
+            } if task != run => {
+                self.supersede_from_card(key, installation, task, run, r#ref.clone())
+            }
+            CardAction::Dispose {
                 disposition, r#ref, ..
             } => {
                 self.act(
@@ -1151,7 +1564,54 @@ impl App {
                     self.act(&installation, json!({"_tag": "Seen", "runId": run}), None);
                 }
             }
+            CardAction::Archive => {
+                let task = self.placed_by(key).map(|card| card.task.id.clone());
+                if let Some(task) = task {
+                    self.act_undoable(
+                        &installation,
+                        json!({"_tag": "TaskArchive", "task": task}),
+                        json!({"_tag": "TaskRestore", "task": task}),
+                    );
+                }
+            }
         }
+    }
+
+    /// A card's Superseded opens the Task's Flow with "Mark superseded by…" for its Run where
+    /// the Task has a later one, and otherwise records it naming `fallback`, as it always has.
+    fn supersede_from_card(
+        &mut self,
+        key: &str,
+        installation: String,
+        task: String,
+        run: String,
+        fallback: String,
+    ) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let key = key.to_string();
+        core.request(
+            "taskRuns",
+            json!({"installation": installation, "task": task}),
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| match read {
+                Ok(Some(read)) if !crate::record::runs::later_runs(&read, &run).is_empty() => {
+                    app.open_card(&key);
+                    app.show_tab("flow");
+                    if let Some(record) = app.record.open.as_mut().filter(|r| r.run == run) {
+                        record.runs = Some(Ok(Some(read)));
+                    }
+                    app.mark_superseded(run);
+                }
+                _ => {
+                    app.act(
+                        &installation,
+                        json!({"_tag": "Dispose", "runId": run, "kind": "superseded", "ref": fallback}),
+                        None,
+                    );
+                }
+            },
+        );
     }
 
     /// Attaching is the chat's: the card becomes its chip and the chat opens, for the files
@@ -1232,7 +1692,9 @@ impl App {
                         *detail = got.and_then(|got| got.check);
                     }
                 }
-                Err(failed) => app.notify(failed.0, false, None),
+                Err(failed) => {
+                    app.notify(failed.0, false, None);
+                }
             },
         );
     }
@@ -1250,10 +1712,18 @@ impl App {
             return;
         };
         let payload = json!({"installation": installation, "runId": run});
+        let heads = self
+            .placed_by(card)
+            .into_iter()
+            .flat_map(|one| one.task.mrs.iter().flatten())
+            .filter(|mr| mr.ready)
+            .filter_map(|mr| Some((mr.run.clone(), mr.head.clone()?)))
+            .collect();
         self.board.dialog = Some(Dialog::Offers {
             card: card.into(),
             installation,
             run,
+            heads,
             as_of,
             chosen,
             offers: None,
@@ -1273,15 +1743,62 @@ impl App {
         );
     }
 
-    fn offers_read(&mut self, read: Vec<OffersSuccessItem>) {
-        let Some(Dialog::Offers { offers, chosen, .. }) = &mut self.board.dialog else {
+    fn release_selected(&mut self) {
+        let Some(Dialog::ReleaseSet {
+            card,
+            set,
+            selected,
+        }) = &self.board.dialog
+        else {
             return;
         };
-        let named = chosen.as_ref().and_then(|chosen| {
-            read.iter()
-                .find(|o| &offer_key(o) == chosen || &o.id == chosen)
-                .cloned()
+        let Some(placed) = self.placed_by(card) else {
+            return;
+        };
+        if placed.as_of.is_some() || placed.task.release_set.as_ref() != Some(set) {
+            return;
+        }
+        let mut members = set
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(at, member)| selected.contains(&at).then_some(member));
+        let Some(first) = members.next() else { return };
+        let mut action =
+            json!({"_tag": "Invoke", "runId": first.run, "offer": first.offer, "input": {}});
+        if selected.len() == 1 {
+            action["head"] = json!(first.head);
+        } else {
+            let reviewed: serde_json::Map<String, Value> = std::iter::once(first)
+                .chain(members)
+                .map(|one| (one.mr.clone(), json!(one.head)))
+                .collect();
+            action["reviewed"] = Value::Object(reviewed);
+        }
+        let installation = placed.installation.to_string();
+        self.board.dialog = None;
+        self.act(&installation, action, None);
+    }
+
+    fn offers_read(&mut self, mut read: Vec<OffersSuccessItem>) {
+        let Some(Dialog::Offers {
+            offers,
+            chosen,
+            heads,
+            run,
+            ..
+        }) = &mut self.board.dialog
+        else {
+            return;
+        };
+        read.retain(|offer| {
+            offer.ships.is_none()
+                || offer.unavailable.is_some()
+                || heads.contains_key(offer.run.as_ref().unwrap_or(run))
         });
+        let named = chosen
+            .as_ref()
+            .and_then(|chosen| read.iter().find(|o| &offer_key(o) == chosen).cloned());
         *offers = Some(read);
         if let Some(named) = named {
             self.pick_offer(named);
@@ -1326,6 +1843,7 @@ impl App {
         let Some(Dialog::Offers {
             installation,
             run,
+            heads,
             picked: Some(offer),
             fields,
             ..
@@ -1336,56 +1854,45 @@ impl App {
         let Some(input) = offer_form::read_form(offer.arguments.as_ref(), fields) else {
             return;
         };
-        let action = json!({
+        let owner = offer.run.as_ref().unwrap_or(run);
+        let mut action = json!({
             "_tag": "Invoke",
-            "runId": offer.run.clone().unwrap_or_else(|| run.clone()),
+            "runId": owner,
             "offer": offer.id,
             "input": input,
         });
+        if offer.pins_head == Some(true)
+            && let Some(head) = heads.get(owner)
+        {
+            action["head"] = json!(head);
+        }
         let installation = installation.clone();
         self.board.dialog = None;
         self.act(&installation, action, None);
     }
 
     /// Sends a Steer's or a Follow-up's words, once there are some.
-    /// Asks for a name for a new Project on this computer.
-    pub fn new_project(&mut self) {
-        self.board.dialog = Some(Dialog::NewProject {
-            edit: focused_edit(),
-        });
-    }
-    pub fn create_project(&mut self) {
-        let Some(Dialog::NewProject { edit }) = &self.board.dialog else {
-            return;
-        };
-        let name = edit.text.trim().to_string();
-        let Some(installation) = self.local_installation().map(str::to_string) else {
-            self.warn("No Machine of this Flock is this computer".into());
-            return;
-        };
-        if name.is_empty() {
-            return;
-        }
-        self.board.dialog = None;
-        self.act(
-            &installation,
-            json!({"_tag": "ProjectCreate", "name": name}),
-            None,
-        );
-    }
     /// Stars or unstars a Project, or archives and restores it, on the Machine that owns it.
     pub fn change_project(&mut self, installation: String, project: String, change: &str) {
-        let tag = match change {
-            "star" => "ProjectStar",
-            "unstar" => "ProjectUnstar",
-            "archive" => "ProjectArchive",
-            _ => "ProjectRestore",
+        let action = |tag: &str| json!({"_tag": tag, "project": project});
+        match change {
+            "star" => {
+                self.act(&installation, action("ProjectStar"), None);
+            }
+            "unstar" => {
+                self.act(&installation, action("ProjectUnstar"), None);
+            }
+            "archive" => self.act_undoable(
+                &installation,
+                action("ProjectArchive"),
+                action("ProjectRestore"),
+            ),
+            _ => self.act_undoable(
+                &installation,
+                action("ProjectRestore"),
+                action("ProjectArchive"),
+            ),
         };
-        self.act(
-            &installation,
-            json!({"_tag": tag, "project": project}),
-            None,
-        );
     }
     pub fn follow_task(&mut self, installation: String, task: String, following: bool) {
         let tag = if following {
@@ -1424,7 +1931,34 @@ impl App {
         if self.picking() == 0 {
             return;
         }
-        self.board.dialog = Some(Dialog::FileTasks);
+        self.board.dialog = Some(Dialog::FileTasks { only: None });
+    }
+    /// Opens Move to Project for the one card `key`, whatever else is picked.
+    pub fn move_card(&mut self, key: &str) {
+        self.board.menu = None;
+        if self.placed_by(key).is_some() {
+            self.board.dialog = Some(Dialog::FileTasks {
+                only: Some(key.into()),
+            });
+        }
+    }
+    /// A card dropped on a sidebar row: filed there, unless it is there already.
+    pub fn drop_card(&mut self, key: &str, target: Option<Target>) {
+        let Some(card) = self.placed_by(key) else {
+            return;
+        };
+        let now = card.task.project_id.clone().flatten();
+        let same = match (&now, &target) {
+            (None, None) => true,
+            (Some(now), Some(to)) => now.installation == to.installation && now.id == to.id,
+            _ => false,
+        };
+        if !same {
+            self.file_cards(&[key.to_string()], target);
+        }
+    }
+    pub fn unsorted_count(&self) -> usize {
+        model::unsorted(&self.machines).len()
     }
     /// The Projects a pick may be filed into: the live ones starred first, as the sidebar lists
     /// them, and no archived one, which has to be restored before it takes work.
@@ -1442,9 +1976,21 @@ impl App {
     /// Files each picked card with the Machine that owns it, one action each, so that a Machine
     /// which cannot take it now is tried again on its own.
     pub fn file_into(&mut self, target: Option<Target>) {
+        let keys = match &self.board.dialog {
+            Some(Dialog::FileTasks { only: Some(key) }) => vec![key.clone()],
+            _ => {
+                let keys = self.board.filing.clone();
+                self.board.filing.clear();
+                keys
+            }
+        };
+        self.board.dialog = None;
+        self.file_cards(&keys, target);
+    }
+    fn file_cards(&mut self, keys: &[String], target: Option<Target>) {
         let mut groups: Vec<(String, Vec<Pick>)> = Vec::new();
-        for card in model::scoped(&self.machines, self.nav.scope.as_ref(), self.following()) {
-            if !self.picked_for_filing(&card.key) {
+        for card in model::placed(&self.machines) {
+            if !keys.contains(&card.key) {
                 continue;
             }
             let installation = card.installation.to_string();
@@ -1457,8 +2003,6 @@ impl App {
                 None => groups.push((installation, vec![pick])),
             }
         }
-        self.board.filing.clear();
-        self.board.dialog = None;
         for (installation, picks) in groups {
             let plan = FilePlan {
                 picks,
@@ -1471,6 +2015,7 @@ impl App {
                 unsent: None,
                 tried: Tried::Plain,
                 plan: Some(plan),
+                undo: None,
             });
         }
     }
@@ -1570,10 +2115,15 @@ impl App {
     /// A dialog whose card has left the board closes, and a proposal's follows its card: a new
     /// one is read from the start, and one decided elsewhere is no longer asked.
     fn settle_dialog(&mut self) {
+        if self.dialog_project_archived() {
+            self.board.dialog = None;
+            return;
+        }
         let card = match &self.board.dialog {
             Some(
                 Dialog::Words { card, .. }
                 | Dialog::Offers { card, .. }
+                | Dialog::ReleaseSet { card, .. }
                 | Dialog::Proposal { card, .. }
                 | Dialog::Check { card, .. },
             ) => card.clone(),
@@ -1583,6 +2133,37 @@ impl App {
             self.board.dialog = None;
             return;
         };
+        if let Some(Dialog::ReleaseSet { set, .. }) = &self.board.dialog
+            && (placed.as_of.is_some() || placed.task.release_set.as_ref() != Some(set))
+        {
+            self.board.dialog = None;
+            return;
+        }
+        if let Some(Dialog::Offers {
+            run, heads, picked, ..
+        }) = &self.board.dialog
+        {
+            let stale =
+                |(owner, head): (&String, &String)| {
+                    placed.as_of.is_some()
+                        || !placed.task.mrs.iter().flatten().any(|mr| {
+                            mr.ready && mr.run == *owner && mr.head.as_ref() == Some(head)
+                        })
+                };
+            let expired = match picked {
+                Some(offer) => {
+                    offer.ships.is_some()
+                        && heads
+                            .get_key_value(offer.run.as_ref().unwrap_or(run))
+                            .is_none_or(stale)
+                }
+                None => heads.iter().any(stale),
+            };
+            if expired {
+                self.board.dialog = None;
+                return;
+            }
+        }
         let now = match &placed.task.decision {
             Some(collie_desktop_protocol::generated::Decision::Proposal(p)) => Some(p.clone()),
             _ => None,
@@ -1684,16 +2265,19 @@ impl App {
         opened
     }
 
-    /// Feeds a question's questionnaire one event, and carries what it sends.
+    /// Feeds a question's questionnaire one event, and carries what it sends; an answer given
+    /// `on_card` is held for Undo first.
     pub fn step_question(
         &mut self,
         installation: &str,
         machine: &str,
         question: &Question,
         event: Event,
+        on_card: bool,
     ) -> Option<Does> {
         let key = answer_key(installation, &question.run, &question.id);
         let mut asked = self.questionnaire_of(installation, question);
+        let before = asked.clone();
         let was_settled = asked.view().settled;
         let does = asked.step(event);
         self.board.asking.insert(key.clone(), asked);
@@ -1704,6 +2288,7 @@ impl App {
                     machine,
                     question,
                     Event::Submit(new_request()),
+                    on_card,
                 );
             }
             Some(Does::Steer) => {
@@ -1712,6 +2297,7 @@ impl App {
                     machine,
                     question,
                     Event::Steer(new_request()),
+                    on_card,
                 );
             }
             Some(Does::Close) => {
@@ -1745,18 +2331,32 @@ impl App {
                     as_of_said(at, self.offset())
                 )
             });
-            self.send(Again {
+            let again = Again {
                 installation: installation.into(),
                 action: action.clone(),
                 request: request.clone(),
                 unsent,
                 plan: None,
+                undo: None,
                 tried: Tried::Question {
                     installation: installation.into(),
                     question: Box::new(question.clone()),
                     send,
                 },
-            });
+            };
+            if on_card && send.is_some() {
+                self.board.answering.hold(&key, true);
+                self.board.held.push(Held {
+                    key: key.clone(),
+                    before,
+                    again,
+                    due: None,
+                });
+                self.sitting_sees();
+                self.sitting_answered();
+                return does;
+            }
+            self.send(again);
         }
         self.sitting_sees();
         // Answered: the dialog moves on to the next unanswered question.
@@ -1769,6 +2369,74 @@ impl App {
             self.sitting_answered();
         }
         does
+    }
+
+    /// Sends each held answer whose Undo window has closed by `clock`, in seconds.
+    pub fn send_held(&mut self, clock: f64, tx: &mut rune::Tx) -> bool {
+        let now = (clock * 1000.0).round();
+        let (due, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.board.held)
+            .into_iter()
+            .map(|mut held| {
+                held.due.get_or_insert(now + HOLD_MS);
+                held
+            })
+            .partition(|held| held.due.is_some_and(|due| due <= now));
+        for held in &kept {
+            tx.wake_at(held.due.unwrap_or(now) / 1000.0);
+        }
+        self.board.held = kept;
+        let sent = !due.is_empty();
+        for held in due {
+            self.board.answering.hold(&held.key, false);
+            self.send(held.again);
+        }
+        sent
+    }
+
+    /// Answers Run `run`'s question `question` on the card with `option` in one click, held for Undo.
+    pub fn answer_on_card(&mut self, card: &str, run: &str, question: &str, option: &str) {
+        let Some((installation, machine)) = self
+            .placed_by(card)
+            .map(|p| (p.installation.to_string(), p.machine.clone()))
+        else {
+            return;
+        };
+        let Some(question) = self
+            .open_of(card)
+            .into_iter()
+            .find(|q| q.run == run && q.id == question)
+        else {
+            return;
+        };
+        let before = self.questionnaire_of(&installation, &question);
+        self.step_question(
+            &installation,
+            &machine,
+            &question,
+            Event::Pick(option.into()),
+            true,
+        );
+        self.step_question(
+            &installation,
+            &machine,
+            &question,
+            Event::Submit(new_request()),
+            true,
+        );
+        let key = answer_key(&installation, &question.run, &question.id);
+        if let Some(held) = self.board.held.iter_mut().find(|h| h.key == key) {
+            held.before = before;
+        }
+    }
+
+    /// Takes back one held answer, leaving its question as it was.
+    pub fn undo_answer(&mut self, key: &str) {
+        let Some(at) = self.board.held.iter().position(|h| h.key == key) else {
+            return;
+        };
+        let held = self.board.held.remove(at);
+        self.board.answering.undone(key);
+        self.board.asking.insert(held.key, held.before);
     }
 
     fn sitting_answered(&mut self) {
@@ -1812,6 +2480,7 @@ impl App {
             .collect();
         drop(placed);
         self.board.answering = answering;
+        self.board.held.retain(|held| open.contains_key(&held.key));
         self.board.on_board = Some(open.keys().cloned().collect());
         for (key, asked) in self.board.asking.iter_mut() {
             let question = open.get(key).cloned();
@@ -1822,4 +2491,26 @@ impl App {
         }
         self.sitting_sees();
     }
+}
+
+fn arguments_of(
+    inputs: Vec<collie_desktop_protocol::generated::WorkflowsSuccessItemInput>,
+) -> Value {
+    let required: Vec<&str> = inputs
+        .iter()
+        .filter(|input| input.required)
+        .map(|input| input.name.as_str())
+        .collect();
+    let properties: serde_json::Map<String, Value> = inputs
+        .iter()
+        .map(|input| {
+            let schema = input
+                .schema
+                .clone()
+                .filter(|s| !s.is_null())
+                .unwrap_or_else(|| json!({ "type": "string" }));
+            (input.name.clone(), schema)
+        })
+        .collect();
+    json!({ "properties": properties, "required": required })
 }

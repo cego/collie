@@ -43,6 +43,11 @@ export const toolServer = (
   server.server.setRequestHandler(CallToolRequestSchema, (request) => {
     const { name } = request.params;
     const input = isJsonObject(request.params.arguments) ? request.params.arguments : {};
+    if (!Arr.some(tools, (one) => one.name === name)) {
+      return Promise.resolve({
+        content: [{ type: "text" as const, text: `${name} is not offered in this chat.` }],
+      });
+    }
     if (name === "AskUserQuestion" && ask !== undefined) {
       return ask(input).then((text) => ({ content: [{ type: "text" as const, text }] }));
     }

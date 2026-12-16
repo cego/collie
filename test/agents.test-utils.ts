@@ -139,7 +139,7 @@ import { forgeHttpOnPath, forgeOnPath } from "./support/forge";
 import type { HarnessCatalogue } from "../src/catalogue-model";
 import { stringifyJson } from "../src/json";
 
-export const SHARES = 5;
+export const SHARES = 16;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);
@@ -1366,7 +1366,7 @@ export const register = (share: number) => {
 
   const runningNow: RunNow = {
     running: Effect.succeed(true),
-    authority: Effect.succeed({ created: null, roaming: false, started: null }),
+    authority: Effect.succeed({ created: [], roaming: false, started: null }),
     questions: { ask: () => Effect.void, asked: Effect.succeed([]), close: () => Effect.void },
   };
 
@@ -1857,8 +1857,8 @@ export const register = (share: number) => {
         const managed = yield* managedCodex;
         class DiesBeforeDelivery extends Herdr {
           killed = false;
-          override agentStatus(target: string) {
-            const status = super.agentStatus(target);
+          override agentTurn(target: string) {
+            const status = super.agentTurn(target);
             return Effect.suspend(() => {
               if (!this.killed && Bun.file(`${dir}/agents/r1/second.prompt.md`).size > 0) {
                 this.killed = true;
@@ -4085,6 +4085,7 @@ export const register = (share: number) => {
   test("a recorded legacy numeric agent keeps its name through replay, aliases, reused work and revival", () =>
     runEffect(
       Effect.gen(function* () {
+        core.reportedOnly([oldNumericName]);
         yield* rig.queueOutputs([null, null, null, null]);
         const herdr = new Herdr(rig.pluginEnv());
         const old = yield* openOldNumeric(herdr);
@@ -4127,7 +4128,12 @@ export const register = (share: number) => {
               output: `${launchDir(dir, numericRun)}/fix-after-review.json`,
               prompt: "Apply the review.",
             };
-            const reused = yield* agents.launch(followup);
+            yield* core.report(oldNumericName, "working");
+            yield* until(
+              herdr.agentStatus(oldNumericName).pipe(Effect.map((s) => s === "working")),
+            );
+            core.adopt(Arr.map(core.held(), (terminal) => ({ ...terminal, status: "idle" })));
+            const reused = yield* agents.launch(followup).pipe(Effect.timeout("5 seconds"));
             yield* agents.launch(followup);
             expect(reused.agent).toBe(oldNumericName);
             expect(reused.terminalId).toBe(terminalId);
@@ -7845,13 +7851,99 @@ export const register = (share: number) => {
         const host = yield* Host;
         const authority = (run: string) => Effect.map(host.place(run), (place) => place.authority);
         expect(yield* authority("run-new")).toEqual({
-          created: { branch: "me/x", checkout: dir, origin },
+          created: [{ branch: "me/x", checkout: dir, repository: dir, origin }],
           roaming: false,
           started: null,
         });
-        expect((yield* authority("run-unbound")).created).toBeNull();
-        expect((yield* authority("run-old")).created).toBeNull();
-        expect(yield* authority("run-roams")).toMatchObject({ created: null, roaming: true });
+        expect((yield* authority("run-unbound")).created).toEqual([]);
+        expect((yield* authority("run-old")).created).toEqual([]);
+        expect(yield* authority("run-roams")).toMatchObject({ created: [], roaming: true });
+      }).pipe(Effect.provide(foundationLayer({ dir })), Effect.scoped, Effect.orDie),
+    ));
+
+  test("a follow-up Run on a branch its Task's earlier Runs created reports each record of that branch, from any repository, and no other branch's; a Run given that branch outside its Task reports none", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const store = yield* Store;
+        const origin = "https://gitlab.example.com/group/app.git";
+        const api = "https://gitlab.example.com/group/api.git";
+        const placedOn = (
+          run: string,
+          task: string,
+          at: { project: string; path: string; branch: string },
+          worktree: { created_branch?: boolean; created_on?: string },
+        ) =>
+          Effect.gen(function* () {
+            yield* store.admit({
+              request: `req-${run}`,
+              run,
+              workflow: "w",
+              project: at.project,
+              input: {},
+              provenance: {},
+              options: {},
+              generation: "g",
+              execution: `exec-${run}`,
+              task,
+              parent: null,
+              placing: encodeJson({ from: at.project, taskLabel: null }),
+            });
+            yield* store.place(run, {
+              checkout: encodeJson({
+                cwd: at.path,
+                branch: at.branch,
+                workspace: null,
+                worktree: {
+                  path: at.path,
+                  branch: at.branch,
+                  created_by_collie: true,
+                  managed_by: "git",
+                  workspace_id: null,
+                  ...worktree,
+                },
+              }),
+              task,
+            });
+          });
+        const made = (on: string) => ({ created_branch: true, created_on: on });
+        yield* placedOn(
+          "run-api",
+          "task-a",
+          { project: `${dir}/api`, path: `${dir}/api-x`, branch: "me/x" },
+          made(api),
+        );
+        yield* placedOn(
+          "run-first",
+          "task-a",
+          { project: dir, path: `${dir}/first`, branch: "me/x" },
+          made(origin),
+        );
+        yield* placedOn(
+          "run-other-branch",
+          "task-a",
+          { project: dir, path: `${dir}/y`, branch: "me/y" },
+          made(origin),
+        );
+        yield* placedOn(
+          "run-follow",
+          "task-a",
+          { project: dir, path: `${dir}/follow`, branch: "me/x" },
+          {},
+        );
+        yield* placedOn(
+          "run-outside",
+          "task-b",
+          { project: dir, path: `${dir}/outside`, branch: "me/x" },
+          {},
+        );
+        const host = yield* Host;
+        const created = (run: string) =>
+          Effect.map(host.place(run), (place) => place.authority.created);
+        expect(yield* created("run-follow")).toEqual([
+          { branch: "me/x", checkout: `${dir}/api-x`, repository: `${dir}/api`, origin: api },
+          { branch: "me/x", checkout: `${dir}/first`, repository: dir, origin },
+        ]);
+        expect(yield* created("run-outside")).toEqual([]);
       }).pipe(Effect.provide(foundationLayer({ dir })), Effect.scoped, Effect.orDie),
     ));
 
@@ -9356,64 +9448,44 @@ export const register = (share: number) => {
       }),
     ));
 
-  class Watched extends Herdr {
-    readonly seen: Array<string> = [];
-    private prompted = false;
-    constructor(private readonly held: AgentStatus) {
-      super(rig.pluginEnv());
-    }
-    override agentStatus(target: string) {
-      const held = this.held;
-      const prompted = this.prompted;
-      return Effect.all([
-        super.agentStatus(target),
-        FileSystem.FileSystem.use((fs) => fs.readFileString(`${dir}/agents/r1/agents.log`)).pipe(
+  const waitingAtBoundary = (status: "working" | "blocked" = "working") =>
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([
+        { writes: [], output: { verdict: "clean", note: "first" }, status },
+        { verdict: "clean", note: "second" },
+      ]);
+      yield* listing.execute({ runId: "r1", input: ITEMS }, { discard: true });
+      yield* until(
+        read(`${dir}/agents/r1/agents.log`).pipe(
           Effect.map(Str.includes("still working; 02-ui waits for its turn to end")),
           Effect.orElseSucceed(() => false),
         ),
-      ]).pipe(
-        Effect.map(([actual, waited]) => {
-          const status = !prompted || actual === "working" ? actual : waited ? "idle" : held;
-          this.seen.push(status);
-          return status;
-        }),
-      );
-    }
-    override agentPrompt(target: string, text: string) {
-      this.prompted = true;
-      this.seen.push(`prompt ${/([^/\s]+)\.prompt\.md/.exec(text)?.[1] ?? text}`);
-      return super.agentPrompt(target, text);
-    }
-  }
+      ).pipe(Effect.timeout("5 seconds"));
+    });
 
-  const listedWhile = (held: AgentStatus, herdr?: Herdr) =>
+  const listedWhile = (busy: "working" | "blocked", after: "idle" | "unknown" | "unreadable") =>
     Effect.gen(function* () {
-      yield* rig.queueOutputs([
-        { verdict: "clean", note: "first" },
-        { verdict: "clean", note: "second" },
-      ]);
-      const watched = herdr ?? new Watched(held);
-      const seen = watched instanceof Watched ? watched.seen : [];
-      const full = fullContext([]).claude!;
-      const ports: CompactionPorts = {
-        claude: {
-          ...full,
-          request: (ctx, id) =>
-            Effect.sync(() => void seen.push("compact")).pipe(
-              Effect.andThen(full.request(ctx, id)),
-            ),
-        },
-      };
-      const result = yield* listing.execute({ runId: "r1", input: ITEMS }).pipe(
+      const asked: Array<string> = [];
+      const result = yield* Effect.gen(function* () {
+        yield* waitingAtBoundary(busy);
+        expect(asked).toHaveLength(0);
+        expect(sent(yield* rig.calls(), "02-ui.prompt.md")).toBe(0);
+        if (after === "unreadable") {
+          core.refuse("terminal.get", "not_found", "terminal status is unreadable");
+          yield* core.turnEnds(sweeper);
+        } else {
+          yield* core.report(sweeper, after);
+        }
+        return yield* listing.execute({ runId: "r1", input: ITEMS });
+      }).pipe(
         Effect.result,
         Effect.provide(
           listingBody.pipe(
             Layer.provideMerge(
               agentsLayer({
                 ...hostOf(),
-                herdr: watched,
                 compactAtTokens: 1000,
-                ports,
+                ports: fullContext(asked),
               }),
             ),
             Layer.provideMerge(
@@ -9426,29 +9498,14 @@ export const register = (share: number) => {
         Effect.scoped,
         Effect.orDie,
       );
-      return { result, seen };
+      expect(result._tag === "Success" && result.success).toBe("01-api:first+02-ui:second");
+      expect(asked).toHaveLength(1);
+      expect(sent(yield* rig.calls(), "02-ui.prompt.md")).toBe(1);
     });
 
   for (const busy of ["working", "blocked"] as const) {
     test(`a reused agent herdr reports ${busy} is given nothing until it is idle`, () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { result, seen } = yield* listedWhile(busy);
-          expect(result._tag === "Success" && result.success).toBe("01-api:first+02-ui:second");
-          const boundary = seen.slice(seen.indexOf("prompt 01-api") + 1);
-          expect(boundary).toContain(busy);
-          expect(boundary[boundary.indexOf("compact") - 1]).toBe("idle");
-          expect(
-            Arr.filter(boundary, (one) => one === "compact" || pipe(one, Str.startsWith("prompt"))),
-          ).toEqual(["compact", "prompt 02-ui"]);
-          const log = yield* read(`${dir}/agents/r1/agents.log`);
-          expect(
-            Option.getOrNull(
-              pipe(log, Str.match(/still working; 02-ui waits for its turn to end/g)),
-            ),
-          ).toHaveLength(1);
-        }),
-      ));
+      runEffect(listedWhile(busy, "idle")));
   }
 
   class Unreadable extends Herdr {
@@ -9462,36 +9519,10 @@ export const register = (share: number) => {
     }
   }
 
-  for (const [what, run] of [
-    ["unknown", () => listedWhile("unknown")],
-    ["unreadable", () => listedWhile("idle", new Unreadable(rig.pluginEnv()))],
-  ] as const) {
+  for (const what of ["unknown", "unreadable"] as const) {
     test(`a reused agent whose status is ${what} is given its work as before`, () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { result } = yield* run();
-          expect(result._tag === "Success" && result.success).toBe("01-api:first+02-ui:second");
-        }),
-      ));
+      runEffect(listedWhile("working", what)));
   }
-
-  const waitingAtBoundary = Effect.gen(function* () {
-    yield* rig.queueOutputs([
-      { verdict: "clean", note: "first" },
-      { verdict: "clean", note: "second" },
-    ]);
-    yield* listing.execute({ runId: "r1", input: ITEMS }, { discard: true });
-    for (let tries = 0; ; tries++) {
-      const log = yield* read(`${dir}/agents/r1/agents.log`).pipe(Effect.orElseSucceed(() => ""));
-      if (pipe(log, Str.includes("still working; 02-ui"))) {
-        return;
-      }
-      if (tries === 3000) {
-        return yield* Effect.die(new Error("the boundary never waited"));
-      }
-      yield* TestClock.withLive(Effect.sleep("10 millis"));
-    }
-  });
 
   const busyAfterFirst = <A, E>(
     run: Effect.Effect<A, E, WorkflowEngine.WorkflowEngine | Agents | FileSystem.FileSystem>,
@@ -9502,7 +9533,6 @@ export const register = (share: number) => {
           Layer.provideMerge(
             agentsLayer({
               ...hostOf(),
-              herdr: new Statuses(["idle", "working"]),
               collectMs: 30_000,
             }),
           ),
@@ -9522,7 +9552,7 @@ export const register = (share: number) => {
       Effect.gen(function* () {
         const told = yield* busyAfterFirst(
           Effect.gen(function* () {
-            yield* waitingAtBoundary;
+            yield* waitingAtBoundary().pipe(Effect.orDie);
             const told = yield* say("r1", "keep going", "steer-1");
             yield* control("stop", "r1", true);
             yield* TestClock.withLive(Effect.sleep("300 millis"));
@@ -9540,7 +9570,7 @@ export const register = (share: number) => {
         const reads = Effect.map(rig.calls(), (calls) => calls.length);
         const { before, after } = yield* busyAfterFirst(
           Effect.gen(function* () {
-            yield* waitingAtBoundary;
+            yield* waitingAtBoundary().pipe(Effect.orDie);
             yield* control("stop", "r1", true);
             yield* TestClock.withLive(Effect.sleep("300 millis"));
             const before = yield* reads;
@@ -11243,7 +11273,9 @@ export const register = (share: number) => {
           yield* settingsAt(yield* rig.calls()),
         );
         expect(autoMode.allow[1]).toStartWith(`Rewriting history on branch ${branch} of ${origin}`);
-        expect(autoMode.environment[2]).toContain(`branch ${branch}, which this Run created.`);
+        expect(autoMode.environment[2]).toContain(
+          `branch ${branch}, which this Run's Task created.`,
+        );
         expect(autoMode.environment[5]).toBe(
           'The user started this Run from the board with: "Fix the login form"',
         );

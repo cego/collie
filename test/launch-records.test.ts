@@ -1,8 +1,21 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Deferred, Effect, Fiber, FileSystem, Result, Schema, Stream } from "effect";
+import {
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Option,
+  Queue,
+  Result,
+  Schema,
+  Stream,
+} from "effect";
 import {
   Launched,
+  Launches,
   launchesOf,
   launchesOfAgents,
   orderLaunch,
@@ -11,10 +24,16 @@ import {
   recordSession,
   wasOrdered,
 } from "../src/launches";
-import { StoreWrites } from "../src/store-writes";
-import { boardTableWrites } from "../src/host";
+import { HeldRecords, StoreWrites } from "../src/store-writes";
+import { makeRunModel } from "../src/run-model";
+import { boardTableWrites, frontDoor } from "../src/host";
+import { door, engineEnd } from "../src/door";
+import type { FromDoor, Port, ToDoor } from "../src/door";
+import type { RunDetail } from "../src/board-model";
+import { readEnv } from "../src/env";
+import * as RpcGroup from "effect/rpc/RpcGroup";
 import { runEffect } from "./support/effect";
-import { recordsAt } from "./support/records";
+import { issued, madeRun, recordsAt } from "./support/records";
 
 let stateDir: string;
 
@@ -209,4 +228,170 @@ test("a launch written moves the board", () =>
       yield* recordLaunch(launch());
       expect(yield* Fiber.join(reads).pipe(Effect.timeout("2 seconds"))).toBe(2);
     }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("a held Run's launches are read from SQLite once until one is recorded, ordered or given a session; any other Run's every time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* makeRunModel(stateDir, "installation");
+      model.hold(new Set(["run-a"]));
+      yield* Effect.gen(function* () {
+        const shown = (run: string) =>
+          Effect.map(issued(readLaunches(run)), (read) => ({
+            launches: Arr.map(read.value, (one) => [
+              one.operation,
+              one.agentSession?.value ?? null,
+            ]),
+            statements: read.statements,
+            probes: read.probes,
+          }));
+        yield* recordLaunch(launch({ operation: "plan" }));
+        expect((yield* shown("run-a")).launches).toEqual([["plan", null]]);
+        expect(yield* shown("run-a")).toMatchObject({ statements: 0, probes: 1 });
+
+        yield* recordLaunch(launch());
+        expect((yield* shown("run-a")).launches).toEqual([
+          ["implement", null],
+          ["plan", null],
+        ]);
+        expect(yield* shown("run-a")).toMatchObject({ statements: 0, probes: 1 });
+
+        yield* orderLaunch(launch({ operation: "plan" }));
+        yield* orderLaunch(launch());
+        expect((yield* shown("run-a")).launches).toEqual([
+          ["plan", null],
+          ["implement", null],
+        ]);
+        expect(yield* shown("run-a")).toMatchObject({ statements: 0, probes: 1 });
+
+        yield* recordSession(launch(), { kind: "claude", value: "s-1" });
+        expect((yield* shown("run-a")).launches).toEqual([
+          ["plan", null],
+          ["implement", "s-1"],
+        ]);
+        expect(yield* shown("run-a")).toMatchObject({ statements: 0, probes: 1 });
+
+        yield* recordLaunch(launch({ runId: "run-b" }));
+        for (const _ of [1, 2]) {
+          expect((yield* shown("run-b")).statements).toBe(1);
+        }
+        yield* model.disable;
+        expect((yield* shown("run-a")).statements).toBe(1);
+        expect((yield* shown("run-a")).statements).toBe(1);
+      }).pipe(
+        Effect.provide(recordsAt(stateDir)),
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+    }),
+  ));
+
+test("a launch the engine records reaches the door's read of a held Run through the link the host ships", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const channel = new MessageChannel();
+      const listening = yield* Deferred.make<void>();
+      const engineSide: Port<ToDoor, FromDoor> = {
+        post: (message) => channel.port1.postMessage(message),
+        listen: (receive) => {
+          channel.port1.onmessage = (event) => {
+            const message: FromDoor = event.data;
+            if (message._tag === "Listening") {
+              Deferred.doneUnsafe(listening, Effect.void);
+            }
+            receive(message);
+          };
+        },
+      };
+      const touched = yield* Queue.unbounded<string>();
+      const doorSide: Port<FromDoor, ToDoor> = {
+        post: (message) => channel.port2.postMessage(message),
+        listen: (receive) => {
+          channel.port2.onmessage = (event) => {
+            const message: ToDoor = event.data;
+            receive(message);
+            if (message._tag === "Touched") {
+              Queue.offerUnsafe(touched, message.run);
+            }
+          };
+        },
+      };
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          channel.port1.close();
+          channel.port2.close();
+        }),
+      );
+      const end = yield* engineEnd(engineSide, RpcGroup.make());
+      const counter = new SharedArrayBuffer(4);
+      const version = new SharedArrayBuffer(4);
+      const model = yield* makeRunModel(stateDir, "installation", end.link(counter, "e", version));
+      model.hold(new Set(["run-a"]));
+      const engine = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.map((built) => Context.get(built, Launches)),
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      const run = yield* madeRun(stateDir, { id: "run-a" });
+      const inStep = (operation: string) => launch({ operation, agent: `run-a-${operation}` });
+      yield* engine.record(inStep("plan"));
+
+      const socket = `${stateDir}/host.sock`;
+      yield* Effect.forkScoped(door(doorSide));
+      end.open({
+        socket,
+        env: readEnv({ COLLIE_STATE_DIR: stateDir, COLLIE_CWD: "/project" }),
+        identity: { build: "test", pid: 1, dir: stateDir, protocol: 1, installation: "i" },
+        model: { counter, version, epoch: "e", installation: "installation" },
+      });
+      end.post({
+        _tag: "Listed",
+        runs: [{ fact: run, seq: 0 }],
+        gone: [],
+        order: [run.id],
+        alive: [],
+        offers: [[run.id, []]],
+      });
+      yield* Queue.take(end.asks).pipe(
+        Effect.map(({ ask, asked }) =>
+          end.post({
+            _tag: "Answer",
+            ask,
+            value:
+              asked._tag === "Related"
+                ? [{ fact: run, seq: model.factsAt(run.id) }]
+                : asked._tag === "Offers"
+                  ? []
+                  : null,
+          }),
+        ),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(listening);
+      const client = yield* frontDoor(socket);
+      const agentsShown = client
+        .runDetail({ runId: run.id, tail: false, pages: 1, refreshMr: false, parts: true })
+        .pipe(
+          Stream.runHead,
+          Effect.map((head) =>
+            Arr.map(
+              // WARNING: a record of a Run the door was told of is a record, not null or Unchanged.
+              (head._tag === "Some" ? (head.value as RunDetail) : null)?.agents ?? [],
+              (one) => one.agent,
+            ),
+          ),
+          Effect.timeout("5 seconds"),
+        );
+      expect(yield* agentsShown).toEqual(["run-a-plan"]);
+      expect(yield* agentsShown).toEqual(["run-a-plan"]);
+
+      yield* Queue.clear(touched);
+      yield* engine.record(inStep("implement"));
+      expect(yield* Queue.take(touched).pipe(Effect.timeout("2 seconds"), Effect.option)).toEqual(
+        Option.some("run-a"),
+      );
+      yield* Effect.yieldNow;
+      expect(yield* agentsShown).toEqual(["run-a-implement", "run-a-plan"]);
+    }).pipe(Effect.scoped),
   ));

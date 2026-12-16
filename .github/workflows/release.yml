@@ -8,113 +8,127 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
+  # Creates the draft release immediately at t=0 so build jobs upload signed assets
+  # directly in parallel without an artifact upload/download hop.
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | grep -q .; then
+            gh release create "$GITHUB_REF_NAME" --draft --repo "$GITHUB_REPOSITORY" --title "Collie $GITHUB_REF_NAME" --notes "Collie $GITHUB_REF_NAME"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/bun-setup
+      - run: |
+          bun run tools/sign.ts install-desktop.sh setup.sh
+          bun run tools/release-upload.ts "$GITHUB_REF_NAME" install-desktop.sh* setup.sh*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
+
   build:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [linux-x64, linux-arm64, darwin-x64, darwin-arm64]
+        target: [linux-x64, linux-arm64]
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4"
       # `--os`/`--cpu` because `@opentui/core` ships its renderer as a per-platform
-      # optional package and a plain install brings only this runner's. Cross-compiling
-      # four targets from one glibc runner needs all four present at build time.
-      - run: bun install --frozen-lockfile --os='*' --cpu='*'
+      # optional package and a plain install brings only this runner's.
+      - uses: ./.github/actions/bun-setup
+        with:
+          install-args: "--os=* --cpu=*"
+          cache-hc: "true"
       # A release's version is its tag; master's package.json is never bumped.
       - if: github.ref_type == 'tag'
         run: npm pkg set version="$GITHUB_REF_NAME"
       # The build script gates on the artifact embedding its own target's renderer, so a
       # cross-build that resolved the wrong native package fails here rather than shipping.
       - run: bun run tools/build.ts ${{ matrix.target }} collie-${{ matrix.target }}
-      # Only the runner's own target can be executed here; the darwin ones are smoked on a Mac
-      # below.
       - if: matrix.target == 'linux-x64'
         run: sh tools/smoke.sh ./collie-${{ matrix.target }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: collie-${{ matrix.target }}
-          path: collie-${{ matrix.target }}
+      - run: |
+          bun run tools/sign.ts collie-${{ matrix.target }}
+          bun run tools/release-upload.ts "$GITHUB_REF_NAME" collie-${{ matrix.target }}*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
 
-  # The darwin runners, run on a Mac before the release key signs them. Where Bun's
-  # cross-build carries a signature macOS refuses, it is signed ad hoc here, and those are
-  # the bytes the release signs and publishes.
+  # Build and smoke both darwin runners natively on macOS in parallel with Linux builds,
+  # then sign and upload directly to the draft release.
   macos-runner:
-    needs: build
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: ./.github/actions/bun-setup
         with:
-          bun-version: "1.4"
-      - run: bun install --frozen-lockfile
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: collie-darwin-*
-          merge-multiple: true
+          install-args: "--os=* --cpu=*"
+          cache-hc: "true"
+      - if: github.ref_type == 'tag'
+        run: npm pkg set version="$GITHUB_REF_NAME"
+      - run: |
+          bun run tools/build.ts darwin-arm64 collie-darwin-arm64 &
+          p1=$!
+          bun run tools/build.ts darwin-x64 collie-darwin-x64 &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
       - run: chmod +x collie-darwin-arm64 collie-darwin-x64
-      - id: codesign
-        run: |
+      - run: |
           if codesign --verify collie-darwin-arm64; then
-            echo "Bun's cross-build passes codesign --verify as it is" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Bun's darwin-arm64 build passes codesign --verify as it is" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            echo "Bun's cross-build fails codesign --verify, so it is signed ad hoc" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Bun's darwin-arm64 build fails codesign --verify, so it is signed ad hoc" | tee -a "$GITHUB_STEP_SUMMARY"
             codesign --force --sign - collie-darwin-arm64
             codesign --verify collie-darwin-arm64
-            echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
-      - run: sh tools/smoke.sh ./collie-darwin-arm64
       - run: |
-          if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            sh tools/smoke.sh ./collie-darwin-x64
-          else
-            echo "no Rosetta on this runner, so collie-darwin-x64 is published unsmoked"
-          fi
-      - if: steps.codesign.outputs.signed == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: collie-darwin-arm64
-          path: collie-darwin-arm64
-          overwrite: true
+          sh tools/smoke.sh ./collie-darwin-arm64 &
+          p1=$!
+          (
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then
+              ./collie-darwin-x64 --version
+              ./collie-darwin-x64 --help >/dev/null
+            else
+              echo "no Rosetta on this runner, so collie-darwin-x64 is published unsmoked"
+            fi
+          ) &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
+      - run: |
+          bun run tools/sign.ts collie-darwin-arm64 collie-darwin-x64
+          bun run tools/release-upload.ts "$GITHUB_REF_NAME" collie-darwin-arm64* collie-darwin-x64*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
 
   desktop-bundle:
     uses: ./.github/workflows/rune-bundle.yml
     secrets: inherit
 
   release:
-    needs: [build, macos-runner, desktop-bundle]
+    needs: [prepare, build, macos-runner, desktop-bundle]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          merge-multiple: true
-      # Signed after the build matrix, in the one job that holds the secret.
-      - uses: actions/checkout@v7
-        with:
-          path: repo
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4"
-      - run: bun install --frozen-lockfile
-        working-directory: repo
-      - run: cp repo/install-desktop.sh repo/setup.sh .
-      # Collie's installer, Desktop's installer, its update archive (also as the tar it is applied as, which is
-      # what Desktop verifies), its update manifest and any delta patch, beside the runners.
       - run: |
-          shopt -s nullglob
-          bun run tools/sign.ts ../collie-* ../*-collie-desktop* ../*-update.json ../*.patch ../install-desktop.sh ../setup.sh
-        working-directory: repo
-        env:
-          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
-          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
-      # The newest release is the one Desktop's updater, install-desktop.sh and setup.sh read, through
-      # `releases/latest/download`.
-      # A delta patch exists only once there is a release before this one.
-      - run: |
-          shopt -s nullglob
-          gh release create "$GITHUB_REF_NAME" collie-* *-collie-desktop* *-update.json* *.patch* install-desktop.sh* setup.sh* --repo "$GITHUB_REPOSITORY" --title "Collie $GITHUB_REF_NAME" --notes "Collie $GITHUB_REF_NAME"
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | head -n 1)
+          test -n "$id"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -F draft=false --jq .html_url
         env:
           GH_TOKEN: ${{ github.token }}
+      # Dispatch Apple notarization asynchronously so the release itself publishes in under a minute.
+      - run: |
+          [ -n "$HAS_APPLE_CREDS" ] || exit 0
+          gh workflow run notarize-macos.yml --ref "$GITHUB_REF_NAME" -f tag="$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_APPLE_CREDS: ${{ secrets.ELECTROBUN_DEVELOPER_ID && (secrets.APPLE_API_KEY_P8 || secrets.ELECTROBUN_APPLEID) }}

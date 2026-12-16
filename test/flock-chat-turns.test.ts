@@ -1,6 +1,5 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
-import * as Rec from "effect/Record";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
 import { platformLayer } from "../src/platform";
@@ -20,12 +19,10 @@ import {
 import type { Scope } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { TestClock } from "effect/testing";
-import type { NewsBatch } from "../src/board-model";
 import { PROTOCOL } from "../src/board-model";
-import type { Declaration, Significance } from "../src/board-model";
+import type { Declaration } from "../src/board-model";
 import { stageAttachment } from "../desktop/src/bun/attachments";
 import { openFlockChat } from "../desktop/src/bun/chat";
-import type { FlockConversation } from "../desktop/src/bun/chat";
 import { openDrafts } from "../desktop/src/bun/drafts";
 import { taskFocus, taskWorkdir } from "../desktop/src/bun/task-chat";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
@@ -42,187 +39,25 @@ import type { ChatChoices } from "../desktop/src/shared/chat-choices";
 import { NO_FLOCK_SETTINGS } from "../desktop/src/shared/flock-settings";
 import type { SdkMessage } from "../desktop/src/bun/agui";
 import { callFlockTool } from "../desktop/src/bun/flock-tools";
-import type { ChatDoor, ChatMachine, FlockChat } from "../desktop/src/bun/flock-tools";
+import type { ChatDoor } from "../desktop/src/bun/flock-tools";
 import { listing } from "../desktop/src/shared/attachments";
-import { aboutNote, DESKTOP_SAID, FLOCK_ASKS } from "../desktop/src/shared/chat-view";
+import { aboutNote, DESKTOP_SAID } from "../desktop/src/shared/chat-view";
 import type { ChatMessage } from "../desktop/src/shared/chat-view";
-import { isString } from "../src/schema";
 import type { TaskContextRead, TaskRunsRead } from "../src/task-context-model";
 import { task } from "./support/task";
-
-type Item = (typeof NewsBatch.Type)["items"][number];
-
-const item: (key: string, significance: Significance) => Item = (key, significance) => ({
-  key,
-  run: Str.split(key, ":")[0] ?? key,
-  text: `${key} happened.`,
-  at: "2026-10-05T00:00:00Z",
-  significance,
-});
-
-const machine: (
-  items: ReadonlyArray<Item>,
-  read: Array<string>,
-  declared?: Array<Declaration>,
-) => ChatMachine = (items, read, declared = []) => {
-  const door: Partial<ChatDoor> = {
-    declare: (payload) => Effect.sync(() => void declared.push(payload)),
-    news: ({ as, keys }) =>
-      Effect.sync(() => {
-        if (as === "read") {
-          read.push(...(keys ?? []));
-        }
-        return {
-          items: Arr.filter(items, ({ key }) => !read.includes(key)),
-          omitted: 0,
-        };
-      }),
-    read: () => Effect.succeed("0 open commitments.\n- complete: true"),
-  };
-  // WARNING: the chat's turns reach a Machine only through declare, news and a Project's handover.
-  return {
-    name: "vm-mk",
-    door: door as ChatDoor,
-    board: { _tag: "Live", herds: [{ id: "h1" }], tasks: [], protocol: PROTOCOL, files: false },
-  };
-};
-
-interface ScriptedDrivers {
-  [harness: string]: ChatDriver;
-}
-
-interface Seen {
-  flock?: FlockChat;
-  readonly transcripts: Map<string, Array<unknown>>;
-  readonly prompts: Array<string>;
-  readonly contents: Array<unknown>;
-  readonly context: Array<string>;
-  readonly refusals: Array<string>;
-  readonly interrupts: Array<string>;
-  readonly sessions: Array<{
-    readonly model: string;
-    readonly resume?: string;
-    readonly sessionId?: string;
-  }>;
-  readonly servers: Array<Array<string>>;
-  readonly efforts: Array<string>;
-}
-
-const SAID = { type: "stream_event", parent_tool_use_id: null };
-
-const scripted: (
-  seen: Seen,
-  reply: (text: string) => ReadonlyArray<SdkMessage>,
-  holds?: (text: string) => boolean,
-  gate?: Deferred.Deferred<void>,
-) => ClaudeCode<string> = (seen, reply, holds = () => false, gate?) => ({
-  query: ({ prompt, options }) => {
-    const id = "resume" in options ? options.resume : options.sessionId;
-    seen.servers.push(Rec.keys(options.mcpServers));
-    seen.efforts.push(options.effort ?? "none");
-    seen.sessions.push({
-      model: options.model,
-      ...("resume" in options ? { resume: options.resume } : { sessionId: options.sessionId }),
-    });
-    const closed = Deferred.makeUnsafe<void>();
-    let interrupted = Deferred.makeUnsafe<void>();
-    const turns = Stream.fromAsyncIterable(prompt, String).pipe(
-      Stream.interruptWhen(Deferred.await(closed)),
-      Stream.mapEffect((message) =>
-        Effect.gen(function* () {
-          const text = isString(message.message.content) ? message.message.content : "";
-          seen.prompts.push(text);
-          seen.contents.push(message.message.content);
-          const transcript = seen.transcripts.get(id) ?? [];
-          transcript.push({ ...message, uuid: `u-${transcript.length}` });
-          seen.transcripts.set(id, transcript);
-          // WARNING: sessionOptions sets one UserPromptSubmit hook.
-          const added = yield* Effect.promise(() => options.hooks.UserPromptSubmit[0]!.hooks[0]!());
-          seen.context.push(
-            "hookSpecificOutput" in added
-              ? (added.hookSpecificOutput?.additionalContext ?? "")
-              : "",
-          );
-          if (pipe_(text, Str.startsWith(DESKTOP_SAID))) {
-            const asked = yield* Effect.promise(() =>
-              options.canUseTool(
-                "AskUserQuestion",
-                { questions: [] },
-                { signal: new AbortController().signal, toolUseID: `toolu_${seen.prompts.length}` },
-              ),
-            );
-            if (asked.behavior === "deny") {
-              seen.refusals.push(text);
-            }
-          }
-          if (holds(text)) {
-            yield* Deferred.await(interrupted);
-            interrupted = Deferred.makeUnsafe<void>();
-          }
-          if (pipe_(text, Str.endsWith("slow")) && gate !== undefined) {
-            yield* Deferred.await(gate);
-          }
-          return reply(text);
-        }),
-      ),
-      Stream.flatMap(Stream.fromIterable),
-    );
-    return Object.assign(Stream.toAsyncIterable(turns), {
-      interrupt: () => {
-        seen.interrupts.push("interrupt");
-        Deferred.doneUnsafe(interrupted, Effect.void);
-        return Promise.resolve();
-      },
-      close: () => Deferred.doneUnsafe(closed, Effect.void),
-    });
-  },
-  getSessionInfo: (id) => Promise.resolve(seen.transcripts.has(id) ? { sessionId: id } : undefined),
-  getSessionMessages: (id) => Promise.resolve(seen.transcripts.get(id) ?? []),
-  listSessions: () =>
-    Promise.resolve(
-      Arr.map([...seen.transcripts.keys()], (sessionId) => ({
-        sessionId,
-        summary: "Earlier",
-        lastModified: 1,
-      })),
-    ),
-  server: (flock) => {
-    seen.flock = flock;
-    return "collie";
-  },
-  userServers: () =>
-    Promise.resolve({ "linear-server": { type: "http", url: "https://mcp.linear.app/mcp" } }),
-});
-
-const answered = (text: string) => [
-  { ...SAID, event: { type: "message_start", message: { id: `m-${text}` } } },
-  { ...SAID, event: { type: "content_block_start", index: 0, content_block: { type: "text" } } },
-  {
-    ...SAID,
-    event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Noted." } },
-  },
-  { ...SAID, event: { type: "content_block_stop", index: 0 } },
-  {
-    type: "result",
-    subtype: "success",
-    is_error: false,
-    duration_ms: 1200,
-    usage: {
-      input_tokens: 10,
-      output_tokens: 20,
-      cache_read_input_tokens: 0,
-      cache_creation_input_tokens: 0,
-    },
-  },
-];
-
-const eventually = (check: () => boolean) =>
-  Effect.gen(function* () {
-    for (let tries = 0; tries < 200 && !check(); tries++) {
-      yield* TestClock.withLive(Effect.sleep("10 millis"));
-    }
-    expect(check()).toBe(true);
-  });
+import type { Item, ScriptedDrivers, Seen } from "./flock-chat-turns.test-utils";
+import {
+  item,
+  machine,
+  scripted,
+  answered,
+  eventually,
+  scopedPair,
+  PAYMENTS_SAYS,
+  LEDGER_SAYS,
+  asks,
+  twoManagers,
+} from "./flock-chat-turns.test-utils";
 
 const failingFirst: (claude: ClaudeCode<string>, failed: number) => ClaudeCode<string> = (
   claude,
@@ -1501,97 +1336,7 @@ test("a harness changed while the first message waits for its list applies to th
   );
 });
 
-const PAYMENTS = { installation: "inst-a", id: "project-1" };
-
-const scopedPair = <A, E>(
-  claude: ClaudeCode<string>,
-  body: (chats: {
-    readonly flock: Effect.Success<ReturnType<typeof openFlockChat>>;
-    readonly payments: Effect.Success<ReturnType<typeof openFlockChat>>;
-    readonly ledger: Effect.Success<ReturnType<typeof openFlockChat>>;
-    readonly dir: string;
-  }) => Effect.Effect<
-    A,
-    E,
-    SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path | Scope.Scope
-  >,
-  saved?: string,
-) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-chat-scopes-" });
-      if (saved !== undefined) {
-        yield* fs.writeFileString(`${dir}/flock-chat.json`, saved);
-      }
-      const settings: DesktopSettings = { proactive: false };
-      const board = machine([], []);
-      const options = {
-        drivers: (context: DriverContext) => ({ claude: claudeDriver(claude, context) }),
-        dir,
-        conversation: "flock@mk-pc",
-        machines: () => [
-          {
-            ...board,
-            installation: "inst-a",
-            board: {
-              _tag: "Live" as const,
-              herds: [{ id: "h1" }],
-              tasks: [
-                task({
-                  id: "t-1",
-                  run: "r-1",
-                  runs: ["r-1"],
-                  name: "Fix refunds",
-                  projectId: PAYMENTS,
-                }),
-                task({ id: "t-2", run: "r-2", runs: ["r-2"], name: "Tune CI" }),
-              ],
-              protocol: PROTOCOL,
-              files: false,
-            },
-          },
-        ],
-        proactive: () => false,
-        machineRule: () => undefined,
-        setMachineRule: () => Effect.void,
-        standingDirection: () => undefined,
-        setStandingDirection: () => Effect.succeed(null),
-        inSync: () => Effect.succeed(""),
-        choice: () => opensOn(settings, NO_FLOCK_SETTINGS, Effect.succeed({})),
-        offered: (harness: string) =>
-          offerOf(harness, settings, NO_FLOCK_SETTINGS, Effect.succeed({})),
-        retold: Stream.empty,
-        chatHarness: () => ({
-          harness: settings.chatHarness ?? "claude",
-          model: undefined,
-          effort: undefined,
-        }),
-        setChatHarness: () => Effect.succeed(null),
-      };
-      const managers = new Map<string, FlockConversation>();
-      const flock = yield* openFlockChat({
-        ...options,
-        consult: (scope, question) =>
-          managers.get(scope.id)?.asked(question) ?? Effect.succeed({ refused: "no such chat" }),
-      });
-      const payments = yield* openFlockChat({
-        ...options,
-        scope: PAYMENTS,
-        projectName: () => "Payments",
-      });
-      const ledger = yield* openFlockChat({
-        ...options,
-        scope: LEDGER,
-        projectName: () => "Ledger",
-      });
-      managers.set(PAYMENTS.id, payments);
-      managers.set(LEDGER.id, ledger);
-      return yield* body({ flock, payments, ledger, dir });
-    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
-  );
-
-test("a Project's conversation is its own file, session and question, with the Flock's reach and its Project in focus", () => {
+test("a Project's chat shares the Flock's servers and write and shell tools but keeps its own file, session, question and focus", () => {
   const seen: Seen = {
     prompts: [],
     contents: [],
@@ -1647,8 +1392,9 @@ test("a Project's conversation is its own file, session and question, with the F
         yield* payments.answer("toolu_payments", { "Which one?": "Payments" });
         yield* Fiber.join(waiting);
         expect(opened).toHaveLength(2);
-        expect(opened[0]!.tools).toEqual(opened[1]!.tools);
-        expect(opened[0]!.tools).toContain("Bash");
+        for (const { tools } of opened) {
+          expect(tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
+        }
         expect(seen.servers[0]).toEqual(seen.servers[1]);
         expect(opened).toContainEqual(
           expect.objectContaining({ cwd: `${dir}/project-chats/inst-a/project-1` }),
@@ -1679,81 +1425,6 @@ test("a Project's conversation is its own file, session and question, with the F
     '{"session":"flock-old","harness":"claude"}',
   );
 });
-
-const LEDGER = { installation: "inst-a", id: "project-2" };
-
-const managerTurn = (answer: string) => {
-  const block = (index: number, id: string, text: string) => [
-    { ...SAID, event: { type: "message_start", message: { id } } },
-    { ...SAID, event: { type: "content_block_start", index, content_block: { type: "text" } } },
-    {
-      ...SAID,
-      event: { type: "content_block_delta", index, delta: { type: "text_delta", text } },
-    },
-    { ...SAID, event: { type: "content_block_stop", index } },
-  ];
-  return [
-    ...block(0, "m-look", "Let me read the handover."),
-    {
-      ...SAID,
-      event: {
-        type: "content_block_start",
-        index: 1,
-        content_block: { type: "tool_use", id: "toolu_handover", name: "collie_handover" },
-      },
-    },
-    { ...SAID, event: { type: "content_block_stop", index: 1 } },
-    {
-      type: "user",
-      parent_tool_use_id: null,
-      message: {
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: "toolu_handover",
-            content: "c-1 waits on the vendor's quote",
-          },
-        ],
-      },
-    },
-    ...block(0, "m-answer", answer),
-    ...answered("").slice(-1),
-  ];
-};
-
-const PAYMENTS_SAYS = "Refunds are paid once since vm-mk:t-1 (Run r-1).";
-const LEDGER_SAYS = "The books close on Fridays, decided on vm-mk:t-3.";
-
-const asks = (text: string) => pipe_(text, Str.startsWith(FLOCK_ASKS));
-
-const twoManagers = (seen: Seen, paymentsGate?: Deferred.Deferred<void>) => {
-  const sides = {
-    flock: scripted(seen, answered),
-    "project-1": scripted(
-      seen,
-      (text) => (asks(text) ? managerTurn(PAYMENTS_SAYS) : answered(text)),
-      undefined,
-      paymentsGate,
-    ),
-    "project-2": scripted(seen, (text) => (asks(text) ? managerTurn(LEDGER_SAYS) : answered(text))),
-  };
-  const chats: Array<FlockChat> = [];
-  const claude: ClaudeCode<string> = {
-    ...sides.flock,
-    query: (params) =>
-      (pipe_(params.options.cwd, Str.endsWith("project-1"))
-        ? sides["project-1"]
-        : pipe_(params.options.cwd, Str.endsWith("project-2"))
-          ? sides["project-2"]
-          : sides.flock
-      ).query(params),
-    server: (flock) => {
-      chats.push(flock);
-      return "collie";
-    },
-  };
-  return { claude, chats };
-};
 
 test("the Flock asks two Managers in their own chats and hears only each one's answer, under its Manager", () => {
   const seen: Seen = {
@@ -2015,7 +1686,7 @@ test("a Task's chat is a fresh agent each time it opens, keeps what the human sa
 
       expect(opened).toHaveLength(3);
       expect(opened[1]!.cwd).toBe(`${dir}/task-chats/inst-a/t-1`);
-      expect(opened[1]!.tools).toEqual(opened[0]!.tools);
+      expect(opened[1]!.tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
       expect(seen.servers[1]).toEqual(seen.servers[0]);
       expect(seen.sessions[1]).not.toMatchObject({ resume: "task-old" });
       expect(seen.sessions[1]).not.toMatchObject({ sessionId: "task-old" });

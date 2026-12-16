@@ -39,7 +39,10 @@ retries or approves a production job. It runs none of the Run's Checks, because 
 nothing, and what it deploys is what the forge's own pipeline built. A passed pipeline
 cannot be asked of it anyway: a merge request pipeline's stage checks run after its stage
 deploy. Whoever starts it, a human or an agent, is recorded, and who it was is never a
-reason to refuse.
+reason to refuse. Amended for a Project Manager by
+[ADR-draft-a-project-managers-authority-is-granted-per-project](draft-a-project-managers-authority-is-granted-per-project.md)
+D2: its start of a Stage, and its answer to a Stage Run's question, are refused, because it
+acts with nobody who asked to test.
 
 **D2. What it still holds to.** Each of these fails closed, and the reason names the
 merge request:
@@ -117,6 +120,14 @@ Its options:
   projects and waits for none, because it already holds claims (D3).
 - `Leave it on stage` gives the claims back and leaves stage as it is. The Run succeeds
   as on stage at that head.
+
+**D5a. Each environment proved on stage is a link on the Run.** Once D4 proves an
+environment carries the head, the Run registers it as a link Artefact with the role
+`stage`, at the address the forge gives the environment, or with no address where the
+forge gives none. The link stays after a rollback; a reader says the Run's state beside it,
+so a link is never read as "on stage now". Desktop shows the newest `stage` link among the
+Task's Runs, read from the evidence `taskRuns` already serves, with that Run's state; no
+new read serves it.
 
 **D6. Its words are staging words.** Its title, card, question and ending say what it
 does: staging a merge request for testing, unmerged. None of them say release, approval,

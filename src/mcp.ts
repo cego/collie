@@ -48,10 +48,11 @@ export const serveMcp = Effect.fn("Mcp.serve")(
     );
     // WARNING: Not McpServer.toolkit: it answers in JSON and protocol errors, not sentences.
     const submits = env.raw.COLLIE_OUTPUT_SUBMIT === "tool";
+    const decodeTool = Schema.decodeUnknownEffect(McpSchema.Tool);
     for (const tool of submits ? [...TOOLS, SUBMIT] : TOOLS) {
       const listed =
         tool === SUBMIT || offered === undefined || Arr.some(offered, (name) => name === tool.name);
-      const descriptor = yield* Schema.decodeUnknownEffect(McpSchema.Tool)({
+      const descriptor = yield* decodeTool({
         name: tool.name,
         title: tool.title,
         description: tool.description,

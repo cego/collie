@@ -5,11 +5,13 @@ core in `src/bun/index.ts`, compiled into the release as `collie-core`.
 `core/platform.ts` carries Effect RPC over stdio and supplies the core's shell port.
 The shell speaks `DesktopRpcs`,
 subscribes to `flock`, and draws each Machine and
-its cards. Pressing a card opens its Run's record on the Terminal tab, and its Flow strip on the
-Flow tab at the Run's active Step. The Terminal tab and a working Step's Terminal part draw the pane
+its cards. Pressing a card opens its Task's record on the Overview tab (Plan & chat while the
+Task is planned), Go to pane on the Agents tab, and its Flow strip on the Flow tab at the Run's
+active Step. The Agents tab and a working Step's Terminal part draw the pane
 from the `terminal` stream through libghostty-vt, and send what the human does back
-on `terminalSend`. The record's other tabs (Flow, Summary, Plan, Review, Diff, Evidence, Log,
-Facts, the merge request) read `runDetail` and `runFile`, and its Diff tab shows the Run's diff
+on `terminalSend`. The record's other tabs (Plan & chat, Flow, Review & test, and Evidence with
+its Artefacts and Log folds) and the Overview's Summary and merge request folds read `runDetail`
+and `runFile`; the Facts are in the Details drawer. Review & test's diff shows the Run's diff
 in rune-kit's Diff, where selected lines become review comments. The board's Chat button opens
 the Flock chat, which streams turns on `say`; toasts stand at the bottom right of the page's pane,
 clear of the chat. Each Machine's saved board is drawn as soon as
@@ -25,30 +27,32 @@ require its complete live snapshot. An opening bridge must become ready within t
 minutes, unless it is waiting on an SSO login, and the host must then identify itself within five seconds. Failed openings
 close their scopes before a fallback or retry; the first board must match that identity.
 
-| Crate or file                | What it owns                                                                                                                                                                                                                                 |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `protocol/src/generated.rs`  | The Rust types of the RPCs spoken (`flock`, `syncNow`, `terminal`, `terminalSend`, `say`, `runDetail`, `runFile`), generated; never edited by hand                                                                                           |
-| `protocol/src/rpc.rs`        | Effect RPC's envelope (Request, Chunk, Exit, Ack, Interrupt) and Desktop's `Hello`, written by hand                                                                                                                                          |
-| `protocol/src/client.rs`     | The NDJSON client: requests, streams acked chunk by chunk, interrupts, the core gone                                                                                                                                                         |
-| `protocol/src/bin/roundtrip` | Decodes and re-encodes frames through the Rust types, for `test/rune-contract.test.ts`                                                                                                                                                       |
-| `board/`                     | The app, and the board in `board/src/board/`: `applyItem`'s whole fold, today's sections and cards, alerts, actions, offers, questions, proposals                                                                                            |
-| `board/src/pages/settings/`  | Settings: the Flock's settings, each checked by the core, Record timing, Connections and their tokens, About                                                                                                                                 |
-| `board/src/record/`          | An open Run's record: its tabs, the Diff tab and review comments, evidence, acting through `act`                                                                                                                                             |
-| `board/src/flow/`            | The Flow map's actions, next move and inspector, ported from Desktop's `flow-actions.ts` and `flow-inspector.ts`                                                                                                                             |
-| `board/src/updates.rs`       | Desktop's own update for the whole app: `updates` heard from the start, the ready notice above every page, Restart now and Later                                                                                                             |
-| `protocol/src/core.rs`       | Starts Desktop's main process as the core, for the app and the recorders                                                                                                                                                                     |
-| `theme/`                     | Collie's palette over OpenCode's kit for the board and chat: paper and ink surfaces, an iris accent that lightens under the pointer, a hue per state, the official embedded Collie tile, dialogs on the raised surface, an AA and a hue test |
-| `chat/`                      | The Flock chat: its state, pane, AG-UI reducer, markdown policy, highlighter and file dialog                                                                                                                                                 |
-| `terminal/`                  | Go to pane's terminal: the VT state, a renderer drawn as Ghostty draws, input as `terminal-input` maps it, settled resizes                                                                                                                   |
-| `ghostty-sys/`               | Builds libghostty-vt from `vendor/ghostty` with Zig and binds its C API with bindgen                                                                                                                                                         |
-| `vendor/ghostty`             | Ghostty, a submodule at one pinned commit                                                                                                                                                                                                    |
-| `src/bun/`                   | The TypeScript core: reaches Machines through `collie bridge`, keeps the Flock chat and settings, serves `DesktopRpcs`                                                                                                                       |
-| `src/shared/`                | RPC schemas, models and decision logic the core and `tools/rune-types.ts` share                                                                                                                                                              |
-| `test/`                      | Tests of the shared logic; the core's behaviour is covered by `test/desktop-*.test.ts` and `test/flock-*.test.ts` at the root                                                                                                                |
-| `core/`                      | The native stdio platform adapter imported by the TypeScript core                                                                                                                                                                            |
-| `fixtures/`                  | The test Flock and NDJSON transcripts of Effect's own client and server, written by `tools/rune.fixture.ts`                                                                                                                                  |
-| `fixtures/terminal/`         | `terminal` streams recorded by `core/record-terminal.ts`                                                                                                                                                                                     |
-| `fixtures/chat/`             | `say` streams recorded by `chat/src/bin/record-say.rs`                                                                                                                                                                                       |
+| Crate or file                          | What it owns                                                                                                                                                                                                                                 |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocol/src/generated.rs`            | The Rust types of the RPCs spoken (`flock`, `syncNow`, `terminal`, `terminalSend`, `say`, `runDetail`, `runFile`), generated; never edited by hand                                                                                           |
+| `protocol/src/rpc.rs`                  | Effect RPC's envelope (Request, Chunk, Exit, Ack, Interrupt) and Desktop's `Hello`, written by hand                                                                                                                                          |
+| `protocol/src/client.rs`               | The NDJSON client: requests, streams acked chunk by chunk, interrupts, the core gone                                                                                                                                                         |
+| `protocol/src/bin/roundtrip`           | Decodes and re-encodes frames through the Rust types, for `test/rune-contract.test.ts`                                                                                                                                                       |
+| `board/`                               | The app, and the board in `board/src/board/`: `applyItem`'s whole fold, its phase columns, cards and Done list, alerts, actions, offers, questions, proposals                                                                                |
+| `board/src/pages/about.rs`             | A Project's About page: its description folded when long, edited in place, and the Project chat's proposed changes to it                                                                                                                     |
+| `board/src/pages/project_artefacts.rs` | A Project's artefacts on its About: attached by drop, link or Attach…, previewed with the record's preview (`Shelf::About`), removed with an Undo, and referenced from the description as `artefact:<id>`                                    |
+| `board/src/pages/settings/`            | Settings: the Flock's settings, each checked by the core, Record timing, Connections and their tokens, About                                                                                                                                 |
+| `board/src/record/`                    | An open Run's record: its tabs, the Diff tab and review comments, evidence, acting through `act`                                                                                                                                             |
+| `board/src/flow/`                      | The Flow map's actions, next move and inspector, ported from Desktop's `flow-actions.ts` and `flow-inspector.ts`                                                                                                                             |
+| `board/src/updates.rs`                 | Desktop's own update for the whole app: `updates` heard from the start, the ready notice at the sidebar's foot, Restart now and Later                                                                                                        |
+| `protocol/src/core.rs`                 | Starts Desktop's main process as the core, for the app and the recorders                                                                                                                                                                     |
+| `theme/`                               | Collie's palette over OpenCode's kit for the board and chat: paper and ink surfaces, an iris accent that lightens under the pointer, a hue per state, the official embedded Collie tile, dialogs on the raised surface, an AA and a hue test |
+| `chat/`                                | The Flock chat: its state, pane, AG-UI reducer, markdown policy, highlighter and file dialog                                                                                                                                                 |
+| `terminal/`                            | Go to pane's terminal: the VT state, a renderer drawn as Ghostty draws, input as `terminal-input` maps it, settled resizes                                                                                                                   |
+| `ghostty-sys/`                         | Builds libghostty-vt from `vendor/ghostty` with Zig and binds its C API with bindgen                                                                                                                                                         |
+| `vendor/ghostty`                       | Ghostty, a submodule at one pinned commit                                                                                                                                                                                                    |
+| `src/bun/`                             | The TypeScript core: reaches Machines through `collie bridge`, keeps the Flock chat and settings, serves `DesktopRpcs`                                                                                                                       |
+| `src/shared/`                          | RPC schemas, models and decision logic the core and `tools/rune-types.ts` share                                                                                                                                                              |
+| `test/`                                | Tests of the shared logic; the core's behaviour is covered by `test/desktop-*.test.ts` and `test/flock-*.test.ts` at the root                                                                                                                |
+| `core/`                                | The native stdio platform adapter imported by the TypeScript core                                                                                                                                                                            |
+| `fixtures/`                            | The test Flock and NDJSON transcripts of Effect's own client and server, written by `tools/rune.fixture.ts`                                                                                                                                  |
+| `fixtures/terminal/`                   | `terminal` streams recorded by `core/record-terminal.ts`                                                                                                                                                                                     |
+| `fixtures/chat/`                       | `say` streams recorded by `chat/src/bin/record-say.rs`                                                                                                                                                                                       |
 
 ## Machine connections
 
@@ -102,6 +106,15 @@ cargo run -p collie-desktop-board -- --snap board.png --tree board.json   # head
 cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   # headless input, after the first live board
 COLLIE_RUNE_SNAP_AT_START=1 cargo run -p collie-desktop-board -- --script s.json --frames N --out frames/   # the same, from the start
 cargo run -p collie-desktop-board --example scenes -- --scene record --snap record.png --theme light   # the test Flock and a record, on a fake core
+cargo run -p collie-desktop-board --example scenes -- --scene unsorted --size 1180x900 --snap u.png   # also unsorted-empty, unsorted-suggested, suggested, move-to-project, new-project and new-project-changed
+cargo run -p collie-desktop-board --example scenes -- --scene project --size 1720x1000 --snap p.png   # a Project's page; also project-about, project-backlog (its GitHub issues), project-backlog-linear, project-backlog-unreadable, project-guidance, project-manager (its News & wakes tab), project-manager-fallback (its Agent tab, on a fallback), project-rail (its board with the Manager's rail; folded to a strip below 1440 points), and receipt (a Project Collie created)
+cargo run -p collie-desktop-board --example scenes -- --scene settings-board --size 1720x1000 --snap s.png   # Settings' Board group, Suggested Projects last
+cargo run -p collie-desktop-board --example scenes -- --scene cards --snap cards.png   # one card in each state the card anatomy draws
+cargo run -p collie-desktop-board --example scenes -- --scene planning --snap planning.png   # a planning Task's page, on Plan & chat
+cargo run -p collie-desktop-board --example scenes -- --scene plan-not-ready --snap plan.png   # its Task chat beside the plan panel; also plan-ready, plan-decision
+cargo run -p collie-desktop-board --example scenes -- --scene plan-sent --snap plan-sent.png --size 1720x1000   # its plan after comments were sent, one ticket revised
+cargo run -p collie-desktop-board --example scenes -- --scene review-test --snap review-test.png --size 1180x1000 --at 0.6   # Review & test: the gate, criteria, an unproved Check and the diff; `review-test-release` opens Release's warning, `review-test-tray` and `review-test-send-back` the tray and Send back (below 1400 points the form sits below the fold until `--script` taps `review-send-back`, which scrolls to it)
+cargo run -p collie-desktop-board --example scenes -- --scene usage --snap usage.png --size 1180x1100   # the Usage page with one agent on a fallback
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --say 'hello'   # record a turn
 cargo run -p collie-desktop-chat --bin corpus -- <dir of .md> [--png <dir>]  # the corpus table
 cargo run --release -p collie-desktop-chat --example highlight-cost -- <dir of .md>
@@ -126,6 +139,32 @@ it as `--system`, since Zig 0.17.1 sometimes crashes fetching them itself. It al
 Zig global cache in that cache's `global` rather than `~/.cache/zig`: Zig 0.17.1 aborts unpacking
 package tarballs another Zig build (a full Ghostty build, say) left in `~/.cache/zig/p`. The cost
 is that compiler_rt and libc++ are built once per cache dir, not once per machine.
+
+### New Task scenes
+
+From `desktop/`, build once and run each scene with a private home and state directory.
+The example uses a fake core and the bundled OpenCode fonts. This captures the five
+states at 960×720 in light mode. Repeat with `--theme dark` and both themes at
+`--size 1440x900` for the full comparison.
+
+```sh
+cargo build --locked -p collie-desktop-board --example scenes
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/state"
+for state in empty filled pending read-refused create-refused; do
+  HOME="$sandbox" XDG_STATE_HOME="$sandbox/state" XDG_RUNTIME_DIR="$sandbox" \
+    target/debug/examples/scenes --scene "new-task-$state" --size 960x720 \
+    --theme light --scale 1 --at 1 --snap "$sandbox/$state.png" --tree "$sandbox/$state.json"
+done
+```
+
+`new-task-project` stops on the Atlas board on Studio, with Laptop as the local
+Machine. To exercise either opener, use that scene with `--script` and a JSON file
+containing `[{"t":0.5,"key":"new-task"}]` or `[{"t":0.5,"key":"planning-new-task"}]`.
+The pending scene holds the checkout request open. The two refusals come from the
+checkout read and Task creation respectively. The empty and filled scenes resolve
+the unique Atlas checkout. The filled scene types a two-line goal immediately.
+Use `new-task-picker` to see the scrollable list with two clones named maps.
 
 ## Implementation and historical spike notes
 
@@ -199,33 +238,69 @@ the work. Resizing the window or Flock chat refits the terminal without reconnec
 
 The `terminal` stream brings frames from core's attach channel; `terminalSend` carries
 input and resizes back over that channel. The view encodes mouse reports as input and
-scrolls its own history. Leaving the Terminal tab closes the attachment.
+scrolls its own history. Each pane is its own attachment, named by a pane id that the
+`terminal` stream is opened with and each `terminalSend` carries, so one pane ending leaves the
+others streaming. The stream takes a Run's agent, found through the host's `focus`, or a core
+terminal by name. Leaving the Agents tab closes its attachments.
 
 **Go to pane** (`board/src/shell/panes.rs`, `open_terminal` in `record.rs`) asks for the agent at
 work under its own Run, as `askedFor` does: an agent of a Run under the card's is found only
 there. The pane stays on the agent it opened on while agents start and stop work; picking an
 agent opens that one, and Reconnect opens the one shown again, never the agent now at work.
 Choosing a Project or Board closes the record and releases its pane. Until the core says `Opened`, what is typed waits and no
-size is sent, since `terminalSend` would reach the terminal shown before. The tab says how far
-the pane got: Connecting, Connected, No pane, Not
-connected or Disconnected with the core's reason and Reconnect; a stream that ends without a
-word says so. Only a live pane draws a cursor. The pane lands at once, with no fade or glide.
+size is sent, since `terminalSend` would reach the terminal shown before. Until the pane is live the header says how far
+it got: Connecting, No pane, Not
+connected or Disconnected with the core's reason and Reconnect; a live pane says only its agent's
+status. A stream that ends without a word says so. Only a live pane draws a cursor. The pane lands at once, with no fade or glide.
+Each pane has a one-line header: its agent's role, status (Working, Waiting on you, Idle, from
+the board), "harness · model" from the record of the agent's own Run, followed while a drawn pane shows an agent of a Run under the card's and read again when a pane is drawn after that read ended ("default" where no model is named), its
+Machine, Split, Pop out and a menu holding Reconnect. Split (`toggle_split`) draws the strip's
+next agent beside the shown one, both attached (`App::terminal` and `App::beside`, each a
+`Held` in `shell/panes.rs`); keys go to the pane last clicked, and closing the split keeps
+that one; a dropped file goes to the pane under it (`drop_on`). Choosing an agent already drawn focuses its pane and opens nothing.
+"Send to…" (`shell/send.rs`) lists the drawn panes, then each live Task chat (`TaskView.chat`)
+not drawn, and pastes `<machine>:<task id> ` into the one chosen; a Task chat is opened through
+`chat_about_task` first and typed into on its pane's first frame (`App::sending`),
+dropped when the record or its Terminal tab is left, the pane ends, or `task_chat` does not draw it.
+The quick switcher's Terminals group (`terminals` in `shell/titlebar.rs`) reads the same drawn
+panes (`App::drawn_panes`) and focuses one with `App::focus_pane`; a Task chat not drawn opens
+through `reach_agent` while the board carries it, else through `chat_about_task`.
+Pop out (`App::pop_out`) moves a pane, still attached, into a slot of `App::popped`, which grows
+as panes pop out up to `POP_OUTS` (16); a seventeenth is refused, saying so in its pane's bar. Each slot is its own Rune shared window over `App`, keyed `pane-<slot>`
+(`shell::panes::window`, opened by `pop_window` in `main.rs`). Its view (`record::view::popped`),
+keys and close read their slot from `Cx::window_key` and `Tx::window_key`, and the view draws the
+pane in the same frame as the record does. The frame keeps the label and Machine
+from the record it left, reads its status from the board, and reads harness · model from its
+agent's Run, followed for it after the record closes. Leaving the record
+leaves pop-outs attached. The record draws the next agent in the popped pane's place, or says
+where it went with Show its window; choosing a popped-out agent's tab focuses its window, and
+`attach` never opens a popped-out agent a second time. Closing the window (`pop_closed`)
+releases its pane. A pop-out takes keys, and dropped and pasted files, which `give` in
+`shell/files.rs` places on the pop-out's own Machine.
+The header stays one line: harness and model in full, then the Machine slot, which shows where input goes (`Machine › workspace`),
+cut short with the whole of it as its help. A record under 760 points (the window at 1180 with
+the Flock chat open) stacks a split and puts the strip over the panes. Under 400 points (the
+720-point minimum window with the chat open) the header line holds only the agent, its status
+glyph and the actions. Two lines under it, inside the frame, hold the status word with where input
+goes and the link's state, then harness and model (cut short first, its whole text as its help)
+and the whole Machine name.
+Each pane ends on its own, with its reason and Reconnect.
 While nothing has focus, the window's `on_key` (`shell::on_key`) types into the shown pane, as
 stable Desktop's pane takes the keys once Go to pane opens it; Tab still moves focus into the
 app, and nothing is typed into a pane under a dialog. `examples/terminal-tab.rs` draws the tab
 from a recording in each state (`STATE=connecting|ended|failed|nopane`, snapped with `--at 0.6`
-so the recording has arrived), and `TAB=flow` draws it in a Flow Step instead.
+so the recording has arrived), b1's builder and reviewer with their launches, `SPLIT=1` side by side, and `TAB=flow` draws it in a Flow Step instead.
 
 **A Step's terminal on Flow** (`step_work`, `step_pane` and `sync_pane` in `record.rs`,
 `step_terminal` in `record/view.rs`): a working Step's Terminal part draws its agent's pane
-right there, under the same bar as the Terminal tab, at a steady 420 points tall, with Open in
-Terminal tab, which keeps the same pane. The part is offered as stable's `StepWork.vue` offers
+right there, under the same bar as the Agents tab, at a steady 420 points tall, with Open in
+Agents tab, which keeps the same pane. The part is offered as stable's `StepWork.vue` offers
 it: the Machine reached and the card listing the Step's agent. A Step that has finished says
-so calmly instead of drawing an empty grid. One pane is held at a time, exactly while one is
-shown, on the Terminal tab or in a Step's part: choosing another part, Step, tab or record gives
-it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
+so calmly instead of drawing an empty grid. A pane is held exactly while it is drawn, on the
+Agents tab or in a Step's part, the Step's in a slot of its own (`App::step`) so it never
+takes the Agents tab's choice; Open in Agents tab hands that pane over: choosing another part, Step, tab or record gives it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
 keys once it is focused (a click on it); unfocused, Flow's keys stay Flow's. Files pasted or
-dropped while it is shown are given to it as on the Terminal tab.
+dropped while it is shown are given to it as on the Agents tab.
 
 **Files given to the pane** (`board/src/shell/files.rs`): a paste carrying files or an image
 (Ctrl+Shift+V, or Ctrl+V while the clipboard holds them), or files dropped on the window
@@ -329,8 +404,9 @@ save through `setSettings`, earlier conversations reopen, the setup offer is ans
 message copies, and the board's card rides on the next message as a chip. Whatever the core
 refuses there (a choice, a reopen, the bell, an answer, a setup step, a link) is said in one
 dismissible notice over the message box, and Send hands the composer its focus back. The chat
-is narrowed to leave the board 480 points (`fit_chat` in `board/src/shell.rs`), and the width
-the human chose comes back as the window widens. A card pressed in the chat's own window is
+keeps the width the human chose on every page and Project; only a window too narrow to leave
+the board 480 points narrows it (`fit_chat` in `board/src/shell.rs`), and the chosen width
+comes back as the window widens. A card pressed in the chat's own window is
 opened by the board's.
 `chat/src/log.rs` draws the transcript (a run of finished tool calls folds into one "Used N
 tools" line, a reply under way says "Working…" until its words or a waiting call show, and a
@@ -358,19 +434,23 @@ Other areas call `collie_desktop_protocol::log::event(area, what, reason, ids)`.
 
 Pressing a card, or `App::go_to_pane`, opens the Run's record and streams `runDetail` until Back;
 a later record that leaves a part out keeps the last one, as Desktop's does. A card opens it
-through its Task (`Record::task`), which adds the **Overview** tab first
+through its Task (`Record::task`), which adds the **Overview** tab first, or second after
+**Plan & chat** while the Task is planned
 (`board/src/record/overview.rs`): the Task's spec and Activity read once from `taskContext`,
 its open decisions held in a `Sitting` and answered with the board's own questionnaire form,
 its agents, its Runs and evidence read in pages from `taskRuns` (each Run named with its
 installation; a Run's evidence retried alone through `artefacts`), its Changes and Reviews read
-once from `taskChanges` (`src/task-changes.ts`, the same MR reads as the card), and the header's Run
-selector and breadcrumb. A queued Task's record has no Run and reads no `runDetail`. Another
+once from `taskChanges` (`src/task-changes.ts`, the same MR reads as the card), and the header's
+"Run N of M" and breadcrumb. A queued Task's record has no Run and reads no `runDetail`. Another
 Run opened inside the Task pushes the record left on `Records::trail`, with what it read and
 chose (`Kept`) and the control that left it; Back pops it, focuses that control again and
 reads nothing again, before it leaves for the board. A Task archived off the board opens the
-same way from **Finished earlier** (`board/src/board/finished.rs`), which reads each Machine's
-archived Tasks a page at a time through `finishedTasks` and shows them merged newest first down
-to the newest last Task of a Machine with a page unread. Large items (a
+same way from the **Archived** page (`board/src/pages/archived.rs`, `board/tests/finished.rs`),
+which sends its search and Project as `q` and `project` in each Machine's `finishedTasks`,
+reads a page at a time and shows them merged newest first down to the newest last Task of a
+Machine with a page unread; its Restore sends `task_restore` or `project_restore` with an Undo.
+Opened from there, the record keeps the `FinishedTask` (`Record::archived`) and, while no card
+holds the Task, `App::record_archived` hides every control that acts on it. Large items (a
 plan file, a report, a shot, each file's patch) are read from `runFile`, paged as Desktop's view
 does. `board/src/flow/` ports `flow-actions.ts` and `flow-inspector.ts`: the next move, lane and
 step actions, notes, questions and proposals are sent through `act` under a request id, and a
@@ -380,10 +460,10 @@ report is confined by Desktop's CSP and opened in the browser from a file throug
 never drawn (D2 in ADR-0066); a video opens the same way. A
 check's output, a kept log or a handoff note opens under its row on a press, Enter or Space,
 read from `runFile` the first time, as `EvidenceText.vue` does. A record attaches its Run's pane
-only while Terminal is the tab shown, and leaves it as the tab is left.
+only while Agents is the tab shown, and leaves it as the tab is left.
 
 The Flow tab draws each lane as a map of Step cards that wraps to the record's width, with
-`FlowGlyph.vue`'s state marks drawn on a canvas (`board/src/flow/glyph.rs`) and the Step's
+the status language's state marks drawn on a canvas (`board/src/status.rs`) and the Step's
 inspector beside it once there is room. A Step's open questions are answered one at a time,
 "Question k of n", each its own `Answer`. A question the board also has is answered through the
 board's questionnaire, as `FlowDecision.vue` does: Hold the Run among its options, words for the
@@ -542,11 +622,14 @@ after Back, until another card is pressed. Rune has no
 
 `board/src/pages/` ports Desktop's Machines page (`flock.rs` folds `flock` as `applyItem` does,
 `in_sync.rs`, `cleanup.rs`, `onboard.rs`, Add Machine; its header says how many Machines it
-reaches before whether they are In sync), the Workflows page (a Tree of what this computer's
-host read, a definition read under a ruled header, its metadata folded), Schedules (each
+reaches before whether they are In sync), the Workflows page (a list of what this computer's
+host read, filtered by name, each name wrapped rather than cut; a definition read under a ruled header with each
+Input a typed row, its JSON Schema and metadata folded, its Offers and, beside them where they fit, the Connections it uses,
+and Start a Run…, which opens the start dialog and leaves Task placement to the host), Schedules (each
 Machine's in its own section, next and last on this computer's clock, each row's own actions,
-Move to…; read again whenever the live Machines change, through an `on_layout` marker keyed by
-them), and Usage (one section per Subscription account, ADR-0049; a thread asks again every
+Move to…, and New Schedule, the first prefilled form: one line, a quieter line saying where its values came from, one confirm, and `common::prefilled`'s
+"Change…" over the fields; read again whenever the live Machines change, through an `on_layout` marker keyed by
+them), Archived (`archived.rs`: archived Tasks and Projects, above), and Usage (one section per Subscription account, ADR-0049; a thread asks again every
 minute while the app holds the page, as `useUsage` does). Settings draws each Machine's own as
 a table from `flock`'s `OwnRead`s, its controls in one 260 pt column, and Help me write it on
 the Standing direction. An onboarding, or Linear's setup job, shows over whichever page is open:
@@ -605,7 +688,7 @@ through its existing updater. A native install/uninstall helper from signed rele
 No webview, CEF or Electrobun UI runtime travels with it. Linux Setup and macOS DMG
 assets keep the names read by `install-desktop.sh`.
 
-The core checks and verifies updates and the shell says a ready one above every page. On
+The core checks and verifies updates and the shell says a ready one at the sidebar's foot. On
 Restart now the core stages the tar, signature and requested identity, then asks the
 shell to restart, and answers the restart as accepted. The shell stops its core, re-executes, verifies the
 archive again, checks metadata and runnable files, and atomically exchanges bundles.

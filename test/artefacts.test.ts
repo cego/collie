@@ -66,7 +66,7 @@ test("the host discovers only Run collections and retains their selected revisio
         const shown = yield* artefactsOn(
           { machine: { profile: "local", name: "Local" }, desktop: door },
           true,
-          runId,
+          { runId },
         );
         expect(Arr.map(shown.items, (one) => one.ref)).toEqual(
           Arr.map(found.items, (one) => one.ref),
@@ -286,7 +286,7 @@ test("unchanged reconciliation keeps the record revision and answers Unchanged",
     ["plain.workflow.ts"],
   ));
 
-test("an unchanged Run writes only each file's newer observation", () =>
+test("an unchanged Run writes nothing, however much later it is reconciled", () =>
   runEffect(
     Effect.gen(function* () {
       const rig = yield* Rig.scoped();
@@ -312,6 +312,6 @@ test("an unchanged Run writes only each file's newer observation", () =>
       });
       yield* clock.adjust("1 minute");
       yield* refresh;
-      expect((yield* changes) - before).toBe(3);
+      expect((yield* changes) - before).toBe(0);
     }),
   ));

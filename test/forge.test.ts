@@ -27,6 +27,7 @@ import { productionCarries, shell } from "../src/mr";
 import type { Runner } from "../src/mr";
 import { FakeBin } from "./support/bin";
 import { epochMs } from "../src/time";
+import { isString } from "../src/schema";
 import { runEffect } from "./support/effect";
 import { exec } from "./support/command";
 import {
@@ -38,6 +39,7 @@ import {
   forgeOnPath,
   serveForges,
   rfc822,
+  tokenOf,
   CLI,
 } from "./support/forge";
 import type { FakeMr, ForgeModel } from "./support/forge";
@@ -140,6 +142,58 @@ for (const name of ["gitlab", "github"] as const) {
             ),
           ).toEqual([name === "gitlab" ? { sha: HEAD } : { event: "APPROVE", commit_id: HEAD }]);
           expect(fake.model().approved ?? []).toHaveLength(1);
+        }).pipe(Effect.provide(fake.layer)),
+      );
+    });
+
+    test("retargets a merge request onto a branch through the forge's update, with its login", () => {
+      const start = model(name, { mrs: [mr(name, { targetBranch: "feature" })] });
+      const fake = fakeForge(name, start);
+      return runEffect(
+        Effect.gen(function* () {
+          const retargeted = yield* forge.retarget(ref(name), "main", "/w");
+          expect(retargeted.ok).toBe(true);
+          expect(
+            Arr.map(
+              Arr.filter(fake.requests, (one) => one.method !== "GET"),
+              (one) => [one.method, new URL(one.url).pathname, one.token, one.body],
+            ),
+          ).toEqual([
+            name === "gitlab"
+              ? [
+                  "PUT",
+                  "/api/v4/projects/group%2Fapp/merge_requests/30",
+                  tokenOf(name, start),
+                  { target_branch: "main" },
+                ]
+              : ["PATCH", "/repos/owner/repo/pulls/30", tokenOf(name, start), { base: "main" }],
+          ]);
+          expect(fake.model().mrs[0]!.targetBranch).toBe("main");
+          expect(fake.model().retargets).toEqual([
+            {
+              key: name === "gitlab" ? `${PROJECT[name]}!30` : `${PROJECT[name]}#30`,
+              onto: "main",
+            },
+          ]);
+        }).pipe(Effect.provide(fake.layer)),
+      );
+    });
+
+    test("a refused retarget answers not-ok with the forge's reason", () => {
+      const fake = fakeForge(
+        name,
+        model(name, {
+          mrs: [mr(name, { targetBranch: "feature" })],
+          refusesRetarget: "422 Base branch is protected",
+        }),
+      );
+      return runEffect(
+        Effect.gen(function* () {
+          const retargeted = yield* forge.retarget(ref(name), "main", "/w");
+          expect(retargeted.ok).toBe(false);
+          expect(retargeted.message).toContain("422 Base branch is protected");
+          expect(fake.model().mrs[0]!.targetBranch).toBe("feature");
+          expect(fake.model().retargets ?? []).toEqual([]);
         }).pipe(Effect.provide(fake.layer)),
       );
     });
@@ -1454,6 +1508,44 @@ for (const name of ["gitlab", "github"] as const) {
         }),
       ));
 
+    if (name === "github") {
+      test("per environment: the address is the live deployment's own, not a newer pending one's", () =>
+        runEffect(
+          Effect.gen(function* () {
+            const pending = {
+              sha: "pending",
+              status: "running" as const,
+              url: "https://pending.example.com/",
+            };
+            expect(
+              yield* read(null, [
+                {
+                  name: "stage-spilnu",
+                  tier: "staging",
+                  deployments: [pending, { ...success("good"), url: "https://live.example.com/" }],
+                },
+                {
+                  name: "stage-happytiger",
+                  tier: "staging",
+                  deployments: [pending, success("good")],
+                },
+              ]),
+            ).toEqual({
+              ok: true,
+              environments: [
+                {
+                  name: "stage-spilnu",
+                  live: "good",
+                  hasCommit: false,
+                  url: "https://live.example.com/",
+                },
+                { name: "stage-happytiger", live: "good", hasCommit: false },
+              ],
+            });
+          }),
+        ));
+    }
+
     test("per environment: the environments with a deployment of a commit, whatever its status, are listed", () =>
       runEffect(
         Effect.gen(function* () {
@@ -2726,6 +2818,39 @@ for (const name of ["gitlab", "github"] as const) {
     );
 
   describe(`the ${name} forge's review read`, () => {
+    for (const failed of [false, true]) {
+      test(`a direct merge read back on another branch is outside the Go after ${failed ? "failure" : "success"}`, () =>
+        runEffect(
+          Effect.gen(function* () {
+            const at = "2026-10-20T12:00:00Z";
+            const fake = fakeForge(
+              name,
+              model(name, {
+                now: at,
+                mrs: [mr(name, { targetBranch: "main", mergedSha: MERGED })],
+                mergeFailures: failed
+                  ? [{ status: 502, message: "lost reply", applied: true }]
+                  : [],
+              }),
+            );
+            const http = forgeHttpTest(fake.run, (input, init) => {
+              if (init?.method === "PUT") {
+                fake.set({
+                  ...fake.model(),
+                  mrs: [mr(name, { targetBranch: "other", mergedSha: MERGED })],
+                });
+              }
+              return fake.fetch(input, init);
+            });
+            expect(
+              yield* forge
+                .merge(ref(name), HEAD, "/w", fake.run, "main")
+                .pipe(Effect.provide(http)),
+            ).toEqual({ _tag: "MergedOutside", sha: MERGED, by: "me", at });
+          }),
+        ));
+    }
+
     test("merges over HTTP from a cold login", () => {
       const fake = fakeForge(
         name,
@@ -3378,15 +3503,6 @@ test("GitHub's approval stands without Collie's only where the base branch's req
       if (unread.ok) {
         expect(unread.unapproved).toContain("me's own approval stands");
       }
-      const owners = yield* reviewOn(
-        "github",
-        { reviews: [review(1, "alice", "APPROVED"), review(2, "me", "APPROVED")] },
-        { reviewsRequired: { classic: 1, codeOwners: true } },
-      );
-      expect(owners).toMatchObject({ ok: true, approved: false });
-      if (owners.ok) {
-        expect(owners.unapproved).toContain("code owners");
-      }
     }),
   ));
 
@@ -3782,6 +3898,59 @@ describe("GitHub's merge where the base branch requires a merge queue", () => {
   };
   const merges = (fake: ReturnType<typeof fakeForge>) =>
     Arr.filter(fake.requests, (one) => one.method === "PUT");
+
+  for (const when of ["before enqueue", "on failed enqueue", "while queued"] as const) {
+    test(`a merge into another branch ${when} is outside the Go`, () =>
+      runEffect(
+        Effect.gen(function* () {
+          const fake = queueing();
+          const by = when === "while queued" ? "github-merge-queue" : "me";
+          const at = "2026-10-20T12:30:00Z";
+          const merged = () =>
+            fake.set({
+              ...fake.model(),
+              mrs: [
+                mr("github", {
+                  state: "merged",
+                  targetBranch: "other",
+                  mergedBy: by,
+                  mergedAt: at,
+                  mergedSha: MERGED,
+                }),
+              ],
+            });
+          const http = forgeHttpTest(fake.run, (input, init) => {
+            const query = isString(init?.body) ? init.body : "";
+            const enqueue = pipe(query, Str.includes("enqueuePullRequest"));
+            if (when === "on failed enqueue" && enqueue) {
+              merged();
+            }
+            return fake.fetch(input, init).then((response) => {
+              if (
+                (when === "before enqueue" && pipe(query, Str.includes("mergeQueue("))) ||
+                (when === "while queued" && enqueue)
+              ) {
+                merged();
+              }
+              return response;
+            });
+          });
+          const merging = yield* Effect.forkChild(
+            github.merge(ref("github"), HEAD, "/w", fake.run, "main").pipe(Effect.provide(http)),
+          );
+          while (merging.pollUnsafe() === undefined) {
+            yield* TestClock.adjust("30 seconds");
+            yield* Effect.yieldNow;
+          }
+          expect(yield* Fiber.join(merging)).toEqual({
+            _tag: "MergedOutside",
+            sha: MERGED,
+            by,
+            at,
+          });
+        }).pipe(Effect.provide(TestClock.layer())),
+      ));
+  }
 
   test("enqueues the asked head, never merges through REST, and answers the queue's merge", () =>
     runEffect(

@@ -3,13 +3,18 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Predicate, Result, Schema, Struct } from "effect";
 import { VerifySpecSchema } from "./verify-spec";
-import { ProjectRef as ProjectRefSchema } from "./project";
+import { ProjectRef as ProjectRefSchema, QuietHours, CHECK_INS } from "./project";
 import { SavedStart } from "./schedule-model";
 import { stringifyJson } from "./json";
 
 const Attachments = Schema.Array(Schema.String).annotate({
   description:
     "Files to give the work, copied into the Run's own directory. In Native chat, paths on this Machine. In Desktop's Flock chat, a path on the computer Desktop runs on or <machine>:<path>; left out, the files of the human's message that asked for it go with it, and [] sends none.",
+});
+
+const Repository = Schema.String.annotate({
+  description:
+    "A remote URL (HTTPS or SSH), host/path, or the absolute path of a checkout whose origin names it",
 });
 
 // WARNING: set_verification.command and start.verify run as Collie's own process at the gate, outside agents' permission rules: a deliberate hole.
@@ -45,6 +50,7 @@ export const ActionSchema = Schema.Union([
       Schema.withDecodingDefaultKey(Effect.succeed("now" as const)),
     ),
     attachments: Schema.optionalKey(Attachments),
+    plan: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("hold"),
@@ -80,6 +86,7 @@ export const ActionSchema = Schema.Union([
     title: Schema.optionalKey(Schema.String),
     verify: Schema.optionalKey(Schema.Array(VerifySpecSchema)),
     attachments: Schema.optionalKey(Attachments),
+    onto: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     kind: Schema.Literal("create_task"),
@@ -87,8 +94,71 @@ export const ActionSchema = Schema.Union([
     label: Schema.optionalKey(Schema.String),
     // WARNING: a Task filed as it is queued can be opened on its Project straight away.
     project: Schema.optionalKey(Schema.String),
+    onto: Schema.optionalKey(Schema.String),
   }),
-  Schema.Struct({ kind: Schema.Literal("project_create"), name: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("project_create"),
+    name: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "What the sidebar calls it; a suggestion's own name when left out",
+      }),
+    ),
+    suggestion: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "A served suggestion's key (repo:<host/path> or linear:<project id>): the Project takes its name, repository and Linear project, and its Tasks move in",
+      }),
+    ),
+    machine: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The Machine that will own the Project in Flock chat",
+      }),
+    ),
+    repository: Schema.optionalKey(Repository),
+    linear: Schema.optionalKey(
+      Schema.NullOr(Schema.String).annotate({
+        description:
+          "The Linear project's URL, slug id or id, linked in the same operation; null links none, not even a suggestion's",
+      }),
+    ),
+    description: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Its first description, the whole markdown text; only a door speaking for the human gives one",
+      }),
+    ),
+    source: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The prefill the description came from, as readme:<repo> or linear:<project>",
+      }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_suggestion_dismiss"),
+    key: Schema.String.annotate({
+      description: "The suggestion's key, repo:<host/path> or linear:<project id>",
+    }),
+    machine: Schema.optionalKey(
+      Schema.String.annotate({ description: "The Machine that suggests it, in Flock chat" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_set_repository"),
+    project: Schema.String.annotate({
+      description: "The Project's id, or <machine>:<project> in Flock chat",
+    }),
+    repository: Schema.NullOr(Repository),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_shared_branch"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    name: Schema.String.annotate({ description: "What the shared branch is called" }),
+    branch: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The branch on origin; feature/<slug of name> when left out",
+      }),
+    ),
+  }),
   ...Arr.map(
     ["project_star", "project_unstar", "project_archive", "project_restore"] as const,
     (kind) => Schema.Struct({ kind: Schema.Literal(kind), project: Schema.String }),
@@ -112,6 +182,14 @@ export const ActionSchema = Schema.Union([
     distinct: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
+    kind: Schema.Literal("issue_intake"),
+    issue: Schema.String.annotate({
+      description: "The forge issue's URL, host/path#n, or #n against the Project's repository",
+    }),
+    project: Schema.optionalKey(Schema.String),
+    distinct: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("linear_publish"),
     task: Schema.String,
     team: Schema.String.annotate({
@@ -131,6 +209,21 @@ export const ActionSchema = Schema.Union([
     // WARNING: the caller words it for Linear's readers; the Task's own words may hold private context.
     text: Schema.String.annotate({ description: "The public words the linked issue shows" }),
   }),
+  // WARNING: proposed only by the host, and carried out only on a human's yes.
+  Schema.Struct({
+    kind: Schema.Literal("linear_complete"),
+    project: Schema.String,
+    issue: Schema.String,
+    identifier: Schema.String,
+    state: Schema.Struct({ id: Schema.String, name: Schema.String }),
+    from: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("linear_move_back"),
+    issue: Schema.String.annotate({
+      description: "The moved issue's id or identifier, from the Project backlog's moved",
+    }),
+  }),
   Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
@@ -148,6 +241,72 @@ export const ActionSchema = Schema.Union([
   ...Arr.map(["task_follow", "task_unfollow"] as const, (kind) =>
     Schema.Struct({ kind: Schema.Literal(kind), task: Schema.String }),
   ),
+  Schema.Struct({ kind: Schema.Literal("task_archive"), task: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("task_restore"), task: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("task_chat"),
+    task: Schema.String,
+    workspace: Schema.optionalKey(Schema.String),
+    text: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_open"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_set"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    agent: Schema.optionalKey(
+      Schema.String.annotate({ description: "harness or harness/model, as a fallbacks entry" }),
+    ),
+    effort: Schema.optionalKey(
+      Schema.NullOr(Schema.String).annotate({
+        description: "null drops only the override's effort",
+      }),
+    ),
+    fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
+    default: Schema.optionalKey(
+      Schema.Literal(true).annotate({
+        description: "Clears this Project's override, back to the manager settings",
+      }),
+    ),
+    wake: Schema.optionalKey(
+      Schema.Struct({
+        routine: Schema.optionalKey(
+          Schema.Literals(["warm", "next"]).annotate({
+            description:
+              "warm: routine News wakes it within five minutes of its last turn; next: routine waits for its next wake",
+          }),
+        ),
+        quiet: Schema.optionalKey(
+          Schema.NullOr(QuietHours).annotate({
+            description:
+              "HH:MM to HH:MM in the host's time zone when only urgent News wakes it; null clears",
+          }),
+        ),
+        checkIn: Schema.optionalKey(Schema.Literals(CHECK_INS)),
+      }),
+    ),
+    paused: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: "true stops its wakes and check-in; false resumes" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_tell"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    words: Schema.optionalKey(
+      Schema.String.annotate({ description: "Sent with what is held; left out, it wakes it now" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_rotate"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_reply"),
+    to: Schema.String.annotate({ description: "Who or what this answers" }),
+    words: Schema.String,
+  }),
   Schema.Struct({
     kind: Schema.Literal("task_edit_spec"),
     task: Schema.String,
@@ -157,10 +316,35 @@ export const ActionSchema = Schema.Union([
     base_revision: Schema.Int,
   }),
   Schema.Struct({
+    kind: Schema.Literal("task_start"),
+    task: Schema.String,
+    // WARNING: the spec revision the caller read; a moved spec refuses it, naming the current one.
+    revision: Schema.Int,
+    workflow: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "A Workflow whose launch Input is a work source; implement when left out",
+      }),
+    ),
+    inputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+    workspace: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Where it is placed; the checkout the Task planned in when left out, else projects-root",
+      }),
+    ),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_adopt_plan"),
     task: Schema.String,
     run: Schema.String,
     rationale: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("criterion_tick"),
+    task: Schema.NonEmptyString,
+    ticket: Schema.NonEmptyString,
+    criterion: Schema.NonEmptyString,
+    ticked: Schema.Boolean,
   }),
   Schema.Struct({
     kind: Schema.Literal("task_post"),
@@ -235,6 +419,38 @@ export const ActionSchema = Schema.Union([
     ),
   }),
   Schema.Struct({
+    kind: Schema.Literal("project_describe"),
+    project: Schema.String,
+    text: Schema.String.annotate({ description: "The whole markdown text; empty clears it" }),
+    base: Schema.optionalKey(
+      Schema.Int.annotate({
+        description: "The revision this text replaces; a moved one is refused",
+      }),
+    ),
+    source: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The prefill it came from, as readme:<repo> or linear:<project>",
+      }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_artefact_remove"),
+    project: Schema.String,
+    id: Schema.String.annotate({ description: "The Project artefact's id" }),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_artefact_restore"),
+    project: Schema.String,
+    id: Schema.String.annotate({ description: "The removed Project artefact's id" }),
+  }),
+  // WARNING: proposed only, never acted: it becomes the description through the operator's yes alone.
+  Schema.Struct({
+    kind: Schema.Literal("project_description"),
+    project: Schema.String,
+    text: Schema.String,
+    base: Schema.Int.annotate({ description: "The description's revision this text replaces" }),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("commitment_close"),
     project: Schema.String,
     commitment: Schema.String,
@@ -250,6 +466,7 @@ export const ActionSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("take_offer"),
+    reviewed: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     run: Schema.String,
     offer: Schema.String,
     inputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),

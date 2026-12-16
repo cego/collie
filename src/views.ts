@@ -51,6 +51,7 @@ import type { MachineOwn, ReviewFinding } from "./board-model";
 import { isReachKey } from "./reach";
 import type { Mutable } from "effect/Types";
 import { stringifyJson } from "./json";
+import { planOwnerOf, planSentOf } from "./plan-sent";
 
 export function truncated(panel: Panel | null | undefined) {
   return panel?._tag === "Text" && panel.truncated;
@@ -361,6 +362,33 @@ const evidenceIn = Effect.fn("Views.evidenceIn")(function* (dir: string) {
   return kept;
 });
 
+const withSent = Effect.fn("Views.withSent")(function* (
+  env: PluginEnv,
+  run: RunFacts,
+  runs: ReadonlyArray<RunFacts>,
+  plan: PlanPanel | null,
+  pages: number,
+) {
+  const owner = yield* planOwnerOf(run, (id) =>
+    Option.match(
+      Arr.findFirst(runs, (one) => one.id === id),
+      { onSome: Effect.succeed, onNone: () => findRun(env, id) },
+    ),
+  );
+  const sent = yield* planSentOf(owner, pages);
+  if (sent === undefined) {
+    return plan;
+  }
+  const returned: PlanPanel = {
+    ...(plan ?? {
+      spec: { _tag: "None", reason: "this run has no plan directory" },
+      tickets: [],
+    }),
+    sent,
+  };
+  return returned;
+});
+
 export const textsOf = Effect.fn("Views.textsOf")(function* (opts: {
   readonly env: PluginEnv;
   readonly run: RunFacts;
@@ -374,7 +402,13 @@ export const textsOf = Effect.fn("Views.textsOf")(function* (opts: {
     review:
       (yield* capped(path.join(opts.run.dir, REVIEW_FILE), cap)) ??
       ({ _tag: "None", reason: `this run wrote no ${REVIEW_FILE}` } satisfies Panel),
-    plan: yield* plannedFor(opts.run, cap, opts.plans, opts.runs),
+    plan: yield* withSent(
+      opts.env,
+      opts.run,
+      opts.runs,
+      yield* plannedFor(opts.run, cap, opts.plans, opts.runs),
+      Math.max(1, opts.pages ?? 1),
+    ),
   };
 });
 
@@ -582,7 +616,10 @@ export const buildMachineOwn = Effect.fn("Views.buildMachineOwn")(function* (env
   const root = configValue(raw, "projects.root");
   const chat = configValue(raw, "chat_harness");
   const found = yield* Effect.filter(Struct.keys(HARNESSES), (harness) =>
-    Effect.map(onPath(env.raw["PATH"] ?? "", harness), (dir) => dir !== null),
+    Effect.map(
+      onPath(env.raw["PATH"] ?? "", HARNESSES[harness]?.kind ?? harness),
+      (dir) => dir !== null,
+    ),
   );
   const own: Mutable<MachineOwn> = {
     harnesses: found,

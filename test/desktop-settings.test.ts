@@ -523,6 +523,31 @@ test("saving one setting or an agent choice waits for a fresh exchange before ac
     }),
   ));
 
+test("a key removed from the Flock's settings leaves the shared file, and restoring it reads the same entry back", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "desktop-settings-" });
+      const retired = { value: "ticket", at: at(9), from: "vm", differed: true };
+      const trust = { value: "never", at: at(10), from: "Desktop", differed: false };
+      const held: FlockSettings = { settings: { agent_sessions: retired, trust }, synced: ["vm"] };
+      yield* writeFlockSettings(dir, held);
+      const flock = yield* SubscriptionRef.make(yield* readFlockSettings(dir));
+      const sync = yield* flockSync({
+        flock,
+        machines: () => [],
+        save: (saved) => writeFlockSettings(dir, saved).pipe(Effect.provide(BunServices.layer)),
+        request: Effect.succeed("r"),
+        told: () => Effect.void,
+      });
+      expect(yield* sync.remove("agent_sessions")).toEqual(retired);
+      expect(yield* readFlockSettings(dir)).toEqual({ settings: { trust }, synced: ["vm"] });
+      expect(Result.isFailure(yield* Effect.result(sync.remove("agent_sessions")))).toBe(true);
+      yield* sync.restore("agent_sessions", retired);
+      expect(yield* readFlockSettings(dir)).toEqual(held);
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  ));
+
 test("an agent choice is validated and given to a Machine as one save, preserving fallbacks", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -848,7 +873,15 @@ test("the Flock chat's model is checked as a Run's is, with the Flock's extra mo
   });
   expect(changeSettings(before, NO_FLOCK_SETTINGS, { chatModel: "" })).toEqual({ proactive: true });
   expect(changeSettings(before, NO_FLOCK_SETTINGS, { chatHarness: "opencode" })).toEqual({
-    refused: expect.stringContaining('"opencode"'),
+    proactive: true,
+    chatHarness: "opencode",
+  });
+  expect(changeSettings(before, NO_FLOCK_SETTINGS, { chatHarness: "antigravity" })).toEqual({
+    proactive: true,
+    chatHarness: "antigravity",
+  });
+  expect(changeSettings(before, NO_FLOCK_SETTINGS, { chatHarness: "gemini" })).toEqual({
+    refused: expect.stringContaining('"gemini"'),
   });
   expect(changeSettings({ chatModel: "gone" }, NO_FLOCK_SETTINGS, { zoom: 1.25 })).toEqual({
     zoom: 1.25,

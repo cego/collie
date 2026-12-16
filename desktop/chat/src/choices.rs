@@ -15,6 +15,7 @@ pub const DEFAULT_MODEL: &str = "default";
 /// The efforts Collie's table lists for a harness, where its own list says nothing.
 fn table_efforts(harness: &str) -> &'static [&'static str] {
     match harness {
+        "antigravity" => &["none", "low", "medium", "high", "xhigh", "max"],
         "claude" => &["low", "medium", "high", "xhigh", "max"],
         "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         _ => &[],
@@ -369,9 +370,11 @@ pub fn empty_change() -> SetSettingsPayload {
         chat_model: None,
         chat_effort: None,
         chat_width: None,
+        chat_open: None,
         record_timing: None,
         setup_not_now: None,
         setup_never: None,
+        projects_shown: None,
     }
 }
 

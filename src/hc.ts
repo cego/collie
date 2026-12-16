@@ -83,7 +83,42 @@ export type HcReply<M extends HcMethod> = Replies[M]["Type"];
 
 const CoreConfig = Schema.Struct({ socket: opt(Schema.String) });
 
-export const coreSocket = Effect.fn("Hc.coreSocket")(function* (
+interface CachedCoreConfig {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly socket: string | null;
+}
+
+const CORE_CONFIG_CACHE_MAX = 256;
+const coreConfigCache = new WeakMap<FileSystem.FileSystem, Map<string, CachedCoreConfig>>();
+const runtimeExistsCache = new WeakMap<FileSystem.FileSystem, Map<string, boolean>>();
+
+const cacheFor = <V>(
+  root: WeakMap<FileSystem.FileSystem, Map<string, V>>,
+  fs: FileSystem.FileSystem,
+) => {
+  let map = root.get(fs);
+  if (!map) {
+    map = new Map();
+    root.set(fs, map);
+  }
+  return map;
+};
+
+const readConfiguredSocket = (fs: FileSystem.FileSystem, config: string) =>
+  fs.readFileString(config).pipe(
+    Effect.flatMap((text) => Effect.try(() => Bun.TOML.parse(text))),
+    Effect.map((parsed) =>
+      Option.getOrNull(
+        Option.flatMap(Schema.decodeOption(CoreConfig)(parsed), (cfg) =>
+          Option.fromNullishOr(cfg.socket || null),
+        ),
+      ),
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+
+export const coreSocket = Effect.fnUntraced(function* (
   raw: Readonly<Record<string, string | undefined>>,
 ) {
   if (raw.HC_SOCKET) {
@@ -91,20 +126,46 @@ export const coreSocket = Effect.fn("Hc.coreSocket")(function* (
   }
   const fs = yield* FileSystem.FileSystem;
   const config = `${raw.XDG_CONFIG_HOME || `${raw.HOME ?? ""}/.config`}/herdr-core/config.toml`;
-  const configured = yield* fs.readFileString(config).pipe(
-    Effect.flatMap((text) => Effect.try(() => Bun.TOML.parse(text))),
-    Effect.map((parsed) => Schema.decodeOption(CoreConfig)(parsed)),
-    Effect.orElseSucceed(() => Option.none()),
-  );
-  if (Option.isSome(configured) && configured.value.socket) {
-    return configured.value.socket;
+  const configs = cacheFor(coreConfigCache, fs);
+  const stat = yield* fs.stat(config).pipe(Effect.result);
+  let configured: string | null = null;
+  if (stat._tag === "Success") {
+    const mtimeMs = Option.isSome(stat.success.mtime) ? stat.success.mtime.value.getTime() : null;
+    const size = Number(stat.success.size);
+    const cached = mtimeMs === null ? undefined : configs.get(config);
+    if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+      configured = cached.socket;
+    } else {
+      configured = yield* readConfiguredSocket(fs, config);
+      if (mtimeMs !== null) {
+        if (configs.size >= CORE_CONFIG_CACHE_MAX) {
+          configs.clear();
+        }
+        configs.set(config, { mtimeMs, size, socket: configured });
+      }
+    }
+  } else if (stat.failure.reason._tag === "NotFound") {
+    configs.delete(config);
+  } else {
+    configured = yield* readConfiguredSocket(fs, config);
+  }
+  if (configured) {
+    return configured;
   }
   const session = raw.HC_SESSION || "default";
   if (raw.XDG_RUNTIME_DIR) {
     return `${raw.XDG_RUNTIME_DIR}/herdr-core/${session}.sock`;
   }
   const runtime = `/run/user/${process.getuid?.() ?? 0}`;
-  if (yield* fs.exists(runtime).pipe(Effect.orElseSucceed(() => false))) {
+  const runtimes = cacheFor(runtimeExistsCache, fs);
+  let hasRuntime = runtimes.get(runtime);
+  if (hasRuntime === undefined) {
+    hasRuntime = yield* fs.exists(runtime).pipe(Effect.orElseSucceed(() => false));
+    if (hasRuntime) {
+      runtimes.set(runtime, true);
+    }
+  }
+  if (hasRuntime) {
     return `${runtime}/herdr-core/${session}.sock`;
   }
   const state = raw.XDG_STATE_HOME || `${raw.HOME ?? ""}/.local/state`;
@@ -138,8 +199,8 @@ export const HcNote = Schema.Union([EventNote, MissedNote, HeartbeatNote]);
 export type HcNote = typeof HcNote.Type;
 
 export interface HcSnapshot {
-  readonly seq: number;
-  readonly terminals: ReadonlyMap<string, HcTerminal>;
+  seq: number;
+  readonly terminals: Map<string, HcTerminal>;
 }
 
 export const snapshotOf: (reply: HcReply<"events.subscribe">) => HcSnapshot = (reply) => ({
@@ -161,7 +222,7 @@ export function applyNote(snapshot: HcSnapshot, note: HcNote) {
     return snapshot;
   }
   const { seq, type, terminal: at = "", data } = note.params;
-  const terminals = new Map(snapshot.terminals);
+  const { terminals } = snapshot;
   const current = terminals.get(at);
   const patch = (fields: Partial<HcTerminal> | undefined) => {
     if (current && fields) {
@@ -207,7 +268,8 @@ export function applyNote(snapshot: HcSnapshot, note: HcNote) {
       patch(decodeOr(Patch, data));
       break;
   }
-  return { seq, terminals };
+  snapshot.seq = seq;
+  return snapshot;
 }
 
 export const Kind = { DATA: 0, CREDIT: 1, CLOSE: 2, RESIZE: 3 } as const;
@@ -220,8 +282,8 @@ export interface Frame {
 const Message = Schema.Struct({
   id: opt(Schema.Finite),
   method: opt(Schema.String),
-  params: opt(Schema.Json),
-  result: opt(Schema.Json),
+  params: opt(Schema.Unknown),
+  result: opt(Schema.Unknown),
   error: opt(
     Schema.Struct({
       message: Schema.String,
@@ -299,7 +361,8 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
     });
   let framed = false;
   let nextId = 1;
-  let buffer = new Uint8Array(0);
+  let buffer: Uint8Array = new Uint8Array(0);
+  const decoder = new TextDecoder();
 
   const receive = (message: Message) => {
     const reply = message.id === undefined ? undefined : pending.get(message.id);
@@ -322,7 +385,7 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
         if (end < 0) {
           return;
         }
-        const line = new TextDecoder().decode(buffer.subarray(0, end));
+        const line = decoder.decode(buffer.subarray(0, end));
         buffer = buffer.subarray(end + 1);
         const message = decodeMessage(line);
         if (Option.isSome(message)) {
@@ -340,16 +403,16 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
       if (buffer.length < 9 + length) {
         return;
       }
-      const payload = buffer.slice(9, 9 + length);
+      const payload = buffer.subarray(9, 9 + length);
       buffer = buffer.subarray(9 + length);
       if (id === 0 && kind === Kind.DATA) {
-        const message = decodeMessage(new TextDecoder().decode(payload));
+        const message = decodeMessage(decoder.decode(payload));
         if (Option.isSome(message)) {
           yield* receive(message.value);
         }
         continue;
       }
-      yield* Queue.offer(yield* channel(id), { kind, payload });
+      yield* Queue.offer(yield* channel(id), { kind, payload: new Uint8Array(payload) });
       if (kind === Kind.DATA && credit === "on read") {
         yield* write(frame(id, Kind.CREDIT, u32(payload.length)));
       }
@@ -368,7 +431,7 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
     Effect.forever(
       Effect.gen(function* () {
         for (const chunk of yield* pull) {
-          buffer = join(buffer, chunk);
+          buffer = buffer.length === 0 ? chunk : join(buffer, chunk);
         }
         yield* drain;
       }),
@@ -395,7 +458,7 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
         });
       }
       const decoder: Schema.Decoder<HcReply<M>> = replies[method];
-      return yield* Schema.decodeEffect(decoder)(message.result).pipe(
+      return yield* Schema.decodeUnknownEffect(decoder)(message.result).pipe(
         Effect.mapError(
           (cause) =>
             new HcError({

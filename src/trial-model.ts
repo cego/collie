@@ -147,7 +147,7 @@ export interface Comparison {
 export type Labelled = { readonly case: string | null; readonly run: TrialRun };
 
 const INTERVENING = new Set(["answer", "steer", "followup", "deliver", "resume", "hold"]);
-const COLLIE = new Set(["host", "driver", "evaluator", "schedule"]);
+const COLLIE = new Set(["host", "driver", "evaluator", "schedule", "collie"]);
 
 export const interventionsIn = (runId: string, trail: ReadonlyArray<AuditLine>) =>
   Arr.filter(

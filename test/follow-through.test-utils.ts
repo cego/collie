@@ -32,7 +32,7 @@ import { readWatchJournal } from "../src/watch-journal";
 import { readDispositions, recordDisposition } from "../src/disposition";
 import type { WatchEvent } from "../src/watch-journal";
 
-export const SHARES = 4;
+export const SHARES = 8;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

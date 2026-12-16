@@ -2,12 +2,14 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Schema } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import {
   loadDefaults,
   readConfig,
   readSettingsSet,
   savedReach,
   setSetting,
+  SETTINGS_MOVED,
   takeShared,
   writeConfigValue,
 } from "../src/config";
@@ -17,6 +19,38 @@ import { runEffect } from "./support/effect";
 import { connect } from "../src/host";
 import { stopHost } from "./support/host";
 import { collie, proves } from "./support/world";
+
+test("the CLI and settings action edit cpu_hold on this Machine alone", () =>
+  proves(
+    "collie-cpu-hold-",
+    (world) =>
+      Effect.gen(function* () {
+        const key = "cpu_hold";
+        const set = yield* collie(world, ["settings", "set", key, "2.25"]);
+        expect(set.envelope.ok).toBe(true);
+        expect((yield* loadDefaults(world.config)).cpuHold).toBe(2.25);
+        const client = yield* connect(world.state);
+        yield* client.declare({ frontDoor: "desktop" });
+        const edit = (value: string) =>
+          client.setSettings({
+            request: `cpu-${value}`,
+            settings: [{ key, value, at: "2099-10-07T11:00:00.000Z" }],
+          });
+        const shared = yield* edit("off");
+        expect(Arr.map(shared.settings, (one) => one.key)).not.toContain(key);
+        for (const bad of ["0", "-1", "Infinity", "auto"]) {
+          expect(yield* edit(bad).pipe(Effect.flip)).toMatchObject({
+            reason: expect.stringContaining(key),
+          });
+        }
+        expect((yield* collie(world, ["settings", "list"])).envelope.data).toMatchObject({
+          settings: expect.arrayContaining([
+            expect.objectContaining({ key, fallback: "1.5", value: "off" }),
+          ]),
+        });
+      }).pipe(Effect.ensuring(stopHost(world.state))),
+    [],
+  ));
 
 test("a host shares its settings with when each was set, and keeps the latest edit of each", () =>
   proves(
@@ -146,7 +180,35 @@ test("how far a launch went is shared per workflow and project, and so is its re
       );
       expect(held(cleared.settings)).toEqual({ key, value: null, at: "2026-11-12T11:00:00.000Z" });
       expect(yield* savedReach(userDir, "implement", project)).toBeNull();
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(Reactivity.layer)),
+  ));
+
+test("a setting taken from the Flock tells the board to judge its cards again, and one not taken does not", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const userDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const reactivity = yield* Reactivity.Reactivity;
+      let told = 0;
+      const unwatch = reactivity.registerUnsafe([SETTINGS_MOVED], () => {
+        told++;
+      });
+      yield* takeShared(
+        userDir,
+        [{ key: "board.done_days", value: 1, at: "2026-11-12T10:00:00.000Z" }],
+        "vm-peer",
+        "2026-11-12T12:00:00.000Z",
+      );
+      expect(told).toBe(1);
+      yield* takeShared(
+        userDir,
+        [{ key: "board.done_days", value: 3, at: "2026-11-12T09:00:00.000Z" }],
+        "vm-peer",
+        "2026-11-12T12:00:00.000Z",
+      );
+      unwatch();
+      expect(told).toBe(1);
+      expect((yield* loadDefaults(userDir)).doneDays).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(Reactivity.layer)),
   ));
 
 test("a Flock's auto-compact window is taken when it is the latest edit, and refused whole when Claude Code would not take it", () =>
@@ -176,7 +238,7 @@ test("a Flock's auto-compact window is taken when it is the latest edit, and ref
         now,
       );
       expect((yield* loadDefaults(userDir)).claudeAutoCompactWindow).toBe(500_000);
-    }).pipe(Effect.scoped),
+    }).pipe(Effect.scoped, Effect.provide(Reactivity.layer)),
   ));
 
 test("a Run's agent cannot set the Standing direction, and a human or a chat can", () =>

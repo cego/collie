@@ -3,6 +3,7 @@ import { Effect, FileSystem, Schema, Stream } from "effect";
 import { withArtefacts } from "../src/artefact-client";
 import { frontDoor, socketOf } from "../src/host";
 import { artefactsOn, artefactReadOn, artefactSeenOn } from "../desktop/src/bun/machine";
+import { machineName } from "../src/peers";
 import { collie, proves } from "./support/world";
 import { runEffect } from "./support/effect";
 
@@ -144,6 +145,38 @@ test("CLI and agent registration deliver files through the shared host catalogue
             "base64",
           ).toString(),
         ).toBe("# Delivered\n");
+        const made = yield* collie(world, ["project", "create", "--name", "Payments"]);
+        const { project } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ project: Schema.String }),
+        )(made.envelope.data);
+        const brief = `${world.project}/brief.md`;
+        yield* fs.writeFileString(brief, "Refunds settle once.\n");
+        const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+        const told = (tool: string, input: Schema.Json) =>
+          Effect.gen(function* () {
+            const called = yield* collie(world, [
+              "tools",
+              "call",
+              tool,
+              "--input",
+              yield* json(input),
+            ]);
+            expect(called.envelope.ok).toBe(true);
+            return (yield* Schema.decodeUnknownEffect(Schema.Struct({ text: Schema.String }))(
+              called.envelope.data,
+            )).text;
+          });
+        yield* told("collie_do", {
+          actions: [
+            { kind: "artefact_register", project: `${machineName()}:${project}`, path: brief },
+          ],
+        });
+        const [item] = (yield* desktop.artefacts({ project })).items;
+        expect(item).toMatchObject({ owner: project, revision: 1 });
+        expect(yield* told("collie_artefacts", { project })).toContain(item!.id);
+        expect(yield* told("collie_artefacts", { project, id: item!.id, revision: 1 })).toContain(
+          "Refunds settle once.",
+        );
       }),
     ["plain.workflow.ts"],
   ));
@@ -167,7 +200,7 @@ test("CLI, tools, terminal board and Desktop use one catalogue and the inspected
           machine: { installation: "local", profile: "local", name: "Local" },
           desktop,
         };
-        const first = yield* artefactsOn(door, true, runId, true);
+        const first = yield* artefactsOn(door, true, { runId }, true);
         const item = first.items[0]!;
         expect(item.ref).toBe("handoff:note.md");
         const listed = yield* collie(world, ["run", "artefacts", runId]);
@@ -190,17 +223,17 @@ test("CLI, tools, terminal board and Desktop use one catalogue and the inspected
         expect(tool.text).toContain(item.id);
         expect(tool.text).toContain('"seen":null');
         yield* fs.writeFileString(`${dir}/note.md`, "# Second\n");
-        yield* artefactsOn(door, true, runId, true);
-        const old = yield* artefactReadOn(door, runId, item.id, 1, 0);
+        yield* artefactsOn(door, true, { runId }, true);
+        const old = yield* artefactReadOn(door, { runId }, item.id, 1, 0);
         expect(Buffer.from(old.content, "base64").toString()).toBe("# First\n");
-        const seen = yield* artefactSeenOn(door, runId, item.id, 1, "desktop-old");
+        const seen = yield* artefactSeenOn(door, { runId }, item.id, 1, "desktop-old");
         expect(seen).toMatchObject({ revision: 2, seen: { revision: 1 } });
         const data = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))({
           actions: [{ kind: "artefact_seen", run: runId, id: item.id, revision: 2 }],
         });
         const marked = yield* collie(world, ["tools", "call", "collie_do", "--input", data]);
         expect(marked.envelope.ok).toBe(true);
-        expect((yield* artefactsOn(door, true, runId)).items[0]!.seen?.revision).toBe(2);
+        expect((yield* artefactsOn(door, true, { runId })).items[0]!.seen?.revision).toBe(2);
         const clear = yield* collie(world, [
           "run",
           "artefact",
@@ -211,7 +244,7 @@ test("CLI, tools, terminal board and Desktop use one catalogue and the inspected
           "cli-clear",
         ]);
         expect(clear.envelope.ok).toBe(true);
-        expect((yield* artefactsOn(door, true, runId)).items[0]!.seen).toBeNull();
+        expect((yield* artefactsOn(door, true, { runId })).items[0]!.seen).toBeNull();
       }),
     ["plain.workflow.ts"],
   ));

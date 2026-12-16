@@ -3,13 +3,16 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Result } from "effect";
-import { afterMergeIn, checksIn, criteriaIn } from "./plan";
+import { afterMergeIn, checksIn, criteriaIn, parseDomain, REPO_LINE } from "./plan";
+import type { WorkDomain } from "./settings";
 
 export interface SpecTicket {
   // WARNING: the ticket's one number however it was padded, so `3` is `03` in every revision.
   readonly id: string;
   readonly title: string;
   readonly blockedBy: ReadonlyArray<string>;
+  readonly repo?: string | null;
+  readonly domain?: WorkDomain | null;
   readonly criteria: ReadonlyArray<string>;
   readonly afterMerge: ReadonlyArray<string>;
   readonly checks: ReadonlyArray<string>;
@@ -75,6 +78,8 @@ const blockersIn = (body: string) => {
   return Arr.map(ids, ticketNumber);
 };
 
+export const repoIn = (body: string) => Str.trim(REPO_LINE.exec(body)?.[1] ?? "") || null;
+
 export const requirementsIn = (text: string) =>
   Arr.filterMap(sectionAfter(text, /^#+\s+requirements\b/i) ?? [], (line) =>
     line === "" ? Result.failVoid : Result.succeed(line),
@@ -104,10 +109,13 @@ export function ticketsInSpec(text: string) {
       return Result.failVoid;
     }
     const body = Arr.join(block.body, "\n");
+    const parsedDomain = parseDomain(body);
     const identity: SpecTicket = {
       id: ticketNumber(digits),
       title: Str.trim(found[2] ?? ""),
       blockedBy: blockersIn(body),
+      repo: repoIn(body),
+      domain: parsedDomain.ok ? parsedDomain.domain : null,
       criteria: criteriaIn(body),
       afterMerge: afterMergeIn(body),
       checks: checksIn(body),
@@ -179,23 +187,35 @@ const difference = (before: ReadonlyArray<string>, after: ReadonlyArray<string>)
   return { added, removed: Arr.flatten(repeated) };
 };
 
-export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
-  const was = new Map(Arr.map(sectionsOf(before.text), (one) => [one.heading, one.lines] as const));
-  const now = sectionsOf(after.text);
+const keyedSections = (text: string) => {
+  const seen = new Map<string, number>();
+  return Arr.map(sectionsOf(text), (one) => {
+    const nth = (seen.get(one.heading) ?? 0) + 1;
+    seen.set(one.heading, nth);
+    return [`${nth}:${one.heading}`, one] as const;
+  });
+};
+
+export const sectionChanges = (before: string, after: string) => {
+  const was = new Map(keyedSections(before));
   const sections: Array<SectionChange> = [];
-  for (const one of now) {
-    const previous = was.get(one.heading) ?? (one.heading === "" ? [] : []);
-    was.delete(one.heading);
+  for (const [key, one] of keyedSections(after)) {
+    const previous = was.get(key)?.lines ?? [];
+    was.delete(key);
     const change = difference(previous, one.lines);
     if (change.added.length > 0 || change.removed.length > 0) {
       sections.push({ heading: one.heading, added: change.added, removed: change.removed });
     }
   }
-  for (const [heading, lines] of was) {
-    if (lines.length > 0) {
-      sections.push({ heading, added: [], removed: lines });
+  for (const one of was.values()) {
+    if (one.lines.length > 0) {
+      sections.push({ heading: one.heading, added: [], removed: one.lines });
     }
   }
+  return sections;
+};
+
+export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
   const ids = (one: SpecRevision) => new Set(Arr.map(one.tickets, (ticket) => ticket.id));
   const before_ = ids(before);
   const after_ = ids(after);
@@ -220,7 +240,7 @@ export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
     from: before.revision,
     to: after.revision,
     rationale: after.rationale,
-    sections,
+    sections: sectionChanges(before.text, after.text),
     addedTickets: Arr.filter(after.tickets, (ticket) => !before_.has(ticket.id)),
     removedTickets: Arr.filter(before.tickets, (ticket) => !after_.has(ticket.id)),
     changedTickets,

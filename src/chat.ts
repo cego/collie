@@ -25,7 +25,7 @@ import { TOOLS } from "./tools";
 import { stringifyJson } from "./json";
 
 // WARNING: shorter than HARNESSES: chat needs a native editor, a resumable session id, and a way to add Collie's tools.
-export const CHAT_HARNESSES = ["claude", "pi"] as const;
+export const CHAT_HARNESSES = ["claude", "pi", "antigravity", "opencode"] as const;
 export type ChatHarness = (typeof CHAT_HARNESSES)[number];
 
 export const DEFAULT_CHAT_HARNESS: ChatHarness = "claude";
@@ -37,6 +37,7 @@ export function isChatHarness(value: string | undefined): value is ChatHarness {
 }
 
 export const CHAT_TERMINAL = "collie-chat";
+export const CLAUDE_CHAT_MODEL = "opus";
 
 const RecordSchema = Schema.Struct({
   harness: Schema.Literals(CHAT_HARNESSES),
@@ -94,34 +95,41 @@ export function chatArgs(
   const flag = HARNESSES[harness]?.autoCompactFlag;
   const window =
     flag === undefined || autoCompactWindow === null ? [] : [flag, String(autoCompactWindow)];
-  return harness === "claude"
-    ? [
-        // WARNING: never --continue, which reopens the latest conversation in this directory, possibly someone else's.
-        "--session-id",
-        sessionId,
-        "--append-system-prompt-file",
-        files.systemPrompt,
-        "--mcp-config",
-        files.mcpConfig,
-        "--settings",
-        files.settings,
-        "--model",
-        "opus",
-        "--effort",
-        "medium",
-        ...window,
-      ]
-    : [
-        "--session-id",
-        sessionId,
-        // WARNING: pi reads a path given here as file contents.
-        "--append-system-prompt",
-        files.systemPrompt,
-        "-e",
-        files.extension,
-        // WARNING: no context files, so the role is the appended prompt, not whatever repository the terminal is in.
-        "--no-context-files",
-      ];
+  if (harness === "claude") {
+    return [
+      // WARNING: never --continue, which reopens the latest conversation in this directory, possibly someone else's.
+      "--session-id",
+      sessionId,
+      "--append-system-prompt-file",
+      files.systemPrompt,
+      "--mcp-config",
+      files.mcpConfig,
+      "--settings",
+      files.settings,
+      "--model",
+      CLAUDE_CHAT_MODEL,
+      "--effort",
+      "medium",
+      ...window,
+    ];
+  }
+  if (harness === "antigravity") {
+    return ["--resume", sessionId, ...window];
+  }
+  if (harness === "opencode") {
+    return ["--session", sessionId, ...window];
+  }
+  return [
+    "--session-id",
+    sessionId,
+    // WARNING: pi reads a path given here as file contents.
+    "--append-system-prompt",
+    files.systemPrompt,
+    "-e",
+    files.extension,
+    // WARNING: no context files, so the role is the appended prompt, not whatever repository the terminal is in.
+    "--no-context-files",
+  ];
 }
 
 // WARNING: never sendUserMessage, which looks typed by the human; Claude has no push and is told on its next turn.
@@ -486,6 +494,56 @@ export const writeLaunchFiles = Effect.fn("Chat.writeLaunchFiles")(function* (op
     settings,
   };
   return returned;
+});
+
+const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this conversation: write the whole text with collie_do's \`task_edit_spec\` (its \`base_revision\` is the revision you last read), in this form, which Collie reads as the plan:
+
+# <title>
+## Objective
+<what the work is for>
+## Done when
+<how anyone can tell it is done>
+## Tickets
+### 01 <ticket title>
+**Repo:** <the repository it changes>
+**Domain:** <frontend | design | backend | devops | performance | general — one primary domain per ticket; split cross-domain work with Blocked by>
+**Blocked by:** <the tickets it waits on, where one does>
+- [ ] <an acceptance criterion>`;
+
+const BUILD_QUESTIONS =
+  "A message that starts with a sender line (`From <agent> of <run> on <machine>.`) is that agent's question from building this Task's work, not the human's words. Answer it with collie_do deliver to that Run and agent, as its sender line says.";
+
+export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: {
+  readonly env: PluginEnv;
+  readonly task: string;
+  readonly context: string;
+  readonly checkout: string | undefined;
+}) {
+  const path = yield* Path.Path;
+  const { env, task } = opts;
+  const own = path.join(env.stateDir, "task-chats", task);
+  const self = selfCommand();
+  const serverEnv = { COLLIE_STATE_DIR: env.stateDir, COLLIE_USER_DIR: env.userDir };
+  const files = yield* writeLaunchFiles({
+    dir: own,
+    pluginRoot: env.pluginRoot,
+    userDir: env.userDir,
+    home: env.home,
+    self,
+    serverEnv,
+    tools: [],
+    news: path.join(own, "news.jsonl"),
+    mcpConfig: mcpConfig(self, serverEnv),
+    atLaunch: `${PLAN_IN_SPEC}\n\n${BUILD_QUESTIONS}\n\n${opts.context}`,
+    settings: taskChatSettings(self, serverEnv, task),
+  });
+  const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  return {
+    cwd: opts.checkout ?? own,
+    serverEnv,
+    session,
+    args: chatArgs("claude", session, files, null),
+  };
 });
 
 export type Started =

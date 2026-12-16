@@ -4,7 +4,7 @@ import { Clock, Deferred, Effect, Fiber, Queue, Result, Scheduler, Stream } from
 import { TestClock } from "effect/testing";
 import { Foreground, makeForeground, servedNow } from "../src/foreground";
 import { timingFirstValues } from "../src/host";
-import { TurnScheduler } from "../src/turns";
+import { TurnScheduler, turnTime } from "../src/turns";
 
 const timeYields = (step: (count: Effect.Effect<void>) => Effect.Effect<unknown>) => {
   const opsBeforeYield = 2048;
@@ -355,3 +355,35 @@ test.each(["failure", "cancel"] as const)(
       ),
     ),
 );
+
+test("a turn run while no profile is open writes no profiling state", () => {
+  const writes: Array<string> = [];
+  const fields: Array<keyof typeof turnTime> = ["bySpan", "inTurn", "span", "from", "began"];
+  for (const field of fields) {
+    let value = turnTime[field];
+    Object.defineProperty(turnTime, field, {
+      configurable: true,
+      enumerable: true,
+      get: () => value,
+      set: (next: (typeof turnTime)[keyof typeof turnTime]) => {
+        writes.push(field);
+        value = next;
+      },
+    });
+  }
+  try {
+    const dispatcher = new TurnScheduler().makeDispatcher();
+    dispatcher.scheduleTask(() => {}, 0);
+    dispatcher.flush();
+  } finally {
+    for (const field of fields) {
+      Object.defineProperty(turnTime, field, {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: turnTime[field],
+      });
+    }
+  }
+  expect(writes).toEqual([]);
+});

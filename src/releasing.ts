@@ -2,8 +2,11 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Effect, Schema } from "effect";
-import { waitsOnOf } from "./board-model";
+import { Effect, Schema, Semaphore } from "effect";
+import type { ProjectRecord } from "./project";
+import { listProjects } from "./project";
+import { sharedNamed } from "./project-model";
+import { mrWords, waitsOnOf } from "./board-model";
 import type { MrRef } from "./board-model";
 import { forgeOf, forgeOfUrl } from "./forge/forge";
 import type { DeployTier } from "./forge/forge";
@@ -284,6 +287,9 @@ export const StageReadSchema = Schema.Union([
   Schema.TaggedStruct("Staged", {
     jobs: Schema.Array(JobLinkSchema),
     environments: Schema.Array(Schema.String),
+    links: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ name: Schema.String, url: Schema.optionalKey(Schema.String) })),
+    ),
   }),
   Schema.TaggedStruct("Moved", {
     head: Schema.String,
@@ -310,6 +316,7 @@ export const MergeRequestReadSchema = Schema.Union([
     state: Schema.String,
     source: Schema.String,
     target: Schema.String,
+    fork: Schema.optionalKey(Schema.Boolean),
     merged: Schema.optionalKey(Schema.String),
     checkout: Schema.optionalKey(Schema.String),
     wave: Schema.optionalKey(PlanWaveSchema),
@@ -332,11 +339,84 @@ export const readMergeRequest = Effect.fn("Releasing.readMergeRequest")(function
     _tag: "Read",
     state: panel.state,
     source: panel.sourceBranch,
+    fork: panel.fork === true,
     target: panel.targetBranch,
     merged: panel.mergedSha,
   };
   return returned;
 });
+
+const moving = Semaphore.makeUnsafe(1);
+const merging = new Set<string>();
+const mergeKey = (ref: MrRef) => Str.toLowerCase(mrWords(ref).target);
+
+export const whileMerging =
+  (ref: MrRef) =>
+  <A, E, R>(submit: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      moving.withPermit(
+        Effect.sync(() => {
+          const key = mergeKey(ref);
+          if (merging.has(key)) {
+            return null;
+          }
+          merging.add(key);
+          return key;
+        }),
+      ),
+      (key) => (key === null ? Effect.succeed(null) : submit),
+      (key) =>
+        Effect.sync(() => {
+          if (key !== null) {
+            merging.delete(key);
+          }
+        }),
+    );
+
+export const retarget = Effect.fn("Releasing.retarget")(function* <R>(opts: {
+  readonly ref: MrRef;
+  readonly cwd: string;
+  readonly run: Runner<R>;
+  readonly from: string;
+  readonly projects?: ReadonlyArray<ProjectRecord>;
+  readonly onto: string;
+}) {
+  const { ref, cwd, run, from, onto } = opts;
+  if (merging.has(mergeKey(ref))) {
+    return { ok: false, message: "a merge is in progress" };
+  }
+  const forge = forgeOf(ref);
+  const projects = opts.projects ?? (yield* listProjects);
+  if (sharedNamed(projects, ref.project, from) || sharedNamed(projects, ref.project, onto)) {
+    return { ok: false, message: "a Shared branch owns this merge" };
+  }
+  const read = forge.details(ref, cwd, run);
+  const before = yield* read;
+  if (before._tag !== "Details") {
+    return { ok: false, message: before.reason };
+  }
+  if (!["open", "opened", "draft"].includes(Str.toLowerCase(before.state))) {
+    return { ok: false, message: `it is ${before.state}` };
+  }
+  if (before.targetBranch !== from) {
+    return {
+      ok: before.targetBranch === onto,
+      message: `it now targets ${before.targetBranch}`,
+      panel: before,
+    };
+  }
+  const posted = yield* forge.retarget(ref, onto, cwd);
+  const after = yield* read;
+  if (after._tag !== "Details") {
+    return { ok: false, message: after.reason };
+  }
+  const ok = after.targetBranch === onto;
+  return {
+    ok,
+    message: !ok && posted.ok ? `it still targets ${after.targetBranch}` : posted.message,
+    panel: after,
+  };
+}, moving.withPermits(1));
 
 export function stackOrder(
   mrs: ReadonlyArray<{
@@ -788,7 +868,8 @@ export const readStage = Effect.fn("Releasing.readStage")(function* <R>(opts: {
   if (uncarried.length > 0) {
     return failed(`stage does not carry ${short(opts.head)} in ${named(uncarried)}`, environments);
   }
-  return { _tag: "Staged", jobs, environments } satisfies StageRead;
+  const links = Arr.map(reached, ({ name, url }) => (url === undefined ? { name } : { name, url }));
+  return { _tag: "Staged", jobs, environments, links } satisfies StageRead;
 });
 
 export const readRollback = Effect.fn("Releasing.readRollback")(function* <R>(opts: {

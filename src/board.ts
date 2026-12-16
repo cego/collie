@@ -35,9 +35,13 @@ import { registeredForRuns } from "./registry";
 import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
+import { listProjects } from "./project";
+import type { ProjectRecord } from "./project";
+import { sharedNamed } from "./project-model";
+import { ontoOf } from "./strategies";
 import type { PluginEnv } from "./env";
-import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
-import { contextMark } from "./task-context";
+import { isFollowing, isQueued, listLiveTasks, membershipOf } from "./task";
+import { contextMark, contextMarks } from "./task-context";
 import type { TaskRecord } from "./task";
 import { agoShort, spanned, epochMs } from "./time";
 import {
@@ -45,7 +49,7 @@ import {
   ranOneTest,
   ranCommand,
   passed,
-  readProofsOf,
+  readLatestProofs,
   readVerifications,
 } from "./verify";
 import type { CheckCommand, Verification } from "./verify";
@@ -64,7 +68,7 @@ import type { Recorded } from "./standing";
 import { offersOf } from "./lifecycle";
 import { mrIdWith, needsProject } from "./mr";
 import { Branches, branchKey } from "./branches";
-import { named } from "./store-writes";
+import { named, withHeldBatch } from "./store-writes";
 import type { Moved } from "./store-writes";
 import type { Branch, BranchesApi } from "./branches";
 import type {
@@ -97,6 +101,7 @@ import {
   ENDED_AGENT,
   LANDED_STATES,
   said,
+  phased,
   saidAt,
   sortBoard,
 } from "./board-model";
@@ -199,6 +204,7 @@ const supersedingOf = Effect.fn("Board.supersedingOf")(function* (
 export type { ForgeChecks } from "./board-model";
 
 export interface ForgeFacts {
+  readonly fork?: boolean;
   readonly checks: ForgeChecks;
   readonly head: string | null;
   readonly draft?: boolean;
@@ -792,7 +798,7 @@ const queuedView = (
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
   const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
   const herded: TaskView = task.herd ? { ...marked, herd: task.herd } : marked;
-  return linearOf(herded, task);
+  return phased(linearOf(herded, task), "");
 };
 
 const BUILDER_ROLE = "implementer";
@@ -977,7 +983,7 @@ const dispositionOf = Effect.fn("Board.dispositionOf")(function* (runs: Readonly
   return newest;
 });
 
-const FINISHED_FOR_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const mrIdOf = (run: RunFacts) => {
   const mr = mrOf(run);
@@ -1027,6 +1033,34 @@ interface Carried {
   readonly mr: string;
   readonly owner: RunFacts;
 }
+
+// WARNING: a target only the forge names is shown only when shared, since the board cannot tell the default branch without git.
+const targetOf = (
+  projects: ReadonlyArray<ProjectRecord>,
+  runs: ReadonlyArray<RunFacts>,
+  lead: Carried | undefined,
+  forge: ReadonlyMap<string, ForgeFacts>,
+  project: string | null,
+) => {
+  const onto = Option.getOrNull(
+    Arr.findFirst(
+      Arr.map(runs, (run) => ontoOf(run.settled)),
+      (one) => one !== null,
+    ),
+  );
+  const branch = onto ?? (lead?.id == null ? undefined : forge.get(lead.id)?.target);
+  if (!branch) {
+    return undefined;
+  }
+  const repository =
+    (lead === undefined ? null : (readMrRef(lead.mr)?.project ?? null)) ??
+    Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))?.repository ??
+    null;
+  const shared = sharedNamed(projects, repository, branch);
+  const target: TaskView["target"] =
+    shared !== null ? { branch, shared: shared.name } : onto === null ? undefined : { branch };
+  return target;
+};
 
 function mrsOf(
   carried: ReadonlyArray<{ readonly run: RunFacts; readonly mr: string; readonly id: string }>,
@@ -1092,10 +1126,8 @@ const revivedOf = Effect.fn("Board.revivedOf")(function* (
 });
 
 // WARNING: the board's cards resolve with these same reads, so a Task's index and its card agree.
-export const taskMrs = Effect.fn("Board.taskMrs")(function* (runs: ReadonlyArray<RunFacts>) {
-  const carried = Arr.flatten(
-    yield* Effect.forEach(newestFirst(runs), carriedOf).pipe(withSyncedBranches),
-  );
+const mrsCarried = Effect.fnUntraced(function* (runs: ReadonlyArray<RunFacts>) {
+  const carried = Arr.flatten(yield* Effect.forEach(newestFirst(runs), carriedOf));
   const entries = mrsOf(
     Arr.flatMap(carried, ({ run, id, mr }) =>
       id === null || mr === null ? [] : [{ run, id, mr }],
@@ -1114,6 +1146,16 @@ export const taskMrs = Effect.fn("Board.taskMrs")(function* (runs: ReadonlyArray
       id === null && mr !== null ? [{ run, mr }] : [],
     ),
   };
+});
+
+export const taskMrs = Effect.fn("Board.taskMrs")(function* (runs: ReadonlyArray<RunFacts>) {
+  return yield* withSyncedBranches(mrsCarried(runs));
+});
+
+export const tasksMrs = Effect.fn("Board.tasksMrs")(function* (
+  tasks: ReadonlyArray<ReadonlyArray<RunFacts>>,
+) {
+  return yield* withSyncedBranches(Effect.forEach(tasks, mrsCarried));
 });
 
 export const ownedMrs = Effect.fn("Board.ownedMrs")(function* (runs: ReadonlyArray<RunFacts>) {
@@ -1191,7 +1233,7 @@ function dispositionFor(
   return named.sort((a, b) => epochMs(a.at) - epochMs(b.at)).at(-1) ?? null;
 }
 
-function wordsOf(id: string, said: string) {
+export function wordsOf(id: string, said: string) {
   const own = readMrRef(said);
   return mrWords(own !== null && mrId(mrWords(own).target) === id ? own : readMrRef(`mr:${id}`)!);
 }
@@ -1207,13 +1249,16 @@ const branchOwed = Effect.fn("Board.branchOwed")(function* (run: RunFacts) {
   return nothing !== null ? null : run.branch;
 });
 
-const nothingToFile = Effect.fn("Board.nothingToFile")(function* (runs: ReadonlyArray<RunFacts>) {
+const nothingToFile = Effect.fn("Board.nothingToFile")(function* (
+  runs: ReadonlyArray<RunFacts>,
+  planIssuesOf: (run: RunFacts) => ReturnType<typeof planIssuesIn> = (run) => planIssuesIn(run.dir),
+) {
   for (const run of runs) {
     if (
       filed({
         branch: yield* branchOwed(run),
         mr: mrOf(run),
-        planIssues: yield* planIssuesIn(run.dir),
+        planIssues: yield* planIssuesOf(run),
       })
     ) {
       return false;
@@ -1249,6 +1294,24 @@ export interface KeptCard {
   readonly reads?: ReadonlyArray<string>;
   readonly revived?: number;
 }
+
+interface KeptMemo {
+  readonly planIssues: Map<string, { readonly revision: number; readonly issues: number }>;
+  readonly flows: Map<string, { readonly key: string; readonly flow: Flow }>;
+}
+
+const keptMemos = new WeakMap<KeptCards, KeptMemo>();
+const memoOf = (cards: KeptCards | undefined) => {
+  if (cards === undefined) {
+    return undefined;
+  }
+  let memo = keptMemos.get(cards);
+  if (memo === undefined) {
+    memo = { planIssues: new Map(), flows: new Map() };
+    keptMemos.set(cards, memo);
+  }
+  return memo;
+};
 
 export interface KeptCards {
   readonly revision: (runs: ReadonlyArray<string>) => number;
@@ -1564,7 +1627,7 @@ export const buildBoard = Effect.fn("Board.build")(
     return yield* drawBoard(
       listed ? opts : { ...opts, runs: yield* listRuns(opts.env, { _tag: "live" }) },
       records,
-    ).pipe(withSyncedBranches);
+    ).pipe(withSyncedBranches, withHeldBatch);
   },
   (build, opts) => (opts.only === undefined ? timedBuild(build) : build),
 );
@@ -1578,6 +1641,7 @@ interface BoardOptions {
   proposals?: ReadonlyArray<ProposalLine>;
   now?: number;
   quietMs?: number;
+  doneDays?: number;
   mrStates?: ReadonlyMap<string, MrState>;
   forge?: ReadonlyMap<string, ForgeFacts>;
   offers?: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
@@ -1601,6 +1665,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const wall = yield* Clock.currentTimeMillis;
   const now = opts.now ?? wall;
   const quietMs = opts.quietMs ?? DEFAULT_QUIET_MS;
+  const finishedForMs = (opts.doneDays ?? 1) * DAY_MS;
   const machine = opts.env.machine ?? machineName();
   const lookup = opts.only === undefined ? opts.cards?.runs : undefined;
   const listing = () => opts.runs ?? lookup?.live() ?? [];
@@ -1610,7 +1675,8 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     get: (id) => lookup!.run(id),
     has: (id) => lookup!.run(id) !== undefined,
   };
-  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
+  const tasks = new Map(Arr.map(opts.tasks ?? (yield* listLiveTasks), (task) => [task.id, task]));
+  const projects = yield* listProjects;
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mergeFacts =
     opts.mrStates === undefined || opts.forge === undefined
@@ -1649,7 +1715,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     markers,
     checked,
     watching,
-    steady: cardKey([since, [...paired], quietMs]),
+    steady: cardKey([since, [...paired], quietMs, finishedForMs]),
   });
   const offersOfRun =
     opts.offers ??
@@ -1814,6 +1880,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                 since,
                 [...paired],
                 quietMs,
+                finishedForMs,
                 [...missingCheckouts],
                 modules,
                 Arr.map(everyRun, (run) => cards.connections?.get(run.cwd) ?? ""),
@@ -1859,6 +1926,21 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           cards!.kept.set(id, { ...kept, reads, revived: revivedAt });
           return kept.view;
         }
+        const memo = memoOf(cards);
+        const planIssuesOf = (run: RunFacts) =>
+          Effect.gen(function* () {
+            if (memo !== undefined && cards !== undefined) {
+              const rev = cards.revision([run.id]);
+              const hit = memo.planIssues.get(run.id);
+              if (hit !== undefined && hit.revision === rev) {
+                return hit.issues;
+              }
+              const found = yield* planIssuesIn(run.dir);
+              memo.planIssues.set(run.id, { revision: rev, issues: found });
+              return found;
+            }
+            return yield* planIssuesIn(run.dir);
+          });
         const offersFor = Effect.fnUntraced(function* (runId: string) {
           const run = runsById.get(runId);
           if (cards === undefined || run === undefined) {
@@ -1873,7 +1955,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           const key = cardKey([
             cards.content?.([runId]) ?? cards.revision([runId]),
             touched.get(runId) ?? 0,
-            yield* planIssuesIn(run.dir),
+            yield* planIssuesOf(run),
             yield* openFindingsIn(run.dir),
             latest(yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => []))),
             modulesFor(cards.modules ?? new Map(), [run]),
@@ -1932,7 +2014,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const checking = Arr.filter(everyRun, (run) => checked.has(run.id));
         let issues = 0;
         for (const run of runs) {
-          issues = Math.max(issues, yield* planIssuesIn(run.dir));
+          issues = Math.max(issues, yield* planIssuesOf(run));
         }
         let owed: string | null = null;
         for (const run of everyRun) {
@@ -2032,9 +2114,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           !opts.includeHistory &&
           checking.length === 0 &&
           Arr.every(runs, (run) => over(run, runs)) &&
-          last < now - FINISHED_FOR_MS &&
+          last < now - finishedForMs &&
           pending.length === 0 &&
-          ((yield* nothingToFile(everyRun)) ||
+          ((yield* nothingToFile(everyRun, planIssuesOf)) ||
             standingOf({
               settled: true,
               succeeded: leader.state === "succeeded",
@@ -2135,7 +2217,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const settledNow =
           state === "done" || state === "failed" || state === "stopped" || state === "abandoned";
         const failure =
-          state === "failed" ? lastFailure(yield* readProofsOf([leader.evidence])) : null;
+          state === "failed" ? lastFailure(yield* readLatestProofs(leader.evidence)) : null;
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
         const membership = task === null ? null : membershipOf(task);
@@ -2349,15 +2431,47 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Effect.map(offersFor(one.run), (offers) => ({
             run: one.run,
             named: one.short,
-            offers,
+            ready: one.ready ? one.url : null,
+            head: one.head,
+            offers: one.ready
+              ? offers
+              : Arr.filter(
+                  offers,
+                  (offer) => offer.ships === undefined || offer.unavailable !== null,
+                ),
           })),
         );
+        const releaseCandidates =
+          several && shipping === "merge" && go === undefined
+            ? Arr.flatMap(ownedOffers, (one) => {
+                const release = Option.getOrUndefined(
+                  Arr.findFirst(one.offers, (o) => o.releaseSet === true && o.unavailable === null),
+                );
+                return one.ready !== null && one.head !== null && release !== undefined
+                  ? [
+                      {
+                        workflow: release.workflow,
+                        member: { run: one.run, mr: one.ready, head: one.head, offer: release.id },
+                      },
+                    ]
+                  : [];
+              })
+            : [];
+        const releaseSet =
+          releaseCandidates.length > 1 &&
+          Arr.every(releaseCandidates, (one) => one.workflow === releaseCandidates[0]!.workflow)
+            ? {
+                workflow: releaseCandidates[0]!.workflow,
+                members: Arr.map(releaseCandidates, (one) => one.member),
+              }
+            : undefined;
         const offers = Arr.flatMap(ownedOffers, (one) =>
           Arr.map(one.offers, (offer) => {
             const listed = {
               id: offer.id,
               title: several ? `${offer.title} ${one.named}` : offer.title,
               run: one.run,
+              ...(offer.takesOver && { takesOver: offer.takesOver }),
             };
             const returned: BoardOffer =
               offer.unavailable === null ? listed : { ...listed, unavailable: offer.unavailable };
@@ -2392,66 +2506,114 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             run === checkOf ? check : yield* checkFace(run, listing(), markers, now),
           );
         }
-        const flow = yield* taskFlowFor(
-          opts.env,
-          {
-            rows: runs,
-            all,
-            repoRunsOf,
-            waves: fan?.waves ?? [],
-            leader,
-            settled: settledNow,
-            leaderOnly: opts.flows === undefined,
-            waitOf: (run) => {
-              const waits = waitsOf(run);
-              const running = checksOf.get(run.id) ?? null;
-              return laneWaitOf({
-                proposals: waits.proposals.length,
-                blocked: waits.blocked !== null,
-                parked: waits.parked,
-                heldBy: waits.held ? (holders.get(run.id) ?? "someone") : null,
-                memory:
-                  waits.memory === null
-                    ? null
-                    : waits.memory.slot === true
-                      ? "check slot"
-                      : "memory",
-                usage: waits.usage,
-                check: running,
-                awaiting: waits.awaiting !== null,
-                machine,
-                now: wall,
-                sleeping:
-                  (run.engine?.wakes ?? null) !== null ||
-                  Arr.some(flowInputs.children.get(run.id) ?? [], (one) => !ended(one)),
-              });
-            },
-            offer,
-            mr,
-            merging: merging.id,
-            mrState,
-            mrStates: effectiveStates,
-            ci: forged?.checks ?? null,
-            releases: several
-              ? Arr.map(each, (one, at) => ({
-                  id: one.id,
-                  short: mrs[at]!.short,
-                  mrState: one.state,
-                  ci: one.forged?.checks ?? null,
-                  url: mrs[at]!.url,
-                }))
-              : undefined,
-            readiness:
-              mr !== null && (mrState === null || mrState === "open")
-                ? readiness.ready
-                  ? "Ready to release"
-                  : (readiness.missing[0]?.said ?? null)
-                : null,
-            mrOf,
-            mrIdOf: (run) => Effect.provideService(mrIdOf(run), SyncedBranches, synced),
-          },
-          flowInputs,
-        );
+        const waitOf = (run: RunFacts) => {
+          const waits = waitsOf(run);
+          const running = checksOf.get(run.id) ?? null;
+          return laneWaitOf({
+            proposals: waits.proposals.length,
+            blocked: waits.blocked !== null,
+            parked: waits.parked,
+            heldBy: waits.held ? (holders.get(run.id) ?? "someone") : null,
+            memory: waits.memory,
+            usage: waits.usage,
+            check: running,
+            awaiting: waits.awaiting !== null,
+            machine,
+            now: wall,
+            sleeping:
+              (run.engine?.wakes ?? null) !== null ||
+              Arr.some(flowInputs.children.get(run.id) ?? [], (one) => !ended(one)),
+          });
+        };
+        const releases = several
+          ? Arr.map(each, (one, at) => ({
+              id: one.id,
+              short: mrs[at]!.short,
+              mrState: one.state,
+              ci: one.forged?.checks ?? null,
+              url: mrs[at]!.url,
+            }))
+          : undefined;
+        const readinessText =
+          mr !== null && (mrState === null || mrState === "open")
+            ? readiness.ready
+              ? "Ready to release"
+              : (readiness.missing[0]?.said ?? null)
+            : null;
+        const flowKey =
+          memo === undefined || cards === undefined
+            ? ""
+            : cardKey([
+                key,
+                cards.revision([
+                  ...Arr.flatMap(everyRun, (run) => [
+                    run.id,
+                    ...(run.parent === null ? [] : [run.parent]),
+                    ...Arr.map(flowInputs.children.get(run.id) ?? [], (child) => child.id),
+                  ]),
+                  ...(offer?.run === undefined ? [] : [offer.run]),
+                ]),
+                Arr.map(everyRun, (run) => [
+                  run.id,
+                  run.state,
+                  run.branch,
+                  run.finished,
+                  run.parked,
+                  run.undriven,
+                  run.engine?.execution ?? null,
+                ]),
+                leader.id,
+                settledNow,
+                opts.flows === undefined,
+                fan?.waves ?? [],
+                Arr.map(runs, waitOf),
+                offer,
+                mr,
+                merging.id,
+                mrState,
+                forged?.checks ?? null,
+                releases ?? null,
+                readinessText,
+                Arr.flatMap(carried, ({ id }) =>
+                  id === null ? [] : [effectiveStates.get(id) ?? null],
+                ),
+              ]);
+        const cachedFlow = memo?.flows.get(id);
+        const flow =
+          cachedFlow !== undefined && cachedFlow.key === flowKey
+            ? cachedFlow.flow
+            : yield* taskFlowFor(
+                opts.env,
+                {
+                  rows: runs,
+                  all,
+                  repoRunsOf,
+                  waves: fan?.waves ?? [],
+                  leader,
+                  settled: settledNow,
+                  leaderOnly: opts.flows === undefined,
+                  waitOf,
+                  offer,
+                  mr,
+                  merging: merging.id,
+                  mrState,
+                  mrStates: effectiveStates,
+                  ci: forged?.checks ?? null,
+                  releases,
+                  readiness: readinessText,
+                  mrOf,
+                  mrIdOf: (run) => Effect.provideService(mrIdOf(run), SyncedBranches, synced),
+                },
+                flowInputs,
+              ).pipe(
+                Effect.tap((built) =>
+                  Effect.sync(() => {
+                    if (memo !== undefined) {
+                      memo.flows.set(id, { key: flowKey, flow: built });
+                    }
+                  }),
+                ),
+              );
         const sentenceState =
           state === "stopped" &&
           disposition?.kind === "merged" &&
@@ -2605,6 +2767,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           ready: readiness.ready,
           shipping,
           shippingMr,
+          ...(releaseSet !== undefined && { releaseSet }),
           readiness,
           check,
           reopened,
@@ -2617,13 +2780,25 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           projectId: membership === null ? null : membership.project,
           membershipSeq: membership?.seq ?? 0,
         };
-        const withSaid: TaskView = timed ? { ...bare, said: parts } : bare;
+        const target = targetOf(projects, runs, lead, forge, membership?.project?.id ?? null);
+        const approvals = Arr.filter(
+          Arr.map(everyRun, (run) => waitsOf(run).awaiting?.approval),
+          (one) => one !== undefined,
+        );
+        const approval = Option.getOrUndefined(
+          Arr.findFirst(approvals, (one) => one.mine === true).pipe(
+            Option.orElse(() => Arr.head(approvals)),
+          ),
+        );
+        const approving: TaskView = approval === undefined ? bare : { ...bare, approval };
+        const targeted: TaskView = target === undefined ? approving : { ...approving, target };
+        const withSaid: TaskView = timed ? { ...targeted, said: parts } : targeted;
         const withStart: TaskView = first > 0 ? { ...withSaid, started: first } : withSaid;
         const followed: TaskView =
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
         const linked = task === null ? withContext : linearOf(withContext, task);
-        const view: TaskView = mrs.length === 0 ? linked : { ...linked, mrs, offers };
+        const view = phased(mrs.length === 0 ? linked : { ...linked, mrs, offers }, leader.outcome);
         opts.flows?.set(
           id,
           flowActions(
@@ -2660,7 +2835,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           check === null || check.elapsedMs === null || check.usualMs === null
             ? 0
             : now - check.elapsedMs + check.usualMs + 1,
-          quiet ? last + FINISHED_FOR_MS + 1 : 0,
+          quiet ? last + finishedForMs + 1 : 0,
           ...turnsLong(flow),
         ];
         return keep(shown, Math.min(...Arr.filter(changes, (change) => change > now)));
@@ -2677,13 +2852,18 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       : keptCards.members!;
     const cardOfRun: Map<string, string> = touched === undefined ? new Map() : keptCards.cardOfRun!;
     const redrawn = new Set([...(touched ?? keptCards.kept.keys()), ...groups.keys()]);
+    const memo = keptMemos.get(keptCards);
     for (const id of redrawn) {
       if (!groups.has(id) || archived(id)) {
         keptCards.kept.delete(id);
+        memo?.flows.delete(id);
       }
       for (const run of members.get(id) ?? []) {
         if (cardOfRun.get(run) === id) {
           cardOfRun.delete(run);
+        }
+        if (!runsById.has(run)) {
+          memo?.planIssues.delete(run);
         }
       }
       members.delete(id);
@@ -2737,19 +2917,26 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       : Arr.flatMap([...keptCards!.kept], ([id, card]) =>
           touched.has(id) || groups.has(id) || card.view === null ? [] : [card.view],
         );
-  return sortBoard([
-    ...(opts.only === undefined
-      ? yield* Effect.forEach(
-          Arr.filter(
-            [...tasks.values()],
-            (task) => isQueued(task) && !groups.has(task.id) && !standing(task.id),
-          ),
-          (task) =>
-            Effect.map(contextMark(task.id), (context) =>
-              queuedView(task, now, context, escalationsFor(proposals, task.id, now)[0]),
-            ),
+  const queuedTasks =
+    opts.only === undefined
+      ? Arr.filter(
+          [...tasks.values()],
+          (task) => isQueued(task) && !groups.has(task.id) && !standing(task.id),
         )
-      : []),
+      : [];
+  const queuedMarks =
+    queuedTasks.length === 0
+      ? new Map<string, number>()
+      : yield* contextMarks(Arr.map(queuedTasks, (task) => task.id));
+  return sortBoard([
+    ...Arr.map(queuedTasks, (task) =>
+      queuedView(
+        task,
+        now,
+        queuedMarks.get(task.id) ?? 0,
+        escalationsFor(proposals, task.id, now)[0],
+      ),
+    ),
     ...Arr.filter([...views, ...standingViews], (view) => view !== null),
   ]);
 });
@@ -2786,10 +2973,12 @@ const shippingOffer = (offers: ReadonlyArray<OfferView>) => {
   return Option.isSome(declared) ? boardOffer(declared.value) : offerOf(offers, "release");
 };
 
-const boardOffer = (offer: OfferView) =>
-  offer.run === undefined
-    ? { id: offer.id, title: offer.title }
-    : { id: offer.id, title: offer.title, run: offer.run };
+const boardOffer = (offer: OfferView) => ({
+  id: offer.id,
+  title: offer.title,
+  ...(offer.run !== undefined && { run: offer.run }),
+  ...(offer.takesOver && { takesOver: offer.takesOver }),
+});
 
 const offerOf = (offers: ReadonlyArray<OfferView>, id?: string) => {
   const first = Option.getOrUndefined(

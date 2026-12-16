@@ -11,8 +11,10 @@ import type { Path } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { RunModel, runModelLayer } from "../src/run-model";
 import { Store, migrate, storeLayer } from "../src/store";
+import { TaskSchema } from "../src/task";
 import { RunReport } from "../src/board-model";
 import { runEffect } from "./support/effect";
+import { isVersionProbe } from "./support/records";
 
 const ReportJson = Schema.fromJsonString(RunReport);
 
@@ -113,9 +115,19 @@ test("reports are imported once on upgrade and remain authoritative after restar
             placing: '{"from":"/work","taskLabel":null,"closes":"reported"}',
           });
         }
+        yield* sql`DROP TRIGGER IF EXISTS collie_runs_sync_insert`;
+        yield* sql`DROP TRIGGER IF EXISTS collie_runs_sync_checkout`;
+        yield* sql`DROP TRIGGER IF EXISTS collie_tasks_sync_insert`;
         yield* sql`DROP INDEX collie_runs_reports`;
         yield* sql`ALTER TABLE collie_runs DROP COLUMN report_pending`;
         yield* sql`ALTER TABLE collie_runs DROP COLUMN report`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_usage_totals`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_usage_events`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_recovery_state`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_card_latest`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_step_state`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_verifications_latest`;
+        yield* sql`DROP TABLE IF EXISTS collie_run_blobs`;
         yield* sql`DROP TABLE collie_step_times`;
         yield* sql`DROP TABLE collie_controls`;
         yield* sql`DROP TABLE collie_run_activity`;
@@ -686,6 +698,111 @@ test("a write to a Run's row moves that Run's revision in the host's Run model, 
     }).pipe(Effect.scoped),
   ));
 
+const counted = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let statements = 0;
+    let probes = 0;
+    const value = yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          if (isVersionProbe(statement)) {
+            probes++;
+          } else {
+            statements++;
+          }
+          return statement;
+        }),
+      ),
+    );
+    return { value, statements, probes };
+  });
+
+test("a held Run's decisions are read from SQLite once until one is asked, answered, superseded or revised; any other Run's every time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-store-held-asked-" });
+      yield* Effect.gen(function* () {
+        const store = yield* Store;
+        const model = yield* RunModel;
+        yield* store.admit(admission("req-a", "run-a", {}));
+        yield* store.admit(admission("req-b", "run-b", {}));
+        model.hold(new Set(["run-a"]));
+        const shown = Effect.map(store.asked("run-a"), (rows) =>
+          Arr.map(rows, (row) => [row.decision, row.answer, row.superseded !== null, row.revises]),
+        );
+        const again = Effect.map(counted(shown), (read) => ({
+          statements: read.statements,
+          probes: read.probes,
+        }));
+
+        expect(yield* shown).toEqual([]);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
+        yield* store.asking({ run: "run-a", decision: "go", prompt: "Go?", options: ["yes"] });
+        expect(yield* shown).toEqual([["go", null, false, null]]);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
+        yield* store.asking({ run: "run-a", decision: "stay", prompt: "Stay?", options: ["yes"] });
+        expect(yield* shown).toEqual([
+          ["go", null, false, null],
+          ["stay", null, false, null],
+        ]);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
+
+        yield* store.settle({ run: "run-a", decision: "go", value: "yes", request: "answer-go" });
+        expect(yield* shown).toEqual([
+          ["go", "yes", false, null],
+          ["stay", null, false, null],
+        ]);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
+
+        const superseded = yield* store.supersede({
+          run: "run-a",
+          decision: "stay",
+          cause: "moved on",
+          actor: { origin: "cli", requestId: "supersede-stay" },
+          agent: "planner",
+        });
+        expect(yield* shown).toEqual([
+          ["go", "yes", false, null],
+          ["stay", null, true, null],
+        ]);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
+
+        yield* store.revise({
+          run: "run-a",
+          decision: "stay",
+          name: "stay-2",
+          messaged: superseded._tag === "accepted" ? (superseded.row.messaged ?? []) : [],
+        });
+        expect(Arr.map(yield* shown, ([decision, , , revises]) => [decision, revises])).toEqual([
+          ["go", null],
+          ["stay", null],
+          ["stay-2", "stay"],
+        ]);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
+
+        yield* store.asking({ run: "run-b", decision: "go", prompt: "Go?", options: ["yes"] });
+        for (const _ of [1, 2]) {
+          expect((yield* counted(store.asked("run-b"))).statements).toBe(1);
+        }
+        yield* model.disable;
+        expect((yield* counted(store.asked("run-a"))).statements).toBe(1);
+        expect((yield* counted(store.asked("run-a"))).statements).toBe(1);
+      }).pipe(
+        Effect.provide(
+          storeLayer().pipe(
+            Layer.provideMerge(runModelLayer(dir, "installation")),
+            Layer.provide(
+              SqliteClient.layer({ filename: `${dir}/host.db` }).pipe(
+                Layer.provideMerge(Reactivity.layer),
+              ),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped),
+  ));
+
 const ids = (rows: ReadonlyArray<{ readonly run: string }>) => Arr.map(rows, (row) => row.run);
 
 const scanned = <A, E, R>(read: Effect.Effect<A, E, R>) =>
@@ -876,5 +993,48 @@ test("an upgrade leaves each older Run's merge requests for the engine to read o
       yield* store.mrsRead("older", ["gitlab.com/g/p!12"]);
       expect(yield* store.mrsUnread(10)).toEqual([]);
       expect(ids(yield* store.onMergeRequest("gitlab.com/g/p!12"))).toEqual(["older"]);
+    }),
+  ));
+
+test("readTasks batches, deduplicates, ignores missing ids, and chunks above 500 ids", () =>
+  onStore(
+    "collie-store-read-tasks-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const sql = yield* SqlClient.SqlClient;
+      expect(yield* store.readTasks([])).toEqual([]);
+      const encodeTask = Schema.encodeEffect(Schema.fromJsonString(TaskSchema));
+      const total = 510;
+      const taskIds: Array<string> = [];
+      for (let i = 0; i < total; i++) {
+        const id = `task-${Str.padStart(4, "0")(String(i))}`;
+        taskIds.push(id);
+        const record = yield* encodeTask({
+          id,
+          workspace: null,
+          label: `Label ${i}`,
+          cwd: "/tmp/work",
+          herd: null,
+          created_at: "2026-12-15T12:00:00.000Z",
+        });
+        yield* sql`INSERT INTO collie_tasks (id, record) VALUES (${id}, ${record})`;
+      }
+      const found = yield* store.readTasks([...taskIds, taskIds[0]!, "task-missing"]);
+      expect(found.length).toBe(total);
+      expect(new Set(Arr.map(found, (task) => task.id)).size).toBe(total);
+    }),
+  ));
+
+test("hot-path SQLite indexes exist after store initialization", () =>
+  onStore(
+    "collie-store-hot-indexes-",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'index'
+      `;
+      const names = new Set(Arr.map(rows, (row) => row.name));
+      expect(names.has("collie_run_facts_name")).toBe(true);
+      expect(names.has("collie_narratives_run_ordinal")).toBe(true);
     }),
   ));

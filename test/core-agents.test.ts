@@ -2,9 +2,18 @@ import { launchedAt } from "./support/records";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { pipe } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Clock, Duration, Effect, Fiber, FileSystem, Layer, Option, Schema } from "effect";
+import {
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Option,
+  Schema,
+} from "effect";
 import { TestClock } from "effect/testing";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type { PlatformServices } from "../src/platform";
@@ -93,9 +102,11 @@ const OpenCodeLaunch = Schema.Struct({
     OPENCODE_CONFIG_CONTENT: Schema.fromJsonString(
       Schema.Struct({
         theme: Schema.String,
-        plugin: Schema.Array(Schema.String),
+        plugins: Schema.Array(Schema.String),
         mcp: Schema.Struct({
-          collie: Schema.Struct({ type: Schema.String, enabled: Schema.Boolean }),
+          servers: Schema.Struct({
+            collie: Schema.Struct({ type: Schema.String, disabled: Schema.Boolean }),
+          }),
         }),
       }),
     ),
@@ -103,9 +114,7 @@ const OpenCodeLaunch = Schema.Struct({
 });
 
 interface OpenCodePlugin {
-  readonly CollieStatus: () => Promise<{
-    readonly event: (input: { readonly event: Schema.Json }) => Promise<void>;
-  }>;
+  readonly handleEvent: (event: Schema.Json) => void;
 }
 
 const PiLaunch = Schema.Struct({ argv: Schema.Array(Schema.String) });
@@ -232,6 +241,63 @@ test("a Run on a core Machine launches, prompts, reads and stops its Claude agen
     }),
   ));
 
+test("a Claude agent on core that goes idle with its Output written is not confirmed idle with core", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* quietConfig;
+      yield* rig.queueOutputs([{ writes: [], output: { verdict: "clean" }, status: "working" }]);
+      const output = `${dir}/agents/r1/review.json`;
+      yield* session(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          const on = yield* agents.launch({
+            runId: "r1",
+            operation: "review",
+            role: "reviewer",
+            workflow: "core-work",
+            task: null,
+            agent: "review",
+            cwd: rig.projectDir,
+            prompt: `Review it.\nOUTPUT_PATH: ${output}`,
+            output,
+            skill: null,
+            harness: "claude",
+            model: null,
+            effort: null,
+            permissions: null,
+          });
+          const asked = yield* Deferred.make<void>();
+          let asks = 0;
+          const may = Effect.sync(() => {
+            asks += 1;
+            return asks;
+          }).pipe(
+            Effect.tap((n) => (n === 2 ? Deferred.succeed(asked, undefined) : Effect.void)),
+            Effect.as(true),
+          );
+          const ending = yield* Effect.forkChild(agents.endedWithoutOutput(on, may));
+          yield* until(
+            () => rig.calls(),
+            (calls) =>
+              Arr.filter(
+                calls,
+                (call) => call.cmd === "reported" && call.params?.state === "working",
+              ).length === 2,
+          );
+          yield* core.report(on.agent, "idle");
+          yield* Deferred.await(asked);
+          yield* Fiber.interrupt(ending);
+          yield* agents.halt("r1");
+        }),
+        coreOnly(core),
+      );
+      expect(
+        Arr.filter(coreCalls(yield* rig.calls()), (call) => call.cmd === "terminal.get"),
+      ).toEqual([]);
+    }),
+  ));
+
 test("an agent started on core records the process its terminal runs, as its pane's root", () =>
   runEffect(
     Effect.gen(function* () {
@@ -320,23 +386,16 @@ test("an OpenCode agent on core is launched with its reporter and its first prom
       );
       const content = env.OPENCODE_CONFIG_CONTENT;
       expect(content.theme).toBe("night");
-      expect(content.mcp.collie).toEqual({ type: "local", enabled: true });
-      expect(content.plugin).toHaveLength(3);
-      expect(content.plugin[0]).toBe("their-plugin");
-      expect(content.plugin[2]).toEndWith(".usage.js");
+      expect(content.mcp.servers.collie).toEqual({ type: "local", disabled: false });
+      expect(content.plugins).toHaveLength(2);
+      expect(content.plugins[0]).toBe("their-plugin");
+      expect(content.plugins[1]).toEndWith(".opencode-plugin");
       yield* fs.remove(sessionFile);
       const reporter = yield* Effect.promise(() => {
-        const returned: Promise<OpenCodePlugin> = import(
-          pipe(content.plugin[1] ?? "", Str.replace("file://", ""))
-        );
+        const returned: Promise<OpenCodePlugin> = import(`${content.plugins[1]}/tui.js`);
         return returned;
       });
-      const hooks = yield* Effect.promise(() => reporter.CollieStatus());
-      yield* Effect.promise(() =>
-        hooks.event({
-          event: { type: "session.created", properties: { info: { id: "ses_new" } } },
-        }),
-      );
+      reporter.handleEvent({ type: "session.created", data: { sessionID: "ses_new" } });
       expect(yield* fs.readFileString(sessionFile)).toBe("ses_new");
 
       const sends = Arr.filter(onCore, (call) => call.cmd === "terminal.send");

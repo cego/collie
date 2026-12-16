@@ -16,6 +16,8 @@ import {
 import { CommandLine } from "effect/process";
 import { mrWords } from "../board-model";
 import type {
+  ApprovalRule,
+  Approver,
   ForgeChecks,
   Mergeability,
   MrDetails,
@@ -36,6 +38,7 @@ import type { Runner } from "../mr";
 import type {
   DeployTier,
   ProductionWaitRead,
+  ReleasedRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -69,7 +72,14 @@ import {
   viewerLogin,
   myMergeRequests,
 } from "./threads";
-import { changeFileOf, judgeComments, REVISION, shortSha, unavailable } from "./review";
+import {
+  changeFileOf,
+  judgeComments,
+  mergeReadback,
+  REVISION,
+  shortSha,
+  unavailable,
+} from "./review";
 import { markedBody, threadNote, writeThread } from "./discussion";
 import type { ForgeComment, MergeAnswer, ReviewRead } from "./review";
 
@@ -383,7 +393,9 @@ const reviewRequests = (host: string, login: string, cwd: string) =>
     },
   );
 
-const Environments = Schema.Array(Schema.Struct({ name: Schema.String, tier: optionalText }));
+const Environments = Schema.Array(
+  Schema.Struct({ name: Schema.String, tier: optionalText, external_url: optionalText }),
+);
 const Deployments = Schema.Array(
   Schema.Struct({ sha: Schema.String, environment: Schema.Struct({ name: Schema.String }) }),
 );
@@ -482,6 +494,33 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
   return returned;
 }
 
+const TagRefs = Schema.Array(Schema.Struct({ name: Schema.String }));
+
+function releasedIn(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ReleasedRead, never, ForgeHttp> = Effect.gen(function* () {
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return reached;
+    }
+    if (mergedSha === "") {
+      return { ok: false, reason: "no merged commit to look for" };
+    }
+    const refs = yield* reached.rest(
+      TagRefs,
+      `repository/commits/${mergedSha}/refs?type=tag&per_page=100`,
+    );
+    if (!refs.ok) {
+      return refs;
+    }
+    const names = Arr.sort(
+      Arr.map(refs.value, (one) => one.name),
+      Order.make<string>((a, b) => Str.localeCompare(b, undefined, { numeric: true })(a)),
+    );
+    return { ok: true, tag: names.at(-1) ?? null };
+  });
+  return returned;
+}
+
 function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
   const returned: Effect.Effect<DeployedRead, never, ForgeHttp> = Effect.gen(function* () {
     const reached = projectRest(ref, cwd);
@@ -561,6 +600,7 @@ function stagingEnvironments<R>(
       reason: `GitLab could not read ${ref.project}'s stage environments: ${reason}`,
     });
     const names: Array<string> = [];
+    const addresses = new Map<string, string>();
     for (let page = 1; ; page++) {
       const listed = yield* api.rest(Environments, `environments?per_page=100&page=${page}`);
       if (!listed.ok) {
@@ -569,6 +609,9 @@ function stagingEnvironments<R>(
       for (const env of listed.value) {
         if (env.tier === "staging") {
           names.push(env.name);
+          if (env.external_url) {
+            addresses.set(env.name, env.external_url);
+          }
         }
       }
       if (listed.value.length < 100) {
@@ -621,7 +664,10 @@ function stagingEnvironments<R>(
           break;
         }
       }
-      environments.push({ name, live, hasCommit });
+      const url = addresses.get(name);
+      environments.push(
+        url === undefined ? { name, live, hasCommit } : { name, live, hasCommit, url },
+      );
     }
     return { ok: true, environments };
   });
@@ -1152,19 +1198,26 @@ const ReviewMr = Schema.Struct({
   detailed_merge_status: optionalText,
   merge_status: optionalText,
   web_url: optionalText,
+  target_branch: optionalText,
 });
 const ApprovalState = Schema.Struct({
   rules: Schema.Array(
     Schema.Struct({
       name: Schema.String,
+      rule_type: optionalText,
       approvals_required: Schema.Finite,
       approved_by: Schema.optionalKey(Schema.NullOr(Schema.Array(Username))),
+      eligible_approvers: Schema.optionalKey(Schema.NullOr(Schema.Array(Username))),
+      groups: Schema.optionalKey(
+        Schema.NullOr(Schema.Array(Schema.Struct({ full_path: Schema.String }))),
+      ),
     }),
   ),
 });
 const ReviewApprovals = Schema.Struct({
   approvals_required: optionalCount,
   approved_by: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct({ user: Username })))),
+  user_can_approve: optionalFlag,
 });
 const Discussions = Schema.Array(
   Schema.Struct({
@@ -1246,19 +1299,53 @@ function readReview(ref: MrRef, cwd: string) {
     const listed = Arr.map(approved.value.approved_by ?? [], (one) => one.user.username);
     // WARNING: approval state is a Premium or Ultimate feature; elsewhere approvals read as one rule.
     const state = yield* rest(ApprovalState, `${route}/approval_state`);
-    const rules = !state.ok
+    const rules: ReadonlyArray<{
+      readonly name: string;
+      readonly shown: string;
+      readonly kind: ApprovalRule["kind"];
+      readonly required: number;
+      readonly by: ReadonlyArray<string>;
+      readonly who: ApprovalRule["who"];
+    }> = !state.ok
       ? [
           {
             name: "the merge request",
+            shown: "the merge request",
+            kind: "rule",
             required: approved.value.approvals_required ?? 0,
             by: listed,
+            who: null,
           },
         ]
-      : Arr.map(state.value.rules, (rule) => ({
-          name: `rule "${rule.name}"`,
-          required: rule.approvals_required,
-          by: Arr.map(rule.approved_by ?? [], (one) => one.username),
-        }));
+      : Arr.map(state.value.rules, (rule) => {
+          const who: ReadonlyArray<Approver> = [
+            ...Arr.map(rule.eligible_approvers ?? [], (one) => ({
+              kind: "user" as const,
+              name: one.username,
+            })),
+            ...Arr.map(rule.groups ?? [], (one) => ({
+              kind: "group" as const,
+              name: one.full_path,
+            })),
+          ];
+          const owners = rule.rule_type === "code_owner";
+          return {
+            name: `rule "${rule.name}"`,
+            shown: owners
+              ? `the code owners of ${pipe(rule.name, Str.replaceAll(/^\/+|\/+$/g, ""))}`
+              : rule.name,
+            kind: owners ? "code_owner" : "rule",
+            required: rule.approvals_required,
+            by: Arr.map(rule.approved_by ?? [], (one) => one.username),
+            who: who.length === 0 ? null : who,
+          };
+        });
+    const wanting = Arr.flatMap(rules, (rule) => {
+      const given = Arr.filter(rule.by, (who) => who !== login).length;
+      return rule.required > given
+        ? [{ name: rule.shown, kind: rule.kind, required: rule.required, given, who: rule.who }]
+        : [];
+    });
     // WARNING: names bound to a release come from the same snapshot as its required approvals.
     const approvers =
       state.ok && rules.length > 0 ? Arr.dedupe(Arr.flatMap(rules, (rule) => rule.by)) : listed;
@@ -1317,6 +1404,7 @@ function readReview(ref: MrRef, cwd: string) {
       login,
       state: said.state === "merged" ? "merged" : said.state === "opened" ? "open" : "closed",
       head,
+      target: said.target_branch ?? "",
       merged:
         said.state === "merged"
           ? {
@@ -1332,6 +1420,13 @@ function readReview(ref: MrRef, cwd: string) {
       mergeable: mergeabilityOf(said.detailed_merge_status, said.merge_status) ?? null,
       pipeline: headChecks(said.head_pipeline ?? said.pipeline ?? null, head),
       comments: judgeComments(comments, login, resolved),
+      ...(wanting.length > 0 && {
+        approval: {
+          branch: said.target_branch ?? "",
+          rules: wanting,
+          mine: approved.value.user_can_approve ?? null,
+        },
+      }),
     };
   });
   return returned;
@@ -1373,7 +1468,7 @@ const unmerged: (
 });
 
 // WARNING: never `glab mr merge`, whose --auto-merge defaults on.
-function merge(ref: MrRef, head: string, cwd: string) {
+function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expectedTarget?: string) {
   const returned: Effect.Effect<MergeAnswer, never, ForgeHttp> = Effect.gen(function* () {
     const where = whereOf(ref);
     const reached = projectRest(ref, cwd);
@@ -1385,25 +1480,30 @@ function merge(ref: MrRef, head: string, cwd: string) {
       sha: head,
     });
     const after = yield* reached.rest(ReviewMr, route);
-    const mr = after.ok ? after.value : null;
-    const mergedSha = (said: typeof ReviewMr.Type) =>
-      said.merge_commit_sha ?? said.squash_commit_sha ?? said.sha ?? "";
+    const mr = after.ok
+      ? after.value
+      : merging.ok
+        ? Option.getOrNull(Schema.decodeUnknownOption(ReviewMr)(merging.value))
+        : null;
+    if (mr?.state === "merged") {
+      return mergeReadback(
+        expectedTarget,
+        {
+          target: mr.target_branch ?? "",
+          sha: mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha ?? "",
+          head: mr.sha ?? "",
+          by: mr.merge_user?.username ?? mr.merged_by?.username ?? "",
+          at: mr.merged_at ?? "",
+        },
+        merging.ok && mr.sha === head,
+      );
+    }
     if (merging.ok) {
-      const merged = mr ?? Option.getOrNull(Schema.decodeUnknownOption(ReviewMr)(merging.value));
-      return { _tag: "Merged", merged: merged === null ? "" : mergedSha(merged) };
+      return { _tag: "Transient", reason: `GitLab has not confirmed the merge of ${where}` };
     }
     const refusal = unmerged(merging, `GitLab refused to merge ${where}: ${merging.reason}`);
     if (mr === null) {
       return refusal;
-    }
-    if (mr.state === "merged") {
-      return {
-        _tag: "AlreadyMerged",
-        merged: mergedSha(mr),
-        head: mr.sha ?? "",
-        by: mr.merge_user?.username ?? mr.merged_by?.username ?? "",
-        at: mr.merged_at ?? "",
-      };
     }
     if ((mr.sha ?? "") !== head) {
       return { _tag: "HeadMoved", head: mr.sha ?? "" };
@@ -2001,6 +2101,7 @@ export const gitlab: Forge = {
     ),
   liveTier,
   productionWait,
+  releasedIn,
   deployed,
   stagingEnvironments,
   readReview,
@@ -2112,6 +2213,39 @@ export const gitlab: Forge = {
             ok: false,
             message: `could not replace the description of ${whereOf(ref)}: ${replaced.reason}`,
           };
+    }),
+  retarget: (ref, onto, cwd) =>
+    Effect.gen(function* () {
+      const reached = projectRest(ref, cwd);
+      if (!reached.ok) {
+        return { ok: false, message: reached.reason };
+      }
+      const retargeted = yield* request(
+        reached.login,
+        cwd,
+        "PUT",
+        `${reached.project}/merge_requests/${ref.iid}`,
+        { target_branch: onto },
+      );
+      return retargeted.ok
+        ? { ok: true, message: `retargeted ${whereOf(ref)} to ${onto}` }
+        : {
+            ok: false,
+            message: `could not retarget ${whereOf(ref)} to ${onto}: ${retargeted.reason}`,
+          };
+    }),
+  defaultBranch: (ref, cwd) =>
+    Effect.gen(function* () {
+      const reached = projectRest(ref, cwd);
+      if (!reached.ok) {
+        const returned: Answered<string> = reached;
+        return returned;
+      }
+      const read = yield* requestAs(DefaultBranch, reached.login, cwd, reached.project);
+      const returned: Answered<string> = read.ok
+        ? { ok: true, value: read.value.default_branch }
+        : read;
+      return returned;
     }),
   reviewRequests: (host, login, cwd) => reviewRequests(host, login, cwd),
   mine: (named, cwd, run) =>

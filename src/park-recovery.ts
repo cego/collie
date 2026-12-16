@@ -5,16 +5,20 @@ import * as Str from "effect/String";
 import { Clock, Config, Duration, Effect, Schema } from "effect";
 import { outageRounds } from "./syncers/outages";
 import type { RunView } from "./engine";
+import type { RegistryApi } from "./engine";
 import type { PluginEnv } from "./env";
 import { configValue, readConfig } from "./config";
 import { appendMetric, readMetrics, recoveriesIn } from "./metrics";
 import type { Metric } from "./metrics";
-import { recheckPark } from "./park-recheck";
+import { conflictFacts, recheckPark } from "./park-recheck";
 import { PARK_CAUSES, healInFlight } from "./park-cause";
 import type { ParkCause } from "./park-cause";
 import type { Herdr } from "./herdr";
 import type { NotificationKind } from "./notify";
 import { HealOutput, healOn, healerFor } from "./heal";
+
+const encodeEventJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeHealOutput = Schema.decodeUnknownOption(HealOutput);
 import { knownIn, pendingIn, report } from "./heal-report";
 import type { HostApi } from "./sdk";
 import manifest from "../package.json";
@@ -24,6 +28,7 @@ import { appendJournal, readJournal } from "./journal";
 import { machineName } from "./peers";
 import { machineHerd } from "./steering";
 import { liveHerds } from "./herds";
+import { managersHear } from "./manager-wake";
 import { append as appendNews, newsPath, supersede } from "./news";
 import { epochMs, isoAt, nowIso } from "./time";
 import { mrId } from "./board-model";
@@ -68,12 +73,15 @@ export const recoveryFailing = (
       }
       const file = yield* newsPath(env.stateDir, herd);
       if (failing !== null) {
-        yield* appendNews(file, {
+        const added = yield* appendNews(file, {
           key,
           run: failing.run,
           text: failing.text,
           significance: "consequential",
         });
+        if (added && herd === own) {
+          yield* managersHear(env, [], [failing.run]);
+        }
       } else {
         yield* supersede(file, (item) => item.key !== key);
       }
@@ -85,6 +93,7 @@ const RATE_LIMIT_MARGIN_MS = 5000;
 const ASKS_FORGE: ReadonlySet<ParkCause> = new Set([
   "forge-unavailable",
   "target-red",
+  "target-conflict",
   "ci-job-absent",
   "ci-failed",
 ]);
@@ -95,6 +104,7 @@ export const recoverParks = <E, R>(opts: {
   readonly views: Effect.Effect<ReadonlyArray<RunView>, E, R>;
   readonly reconnects: Effect.Effect<number>;
   readonly panels: MrPanels;
+  readonly targetBranch?: RegistryApi["targetBranch"];
   readonly resume: (
     view: RunView,
     request: string,
@@ -142,6 +152,13 @@ export const recoverParks = <E, R>(opts: {
       const reconnects = yield* opts.reconnects;
       const forge = yield* readForge(opts.env.stateDir);
       const views = yield* opts.views;
+      const conflicts = yield* Effect.cached(
+        conflictFacts(
+          Arr.flatMap(views, (view) =>
+            view.park?.cause === "target-conflict" && canRecover(view) ? [view.runId] : [],
+          ),
+        ),
+      );
       const present = new Set<string>();
       yield* Effect.forEach(
         views,
@@ -169,22 +186,22 @@ export const recoverParks = <E, R>(opts: {
               const key = `${view.runId}:${view.park.id ?? view.created}:${view.park.since ?? ""}`;
               present.add(key);
               const now = yield* Clock.currentTimeMillis;
-              const event = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
-                reconnects,
-                forge.get(mrId(view.mr ?? "") ?? "") ?? null,
-                opts.panels.get(mrId(view.mr ?? "") ?? "")?.panel ?? null,
-              ]).pipe(Effect.orDie);
+              const id = mrId(view.mr ?? "") ?? "";
+              const { read: _, asked: _asked, ...facts } = forge.get(id) ?? {};
+              const panel = opts.panels.get(id)?.panel;
+              const event = yield* encodeEventJson([reconnects, facts, panel ?? null]).pipe(
+                Effect.orDie,
+              );
               const wait = waits.get(key) ?? {
                 next: epochMs(view.park.since ?? view.created) + base,
                 delay: base,
                 event,
               };
               if (wait.event !== event) {
-                wait.next = now + base;
+                wait.next = Math.min(wait.next, now + base);
                 wait.delay = base;
                 wait.event = event;
               }
-              const panel = opts.panels.get(mrId(view.mr ?? "") ?? "")?.panel;
               const limited =
                 panel?._tag === "Unavailable" && ASKS_FORGE.has(view.park.cause)
                   ? rateLimitedUntil(panel.reason)
@@ -201,6 +218,8 @@ export const recoverParks = <E, R>(opts: {
                 view,
                 opts.env.stateDir,
                 opts.herdr,
+                opts.targetBranch?.(view.runId, view.cwd),
+                conflicts,
               );
               failed ||= error;
               const line: Metric = {
@@ -432,9 +451,7 @@ export const healParks = <E, R, E2, R2>(opts: {
             );
             continue;
           }
-          const output = Option.getOrNull(
-            Schema.decodeUnknownOption(HealOutput)(heal.status.value),
-          );
+          const output = Option.getOrNull(decodeHealOutput(heal.status.value));
           const finding: Types.Mutable<Pick<Metric, "finding" | "diagnosisComplete">> = {};
           if (output !== null) {
             finding.finding = output.finding;

@@ -1,6 +1,6 @@
 # Workflows
 
-Collie ships twelve workflows. This page is the "which one do I want" level: what each is
+Collie ships thirteen workflows. This page is the "which one do I want" level: what each is
 for, what it needs from you, and how they chain. The files under
 [`workflows/`](../workflows) are canonical for step-by-step behavior: each is a TypeScript
 module with its Markdown beside it as content ([the SDK](sdk.md)). Any of them is a fork
@@ -32,6 +32,9 @@ can build from.
 issue id or URL goes in the goal, alone or with your words around it: the planner fetches
 it first. The goal is the only launch question, and the end menu is asked when the plan is
 written rather than before it exists.
+
+`onto`, optional, is the branch its build merges into in place of the default branch. The
+`implement` it chains or offers as **Implement now** is given the same `onto`.
 
 `then` is `implement` or empty, and is plan's [Reach](../CONTEXT.md): the board's start row
 offers **Ask when the plan is written** (empty) and **Build it** (`implement`), the one the
@@ -98,7 +101,11 @@ Module: [`workflows/plan.workflow.ts`](../workflows/plan.workflow.ts), with its 
 reviewed, and ending at a merge request with a green pipeline
 ([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)).
 
-**Inputs:** `plan`, a work source, and `repo` and `then`, optional. It does not need a plan run: inference gathers the three
+**Inputs:** `plan`, a work source, and `repo`, `then` and `onto`, optional. `onto` is the
+branch the work merges into in place of the default branch: the branch is cut from its
+head, Integration merges it, the review and nothing to land read against it, the merge
+request targets it, and a ticket's **Needs merged:** Change has landed once it is on it.
+The Run's Keep going, a recovery and its Slices keep it. It does not need a plan run: inference gathers the three
 newest finished `plan` runs for this repo and a Linear issue id in the branch name. One
 candidate is taken as the answer; none or several bring up a menu of them plus **Type it…**,
 which accepts a Linear id or URL, a path to a plan directory, or a plain description of the
@@ -221,6 +228,12 @@ request is open and its checks left to CI are settled, the Run asks **What next?
   and asks what next again, with **Stage** back once the refusal is gone. A Stage that
   failed for any other reason is offered again.
 - **Finish** ends the Run with the merge request URL.
+
+Where the merge request targets one of a Project's
+[shared branches](using.md#a-projects-shared-branches), with `then` empty or `release`,
+the Run asks instead `<merge request> merges into <branch>: Release and Stage happen on
+<branch>'s final merge request. What next?` with **Merge**, which starts a `release` child
+with `ship: merge`, and **Finish**.
 
 `then=finish` ends at the merge request and `then=release` starts the release, without
 asking. A merge request set to merge itself once green is not asked about: the Run ends at
@@ -427,9 +440,11 @@ has been built; Changes that block nothing start together. Ticket order inside a
 that run's own business, as in a single-repository run. A Change blocked by another in its
 own repository is **stacked** on it: its branch is cut from the blocker's pushed branch, and
 its merge request is opened against that branch, so it shows only its own work. When the
-blocker merges and its branch is deleted, the forge retargets the stacked merge request to
-the default branch where the project allows it; Collie reads that and never retargets it
-itself. A Change blocked only by other repositories' Changes is cut from the default branch.
+blocker merges, even by hand, the host retargets open requests still stacked on that
+branch to the blocker's target and logs why on their owning Runs. It reads back the
+forge's answer and leaves a target already changed alone. Only a source branch in
+the same repository can be a blocker. Shared branches retain their own merge flow.
+[Release sets](adr/draft-a-release-set-tags-once.md) use the same write. A Change blocked only by other repositories' Changes is cut from the default branch.
 The
 `implement` that fanned out is their parent until the last one ends, so stopping it stops
 them, resuming it goes on with the ones it already has rather than starting them again, and
@@ -677,6 +692,14 @@ merge or from its tag after it, and to production on your go.
 or a set of them; and `ship`, optional: `release`, the default, or `merge` to merge it and
 stop.
 
+**On a shared branch:** a merge request whose target is one of a Project's
+[shared branches](using.md#a-projects-shared-branches), by the forge or by the `onto` of a
+Run that carries it, is not released alone. A start, from Desktop, the CLI or an agent, fails
+before it claims, stages or writes anything, saying
+`Release and Stage happen on <branch>'s final merge request`, and Implement offers neither
+**Release** nor **Stage** on it, as a follow-up or at **What next?**. One such merge request in a set fails the whole set. `ship: merge` is not
+refused, so **Merge** stays offered.
+
 **A set:** `mr` takes several references, separated by spaces or commas: URLs, `mr:`
 targets, `owner/repo#n`, or `!n` in the project the start is made from. Each is resolved to
 its MR id, and one named twice is released once. A start naming one that is no merge
@@ -687,10 +710,23 @@ branch is another's source branch waits on it, and so does one a fan-out's Chang
 on each of the set's merge requests whose Change is in an earlier wave of the same plan. A
 waiting one is started only once those Release Runs have merged theirs, costing nothing
 meanwhile. Merge requests that wait on each other are refused.
+The set lands only on each repository's default branch, read from the forge before any
+child starts; where it cannot be read, the set fails naming the repository and starts
+nothing. Following each merge request's target through the set's source branches in its
+repository, one whose stack reaches a shared branch, or a branch no merge request of the
+set merges, is **left out** before anything merges, with every one stacked on it: tagging
+the default branch could never carry its work. Once the merge requests a stacked one waits
+on have merged, the set reads it again. If the forge has retargeted it to the default
+branch, it starts; if it still targets its blocker's branch, the set retargets it there and
+logs `retargeted <mr> from <branch> to <default>` before its Release Run starts, so its
+review, Checks and Go are on what lands. One someone retargeted elsewhere meanwhile, or
+whose retarget the forge refuses, is left out with that branch or the forge's answer.
+After a squash merge the retargeted merge request may show its blocker's commits again and
+conflict; its Release Run repairs that and asks for a fresh Go.
 For merge requests in another repository, the set uses that repository's checkout under
 the Projects root for its merge children and tag Run.
 Each child keeps its own review, Checks, Go at its own head and Helle claims. Its Go is
-withdrawn only when its own head moves. It merges and ends **merged**, without tagging,
+withdrawn when its head or target changes. It merges and ends **merged**, without tagging,
 staging the tag or asking for production. Once every child of a repository has ended,
 the set starts one more Release Run for that repository, entering at Tag. It tags once
 over all the children that merged, proves the tag carries every merge and, for an
@@ -698,10 +734,14 @@ application, stages the tag and asks for production once. A repository with noth
 gets no tag. A pending Merge Go or Production Go in one repository does not delay another
 repository's tag Run. Failed or open children do not hold back a tag over the others' merges. One
 waiting on a release that failed, or on a merge request left open, is not started. The Run
-ends saying how many released, failed and were not started, and how many were left open,
-naming each, and fails where one failed. A failed child offers **Release again** with its
-one merge request; the set's Run never offers the whole set again. Picking several Gos in
-one question is not yet offered: each child asks its own.
+ends saying how many released, failed and were not started, and how many were left open
+or left out, naming each, and fails where one failed or was left out, once the rest are
+released and tagged. A failed child offers **Release again** with its
+one merge request. The set's Run never offers the whole set again. The board's
+**Release set…** offers a Go for each ready head. A merge child checks the human's
+selection against its own request and head. It asks again if an approver recorded
+at selection has withdrawn or the host could not read the approvers then. In a set started directly
+or by an agent, each child asks for its Go.
 
 The set fills `merge_only=true` on its children. Each repository's tag Run starts with
 `together` naming the merged merge requests its tag must carry. Both are hinted `internal`:
@@ -738,10 +778,19 @@ existing fixer. The fixer merges the actual target into the source branch, prese
 branches' work, and plain-pushes the repair. It never assumes the target is the default
 branch. Collie first checks source-branch ownership and refuses a detached checkout,
 another branch, uncommitted changes, or a head that cannot be safely adopted. Nothing is
-reset or force-pushed. An unchanged remote head or four unsuccessful conflict repairs
-parks the Run with the reason. Resume reads the forge again without repeating completed
-repairs. A bounded fresh read lets the forge catch up after a push. Hold and Stop still
+reset or force-pushed. An unchanged remote head parks the Run. Four unsuccessful
+repairs at one target SHA cause a `target-conflict` park. Collie rechecks the target
+and resumes when it moves or the conflict clears. Each new target SHA has four rounds.
+A retarget or a pushed repair requires fresh proof and Go. A bounded fresh read lets the forge catch up after a push. Hold and Stop still
 prevent further repair work. Only the repaired remote head is proved with the Run's checks.
+For a finished Task with an open, conflicting request, the host starts one `repair`
+Run on the Task for the observed source head. It leaves drafts, forks, requests set
+to merge themselves, Shared branches and busy, held or stopped work alone. A live
+Release handles its own repairs. Both Runs reserve the request before checkout.
+A competing start ends with the owning Run's name. If Stop leaves a fixer running,
+the owner keeps the checkout until the host confirms the Run and its agents
+have stopped. The idle repair ends after proof, leaving Release
+available to the operator. It never merges the request, tags or deploys.
 See [the conflict-repair decision](adr/draft-release-repairs-actionable-forge-blockers.md).
 Collie then waits, at no token cost, reading the review every five minutes until the merge request is
 approved, has no unanswered external comment, is green and mergeable at the proved head.
@@ -749,7 +798,13 @@ Changes requested keep it from being ready. While what it waits for comes by its
 still running, a teammate's approval, review threads to be resolved — the Run is working,
 not needing you: the card stays under Working and says "Waiting for CI and a teammate's
 approval on `<mr>`.", with no notification and nothing in News, until the wait outlasts 2
-hours (2 days for a person), when it parks. Terminal failed CI at the proved head goes to
+hours (2 days for a person), when it parks. Waiting on an approval, the Task carries the
+forge's approval wait: each rule still wanting approvals, its counts and who may give it,
+where the forge says. Where the forge says the approval is yours to give, the Task is in
+Needs you instead; where it says you may not, or cannot say (a GitHub code-owner team),
+it stays under Working. Below GitLab Premium the forge does not name the approvers, but it
+still says whether you may approve, and that alone decides Needs you. The wait is gone once the
+forge reads approved. Terminal failed CI at the proved head goes to
 the same agent's fixer, even when local Checks pass or none are configured. The finding
 names the failed head, check or pipeline, and its forge URL when available. A failure the target branch's newest pipeline shares, test by test, is not the
 fixer's. The Run parks with the cause `target-red`, naming the target branch, its
@@ -820,17 +875,17 @@ row that leave a check failing, or one that changes nothing, park the Run with w
 resuming it runs the checks again. Collie's own `check` is left to CI's `test` job, so a
 Release of Collie is proved by that job at its head, never by a local `bun run check`.
 
-Once ready, it asks **`go-<n>`**, naming the head and who approved it: **Release** or
+Once ready, it asks **`go-<n>`**, naming the head, target branch and who approved it. Choose **Release** or
 **Finish** for a package. For an application it offers **Stage the merge request** where
 the assessment named a stage deploy of its merge request pipelines, **Merge, tag and stage**
 where it named one of its tag pipelines, and **Finish**, and says what each does. Anyone
 may answer, from any door, and the answer is recorded with who gave it. A Release Run a
 human's own **Release** started — their answer to implement's **What next?**, or their
 taking a Run's **Release** offer, from the board, Desktop, a terminal or chat in their own
-words — asks no `go-<n>` while the head is the one the Run read at its start and nobody
+words — asks no `go-<n>` while the head and target match the Run's first reading and nobody
 who had approved it then has withdrawn: that **Release** is the go, its first option is
 taken, and its log says `go <n>: the human's Release at <head> is the go, so nobody was
-asked`. A moved head or a withdrawn approval asks as above, and every wait before it stays
+asked`. A retarget, a moved head or a withdrawn approval asks as above, and every wait before it stays
 ([ADR-draft-a-humans-release-is-the-go-for-its-head](adr/draft-a-humans-release-is-the-go-for-its-head.md)).
 **Finish** ends the Run with the merge request left open. Any other answer claims, in Helle, every project the
 release deploys under, one at a time in a fixed order and each waited for — before it waits
@@ -857,10 +912,12 @@ back only what is still in its record, and a project you claim through Desktop's
 them, it reads the review again, as
 the claims may have waited. A pipeline still running at the go's head is waited out, as the
 wait before the go waits, and a Hold or Stop ends that wait. The go no longer holds where the
-head moved, a comment is unanswered, the pipeline failed, changes are requested, the forge
+head or target changed, a comment is unanswered, the pipeline failed, changes are requested, the forge
 refuses the merge, or the merge request was merged or closed: the claim is given back, and
 the Run says why on its log and waits for a fresh go. Where it holds, Collie merges at exactly the head the go named — never an admin
-merge, never auto-merge. A head that moved before the merge gives the claim back and goes
+merge, never auto-merge. Collie records the approved branch with the head before
+submitting the merge. A merge into another branch cannot authorize a tag, even
+if GitHub's queue or Collie's own login merged the same head. A head that moved before the merge gives the claim back and goes
 back to waiting. A merge the forge refuses is read once more at that head: where it is no
 longer ready, as when another merge left it in conflict with its target branch, the claim is
 given back, the Run says why on its log and goes back to waiting. A confirmed target
@@ -872,7 +929,11 @@ again at the same head within the same go, 10 seconds apart, while the merge req
 reads ready, up to three attempts in all. Where it still cannot merge, or the merge request
 cannot be read, the Run keeps its claim and parks `forge-unavailable`, naming the head and the
 forge's last reason; once the forge answers again it resumes and merges that head, with no new
-go and no new Run. Only a refusal while the forge still says it is ready fails the Run. The
+go and no new Run. A refusal while the forge still says it is ready fails the Run,
+except when Collie's own merge queue rejects the integration. Then Release parks
+with the queue's reason. Push the correction and resume for fresh proof and a new Go.
+If a retarget invalidates a Go after staging, Collie rolls stage back before
+releasing the claim. The
 agent then tags by the repository's own conventions, and Collie reads
 the tag back on origin, carrying the merged commit, with its pipeline finished and
 succeeded by the forge's word: the pipeline the agent named, or the newest the forge shows
@@ -954,8 +1015,9 @@ production carries the merge.
 application `… released as <tag>, in production`, with `<mr> was left open, and stage rolled
 back` after staging the merge request, or with what stopped it. A rollback the forge cannot
 show fails the Run and keeps the claim. A failed Run offers **Release again**: before the merge it is a fresh
-release; after it, the new Run takes over the failed Run's landing — never a merge someone
-made outside a Release Run — and only tags, asking to adopt the claim the failed Run kept. For an application it
+release. After the merge the new Run takes over only if the forge confirms the failed
+Run's recorded commit and target branch. An older record missing the branch cannot
+authorize a tag. The new Run asks to adopt the claim the failed Run kept. For an application it
 finishes the tag that already carries the merge, stage included, and asks `production`
 afresh; where production already carries the merge it asks nothing and ends. A Run whose
 checkout was refused offers **Release again** only where another would get past its
@@ -988,6 +1050,10 @@ plays a production job. A merge request you want released after testing is `rele
 **Inputs:** `mr`, the merge request or pull request, as `release` takes it, a set included.
 A Stage Run on a merge request joins that merge request's Task; one on a set joins the Task
 of its first.
+
+**On a shared branch:** a merge request that targets one of a Project's shared branches is
+refused as `release` refuses it, before any claim or staging, and Implement does not offer
+**Stage** on it, as a follow-up or at **What next?**: the shared branch is staged from its final merge request.
 
 **A set:** a set named as `release` takes one starts a Stage Run per merge request, as
 children of this one, all at once and with no Go: each claims its own Helle projects, so two
@@ -1059,6 +1125,13 @@ applications the Run already holds.
 If Helle refuses a give-back, the Run parks with the names of the claims still held.
 Resuming retries the give-back before the Run can end.
 
+**The stage link:** each environment Collie reads carrying the head is kept on the Run as a
+link Artefact with the role `stage`, titled with the environment's name, at the address the
+forge gives it: a GitLab environment's external URL, or the `environment_url` of a GitHub
+deployment's newest status. An environment with neither is linked with no address. Staging
+it again updates that link rather than adding one, even back to an address it had before.
+The link stays on the Run after a rollback. A Release Run leaves none.
+
 **Ends:** with `<mr> was staged at <head> for testing; stage is rolled back`, or `stage
 carries <mr> at <head>, unmerged`. A stage that fails is rolled back and proved off, its
 claims are given back, and the Run fails with `stage of <mr> at <head> failed: <why>; stage
@@ -1085,6 +1158,44 @@ Module: [`workflows/stage.workflow.ts`](../workflows/stage.workflow.ts), with it
 [`workflows/stage.github.md`](../workflows/stage.github.md); the claims and the staging are
 [`workflows/staging.ts`](../workflows/staging.ts), shared with `release`. Why:
 [ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own](adr/draft-an-open-merge-request-is-staged-by-a-run-of-its-own.md).
+
+## `shared-branch`
+
+**For:** a Project's [shared branch](using.md#a-projects-shared-branches) kept current with
+the default branch, and, when its work is ready, its final merge request onto the default
+branch. It never merges, releases or stages.
+
+**Inputs:** `shared`, the shared branch, and `final`, `true` to also open the final merge
+request. The input is `shared` because `branch` is the host's own option.
+
+**Checkout:** the shared branch itself, at origin's head, never a branch of its own: every
+`shared-branch` Run on one shared branch is placed there, so together they are one Task. A
+shared branch origin does not have is refused before the Run is placed.
+
+**What happens:** Collie fetches the shared branch and merges the default branch into it with
+a merge commit, so the shared branch's history is kept and nothing is rebased. A conflict goes
+to the builder, who finishes the merge and commits it; Collie checks that the merge is
+finished and still carries the default branch's head. The Run's Checks run on the result, and
+any that fails ends the Run with nothing pushed. Collie then pushes the shared branch without
+force. A push origin refuses, such as a protected branch, parks the Run for you with what the
+forge said; resume it once that is repaired. If origin's shared branch moved while the Run
+merged to a head the merge does not carry, as when a Task's merge request merged into it, the
+park says so as well: resuming would push the same merge again, so stop the Run and start
+`shared-branch` again to merge onto the new head. A shared branch already current pushes
+nothing.
+
+**With `final`:** it opens the shared branch's merge request onto the default branch, or finds
+the one already open and opens no other. The Task then offers **Release**, **Merge** and
+**Stage** on it, as `implement` does, and is not Landed while it is open. `collie project
+shared-branches` names, for each shared branch, every Task merging into it with its merge
+request's state, this Task and its merge request, and whether it is ready: every Task merged
+in and nothing behind the default branch. A Task merges into it when its `onto` or its merge
+request's target names the branch in the Project's repository, whichever Project the Task is
+in, and a Task from another repository on a branch of that name does not. This Task is found
+the same way, so every Project sharing the branch in that repository reads it. A Run started
+with no Task, or as the first Run of a Task queued with no Project, on a shared branch or with
+`onto` naming one, files its Task in the Project whose repository it runs in and that shares
+the branch, so a Task with no merge request yet counts there too.
 
 ## `architecture`
 
@@ -1138,10 +1249,19 @@ the Run's `handoffs/<slug>.benchmark.json`, calibrates the base against itself w
 It reports the host's verdicts and Measurement id; see [`collie measure`](cli.md#measure).
 
 **Ends:** when the agent writes its Output. Its `summary` is the run's result and what the
-card says, as `Completed. It reported: “…”` — its status, then its claim, shown as one. A `blocked` reason fails the run with that reason. There
-is no menu, and the agent takes steering after the run has ended.
+card says, as `Completed. It reported: “…”` — its status, then its claim, shown as one. A `failed` reason, for work that went wrong, fails the run with that reason, and wins where
+`blocked` is set too.
 
-Its Flow forecasts one Step, Task, containing the generalist's work.
+A `blocked` reason is a decision, approval or action only a person can give, and the run
+asks it as a Choice, `blocked` and then `blocked-2`, `blocked-3`, … per round, with the
+blocker as its prompt. Tell the generalist your decision through the Steering entry or any
+message to it; the Choice is asked again once it has acted on it. **Resume**, recommended,
+sends the same generalist back as `task-2`, `task-3`, …, told its blocker and that what you
+said since is your decision, and its new Output ends or asks again as above. **Finish** ends
+the run complete, its result the summary followed by `Left undone:` and the blocker. The
+agent takes steering after the run has ended.
+
+Its Flow forecasts one Step, Task, containing every round of the generalist's work.
 
 Module: [`workflows/general.workflow.ts`](../workflows/general.workflow.ts), with its
 prompt in [`workflows/general.md`](../workflows/general.md).

@@ -33,6 +33,10 @@ export type DeployTier = "production" | "staging";
 // WARNING: "none" only where the forge was read and lists no production environment.
 export type ProductionWaitRead = "carries" | "listed" | "none" | "unread";
 
+export type ReleasedRead =
+  | { readonly ok: true; readonly tag: string | null }
+  | { readonly ok: false; readonly reason: string };
+
 export type ForBranch =
   | {
       readonly ok: true;
@@ -118,6 +122,7 @@ export interface StagingEnvironment {
   readonly name: string;
   readonly live: string | null;
   readonly hasCommit: boolean;
+  readonly url?: string;
 }
 
 export type StagingRead =
@@ -238,6 +243,12 @@ export interface Forge {
     cwd: string,
     run: Runner<R>,
   ) => Effect.Effect<ProductionWaitRead, never, R | ForgeHttp>;
+  readonly releasedIn: <R>(
+    ref: MrRef,
+    mergedSha: string,
+    cwd: string,
+    run: Runner<R>,
+  ) => Effect.Effect<ReleasedRead, never, R | ForgeHttp>;
   readonly deployed: <R>(
     ref: MrRef,
     tier: DeployTier,
@@ -356,6 +367,15 @@ export interface Forge {
     cwd: string,
     run: Runner<R>,
   ) => Effect.Effect<Posted, never, R | ForgeHttp>;
+  readonly retarget: (
+    ref: MrRef,
+    onto: string,
+    cwd: string,
+  ) => Effect.Effect<Posted, never, ForgeHttp>;
+  readonly defaultBranch: (
+    ref: MrRef,
+    cwd: string,
+  ) => Effect.Effect<Answered<string>, never, ForgeHttp>;
   // WARNING: a retry reconciles an uncertain write with the forge before approving again.
   readonly approve: <R>(
     ref: MrRef,
@@ -401,6 +421,7 @@ export interface Forge {
     head: string,
     cwd: string,
     run: Runner<R>,
+    expectedTarget?: string,
   ) => Effect.Effect<MergeAnswer, never, R | ForgeHttp>;
   readonly reviewRequests: <R>(
     host: string,

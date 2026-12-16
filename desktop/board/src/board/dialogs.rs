@@ -6,7 +6,9 @@ use super::{Dialog, Words, offer_form, offer_key};
 use crate::App;
 use collie_desktop_protocol::generated::{CardDetailSuccessCheck, Question};
 use rune::{El, LiveRegion, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog as Modal, Kit, TextArea, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, Checkbox, ControlSize, Dialog as Modal, Kit, TextArea, TextInput,
+};
 
 fn close(app: &mut App) {
     app.board.dialog = None;
@@ -21,6 +23,55 @@ fn returns_to(app: &App, card: &str, body: El) -> El {
     }
 }
 
+fn choice(
+    k: &Kit,
+    key: String,
+    name: String,
+    said: String,
+    mark: Option<(String, &str)>,
+    chosen: impl Fn(&mut App) + 'static,
+) -> El {
+    let described = match &mark {
+        Some((_, mark)) => format!("{said} · {mark}"),
+        None => said.clone(),
+    };
+    k.interactive(
+        col()
+            .key(key)
+            .role("button")
+            .label(name.clone())
+            .description(described)
+            .focusable(true)
+            .w_full()
+            .px(12.0)
+            .py(8.0)
+            .gap(2.0)
+            .radius(k.radius.md)
+            .on_press(chosen)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(name)
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_strong)
+                            .a11y_hidden()
+                            .grow(1.0)
+                            .shrink(),
+                    )
+                    .children(mark.map(|(key, mark)| super::view::pill(k, &key, mark, None, None))),
+            )
+            .child(
+                text(said)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .a11y_hidden(),
+            ),
+    )
+}
+
 fn offer_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
     match &mut app.board.dialog {
         Some(Dialog::Offers { fields, .. }) => fields,
@@ -28,10 +79,17 @@ fn offer_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
     }
 }
 
-fn project_name_edit(app: &mut App) -> &mut TextEdit {
+fn queued_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
     match &mut app.board.dialog {
-        Some(Dialog::NewProject { edit }) => edit,
-        _ => unreachable!("a new project dialog is open"),
+        Some(Dialog::Queued { inputs, .. }) => inputs,
+        _ => unreachable!("a queued Task's dialog is open"),
+    }
+}
+
+fn linear_edit(app: &mut App) -> &mut TextEdit {
+    match &mut app.board.dialog {
+        Some(Dialog::LinkLinear { edit, .. }) => edit,
+        _ => unreachable!("a Link Linear dialog is open"),
     }
 }
 fn words_edit(app: &mut App) -> &mut TextEdit {
@@ -46,7 +104,85 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         return;
     };
     match open {
-        Dialog::NewProject { edit } => {
+        Dialog::NewProject(new) => super::new_project::dialog(new, k, layer),
+        Dialog::Repository { project, read, .. } => {
+            let current = app
+                .scoped_project()
+                .filter(|(_, shown)| &shown.id == project)
+                .and_then(|(_, shown)| shown.repository.clone());
+            let mut body = col().gap(8.0).padding(16.0).pt(0.0);
+            match read {
+                None => {
+                    body = body.child(
+                        text("Reading the checkouts under this Machine's Projects root…")
+                            .key("repository-reading")
+                            .font(k.ty.small)
+                            .color(k.c.text_muted),
+                    )
+                }
+                Some(Err(why)) => {
+                    body = body.child(
+                        text(why.clone())
+                            .key("repository-refused")
+                            .role("alert")
+                            .font(k.ty.small)
+                            .color(k.c.danger.fg)
+                            .wrap()
+                            .w_full(),
+                    )
+                }
+                Some(Ok(checkouts)) => {
+                    if checkouts.is_empty() {
+                        body = body.child(
+                            text("No checkout under this Machine's Projects root has a GitHub or GitLab origin.")
+                                .key("repository-none")
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .w_full(),
+                        );
+                    }
+                    for (at, checkout) in checkouts.iter().enumerate() {
+                        let mut said = format!(
+                            "{} · {}",
+                            checkout.path,
+                            crate::pages::project::forge_name(&checkout.forge)
+                        );
+                        if let Some(named) = checkout.project.as_ref().filter(|p| &p.id != project)
+                        {
+                            said = format!("{said} · {} names it", named.name);
+                        }
+                        let mark = (current.as_deref() == Some(checkout.repository.as_str()))
+                            .then(|| ("repository-current".to_string(), "Current"));
+                        let chosen = checkout.repository.clone();
+                        body = body.child(choice(
+                            k,
+                            format!("repository-{at}"),
+                            checkout.repository.clone(),
+                            said,
+                            mark,
+                            move |app: &mut App| app.set_repository(Some(chosen.clone())),
+                        ));
+                    }
+                }
+            }
+            body = body.child(choice(
+                k,
+                "repository-clear".into(),
+                "No repository".into(),
+                "Clear it; the backlog then comes from Linear or nothing".into(),
+                None,
+                |app: &mut App| app.set_repository(None),
+            ));
+            Modal::new("project-repository", "Repository".to_string())
+                .description("The repository this Project's backlog and suggestions read. It never limits which Tasks belong here.")
+                .open(true)
+                .fit()
+                .child(scrolled(body))
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
+        Dialog::LinkLinear { edit, .. } => {
             let empty = edit.text.trim().is_empty();
             let body = col()
                 .gap(12.0)
@@ -54,71 +190,147 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .pt(0.0)
                 .child(
                     TextInput::new(edit)
-                        .label("Project name")
-                        .placeholder("Payments")
+                        .label("Linear project")
+                        .placeholder("https://linear.app/…/project/…")
                         .width(None)
-                        .on_edit(project_name_edit)
-                        .on_submit(|app: &mut App, _: &mut rune::Tx| app.create_project())
+                        .on_edit(linear_edit)
+                        .on_submit(|app: &mut App, _: &mut rune::Tx| app.link_linear())
                         .build(k)
-                        .key("project-name"),
+                        .key("project-linear-url"),
                 )
                 .child(
                     row().w_full().justify_end().child(
-                        Button::new("Create Project")
+                        Button::new("Link")
                             .variant(ButtonVariant::Contrast)
                             .disabled(empty)
-                            .on_press(App::create_project)
+                            .on_press(App::link_linear)
                             .build(k)
-                            .key("create-project"),
+                            .key("project-link"),
                     ),
                 );
-            Modal::new("new-project", "New Project".to_string())
+            Modal::new("project-link-linear", "Link Linear".to_string())
+                .description("Its backlog is then this Linear project's open issues.")
                 .open(true)
                 .fit()
                 .child(body)
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
-        Dialog::FileTasks => {
-            let many = app.machines.len() > 1;
+        Dialog::NewTask(_) => super::new_task::form(app, k, layer),
+        Dialog::HandOver(form) => {
+            let placed = app.placed_by(&form.card);
+            let title = placed
+                .as_ref()
+                .map_or_else(String::new, |placed| placed.task.name.clone());
+            let live = placed
+                .as_ref()
+                .and_then(|placed| placed.task.hand_over.as_ref());
+            super::hand_over::view(form, live, &title, k, layer)
+        }
+        Dialog::FileTasks { only } => {
+            let targets = app.filing_targets();
+            let projects = super::model::project_rows(&app.machines).0;
+            let moving = match only {
+                Some(_) => 1,
+                None => app.picking(),
+            };
+            let moved = match only {
+                Some(key) => app.placed_by(key),
+                None if moving == 1 => app.board.filing.iter().find_map(|key| app.placed_by(key)),
+                None => None,
+            };
+            let named = moved.as_ref().map(|card| card.task.name.clone());
+            let worked_in: Vec<&str> = moved
+                .as_ref()
+                .and_then(|card| card.task.mrs.as_ref())
+                .into_iter()
+                .flatten()
+                .map(|mr| super::model::repository_of(&mr.id))
+                .collect();
             let mut body = col()
                 .gap(8.0)
                 .padding(16.0)
                 .pt(0.0)
-                .child(
-                    text("Every Task joins the Project you chose, whichever Machine owns it.")
-                        .key("file-note")
+                .children(named.map(|name| {
+                    text(name)
+                        .key("file-task")
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .wrap()
-                        .w_full(),
-                )
-                .child(
-                    Button::new("No Project")
-                        .variant(ButtonVariant::Ghost)
-                        .expanded(true)
-                        .help("Leave these Tasks outside every Project")
-                        .on_press(|app: &mut App| app.file_into(None))
-                        .build(k)
-                        .key("file-none"),
-                );
-            for target in app.filing_targets() {
+                        .w_full()
+                }));
+            for (target, project) in targets.iter().cloned().zip(projects) {
                 let key = format!("file-into-{}-{}", target.installation, target.id);
-                let name = if many {
-                    format!("{} · {}", target.name, target.installation)
-                } else {
-                    target.name.clone()
+                let shared = targets.iter().filter(|one| one.name == target.name).count() > 1;
+                let name = match app
+                    .machines
+                    .iter()
+                    .find(|shown| shown.machine.installation == target.installation)
+                {
+                    Some(shown) if shared => format!("{} · {}", target.name, shown.machine.name),
+                    _ => target.name.clone(),
                 };
-                body = body.child(
-                    Button::new(name)
-                        .variant(ButtonVariant::Ghost)
-                        .expanded(true)
-                        .on_press(move |app: &mut App| app.file_into(Some(target.clone())))
-                        .build(k)
-                        .key(key),
-                );
+                let tasks = project.project.tasks as usize;
+                let mut said = format!("{tasks} Task{}", if tasks == 1 { "" } else { "s" });
+                if let Some(repository) = &project.project.repository {
+                    said = format!("{said} · {repository}");
+                }
+                let same = project
+                    .project
+                    .repository
+                    .as_deref()
+                    .is_some_and(|repository| worked_in.contains(&repository));
+                let mark = same.then(|| {
+                    (
+                        format!("file-same-repo-{}-{}", target.installation, target.id),
+                        "Same repo",
+                    )
+                });
+                body = body.child(choice(k, key, name, said, mark, move |app: &mut App| {
+                    app.file_into(Some(target.clone()))
+                }));
             }
-            Modal::new("file-tasks", "File into a Project".to_string())
+            body = body
+                .child(choice(
+                    k,
+                    "file-none".into(),
+                    "Unsorted".into(),
+                    "No Project".into(),
+                    None,
+                    |app: &mut App| app.file_into(None),
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .pt(8.0)
+                        .child(
+                            text("Dragging a card onto a Project in the sidebar does the same.")
+                                .key("file-note")
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .grow(1.0)
+                                .shrink(),
+                        )
+                        .child(
+                            Button::new("New Project…")
+                                .icon(&crate::icons::PLUS)
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Small)
+                                .disabled(app.local_installation().is_none())
+                                .on_press(App::new_project)
+                                .build(k)
+                                .key("file-new-project"),
+                        ),
+                );
+            let title = if moving == 1 {
+                "Move to a Project".to_string()
+            } else {
+                format!("Move {moving} Tasks to a Project")
+            };
+            Modal::new("file-tasks", title)
                 .open(true)
                 .fit()
                 .child(body)
@@ -178,36 +390,25 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     );
                 }
             }
-            for (name, edit) in inputs {
-                let wanted = name.clone();
-                offered = offered.child(
-                    TextInput::new(edit)
-                        .label(name.clone())
-                        .width(None)
-                        .on_edit(move |app: &mut App| match &mut app.board.dialog {
-                            Some(Dialog::Queued { inputs, .. }) => inputs
-                                .iter_mut()
-                                .find(|(one, _)| *one == wanted)
-                                .map(|(_, edit)| edit)
-                                .unwrap_or_else(|| unreachable!("a field drawn from this dialog")),
-                            _ => unreachable!("a queued Task's dialog is open"),
-                        })
-                        .build(k)
-                        .key(format!("queued-input-{name}")),
-                );
-            }
+            offered = offered.children(offer_form::controls(
+                inputs,
+                queued_entries,
+                App::start_queued,
+                "queued-input-",
+                k,
+            ));
             let body = col()
                 .gap(12.0)
                 .padding(16.0)
                 .pt(0.0)
-                .child(
+                .children((!instruction.is_empty()).then(|| {
                     text(instruction.clone())
                         .key("queued-instruction")
                         .font(k.ty.body)
                         .color(k.c.text_base)
                         .wrap()
-                        .w_full(),
-                )
+                        .w_full()
+                }))
                 .child(
                     offered
                         .key("queued-offered")
@@ -243,21 +444,31 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 }));
             let ready = chosen.is_some()
                 && !checkout.text.trim().is_empty()
-                && inputs.iter().all(|(_, edit)| !edit.text.trim().is_empty());
+                && inputs
+                    .iter()
+                    .all(|entry| !entry.field.required || entry.is_set());
             let body = body.child(
                 row().w_full().justify_end().child(
-                    Button::new("Start in Task")
-                        .variant(ButtonVariant::Contrast)
-                        .disabled(!ready)
-                        .on_press(App::start_queued)
-                        .build(k)
-                        .key("queued-start"),
+                    Button::new(if card.is_some() {
+                        "Start in Task"
+                    } else {
+                        "Start"
+                    })
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(!ready)
+                    .on_press(App::start_queued)
+                    .build(k)
+                    .key("queued-start"),
                 ),
             );
-            Modal::new("queued-task", "Queued Task".to_string())
+            let (title, body) = match card {
+                Some(card) => ("Queued Task", returns_to(app, card, body)),
+                None => ("Start a Run", body),
+            };
+            Modal::new("queued-task", title.to_string())
                 .open(true)
                 .fit()
-                .child(returns_to(app, card, body))
+                .child(body)
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
@@ -295,6 +506,50 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     ),
                 );
             Modal::new("words", title.clone())
+                .open(true)
+                .fit()
+                .child(returns_to(app, card, body))
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
+        Dialog::ReleaseSet {
+            card,
+            set,
+            selected,
+        } => {
+            let mut body = col().gap(8.0).padding(16.0).pt(0.0).w_full().child(
+                text("Give the first Go for each selected head. Collie merges the requests and tags each repository once. Production still asks.")
+                    .font(k.ty.ui).color(k.c.text_base).wrap().w_full()
+            );
+            for (at, member) in set.members.iter().enumerate() {
+                let label = format!(
+                    "{} · {}",
+                    member.mr,
+                    member.head.chars().take(8).collect::<String>()
+                );
+                body = body.child(
+                    Checkbox::new(selected.contains(&at))
+                        .label(label)
+                        .on_toggle(move |app: &mut App| {
+                            if let Some(Dialog::ReleaseSet { selected, .. }) = &mut app.board.dialog
+                                && !selected.remove(&at)
+                            {
+                                selected.insert(at);
+                            }
+                        })
+                        .build(k)
+                        .key(format!("review-{at}")),
+                );
+            }
+            body = body.child(
+                Button::new("Release selected")
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(selected.is_empty())
+                    .on_press(App::release_selected)
+                    .build(k)
+                    .key("release-selected"),
+            );
+            Modal::new("release-set", "Release set")
                 .open(true)
                 .fit()
                 .child(returns_to(app, card, body))
@@ -439,7 +694,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                                 .shrink()
                         }),
                 );
-                body = body.child(form(app, k, installation, machine, question));
+                body = body.child(form(app, k, installation, machine, question, true));
                 if view.n > 1 {
                     body = body.child(
                         row()
@@ -474,6 +729,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
+        Dialog::Details { .. } => super::details::drawer(app, k, layer),
         Dialog::Check { card, detail, .. } => check_output(app, k, card, detail.as_ref(), layer),
         Dialog::Proposal {
             card,
@@ -598,6 +854,7 @@ pub(crate) fn form(
     installation: &str,
     machine: &str,
     question: &Question,
+    on_card: bool,
 ) -> El {
     let asked = app.questionnaire_of(installation, question);
     let view = asked.view();
@@ -611,7 +868,7 @@ pub(crate) fn form(
             let (installation, machine, question) =
                 (installation.clone(), machine.clone(), question.clone());
             move |app: &mut App| {
-                app.step_question(&installation, &machine, &question, event.clone());
+                app.step_question(&installation, &machine, &question, event.clone(), on_card);
             }
         }
     };
@@ -649,7 +906,7 @@ pub(crate) fn form(
                 .get(&which)
                 .map(|e| e.text.clone())
                 .unwrap_or_default();
-            app.step_question(&installation, &machine, &question, event(words));
+            app.step_question(&installation, &machine, &question, event(words), on_card);
         }
     };
     let edit_or = |which: &str| {

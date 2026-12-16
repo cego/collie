@@ -172,6 +172,12 @@ const refine = step({
   produces: "plan",
 });
 
+type BuildInput = {
+  readonly plan: string;
+  then?: "finish";
+  onto?: string;
+};
+
 export default defineWorkflow({
   id: "plan",
   slices: true,
@@ -198,15 +204,17 @@ export default defineWorkflow({
           "implement to build the plan as soon as it is written, with nobody asked anything; empty to be asked what next",
       }),
     ),
+    onto: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "The branch its build's merge request merges into; empty is the default branch",
+      }),
+    ),
   }),
   output: Schema.String,
-  agents: {
-    harness: "claude",
-    model: "opus",
-    effort: "high",
-  },
+  agents: { effort: "high" },
   // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
-  hints: { goal: "goal", then: "reach" },
+  hints: { goal: "goal", then: "reach", onto: "target-branch" },
   path: [spec, tickets, menu],
   outcome: { fixed: "plan" },
   followUps: [
@@ -215,7 +223,7 @@ export default defineWorkflow({
       title: "Implement now",
       workflow: "implement",
       when: "succeeded",
-      inputs: { plan: "plan-dir" },
+      inputs: { plan: "plan-dir", onto: "started-with" },
     },
   ],
   run: ({ input: asked }) =>
@@ -243,7 +251,7 @@ export default defineWorkflow({
         Activity.make({
           name: `repos.${at}`,
           success: Schema.NullOr(Schema.String),
-          execute: planReposOf(planDir, place.cwd).pipe(
+          execute: planReposOf(planDir, place.cwd, { requireDomain: true }).pipe(
             Effect.map((plan) => plan.refusal?.message ?? null),
             Effect.catch((cause) =>
               Effect.succeed(`the plan at ${planDir} could not be read: ${cause.message}`),
@@ -348,15 +356,18 @@ export default defineWorkflow({
 
         if (chosen === IMPLEMENT || chosen === ARCHITECTURE) {
           const building = chosen === IMPLEMENT;
+          const build: BuildInput = { plan: planDir };
+          if (nobodyAsked) {
+            // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+            build.then = "finish";
+          }
+          if (asked.onto !== undefined) {
+            build.onto = asked.onto;
+          }
           const child = yield* children.start({
             invocation: building ? "implement" : "architecture",
             workflow: building ? "implement" : "architecture",
-            input: !building
-              ? { goal: asked.goal }
-              : nobodyAsked
-                ? // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
-                  { plan: planDir, then: "finish" }
-                : { plan: planDir },
+            input: !building ? { goal: asked.goal } : build,
             options: launch({
               task: building ? (named.slug ?? "") : "",
               outcome: building ? (named.outcome ?? "") : "",

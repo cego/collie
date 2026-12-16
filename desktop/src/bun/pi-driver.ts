@@ -107,7 +107,7 @@ export default function(pi) {
         "--session-id",
         id,
         "--system-prompt",
-        `${systemPrompt(hostname())}\n\n${piConnections(servers)}`,
+        `${systemPrompt(hostname(), context.flock.scope)}\n\n${piConnections(servers)}`,
         "--append-system-prompt",
         "",
         "--no-extensions",

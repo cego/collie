@@ -118,12 +118,21 @@ const psRows = (text: string) =>
     }),
   );
 
+const readsSessionsCache = new WeakSet<FileSystem.FileSystem>();
+
 export const readsSessions = FileSystem.FileSystem.pipe(
-  Effect.flatMap((fs) => fs.exists(`${PROC}/self/stat`)),
-  Effect.orElseSucceed(() => false),
+  Effect.flatMap((fs) => {
+    if (readsSessionsCache.has(fs)) {
+      return Effect.succeed(true);
+    }
+    return fs.exists(`${PROC}/self/stat`).pipe(
+      Effect.orElseSucceed(() => false),
+      Effect.tap((value) => (value ? Effect.sync(() => readsSessionsCache.add(fs)) : Effect.void)),
+    );
+  }),
 );
 
-export const processOf = Effect.fn("Processes.processOf")(function* (pid: number) {
+export const processOf = Effect.fnUntraced(function* (pid: number) {
   if (yield* readsSessions) {
     return yield* fromProc(pid).pipe(Effect.orElseSucceed(() => null));
   }
@@ -134,11 +143,21 @@ export const processOf = Effect.fn("Processes.processOf")(function* (pid: number
 export const commandOf = (pid: number, proc = PROC) =>
   procCommand(pid, proc).pipe(Effect.catch(() => ps(["-ww", "-o", "command=", "-p", String(pid)])));
 
-export const startedOf = Effect.fn("Processes.startedOf")(function* (pid: number) {
+export const startedOf = Effect.fnUntraced(function* (pid: number) {
   if (yield* readsSessions) {
     return yield* procStarted(pid);
   }
   return Str.trim(yield* ps(["-o", "lstart=", "-p", String(pid)])) || null;
+});
+
+export const exited = Effect.fnUntraced(function* (pid: number) {
+  if (yield* readsSessions) {
+    return yield* statFields(pid).pipe(
+      Effect.map((fields) => fields[0] === "Z"),
+      Effect.orElseSucceed(() => false),
+    );
+  }
+  return Str.startsWith("Z")(Str.trim(yield* ps(["-o", "stat=", "-p", String(pid)])));
 });
 
 // WARNING: where the platform cannot read a session, descendants must be taken before the root exits.
@@ -184,7 +203,7 @@ export const sessionOf = Effect.fn("Processes.sessionOf")(function* (root: numbe
   return Arr.filter(all, (one) => one.pid !== root && tree.has(one.pid));
 });
 
-export const groupOf = Effect.fn("Processes.groupOf")(function* (pid: number) {
+export const groupOf = Effect.fnUntraced(function* (pid: number) {
   const group = (yield* readsSessions)
     ? yield* statFields(pid).pipe(
         Effect.map((fields) => (fields[0] === "Z" ? "" : (fields[2] ?? ""))),

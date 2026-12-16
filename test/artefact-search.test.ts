@@ -21,8 +21,8 @@ import { costsTaken, countsIn } from "../src/costs";
 import { epochMs } from "../src/time";
 import { Store, migrate, migrations } from "../src/store";
 import { StoreWrites } from "../src/store-writes";
-import { Artefacts, artefactsLayer } from "../src/artefacts";
-import { SLOTS_PER_MS } from "../src/artefact-model";
+import { Artefacts, artefactsLayer, projectOwner } from "../src/artefacts";
+import { SLOTS_PER_MS, ownerOf } from "../src/artefact-model";
 import { hostDatabase } from "../src/records";
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import * as Migrator from "effect/sql/Migrator";
@@ -35,7 +35,7 @@ import { searchDoorOn } from "../desktop/src/bun/machine";
 import { removeTask, writeTask } from "../src/task";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
-import { madeRun, recordsAt } from "./support/records";
+import { issued, madeRun, recordsAt } from "./support/records";
 import { collie, proves } from "./support/world";
 import { watching } from "./support/watching";
 
@@ -50,6 +50,112 @@ beforeEach(() =>
 afterEach(() => runEffect(rig.close()));
 
 const actor = { origin: "agent", requestId: "r" } as const;
+
+test("a Project search leaves out a removed artefact in one statement", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const catalogue = yield* Artefacts;
+      const payments = projectOwner(rig.stateDir, "project-pay");
+      const link = (title: string) =>
+        catalogue.register(
+          payments,
+          "inst",
+          { url: `https://example.com/${title}`, title },
+          title,
+          actor,
+        );
+      const kept = yield* link("runbook");
+      const gone = yield* link("old-plan");
+      yield* catalogue.mark(payments.id, gone.item.id, {
+        at: "2026-12-10T10:00:00.000Z",
+        by: "mk",
+      });
+      const found = yield* issued(catalogue.search({ project: payments.id }));
+      expect(Arr.map(found.value.items, (item) => item.id)).toEqual([kept.item.id]);
+      expect(found.statements).toBe(1);
+      const written = yield* issued(catalogue.search({ project: payments.id, written: true }));
+      expect(Arr.map(written.value.items, (item) => item.id)).toEqual([kept.item.id]);
+      expect(written.statements).toBe(1);
+    }),
+  ));
+
+test("an artefact removed before the upgrade is kept out of a Project search once the store is migrated", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const elsewhere = `${rig.stateDir}/written`;
+      yield* (yield* FileSystem.FileSystem).makeDirectory(elsewhere);
+      const source = yield* Layer.build(recordsAt(elsewhere));
+      const catalogue = Context.get(source, Artefacts);
+      const payments = projectOwner(rig.stateDir, "project-pay");
+      const link = (title: string) =>
+        catalogue.register(
+          payments,
+          "inst",
+          { url: `https://example.com/${title}`, title },
+          title,
+          actor,
+        );
+      const kept = yield* link("runbook");
+      const gone = yield* link("old-plan");
+      yield* catalogue.mark(payments.id, gone.item.id, {
+        at: "2026-12-10T10:00:00.000Z",
+        by: "mk",
+      });
+      const rows = yield* Context.get(source, SqlClient.SqlClient)<{
+        readonly run: string;
+        readonly id: string;
+        readonly origin: string;
+        readonly data: string;
+      }>`SELECT run, id, origin, data FROM collie_artefacts`;
+      const none = Effect.void;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const database = yield* Layer.build(Layer.orDie(hostDatabase(rig.stateDir)));
+          yield* Effect.gen(function* () {
+            yield* SqliteMigrator.run({
+              loader: Migrator.fromRecord(
+                Rec.filter(
+                  migrations({
+                    ledgers: none,
+                    tasks: none,
+                    registers: none,
+                    proposals: none,
+                    launches: none,
+                    reports: none,
+                    runRecords: none,
+                    mrStates: none,
+                  }),
+                  (_, id) => Number.parseInt(id, 10) < 56,
+                ),
+              ),
+              table: "collie_migrations",
+            });
+            const sql = yield* SqlClient.SqlClient;
+            for (const row of rows) {
+              yield* sql`INSERT INTO collie_artefacts (run, id, origin, data) VALUES (${row.run}, ${row.id}, ${row.origin}, ${row.data})`;
+            }
+          }).pipe(Effect.orDie, Effect.provideContext(database));
+        }),
+      );
+
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const sql = Context.get(built, SqlClient.SqlClient);
+      const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_artefacts)`;
+      expect(Arr.map(columns, (column) => column.name)).toContain("removed_at");
+      expect(
+        yield* sql<{
+          readonly id: string;
+          readonly removed_at: string | null;
+        }>`SELECT id, removed_at FROM collie_artefacts ORDER BY removed_at IS NULL`,
+      ).toEqual([
+        { id: gone.item.id, removed_at: "2026-12-10T10:00:00.000Z" },
+        { id: kept.item.id, removed_at: null },
+      ]);
+      const upgraded = Context.get(built, Artefacts);
+      const found = yield* upgraded.search({ project: payments.id });
+      expect(Arr.map(found.items, (item) => item.id)).toEqual([kept.item.id]);
+    }),
+  ));
 
 test("an unreadable collection leaves another Run's material found", () =>
   runEffect(
@@ -233,7 +339,7 @@ test("search filters by name, description, URL, path, Run, kind, role and unseen
           break;
         }
         const last = page.items.at(-1)!;
-        after = { detectedAt: last.detectedAt, run: last.run, id: last.id };
+        after = { detectedAt: last.detectedAt, run: ownerOf(last), id: last.id };
       }
       expect(paged).toEqual(Arr.map(whole.items, (item) => item.id));
       expect(new Set(paged).size).toBe(14);
@@ -277,7 +383,7 @@ const hostOf = (
         [...items].sort(
           (a, b) =>
             Str.localeCompare(a.detectedAt)(b.detectedAt) ||
-            Str.localeCompare(b.run)(a.run) ||
+            Str.localeCompare(ownerOf(b))(ownerOf(a)) ||
             Str.localeCompare(b.id)(a.id),
         ),
         (item) =>
@@ -285,7 +391,7 @@ const hostOf = (
           (query.after === undefined ||
             item.detectedAt < query.after.detectedAt ||
             (item.detectedAt === query.after.detectedAt &&
-              (item.run > query.after.run ||
+              (ownerOf(item) > query.after.run ||
                 (item.run === query.after.run && item.id > query.after.id)))),
       );
       const limit = query.limit ?? 50;
@@ -554,7 +660,7 @@ test("a Task's earlier Run off the board, its active Run and a Run with no Task 
         );
         expect(
           Arr.sort(
-            Arr.map(searched.items, (item) => [item.run, item.title]),
+            Arr.map(searched.items, (item) => [ownerOf(item), item.title]),
             byRow,
           ),
         ).toEqual(
@@ -826,7 +932,7 @@ test("a page after an artefact refreshed or removed since still pages every matc
       }
       const after = (item: ArtefactMatches["items"][number]) => ({
         detectedAt: item.detectedAt,
-        run: item.run,
+        run: ownerOf(item),
         id: item.id,
       });
       const titles = (page: ArtefactMatches) => Arr.map(page.items, (one) => one.title);
@@ -869,7 +975,7 @@ test("a caller from before the index pages ties by Run and id, once each; a curr
       const runs = (page: ArtefactMatches) => Arr.map(page.items, (one) => one.run);
       const cursor = (page: ArtefactMatches) => {
         const last = page.items.at(-1)!;
-        return { detectedAt: last.detectedAt, run: last.run, id: last.id };
+        return { detectedAt: last.detectedAt, run: ownerOf(last), id: last.id };
       };
 
       const old = yield* catalogue.search({ limit: 2 });
@@ -913,7 +1019,7 @@ test("a legacy-order continuation page bounds every words scan at its cursor's m
       const first = ordered[0]!;
       const after = {
         detectedAt: first.detectedAt,
-        run: first.run,
+        run: ownerOf(first),
         id: first.id,
       };
       const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
@@ -1145,3 +1251,29 @@ test("a History Run's artefact is found, and Desktop finds the Machine holding a
     }),
   );
 });
+
+test("the Flock's search asks a named Project's Machine alone for its own artefacts, and a search without the flag asks for none", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const askedA: Array<ArtefactSearch> = [];
+      const askedB: Array<ArtefactSearch> = [];
+      const sources: Array<SearchSource<never>> = [
+        { machine: "alpha", reach: Effect.succeed(hostOf("inst-a", [], [], askedA)) },
+        { machine: "beta", reach: Effect.succeed(hostOf("inst-b", [], [], askedB)) },
+      ];
+      yield* searchFlock(sources, { query: "brief" });
+      yield* searchFlock(sources, { projects: true });
+      yield* searchFlock(sources, { project: "beta:project-1", projects: true });
+      const owners = (asked: ReadonlyArray<ArtefactSearch>) =>
+        Arr.map(asked, (one) => [one.project, one.projects]);
+      expect(owners(askedA)).toEqual([
+        [undefined, undefined],
+        [undefined, true],
+      ]);
+      expect(owners(askedB)).toEqual([
+        [undefined, undefined],
+        [undefined, true],
+        ["project-1", true],
+      ]);
+    }),
+  ));
