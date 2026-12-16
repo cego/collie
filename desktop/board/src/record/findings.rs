@@ -245,6 +245,7 @@ pub(super) fn pane(record: &Record, detail: &Detail, k: &Kit) -> El {
             offer: offer.id.clone(),
             input: InvokeInput {},
             head: None,
+            reviewed: None,
         });
         let installation = record.installation.clone();
         let input = serde_json::json!({"findings":selected});
