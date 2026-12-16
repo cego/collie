@@ -902,6 +902,9 @@ fn result(app: &App, k: &Kit, index: usize, one: &Found) -> El {
         )
         .child(
             row()
+                .flex_wrap()
+                .shrink()
+                .min_w(0.0)
                 .gap(10.0)
                 .child(muted(k, item.role.clone()).w(90.0))
                 .child(muted(k, human_bytes(item.size as f64)).w(70.0))
@@ -988,15 +991,26 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
                     installation: at.installation.clone(),
                     id: at.id.clone(),
                 });
-            Button::new(task.task.name.clone())
+            let name = task.task.name.clone();
+            let shown = name.clone();
+            Button::new(name)
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
+                .label_with(move |font, ink| {
+                    text(shown.clone())
+                        .font(font)
+                        .color(ink)
+                        .truncate()
+                        .min_w(0.0)
+                })
                 .on_press_tx(move |app: &mut App, tx: &mut Tx| {
                     app.open_scope(scope.clone(), tx);
                     app.click_card(&key, false);
                 })
                 .build(k)
                 .key("artefacts-open-task")
+                .shrink()
+                .min_w(0.0)
         }
         None => text(named_group(group))
             .font(k.ty.text_small_medium)
