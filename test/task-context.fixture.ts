@@ -14,6 +14,7 @@ A repeated refund request leaves the order refunded once.
 
 **Blocked by:** none
 **Repo:** .
+**Domain:** backend
 **Checks:** check
 
 #### Acceptance criteria
@@ -28,6 +29,7 @@ A repeated refund request leaves the order refunded once.
 
 **Blocked by:** 01
 **Repo:** .
+**Domain:** frontend
 
 #### Acceptance criteria
 
@@ -54,6 +56,7 @@ Two simultaneous refund requests leave the order refunded once.
 
 **Blocked by:** none
 **Repo:** .
+**Domain:** backend
 **Checks:** check
 
 #### Acceptance criteria
@@ -68,6 +71,7 @@ Two simultaneous refund requests leave the order refunded once.
 
 **Blocked by:** 01
 **Repo:** .
+**Domain:** frontend
 
 #### Acceptance criteria
 
@@ -77,6 +81,7 @@ Two simultaneous refund requests leave the order refunded once.
 
 **Blocked by:** 01
 **Repo:** .
+**Domain:** backend
 
 #### Acceptance criteria
 

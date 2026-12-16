@@ -704,3 +704,28 @@ test("an invalid Domain line produces a clear validation error rather than falli
     expect(multi.refusal?.message).toContain(`02-web.md (Domain: "${bad}")`);
   }
 });
+
+test("readPlanRepos refuses tickets without a Domain line when requireDomain is enabled", () => {
+  const tickets = [
+    withDomain("01-api.md", "backend", { repo: "." }),
+    ticket("02-missing.md", { repo: ".", blockedBy: "01" }),
+  ];
+  expect(readPlanRepos(tickets, new Set(["."])).refusal).toBeNull();
+
+  const refused = readPlanRepos(tickets, new Set(["."]), { requireDomain: true });
+  expect(refused.refusal?.kind).toBe("missing-domain");
+  expect(refused.refusal?.message).toContain("02-missing.md");
+  expect(refused.refusal?.message).toContain(
+    "frontend, design, backend, devops, performance, general",
+  );
+
+  const valid = readPlanRepos(
+    [
+      withDomain("01-api.md", "backend", { repo: "." }),
+      withDomain("02-ui.md", "frontend", { repo: ".", blockedBy: "01" }),
+    ],
+    new Set(["."]),
+    { requireDomain: true },
+  );
+  expect(valid.refusal).toBeNull();
+});

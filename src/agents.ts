@@ -125,7 +125,14 @@ import {
   readConfig,
 } from "./config";
 import type { Defaults } from "./config";
-import { entryString, planRoute, providerOf, ROUTING_SOURCES, WORK_DOMAINS } from "./routing";
+import {
+  entryString,
+  isWorkDomain,
+  planRoute,
+  providerOf,
+  ROUTING_SOURCES,
+  WORK_DOMAINS,
+} from "./routing";
 import type { RoutingSource, WorkDomain } from "./routing";
 import { detectRepoDomain } from "./repo-domain";
 import { classifyDomain } from "./decision-classifier";
@@ -809,8 +816,17 @@ export const agentWork: <
       cwd: work.cwd,
       promptSummary: prompt.text,
     };
-    if (given.domain !== undefined) {
-      chooseWork.domain = given.domain;
+    const optionDomainRaw = Str.toLowerCase(Str.trim(place.options.domain ?? ""));
+    if (optionDomainRaw !== "" && !isWorkDomain(optionDomainRaw)) {
+      return yield* new WorkflowError({
+        reason: `invalid domain "${optionDomainRaw}"; expected one of ${Arr.join(WORK_DOMAINS, ", ")}`,
+      });
+    }
+    const explicitDomain =
+      given.domain ??
+      (optionDomainRaw !== "" && isWorkDomain(optionDomainRaw) ? optionDomainRaw : undefined);
+    if (explicitDomain !== undefined) {
+      chooseWork.domain = explicitDomain;
     }
     if (avoidProvider !== undefined) {
       chooseWork.avoidProvider = avoidProvider;
