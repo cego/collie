@@ -259,7 +259,11 @@ export const ActionSchema = Schema.Union([
     agent: Schema.optionalKey(
       Schema.String.annotate({ description: "harness or harness/model, as a fallbacks entry" }),
     ),
-    effort: Schema.optionalKey(Schema.String),
+    effort: Schema.optionalKey(
+      Schema.NullOr(Schema.String).annotate({
+        description: "null drops only the override's effort",
+      }),
+    ),
     fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
     default: Schema.optionalKey(
       Schema.Literal(true).annotate({
@@ -462,6 +466,7 @@ export const ActionSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("take_offer"),
+    reviewed: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     run: Schema.String,
     offer: Schema.String,
     inputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),

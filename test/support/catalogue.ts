@@ -8,6 +8,7 @@ import type { CatalogueSources, HarnessAdapters, HarnessCatalogues } from "../..
 import { ClaudeModels, CodexModelList } from "../../src/catalogue-model";
 import { BUILD, HostRpcs, socketOf } from "../../src/host";
 import type { Connection } from "../../src/connection-model";
+import type { UsageReading } from "../../src/usage-model";
 import claudeModels from "../fixtures/catalogue/claude-supported-models.json";
 import codexModelList from "../fixtures/catalogue/codex-model-list.json";
 
@@ -34,6 +35,7 @@ export const serveCatalogue = (
   state: string,
   catalogues: HarnessCatalogues["Service"],
   connections: ReadonlyArray<Connection> = [],
+  usage: ReadonlyArray<UsageReading> = [],
 ) =>
   Effect.gen(function* () {
     const group = HostRpcs.merge(FrontDoorRpcs);
@@ -41,6 +43,7 @@ export const serveCatalogue = (
       ["identity", () => Effect.succeed({ build: BUILD, pid: process.pid, dir: state })],
       ["declare", () => Effect.void],
       ["models", () => catalogues.catalogues],
+      ["usage", () => Effect.succeed(usage)],
       ["connections", () => Effect.succeed(connections)],
     ]);
     const served = new Proxy(

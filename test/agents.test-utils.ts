@@ -139,7 +139,7 @@ import { forgeHttpOnPath, forgeOnPath } from "./support/forge";
 import type { HarnessCatalogue } from "../src/catalogue-model";
 import { stringifyJson } from "../src/json";
 
-export const SHARES = 5;
+export const SHARES = 16;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

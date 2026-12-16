@@ -62,7 +62,7 @@ collie --json --workspace /src/repo run start plan --input goal="ship it" --inpu
 ```
 
 `--machine` is for a command that names no Run: `board`, `run start`, `run list`,
-`schedule`, `cleanup`, `models`, `connections` and `doctor`. A
+`schedule`, `cleanup`, `models`, `routing`, `connections` and `doctor`. A
 command that names a Run needs none (see [Another Machine's Runs](#another-machines-runs)).
 A start on another Machine opens its own Task there, so `--task` is refused with it, and
 the module is the one that Machine has saved.
@@ -917,9 +917,10 @@ lost. Only a door that speaks for the human writes it: a terminal, Desktop, or c
 what the human just said. An agent, and a script whose standard input is not a terminal, is
 refused with nothing written, and told to propose the whole new text instead, through
 `collie_propose` and one `project_description` action naming the Project, the text and the
-revision it read as `base`, with its reason as the interpretation. That proposal waits for
-the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
-wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
+revision it read as `base`, with its reason as the interpretation. Only a door that speaks
+for the human can accept it with `collie confirm <id> --hash <hash>` or substitute your
+wording with `--text`. Any Actor can use `collie decline <id> --hash <hash>`, leaving the description
+unchanged. A proposal whose `base` the description
 has since moved past is refused `stale_base`, and one whose text, or your wording, is over the
 limit is refused `too_long`; either stays pending, and nothing is written. An empty `--text`
 clears the description. A `project_describe` may name the prefill its text came from as
@@ -955,6 +956,7 @@ labels, and do not decide membership. A label you change is left alone.
 collie project manager project-1a2b3c4d
 collie project manager project-1a2b3c4d --set agent=codex/gpt-5.5 --set effort=low
 collie project manager project-1a2b3c4d --set "fallbacks=claude/sonnet, pi"
+collie project manager project-1a2b3c4d --set effort=
 collie project manager project-1a2b3c4d --set default
 collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
 collie project manager project-1a2b3c4d --pause
@@ -967,7 +969,8 @@ the one already live, and answers its terminal, harness, model, effort and the `
 that opens it ([Project Managers](using.md#project-managers)). With `--set` it edits this
 Project's override of the `manager.agent`, `manager.effort` and `manager.fallbacks`
 settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comma list of
-the same, and `default` drops the override so the settings decide again. A name no harness
+the same, `effort=` with no value drops only the override's effort (an override left
+empty is removed), and `default` drops the override so the settings decide again. A name no harness
 answers to is refused with nothing changed. The override is the Project's `manager` field in
 `project list`; a live Manager moves onto it when its turn ends. `--rotate` starts it on a
 fresh session seeded with its Project's handover, once its turn ends or at once if idle (if
@@ -977,8 +980,8 @@ refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
 `project tell` wakes it now with the words and what is held for it, and is refused while it
 is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
-fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`quiet: null` clears
-it), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
+fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`effort: null` and
+`quiet: null` clear them), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
 reply in the Flock's News.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
@@ -1304,8 +1307,9 @@ Task.
 
 Beside `tasks`, the snapshot carries `projects[]`: each Project of the Machine serving it,
 with its `installation`, `id`, `name`, `starred` and `archived` flags, how many Tasks are
-filed into it (`tasks`), and how many of those need you (`needs`, one per Task however many
-questions it carries). A `Projects` message follows a Snapshot when only the Projects
+filed into it (`tasks`), and how many of those need you (`needs`). Tasks in Needs you
+and Ready to ship count once each, however many questions or ready merge requests they
+carry. A `Projects` message follows a Snapshot when only the Projects
 change, so an empty new Project reaches a reader without a Task changing.
 Herd-wide, and never narrowed by which workspace you typed it in: one board per Herd
 ([ADR-0009](adr/0009-the-collie-tab-is-the-herds.md)). A Run belonging to no Task is a
@@ -1752,7 +1756,8 @@ collie --json task chat task-1a2b3c4d --text "Split ticket 02 in two."
 
 `collie task start <id> [--revision N] [--workflow W] [--input k=v…]` hands a Task's spec
 to Collie. The host writes that revision once as a plan in `task-chats/<id>/plans/<N>`: its
-`SPEC.md` and one `issues/NN-<slug>.md` per ticket, with its `**Repo:**`, `**Blocked by:**`
+`SPEC.md` and one `issues/NN-<slug>.md` per ticket, with its `**Repo:**`, `**Blocked by:**`,
+optional `**Domain:**` (`frontend`, `design`, `backend`, `devops`, `performance`, or `general`),
 and acceptance criteria. A second hand-over of the same revision reuses it. The host then
 starts the Workflow, `implement` unless `--workflow` names another, in the Task, through the
 same start `run start` takes, with its work-source Input set to that plan. `--workspace`
@@ -1818,10 +1823,14 @@ comes through these: the evaluator's proposals wait on the board, and chat asks 
 last-moment admission check and the same executors a confirmation runs. `take_offer` takes
 one of a run's offers by the id `collie_run` lists, with what its own arguments take as
 `inputs`, as `collie run action` does: the offer is decided again as it is taken, one the
-run no longer makes is refused with why, and the answer names the run it started. It also takes the
-board's decisions, which are not actions on a run: `confirm` a waiting proposal by its id
-and the hash `collie_receipts` lists beside it, `decline` one by the same two, and `disposition` to record
-what became of a finished run's work. It answers a line per action saying what each one
+run no longer makes is refused with why, and the answer names the run it started.
+
+To `confirm` or `decline` a waiting proposal, use the id and hash from `collie_guidance` for
+guidance, `collie_project` for a Project description or `collie_receipts` for a run. In Desktop
+chat with several Machines, set `proposal` to `<machine>:<proposal id>` using the Machine
+that listed it. Use `disposition` to record what became of a finished run's work.
+
+`collie_do` answers a line per action saying what each one
 came to. A kind outside that set is refused with the name of the tool that does take it:
 amending an Intent, forking a definition, changing the defaults, keeping a run's checks for
 its repository, a cleanup and an upgrade are `collie_propose`'s.
@@ -3182,6 +3191,12 @@ JSON as one quoted argument and is refused as a whole where any part of it is
 `manager.fallbacks` choose the agent every Project's Manager runs on, unless a Project
 overrides them with `collie project manager --set`.
 
+Auto-routing settings under **Agents** ([ADR-0068](adr/0068-work-routes-by-role-and-domain-across-a-model-pool.md)):
+
+- `models`: comma-separated list of enabled `harness` or `harness/model` entries for role-and-domain auto-routing (for example, `claude/opus, codex, antigravity/gemini-4-neon, opencode/deepseek-v4.1-flash`). Empty keeps the single `harness`/`model` default.
+- `role_models`: JSON object mapping `<role>` or `<role>:<domain>` to an ordered list of `harness` or `harness/model` entries that override auto-routing without forking workflows.
+- `decision_api_key` (this Machine only) and `decision_model` (default `gemini-decision-2`): opt-in Gemini Decisions API credentials used only when no explicit or repository `domain` applies and a prompt summary is present. Empty falls back to `GEMINI_API_KEY` if set, or skips classification.
+
 `collie settings set board.done_days 3` keeps Seen Finished Tasks in Done for three days.
 The setting accepts whole days of at least 1 and defaults to 1. See
 [Days in Done](using.md#the-control-plane) for how edits affect Tasks already in Done.
@@ -3366,6 +3381,16 @@ when it was. `efforts` is empty for a model that takes none: a Pi model that doe
 and every OpenCode model. `defaultEffort` is the harness's own default, where it names one.
 `from` is `harness`, `table`, or `added` for a model the `models.<harness>` setting adds.
 Chat reads the same catalogue with `collie_models`.
+
+## Routing
+
+```sh
+collie routing [--domain frontend|design|backend|devops|performance|general] [--json]
+```
+
+Prints the active `models` pool, global `fallbacks`, and the resolved primary Model and fallback chain for each role (and `implementer:<domain>`) on this Machine using its live **Harness catalogue** and **Usage reading** ([ADR-0068](adr/0068-work-routes-by-role-and-domain-across-a-model-pool.md)). Pass `--domain <domain>` to filter all roles to one work domain, or `--machine <name>` to inspect a paired Machine.
+
+When the primary Subscription is Exhausted, the human output marks the currently active fallback entry (for example, `[active: claude/opus medium; session 100%]`). Under `--json`, `data` is `{ "machine", "models", "roleModels", "fallbacks", "routes" }`, where each route carries `role`, `domain`, `source` (`auto`, `role-override`, `explicit`, or `default`), `primary`, `selected`, `from`, `why`, `chain`, and `problem`.
 
 ## Connections
 

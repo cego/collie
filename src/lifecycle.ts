@@ -1642,6 +1642,7 @@ export const invokeOffer: (
     readonly door: Door;
     readonly runId: string;
     readonly offer: string;
+    readonly reviewed?: Readonly<Record<string, string>> | undefined;
     readonly input: Readonly<Record<string, Schema.Json>>;
     readonly request: string;
     readonly attachments?: ReadonlyArray<string> | undefined;
@@ -1654,6 +1655,7 @@ export const invokeOffer: (
       client.invoke({
         runId: options.runId,
         offer: options.offer,
+        reviewed: options.reviewed,
         input: options.input,
         request: options.request,
         attachments: options.attachments,

@@ -6,7 +6,9 @@ use super::{Dialog, Words, offer_form, offer_key};
 use crate::App;
 use collie_desktop_protocol::generated::{CardDetailSuccessCheck, Question};
 use rune::{El, LiveRegion, TextEdit, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog as Modal, Kit, TextArea, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, Checkbox, ControlSize, Dialog as Modal, Kit, TextArea, TextInput,
+};
 
 fn close(app: &mut App) {
     app.board.dialog = None;
@@ -504,6 +506,50 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                     ),
                 );
             Modal::new("words", title.clone())
+                .open(true)
+                .fit()
+                .child(returns_to(app, card, body))
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
+        Dialog::ReleaseSet {
+            card,
+            set,
+            selected,
+        } => {
+            let mut body = col().gap(8.0).padding(16.0).pt(0.0).w_full().child(
+                text("Give the first Go for each selected head. Collie merges the requests and tags each repository once. Production still asks.")
+                    .font(k.ty.ui).color(k.c.text_base).wrap().w_full()
+            );
+            for (at, member) in set.members.iter().enumerate() {
+                let label = format!(
+                    "{} · {}",
+                    member.mr,
+                    member.head.chars().take(8).collect::<String>()
+                );
+                body = body.child(
+                    Checkbox::new(selected.contains(&at))
+                        .label(label)
+                        .on_toggle(move |app: &mut App| {
+                            if let Some(Dialog::ReleaseSet { selected, .. }) = &mut app.board.dialog
+                                && !selected.remove(&at)
+                            {
+                                selected.insert(at);
+                            }
+                        })
+                        .build(k)
+                        .key(format!("review-{at}")),
+                );
+            }
+            body = body.child(
+                Button::new("Release selected")
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(selected.is_empty())
+                    .on_press(App::release_selected)
+                    .build(k)
+                    .key("release-selected"),
+            );
+            Modal::new("release-set", "Release set")
                 .open(true)
                 .fit()
                 .child(returns_to(app, card, body))

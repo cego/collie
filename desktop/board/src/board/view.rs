@@ -1023,6 +1023,7 @@ pub(crate) fn label_of(action: &CardAction, primary: bool) -> Option<String> {
             || offer.title.clone(),
             |why| format!("{} — {why}", offer.title),
         ),
+        CardAction::ReleaseSet => "Release set…".into(),
         CardAction::Offers => "What it offers…".into(),
         CardAction::Resume => (if primary { "Resume" } else { "Resume run" }).into(),
         CardAction::FollowUp => "Follow-up run".into(),

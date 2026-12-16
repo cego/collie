@@ -105,6 +105,9 @@ export { repoArgs } from "./forge/gitlab";
 export { COLLIE_REPOSITORY, mrForgeFacts } from "./forge/forge";
 /** How much of a Subscription is used, as the host reads it (ADR-0049). */
 export { subscriptionOf, usedFor, type UsageReading } from "./usage-model";
+/** Work domains used by dynamic model routing. */
+export { WORK_DOMAINS, isWorkDomain, providerOf, type WorkDomain } from "./routing";
+export { detectRepoDomain, ProjectConfigError } from "./repo-domain";
 export {
   forgeOfRef,
   mrLabel,
@@ -311,12 +314,15 @@ export {
   changeKey,
   checksIn,
   criteriaIn,
+  domainIn,
   isSingleRepo,
   orderedTickets,
   orderedTicketsOf,
+  parseDomain,
   planReposOf,
   readPlanRepos,
   stackedBranch,
+  type DomainParse,
   type PlanRefusal,
   type PlanRepo,
   type PlanRepos,
@@ -640,6 +646,8 @@ export interface Declarations {
   readonly heals?: true;
   /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
+  /** The input that accepts a space-separated set of merge requests with separately reviewed heads. */
+  readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   /**
@@ -1038,6 +1046,15 @@ export interface HostApi {
     readonly runId: string;
     readonly cwd: string;
   }) => Effect.Effect<TargetFailure | null>;
+  /** Reserves repair of this request for the Run before checkout, or names its existing owner. */
+  readonly claimRepair: (runId: string, mr: string) => Effect.Effect<void, WorkflowError>;
+  /** Reads the target tip and saves it for a conflict park's recheck. */
+  readonly conflictTarget: (
+    runId: string,
+    cwd: string,
+    mr: string,
+    branch: string,
+  ) => Effect.Effect<string | null>;
   /**
    * What a Release that saw a failure its target shared at `head` does now: `Moved` where the
    * merge request's head is no longer `head`; `Retried` where `head` already has the target
@@ -1175,6 +1192,8 @@ export interface HostApi {
    * settles an attempt an earlier host left on the forge's word rather than merging again.
    */
   readonly merge: (options: {
+    /** Refuse a changed destination under the same guard as retargeting. */
+    readonly target?: string;
     readonly runId: string;
     readonly cwd: string;
     readonly head: string;
@@ -1441,6 +1460,7 @@ export interface HostApi {
   }) => Effect.Effect<string, WorkflowError>;
   /** Retargets the merge request onto `onto` through its forge. Take it inside an Activity. */
   readonly retargetMergeRequest: (options: {
+    readonly from: string;
     readonly cwd: string;
     readonly mr: string;
     readonly onto: string;
@@ -2112,6 +2132,7 @@ export interface WorkflowMetadata {
   readonly closes?: "reported";
   readonly heals?: true;
   readonly slices?: true;
+  readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   readonly path?: ReadonlyArray<StepMeta>;
@@ -2258,6 +2279,7 @@ const DeclaredMetadata = Schema.Struct({
   closes: Schema.optionalKey(Schema.Literal("reported")),
   heals: Schema.optionalKey(Schema.Literal(true)),
   slices: Schema.optionalKey(Schema.Literal(true)),
+  releaseSet: Schema.optionalKey(Schema.NonEmptyString),
   outcome: Schema.optionalKey(
     Schema.Struct({
       fixed: Schema.optionalKey(Schema.String),
@@ -2346,6 +2368,9 @@ export function checkEntry(entry: WorkflowEntry) {
     problems.push(`checkout ${stringifyJson(checkout)} is not branch or roaming`);
   }
   problems.push(...offerProblems(entry.metadata, entry.id));
+  if (entry.metadata?.releaseSet !== undefined && !fields.has(entry.metadata.releaseSet)) {
+    problems.push(`releaseSet names "${entry.metadata.releaseSet}", which is not an input`);
+  }
   for (const id of repeatedIds(entry.metadata?.path ?? [])) {
     problems.push(`path lists the Step "${id}" more than once`);
   }

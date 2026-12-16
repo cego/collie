@@ -48,8 +48,8 @@ delivery contract it has today: one `mr_url`. Waves order Changes, not repositor
 
 A Change blocked by another Change in the same repository is **stacked**. Its branch is
 cut from the blocker's branch, and its merge request targets the blocker's source branch.
-When the blocker merges, Collie reads the retarget from the forge and does not do it
-itself.
+When the blocker merges, Collie follows [D7](draft-tasks-merge-into-a-shared-branch.md)
+to move a request still targeting the blocker’s source branch.
 
 Any plan with two or more Changes fans out, even when they are all in one repository.
 

@@ -24,7 +24,8 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import { BoardMessage, PaneAt, PROTOCOL, TaskView, recordIn, sectionOf } from "../src/board-model";
 import type { Flow, BoardSnapshot, ProjectView } from "../src/board-model";
 import { buildBoard } from "../src/board";
-import { boardMessages, shareBoard } from "../src/board-stream";
+import { boardDiff, boardMessages, shareBoard } from "../src/board-stream";
+import { managerFace } from "../src/manager";
 import { recordDisposition } from "../src/disposition";
 import { readEnv } from "../src/env";
 import { readLogTail } from "../src/run-log";
@@ -473,6 +474,32 @@ test("a client arriving after a build is told that board, and nothing is built f
       }),
     ),
   ));
+
+test("a paused Manager changing from one override to another reaches a watching client without a wake", () => {
+  const diff = boardDiff();
+  const changed = (agent: string) => {
+    const manager = managerFace(
+      {
+        project: payment.id,
+        terminal: "collie-manager-project-payments",
+        harness: "claude",
+        model: "opus",
+        effort: "high",
+        status: "idle",
+      },
+      { manager: { agent }, wake: { paused: true } },
+      undefined,
+      false,
+    );
+    const projects = manager === undefined ? [payment] : [{ ...payment, manager }];
+    return diff({ tasks: [], projects }).changes;
+  };
+  changed("claude/sonnet");
+  expect(changed("codex/gpt-5.5")).toMatchObject([
+    { _tag: "Projects", projects: [{ manager: { paused: true, harness: "claude" } }] },
+  ]);
+  expect(changed("codex/gpt-5.5")).toEqual([]);
+});
 
 test("a Project made with no Task changing reaches a watching client", () =>
   runEffect(

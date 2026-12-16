@@ -33,7 +33,7 @@ import {
   step,
   targetKind,
 } from "collie";
-import type { Finding, Integration, SynthesisReport } from "collie";
+import type { Finding, Integration, Seat, SynthesisReport } from "collie";
 import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import type { WorkflowEngine, WorkflowInstance } from "effect/workflow/WorkflowEngine";
@@ -93,9 +93,9 @@ export const FIX_PROMPT = content.template("fix", {
 });
 
 // WARNING: the role in the definition sets the reviewer, not the work's pin, so a fork's role reaches every reviewer.
-export const REVIEWER = { harness: "claude", model: "opus", effort: "high" };
+export const REVIEWER: Seat = { effort: "high" };
 
-export const IMPLEMENTER = { harness: "claude", model: "opus", effort: "high" };
+export const IMPLEMENTER: Seat = {};
 
 export const reviewRound = step({
   id: "review",
@@ -140,6 +140,9 @@ interface ReviewAsk {
   readonly source?: string | null;
   // WARNING: true seats only the panel's first reviewer, for one fresh review a round.
   readonly alone?: true;
+  readonly peerAgent?: string;
+  readonly avoidProvider?: string;
+  readonly peerChoice?: { readonly harness: string; readonly model: string };
 }
 
 const LedgerJson = Schema.fromJsonString(Schema.Unknown, { space: 2 });
@@ -345,6 +348,15 @@ export const reviewPass = (ask: ReviewAsk) =>
         success: Schema.Void,
         execute: host.recordReview(id, scope, scope?.target ?? ask.base ?? "", review),
       });
+    const peerChoice =
+      ask.peerChoice ??
+      (ask.peerAgent === undefined
+        ? undefined
+        : yield* Effect.map(agents.lastLaunch(id, ask.peerAgent), (launched) =>
+            launched === null
+              ? undefined
+              : { harness: launched.harness, model: launched.model ?? "default" },
+          ));
     // WARNING: a lone reviewer is asked for the synthesis's own fields; a second agent would only copy it.
     if (seats.length === 1) {
       const [only] = seats;
@@ -353,6 +365,8 @@ export const reviewPass = (ask: ReviewAsk) =>
         agent: only.agent,
         closesWhenAccepted: true,
         role: "reviewer",
+        avoidProvider: ask.avoidProvider,
+        peerChoice,
         seat: only.seat,
         instructions: REVIEW,
         input: { ...input, checks, criteria: ask.criteria ?? "" },
@@ -368,6 +382,8 @@ export const reviewPass = (ask: ReviewAsk) =>
           agent,
           closesWhenAccepted: true,
           role: "reviewer",
+          avoidProvider: ask.avoidProvider,
+          peerChoice,
           seat,
           instructions: REVIEW,
           input: { ...input, checks, criteria: ask.criteria ?? "" },
@@ -382,6 +398,8 @@ export const reviewPass = (ask: ReviewAsk) =>
         agent: ask.reviewers === undefined ? undefined : `${ask.reviewers}synthesize`,
         closesWhenAccepted: true,
         role: "reviewer",
+        avoidProvider: ask.avoidProvider,
+        peerChoice,
         instructions: SYNTHESIZE,
         input: {
           ...input,
@@ -524,6 +542,9 @@ export const rally = (ask: {
   readonly source?: string | null;
   readonly prefix: string;
   readonly obstacle: string;
+  readonly peerAgent?: string;
+  readonly avoidProvider?: string;
+  readonly peerChoice?: { readonly harness: string; readonly model: string };
   readonly integrate: (
     operation: string,
   ) => Effect.Effect<Integration & { readonly base: string }, WorkflowError, Needs>;
@@ -610,6 +631,9 @@ export const rally = (ask: {
             at,
             of: ROUNDS,
             disputed,
+            peerAgent: ask.peerAgent,
+            avoidProvider: ask.avoidProvider,
+            peerChoice: ask.peerChoice,
           });
           const unresolved = Arr.filter(synthesis.findings, (one) => !isResolved(one));
           for (const conflict of conflictingDispositions(synthesis)) {

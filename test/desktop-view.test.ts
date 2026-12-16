@@ -237,7 +237,7 @@ test("the view decodes every board message its main process relays, a reload inc
         const tasks = flockCards(flock ?? EMPTY_FLOCK).tasks;
         expect(Arr.map(tasks, (one) => [one.id, one.state])).toEqual([["t-work", "blocked"]]);
         expect(Arr.map(sectionsOf(tasks, "").needs, (one) => one.name)).toEqual(["Busy"]);
-        expect(headerSentence(tasks).text).toBe("One task is waiting on you. 0 working.");
+        expect(headerSentence(tasks).text).toBe("One task needs you. 0 working.");
       }
     }).pipe(Effect.scoped),
   ));
@@ -432,7 +432,7 @@ test("the sections and the header sentence count every Machine's Tasks", () => {
     ),
   );
   expect(Arr.map(sectionsOf(tasks, "").needs, (one) => one.id)).toEqual(["t-ask", "t-vm"]);
-  expect(headerSentence(tasks).text).toBe("2 tasks are waiting on you. 1 working.");
+  expect(headerSentence(tasks).text).toBe("2 tasks need you. 1 working.");
 });
 
 const unseenDone = task({

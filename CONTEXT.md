@@ -24,6 +24,12 @@
 
 **Harness catalogue** — The models and efforts each Harness installed on a Machine says it offers, read from the Harness itself by that Machine's host: each model's id, name, description, the efforts it takes, its default effort and whether the Harness hides it. A Harness that is not installed is absent. One that cannot be read says why, and its catalogue is Collie's own table instead. The `models.<harness>` setting adds a model a Harness hides. Read again at most every 30 minutes. `collie models`, chat and Desktop read the same catalogue.
 
+**Model pool** — The shared `models` setting: a comma-separated list of enabled `harness` or `harness/model` entries that **Auto-routing** picks from. Empty by default, which keeps the single `harness`/`model` default (`claude`/`opus`). When `models` is unset and legacy `fallbacks` is set, Collie unifies the configured default and `fallbacks` into the pool on read ([ADR-0068](docs/adr/0068-work-routes-by-role-and-domain-across-a-model-pool.md)).
+
+**Work domain** — One of `frontend`, `design`, `backend`, `devops`, `performance`, or `general`. Resolved per Operation from: (1) an explicit `domain` option or a ticket's `**Domain:**` header, (2) `.collie/project.json`'s `domain` field, (3) deterministic top-level repository stack markers, or (4) an opt-in Gemini Decisions classifier (`decision_api_key` or `GEMINI_API_KEY`, and `decision_model`, defaulting to `gemini-decision-2`) when earlier steps return `general` and a prompt summary is present, failing open to `general`.
+
+**Auto-routing** — Choosing the highest-ranked eligible Model from the **Model pool** for each Operation's `(role, domain)` pair, with the remaining pool models forming its fallback chain before global `fallbacks`. `role_models` overrides individual `<role>` or `<role>:<domain>` entries without forking Workflows; explicit Workflow overrides, Run flags, `withAgents`, and call options win above both. `reviewer` Operations prefer a cross-vendor provider when given the builder's or planner's provider. Every `.agent` Activity records `{ role, domain, source }`, and `collie routing` prints the live resolved chains for the Machine ([ADR-0068](docs/adr/0068-work-routes-by-role-and-domain-across-a-model-pool.md)).
+
 **Connection** — A service a Workflow uses and a Machine is logged in to: GitLab, GitHub, Linear, Helle or Slack. Slack is the human's own hand: it posts notifications and approval requests, reads a merge request's message, and reacts as them; Collie has no bot. Its reading is `ok`, `absent` (not set up), or `broken` (set up but not working). An `ok` reading names the account; another reading names its fix. For Linear, the account is the configured MCP server's name; finding that configuration does not verify OAuth. Desktop combines the Machines' readings and names a Machine whose login could be given to one that lacks it. This is a service login, separate from an **SSH connection** that carries traffic between computers.
 
 **Subscription** — The paid plan a Harness's login draws its usage from: `claude` (Claude Pro, Max or a team seat, through Claude Code's login) or `chatgpt` (ChatGPT, through Codex's login). It belongs to an account, not to a Machine. Machines logged in to the same account share one Subscription. Each of those Machines reads it for itself. An account is known by its id, never by its email alone, because one email can hold a personal plan and a team seat: Claude's by its organization and account, ChatGPT's by its account id and the login's email, because that id is the workspace's and every seat in it shares it. `pi` and `opencode` draw on the one their model's provider names (`anthropic/…`, `openai-codex/…`). Any other provider draws on nothing Collie reads. Not model-call usage, which Collie records as telemetry.
@@ -106,6 +112,11 @@ lowered to the lowest cgroup v2 `cpu.max` quota above it. May be fractional
 **Check cap** — How many Checks a host runs at once, its Machine's `check_concurrency`;
 `auto` is one per 3 **Effective cores**, rounded up. A Check over it waits for a slot.
 _Avoid_: CPU admission.
+
+**Waiting for CPU** — A **Check pass** or `collie verify` leaves its slot free while the
+Machine's one-minute load average is at least `cpu_hold` times its **Effective cores**.
+The Machine setting defaults to 1.5 and `off` disables the wait
+(ADR-draft-agents-and-checks-share-the-machines-cores-below-their-host).
 
 **Thread budget** — The thread count each Run agent and Check is started with, in
 `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`. A Check
@@ -216,15 +227,13 @@ _Avoid_: takeover, resuming a Run's agent, loop agent.
 at once (earlier ones can be reopened), a session of the harness Desktop's Settings name
 for it — the user's own Claude Code (the default), Pi or Codex — driven from Desktop's main
 process, on the model Settings name or else the harness's own default. A conversation is
-held on one harness: a new model keeps it, a new harness starts a fresh one. It is the
-human's overseer: it answers, decides and routes, and does no work itself. Real work
-becomes a Task, and a question about a **Project** goes to that Project's Manager through
-`collie_ask_managers`, saying so. It reaches Collie through **Collie tools**, every one
-that starts or acts on work included, this computer through that harness's own read-only
-file tools, and each Machine's files through `collie_read`, `collie_glob` and
-`collie_grep`; none of them asks first. It has no write, edit or shell tool on any harness,
-so a job never holds the conversation the human needs
-([ADR-0011](docs/adr/0011-the-conversation-is-a-native-harness.md), amended 2026-12-09). It
+held on one harness: a new model keeps it, a new harness starts a fresh one. It acts for the human with the tools a **Project chat** has: it prefers to turn long work
+into a Task, so the conversation stays free, and sends a question about a **Project** to
+that Project's Manager through `collie_ask_managers`, saying so. It reaches Collie through
+**Collie tools**, this computer through that harness's own file and shell tools, and each
+Machine's files through `collie_read`, `collie_glob`, `collie_grep`, `collie_write` and
+`collie_edit`; none of them asks first
+([ADR-0011](docs/adr/0011-the-conversation-is-a-native-harness.md), amended 2026-12-15). It
 hears the **News** no listening **Project chat** can take. Its Collie and file tools are
 answered by each Machine's host over that Machine's `chat` channel, and name everything
 `<machine>:<id>`, a file `<machine>:<path>`. Beside each Home's Native chat, never instead
@@ -270,7 +279,7 @@ creates each one no Project was ever created from or named.
 with its revision, when it was last changed, by whom, and the prefill it came from, if any.
 The **Project chat** reads it, and every **Run** started in the Project gets it in its Task
 briefing, dated and attributed. It is context with the standing of the human's earlier
-words, never **Authority** or a **Go**. Only a human writes it; an agent's edit is a Proposal
+words, never **Authority** or a **Go**. Only a human, or a chat on the human's words, writes it; an agent's edit is a Proposal
 with one `project_description` action that waits, as **Guidance** does, for a human to accept
 it; any Actor may decline it. A write or an accept that names a revision that is no longer
 current is refused. It says what the Project is; **Guidance** is
@@ -290,8 +299,7 @@ starts a Run into the Task from one revision, written out as a plan directory; a
 _Avoid_: "Hand to Collie" as a term; it is Desktop's label for `task_start`.
 
 **Project chat** — The **Flock chat** focused on one **Project**, with its own history and
-each turn starting with that Project's **Tasks**. It is not an overseer: it keeps this
-computer's write, edit and shell tools and each Machine's `collie_write` and `collie_edit`.
+each turn starting with that Project's **Tasks**. It has the Flock chat's tools.
 It stands in for the **Project Manager** only where the Project's host serves none: there it
 hears its Project's **News** and speaks first about it, even when nobody has opened it since
 Desktop started, since Desktop keeps one for every such unarchived Project and its harness
@@ -434,8 +442,7 @@ the host of the Machine it names (`desktop/src/bun/flock-tools.ts`); `collie_run
 Native chat's `collie_installation` reads its Machine's Schedules through their shared list shape;
 the Flock chat's own `collie_schedules` names each `<machine>:<name>`. Schedule changes are `collie_propose` actions
 over the same host operation the CLI uses.
-It also has file tools of its own that are not the Toolkit's (a Project chat five, the
-overseer only the three that read), so Native chat's reach is unchanged.
+It also has file tools of its own that are not the Toolkit's (five, in every chat), so Native chat's reach is unchanged.
 
 **Redirect notice** — What a per-workspace Collie pane from an older release shows on its
 next launch: one line and "Open Collie". No board, no chat.
@@ -703,12 +710,12 @@ merge request that is not **Working**; Building is the rest. Not a section: the 
 are what Collie wants of you, the phase is where the work is
 ([ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md)).
 
-**Needs you** — A Task in the host's Needs you section: a **Decision** open or **Stalled**, except
-a shipping Go whose gates hold, which is **Ready to ship**: the human has to act before its work goes on. On Desktop it is a mark
-on the card, a count on its Phase's column and a filter, never a place; in `collie board` it
-is still the first section.
+**Needs you** — The host marks a Task in either the Needs you or **Ready to ship**
+section when the human has a next action. Desktop shows the mark on the card and
+counts the Task once in its Phase and Project. The filter keeps both kinds in view.
+`collie board` lists the two sections separately.
 
-**Decision** — What a Task is waiting on a human for, and one of the two things that put
+**Decision** — What a Task is waiting on a human for, and one of the things that put
 it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made (an
 **Escalation** among them, which waits on a queued Task too). A question
 is the Workflow's, asked with `ask`, or one a Run's agent asked with its harness's own
@@ -735,11 +742,9 @@ every messaged agent's work ends, if nobody answered it and the Workflow still w
 question is closed instead, and the agent asks again if it still needs to
 (ADR-draft-a-humans-message-supersedes-a-runs-open-question).
 
-**Stalled** — The other way into **Needs you**, and the one with nothing on the card to
-answer: an agent is waiting for a human in its own pane — at a dialog of its harness's
-that Collie could not put on the Run, which core reports as a `blocked` agent — or a Run parked because its agent's pane would
-not take a prompt. Either way the work has stopped, so the card says which pane to go to
-rather than what the step was doing.
+**Stalled** — A Task that **needs you** in a pane. Core reports a `blocked` agent at a
+harness dialog Collie cannot put on the Run, or a Run parks because its agent's pane
+would not take a prompt. The card names the pane to open.
 
 **Park cause** — Why a Run parked, from one closed list: what the host may do about it.
 A cause either asks the Run's own agent something, or rechecks the fact it parked on, or
@@ -775,7 +780,7 @@ incomplete; three per Run, one at a time per Machine; never for a Run with a
 implement Run is (ADR-draft-a-run-recovers-where-it-parks).
 
 **Wait** — What holds a Run up at a moment: a **Decision** on it, **Stalled**, a **Hold**,
-**Short of memory**, **Short of disk**, a slot under the **Check cap**, or something it awaits that ends by itself. A Check Collie runs for it
+**Short of memory**, **Short of disk**, **Waiting for CPU**, a slot under the **Check cap**, or something it awaits that ends by itself. A Check Collie runs for it
 is shown the same way. A Run can have several at once, and each front door says the one it
 ranks first.
 
@@ -813,7 +818,8 @@ has not been mentioned. A Run that ended with nothing to file — no branch, no 
 request, no plan, no question — has **Landed** and is not waiting on anyone.
 
 **Ready to ship** — The board's second section, below Needs you and above Waiting on you,
-Working and Finished. Only the human's shipping go remains. The card names **Merge**,
+Working and Finished. Only the human's shipping Go remains, so the Task **needs you**.
+The card names **Merge**,
 **Stage** or **Deploy**. Merge invokes the existing Release offer or answers a declared Go.
 A declared Go enters only while its action's gates hold at its head or tag; a failed gate
 keeps it in Needs you. The host derives this once for Desktop, the CLI and chat.
@@ -1224,7 +1230,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Change run** — One child Run of a fan-out, owning one Change's branch and merge request and building only that Change's tickets.
 
-**Stacked** — A Change blocked by another Change in the same repository. Its branch is cut from the blocker's, and its merge request targets the blocker's branch. When the blocker merges, Collie reads the retarget from the forge and never makes it itself, except in a release set, whose Run retargets the merge request onto the default branch after merging its blocker, where the forge has not ([ADR-draft-a-release-set-tags-once](docs/adr/draft-a-release-set-tags-once.md)).
+**Stacked** — A Change blocked by another Change in the same repository. Its branch is cut from the blocker's, and its merge request targets the blocker's branch. When the blocker merges, Collie moves an open request still targeting that branch to the blocker’s target, preserving a retarget already made by the forge or a person. [Shared branches](docs/adr/draft-tasks-merge-into-a-shared-branch.md) keep their own merge flow. A [release set](docs/adr/draft-a-release-set-tags-once.md) requires its members to reach the default branch.
 
 **Wave** — The Change runs a fan-out starts together: those whose tickets are blocked by no ticket of a Change run still going. Ticket order inside a Change is its Change run's; order between Changes, in one repository or several, is the wave's. A plan whose Changes block each other in a cycle has no wave order and is refused, as is one whose "Blocked by" line names something that is not a ticket of the plan, or which numbers two tickets the same so that such a line cannot say which it means.
 

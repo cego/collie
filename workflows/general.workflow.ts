@@ -46,7 +46,7 @@ export default defineWorkflow({
   input: Schema.Struct({ goal: Schema.String }),
   hints: { goal: "goal" },
   output: Schema.String,
-  agents: { harness: "claude", model: "opus", effort: "high" },
+  agents: { effort: "medium" },
   path: [taskStep],
   run: ({ input: asked }) =>
     Effect.gen(function* () {

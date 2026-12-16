@@ -303,3 +303,48 @@ test("a look for bound processes on a busy machine takes about one process's rea
       expect((yield* Clock.currentTimeMillis) - began).toBeLessThan(1000);
     }),
   ));
+
+test("readsSessions caches /proc/self/stat probe per FileSystem instance", () =>
+  runEffect(
+    Effect.gen(function* () {
+      let checks = 0;
+      const proc = FileSystem.makeNoop({
+        exists: (path) =>
+          Effect.sync(() => {
+            if (path === "/proc/self/stat") {
+              checks += 1;
+            }
+            return true;
+          }),
+        readFileString: (path) =>
+          Effect.succeed(
+            Str.endsWith("/stat")(path)
+              ? Arr.join(["7 (sh)", "S", "7", "7", ...Array(16).fill("1"), "start-7"], " ")
+              : "sh\0-c\0true",
+          ),
+      });
+
+      const runWithProc = Effect.gen(function* () {
+        expect((yield* processOf(7))?.pid).toBe(7);
+        expect(yield* startedOf(7)).toBe("start-7");
+        expect(yield* groupOf(7)).toBe(7);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, proc));
+
+      yield* runWithProc;
+      expect(checks).toBe(1);
+
+      let absentChecks = 0;
+      const withoutProc = FileSystem.makeNoop({
+        exists: (path) =>
+          Effect.sync(() => {
+            if (path === "/proc/self/stat") {
+              absentChecks += 1;
+            }
+            return false;
+          }),
+      });
+      yield* startedOf(2 ** 22 + 1).pipe(Effect.provideService(FileSystem.FileSystem, withoutProc));
+      yield* startedOf(2 ** 22 + 1).pipe(Effect.provideService(FileSystem.FileSystem, withoutProc));
+      expect(absentChecks).toBe(2);
+    }),
+  ));

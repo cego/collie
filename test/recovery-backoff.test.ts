@@ -9,6 +9,8 @@ import { recoverParks } from "../src/park-recovery";
 import { readMetrics } from "../src/metrics";
 import { mrId } from "../src/board-model";
 import type { MrPanels } from "../src/merges";
+import { writeMrStates } from "../src/merges";
+import { isoAt } from "../src/time";
 import { forgeHttpLayer } from "../src/forge/http";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
@@ -47,7 +49,7 @@ test("unchanged panel refreshes preserve backoff while changed facts reset it", 
         park: {
           id: "p1",
           since: "2026-01-01T00:00:00.000Z",
-          cause: "ci-job-absent",
+          cause: "target-conflict",
           kind: "rechecks",
         },
         awaiting: null,
@@ -56,17 +58,27 @@ test("unchanged panel refreshes preserve backoff while changed facts reset it", 
       };
       let refreshes = 0;
       let reason = "unchanged";
+      const refresh = Effect.gen(function* () {
+        const read = isoAt(++refreshes);
+        yield* writeMrStates(
+          env.stateDir,
+          new Map(),
+          new Map([[mrId(mr)!, { checks: { state: "unknown" }, head: "abc", read, asked: read }]]),
+        );
+      });
+      yield* refresh;
       yield* Effect.forkScoped(
         recoverParks({
           env,
           herdr: new Herdr(env),
           reconnects: Effect.succeed(0),
           panels,
-          views: Effect.sync(() => {
-            panels.set(mrId(mr)!, { at: ++refreshes, panel: { _tag: "Unavailable", reason } });
+          views: Effect.gen(function* () {
+            yield* refresh;
+            panels.set(mrId(mr)!, { at: refreshes, panel: { _tag: "Unavailable", reason } });
             return [view];
           }),
-          resume: () => Effect.die("an absent CI job must not resume"),
+          resume: () => Effect.die("a missing conflict target must not resume"),
         }).pipe(
           Effect.provide(
             ConfigProvider.layerAdd(

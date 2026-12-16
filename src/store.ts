@@ -5,6 +5,7 @@ import type { FileSystem, Path, Stream } from "effect";
 import {
   Clock,
   Context,
+  DateTime,
   Effect,
   Layer,
   Option,
@@ -43,6 +44,8 @@ import {
 } from "./run-records";
 import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
+import { decodeTaskOption } from "./task";
+import type { TaskRecord } from "./task";
 import { mrId, mrsNamedIn, RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
 import { nowIso } from "./time";
@@ -330,6 +333,7 @@ export interface StoreApi {
   readonly waitingOn: (run: string, name: string) => Effect.Effect<boolean>;
   readonly observe: (run: string, name: string, observed: Observed) => Effect.Effect<void>;
   readonly wake: (run: string, name: string, woke: Woke) => Effect.Effect<boolean>;
+  readonly readTasks: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly unwatch: (run: string, name?: string) => Effect.Effect<boolean>;
 }
 
@@ -1853,6 +1857,12 @@ export const migrate = (stateDir: string | undefined) =>
       ),
       table: "collie_migrations",
     }).pipe(Effect.orDie);
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_run_facts_name ON collie_run_facts (name, run)`.pipe(
+      Effect.orDie,
+    );
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_narratives_run_ordinal ON collie_narratives (run, ordinal)`.pipe(
+      Effect.orDie,
+    );
     if (!had46 || !had50 || !had51) {
       const migratedRows = yield* sql<{ readonly n: number }>`
         SELECT (SELECT count(*) FROM collie_run_lines) + (SELECT count(*) FROM collie_run_usage_events) AS n
@@ -2816,6 +2826,39 @@ function makeStore(stateDir: string | undefined) {
           Effect.map((rows) => rows.length > 0),
           Effect.orDie,
         ),
+      readTasks: (ids) => {
+        const unique = [...new Set(ids)];
+        if (unique.length === 0) {
+          return Effect.succeed([]);
+        }
+        const chunks: Array<ReadonlyArray<string>> = [];
+        for (let at = 0; at < unique.length; at += 500) {
+          chunks.push(unique.slice(at, at + 500));
+        }
+        return Effect.forEach(
+          chunks,
+          (chunk) =>
+            sql<{ readonly record: string; readonly archived_at: number | null }>`
+            SELECT record, archived_at FROM collie_tasks WHERE id IN ${sql.in(chunk)}
+          `,
+        ).pipe(
+          Effect.map((batches) =>
+            Arr.flatMap(Arr.flatten(batches), (row) =>
+              Option.toArray(
+                Option.map(decodeTaskOption(row.record), (task) =>
+                  row.archived_at === null
+                    ? task
+                    : {
+                        ...task,
+                        archived_at: DateTime.formatIso(DateTime.makeUnsafe(row.archived_at)),
+                      },
+                ),
+              ),
+            ),
+          ),
+          Effect.orDie,
+        );
+      },
       unwatch: (run, name) =>
         sql<{ readonly run: string }>`
           DELETE FROM collie_watches

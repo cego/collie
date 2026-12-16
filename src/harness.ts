@@ -114,6 +114,7 @@ export interface HarnessAdapter extends HarnessModels {
   };
   bypassForbidden?(env: PluginEnv): Effect.Effect<boolean, never, FileSystem.FileSystem>;
   autoCompactFlag?: string;
+  autoCompactPlugin?: boolean;
   // WARNING: an agent_profile env value overrides these.
   env?: Readonly<Record<string, string>>;
   trust?(home: string, backupDir: string): Trust;
@@ -225,6 +226,7 @@ export const HARNESSES: Harnesses = {
     modelArgs: () => [],
     // WARNING: No auto mode: opencode's --auto approves every call rather than reviewing it.
     permissionArgs: { bypass: ["--auto"] },
+    autoCompactPlugin: true,
     ...HARNESS_MODELS.opencode!,
   },
   antigravity: {
@@ -336,10 +338,14 @@ export default {
 };
 `;
 
-export const opencodeUsage = (file: string) => `import { appendFileSync, mkdirSync } from "node:fs";
+export const opencodeUsage = (
+  file: string,
+  autoCompactWindow: AutoCompactWindow | null = null,
+) => `import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 const file = ${stringifyJson(file)};
+const autoCompactWindow = ${stringifyJson(autoCompactWindow === "auto" ? null : autoCompactWindow)};
 try {
   mkdirSync(dirname(file), { recursive: true });
 } catch {}
@@ -425,7 +431,7 @@ export const handleEvent = (event) => {
 
 export default {
   id: "collie.usage",
-  setup(api) {
+  async setup(api) {
     let active = true;
     const stream = api?.event?.subscribe?.();
     if (stream && typeof stream[Symbol.asyncIterator] === "function") {
@@ -437,6 +443,40 @@ export default {
           }
         } catch {}
       })();
+    }
+    if (
+      typeof autoCompactWindow === "number" &&
+      autoCompactWindow > 0 &&
+      typeof api?.model?.transform === "function"
+    ) {
+      try {
+        await api.model.transform((registry) => {
+          for (const model of registry.list()) {
+            if (!model?.limit) continue;
+            const context = model.limit.context;
+            const input = model.limit.input;
+            if (
+              (typeof context === "number" && context > autoCompactWindow) ||
+              (typeof input === "number" && input > autoCompactWindow)
+            ) {
+              registry.update(model.providerID, model.id, (next) => {
+                next.limit = {
+                  ...next.limit,
+                  ...(typeof context === "number" && context > autoCompactWindow
+                    ? { context: autoCompactWindow }
+                    : {}),
+                  ...(typeof input === "number" && input > autoCompactWindow
+                    ? { input: autoCompactWindow }
+                    : {}),
+                };
+              });
+            }
+          }
+        });
+        if (typeof api.model.reload === "function") {
+          await api.model.reload();
+        }
+      } catch {}
     }
     return () => {
       active = false;
@@ -490,12 +530,15 @@ export const autoCompactWindowFor = Effect.fn("Harness.autoCompactWindowFor")(fu
   help: typeof installedHelp,
 ) {
   const flag = harness.autoCompactFlag;
-  if (flag === undefined) {
+  if (flag === undefined && harness.autoCompactPlugin !== true) {
     return { passed: null, leftOff: null };
   }
   const window = autoCompactWindowOf(String(written));
   if ("refused" in window) {
     return window;
+  }
+  if (flag === undefined) {
+    return { passed: window.window, leftOff: null };
   }
   return new RegExp(`${flag}(?![\\w-])`).test(yield* help(harness.kind))
     ? { passed: window.window, leftOff: null }

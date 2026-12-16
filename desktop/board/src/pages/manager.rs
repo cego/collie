@@ -3,7 +3,7 @@
 
 use super::clock::{ago, epoch_ms};
 use super::common::{Tone, heading, muted, panel, toned};
-use super::settings::agents::harness_name;
+use super::settings::agents::{self, AgentSettings, harness_name};
 use crate::App;
 use crate::board::model::Scope;
 use crate::calls::CallError;
@@ -12,18 +12,20 @@ use crate::record::view::{Framed, pane_frame, segment, segments};
 use crate::shell::Page;
 use crate::shell::panes::{Held, Side};
 use crate::status::{Status, glyph};
+use collie_desktop_chat::AgentPicker;
 use collie_desktop_protocol::generated::{
-    CheckIn, ManagerRotation, ManagerState, ManagerSuccess, ManagerWoke, ManagerWokenBy,
+    CheckIn, Machine, ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy,
     ProjectManager, Routine, Significance, Subscription, TerminalPayload, Wake,
 };
 use rune::{El, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Spinner, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ComboboxState, ControlSize, Kit, Placement, Spinner, TextInput,
+};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How long after a turn ends its prompt cache stays warm.
 const WARM_MS: f64 = 5.0 * 60_000.0;
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -33,6 +35,13 @@ pub enum Tab {
     Agent,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    Harness,
+    Model,
+    Effort,
+}
+
 #[derive(Default)]
 pub struct Manager {
     pub project: Option<Scope>,
@@ -40,10 +49,11 @@ pub struct Manager {
     pub read: Option<Result<ManagerSuccess, String>>,
     pub handover: Option<Result<String, String>>,
     pub tab: Tab,
-    pub agent: TextEdit,
     pub fallbacks: TextEdit,
-    /// The agent and fallbacks the drafts started from, so Override sends only what changed.
-    seed: (String, String),
+    seed: String,
+    pub(crate) saving: HashMap<String, Scope>,
+    picker: Option<Pick>,
+    model_menu: ComboboxState,
     pub menu: bool,
     pub ask: TextEdit,
     asked: Option<(String, u64)>,
@@ -56,6 +66,16 @@ pub struct Manager {
 }
 
 impl Manager {
+    fn choice_ready(&self) -> bool {
+        !self.reading && matches!(self.read, Some(Ok(_)))
+    }
+
+    fn saving(&self) -> bool {
+        self.saving
+            .values()
+            .any(|scope| Some(scope) == self.project.as_ref())
+    }
+
     pub fn opened(app: &mut App) {
         let state = &mut app.pages.manager;
         let rereads = !(state.reading && state.project == app.nav.scope);
@@ -77,11 +97,12 @@ impl Manager {
 
     fn follow(&mut self, project: Option<Scope>) {
         if self.project != project {
-            self.agent = TextEdit::default();
             self.fallbacks = TextEdit::default();
-            self.seed = Default::default();
+            self.seed.clear();
             self.read = None;
             self.handover = None;
+            self.picker = None;
+            self.model_menu.close();
         }
         self.project = project;
     }
@@ -133,45 +154,54 @@ impl Manager {
 }
 
 impl Manager {
-    /// Starts untouched drafts from the agent chain the host answered.
+    fn choice(&self, face: &ProjectManager) -> AgentSettings {
+        let first = self
+            .read
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|r| r.agent.first());
+        let (harness, model, effort) = match first {
+            Some(entry) => (
+                &entry.harness,
+                &entry.model,
+                entry.effort.as_deref().unwrap_or_default(),
+            ),
+            None => (&face.harness, &face.model, face.effort.as_str()),
+        };
+        AgentSettings {
+            harness: harness.clone(),
+            model: if model == agents::DEFAULT_MODEL {
+                String::new()
+            } else {
+                model.clone()
+            },
+            effort: effort.into(),
+        }
+    }
+
     fn seeded(&mut self, read: &ManagerSuccess) {
-        let named: Vec<String> = read
+        let seed = read
             .agent
             .iter()
+            .skip(1)
             .map(|entry| format!("{}/{}", entry.harness, entry.model))
-            .collect();
-        let seed = (
-            named.first().cloned().unwrap_or_default(),
-            named.get(1..).unwrap_or_default().join(", "),
-        );
-        if self.agent.text == self.seed.0 {
-            self.agent.replace_text(&seed.0);
-        }
-        if self.fallbacks.text == self.seed.1 {
-            self.fallbacks.replace_text(&seed.1);
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.fallbacks.text == self.seed {
+            self.fallbacks.replace_text(&seed);
         }
         self.seed = seed;
     }
 
-    /// What Override sets: the agent and fallbacks that differ from where the drafts started,
-    /// fallbacks cleared on purpose as none.
-    fn overrides(&self) -> Value {
+    fn changed_fallbacks(&self) -> Option<Vec<String>> {
         let listed = |said: &str| -> Vec<String> {
             said.split(',')
                 .map(|one| one.trim().to_string())
                 .filter(|one| !one.is_empty())
                 .collect()
         };
-        let agent = self.agent.text.trim();
         let fallbacks = listed(&self.fallbacks.text);
-        let mut set = json!({});
-        if !agent.is_empty() && agent != self.seed.0 {
-            set["agent"] = json!(agent);
-        }
-        if fallbacks != listed(&self.seed.1) {
-            set["fallbacks"] = json!(fallbacks);
-        }
-        set
+        (fallbacks != listed(&self.seed)).then_some(fallbacks)
     }
 }
 
@@ -184,59 +214,122 @@ impl App {
         self.project_of(scope)?.1.manager.as_ref()
     }
 
-    /// The shown Manager's face, while its tab is open.
-    pub(crate) fn shown_manager(&self) -> Option<ProjectManager> {
-        if self.nav.page != Page::Manager {
-            return None;
-        }
-        self.manager_face(self.pages.manager.project.as_ref()?)
-            .cloned()
+    pub(crate) fn scoped_manager(&self) -> Option<&ProjectManager> {
+        self.manager_face(self.nav.scope.as_ref()?)
     }
 
     /// After the board changed: a changed face is read again, its terminal attached if new or
     /// rotated; a face gone leaves the tab for the Project's board.
     pub(crate) fn manager_heard(&mut self, was: Option<ProjectManager>) {
-        if self.nav.page != Page::Manager {
+        let now = self.scoped_manager();
+        if now == was.as_ref() {
             return;
         }
-        let Some(now) = self.shown_manager() else {
-            self.open_page(Page::Board);
+        let (Some(now), Some(was)) = (now, was) else {
+            if now.is_none() && self.nav.page == Page::Manager {
+                self.open_page(Page::Board);
+            }
+            self.manager_came_or_went();
             return;
         };
-        if Some(&now) == was.as_ref() {
+        if self.nav.page != Page::Manager {
+            if now.woke != was.woke
+                || now.overridden != was.overridden
+                || now.agent_override != was.agent_override
+                || now.rotated != was.rotated
+            {
+                self.read_rail();
+            }
             return;
         }
         let renamed =
             self.manager.as_ref().and_then(|held| held.agent.as_deref()) != Some(&now.terminal);
-        let rotated = was.as_ref().map(|was| &was.rotated) != Some(&now.rotated);
-        if renamed || rotated {
+        if renamed || was.rotated != now.rotated {
             self.attach_manager();
         }
         Manager::read(self);
+    }
+
+    fn manager_host(&self) -> Option<&Machine> {
+        let project = self.pages.manager.project.as_ref()?;
+        self.machines
+            .iter()
+            .map(|m| &m.machine)
+            .find(|m| m.installation == project.installation)
+    }
+
+    fn read_manager_catalogues(&mut self) {
+        let Some(machine) = self.manager_host() else {
+            return;
+        };
+        let settings = &self.pages.settings;
+        if !settings.reading_catalogues
+            && !settings.catalogues.iter().any(|r| {
+                r.profile == machine.profile && (r.problem.is_none() || !r.catalogues.is_empty())
+            })
+        {
+            super::settings::refresh_catalogues(self);
+        }
+    }
+
+    fn pick_manager(&mut self, field: Pick, value: String) {
+        let manager = &self.pages.manager;
+        if !manager.choice_ready() || manager.saving() {
+            return;
+        }
+        let Some(face) = manager
+            .project
+            .as_ref()
+            .and_then(|scope| self.manager_face(scope))
+        else {
+            return;
+        };
+        let mut current = manager.choice(face);
+        let change = match field {
+            Pick::Harness if value != current.harness => json!({ "agent": value, "effort": null }),
+            Pick::Effort if value != current.effort => {
+                json!({ "effort": (!value.is_empty()).then_some(value) })
+            }
+            Pick::Model if value != current.model => {
+                let Some(machine) = self.manager_host() else {
+                    return;
+                };
+                let agent = if value.is_empty() {
+                    current.harness.clone()
+                } else {
+                    format!("{}/{value}", current.harness)
+                };
+                let mut change = json!({ "agent": agent });
+                current.model = value;
+                let choices = agents::agent_selects(
+                    &self.pages.settings.catalogues,
+                    std::slice::from_ref(&machine.profile),
+                    &current,
+                    0.0,
+                    0,
+                );
+                if !choices
+                    .effort
+                    .options
+                    .iter()
+                    .any(|option| option.value == current.effort)
+                {
+                    change["effort"] = Value::Null;
+                }
+                change
+            }
+            _ => return,
+        };
+        self.manager_set(change);
     }
 
     /// The installation and Machine name of the shown Manager's Project.
     pub(crate) fn manager_machine(&self) -> Option<(String, String)> {
         let project = self.pages.manager.project.as_ref()?;
         let machine = self
-            .machines
-            .iter()
-            .find(|shown| shown.machine.installation == project.installation)
-            .map_or(project.installation.clone(), |shown| {
-                shown.machine.name.clone()
-            });
+            .manager_host()
+            .map_or_else(|| project.installation.clone(), |m| m.name.clone());
         Some((project.installation.clone(), machine))
-    }
-
-    pub(crate) fn scoped_manager_woke(&self) -> Option<ManagerWoke> {
-        self.manager_face(self.nav.scope.as_ref()?)?.woke.clone()
-    }
-
-    pub(crate) fn scoped_manager_served(&self) -> bool {
-        self.nav
-            .scope
-            .as_ref()
-            .is_some_and(|scope| self.manager_face(scope).is_some())
     }
 
     /// The board's chat follows its Project's Manager: the Flock's while one is served.
@@ -617,24 +710,20 @@ fn subscription_of(face: &ProjectManager) -> Option<(Subscription, &'static str)
 /// The running agent's subscription window, as its Project's Machine last read it.
 fn window_said(app: &App, face: &ProjectManager, now: f64) -> Option<String> {
     let (subscription, name) = subscription_of(face)?;
-    let project = app.pages.manager.project.as_ref()?;
-    let shown = app
-        .machines
-        .iter()
-        .find(|shown| shown.machine.installation == project.installation)?;
+    let machine = app.manager_host()?;
     let reading = app
         .pages
         .usage
         .machines
         .iter()
-        .filter(|machine| machine.profile == shown.machine.profile)
+        .filter(|reading| reading.profile == machine.profile)
         .flat_map(|machine| &machine.readings)
         .filter(|reading| reading.subscription == subscription && !reading.windows.is_empty())
         .max_by(|a, b| a.at.cmp(&b.at));
     let Some(reading) = reading else {
         return Some(format!(
             "No {name} subscription window read on {} yet",
-            shown.machine.name
+            machine.name
         ));
     };
     let windows: Vec<String> = reading
@@ -715,6 +804,7 @@ fn strip(app: &App, k: &Kit, face: &ProjectManager) -> El {
     row()
         .key("manager-strip")
         .w_full()
+        .flex_wrap()
         .gap(16.0)
         .center_y()
         .child(
@@ -763,15 +853,19 @@ fn strip(app: &App, k: &Kit, face: &ProjectManager) -> El {
             ),
         ))
         .child(rune::spacer())
-        .child(button(k, "manager-wake", "Wake now", |app| {
-            app.manager_act(json!({ "_tag": "ManagerTell" }))
-        }))
-        .child(button(
-            k,
-            "manager-pause",
-            if paused { "Resume" } else { "Pause" },
-            move |app| app.manager_set(json!({ "paused": !paused })),
-        ))
+        .child(
+            row()
+                .gap(16.0)
+                .child(button(k, "manager-wake", "Wake now", |app| {
+                    app.manager_act(json!({ "_tag": "ManagerTell" }))
+                }))
+                .child(button(
+                    k,
+                    "manager-pause",
+                    if paused { "Resume" } else { "Pause" },
+                    move |app| app.manager_set(json!({ "paused": !paused })),
+                )),
+        )
 }
 
 fn tabs(app: &App, k: &Kit) -> El {
@@ -886,12 +980,79 @@ fn news(read: &ManagerSuccess, face: &ProjectManager, k: &Kit, now: f64) -> El {
         ))
 }
 
-fn agent(app: &App, k: &Kit, face: &ProjectManager, read: &ManagerSuccess, now: f64) -> El {
+fn header(app: &App, k: &Kit, face: &ProjectManager, layer: &mut Vec<El>) -> El {
+    let manager = &app.pages.manager;
+    let Some(machine) = app.manager_host() else {
+        return row();
+    };
+    let set = manager.choice(face);
+    let mut selects = agents::manager_selects(&app.pages.settings.catalogues, machine, &set);
+    let saving = manager.saving();
+    if saving || (!manager.choice_ready() && !selects.harness.reading) {
+        selects.harness.disabled = true;
+        selects.model.disabled = true;
+        selects.effort.disabled = true;
+    }
+    let picker = AgentPicker {
+        open: manager.picker,
+        menu_mut: |app: &mut App| &mut app.pages.manager.picker,
+        model_menu: &manager.model_menu,
+        model_menu_mut: |app| &mut app.pages.manager.model_menu,
+        placement: Placement::BottomStart,
+    };
     let whose = if face.overridden {
         "Overridden for this Project"
     } else {
         "Your default"
     };
+    row()
+        .key("manager-header")
+        .w_full()
+        .flex_wrap()
+        .gap(4.0)
+        .center_y()
+        .on_layout(|app: &mut App, _| app.read_manager_catalogues())
+        .child(picker.menu(
+            k,
+            layer,
+            Pick::Harness,
+            "manager-harness",
+            &selects.harness,
+            |app, value| app.pick_manager(Pick::Harness, value),
+        ))
+        .child(
+            picker.model(k, layer, "manager-model", &selects.model, |app, value| {
+                app.pick_manager(Pick::Model, value)
+            }),
+        )
+        .child(picker.menu(
+            k,
+            layer,
+            Pick::Effort,
+            "manager-effort",
+            &selects.effort,
+            |app, value| app.pick_manager(Pick::Effort, value),
+        ))
+        .child(
+            text(whose)
+                .key("manager-whose")
+                .label(whose)
+                .font(k.ty.text_small_medium)
+                .color(k.c.text_muted),
+        )
+        .children(face.overridden.then(|| {
+            button(k, "manager-default", "Back to default", |app| {
+                app.manager_set(json!({ "default": true }))
+            })
+            .disabled(saving)
+        }))
+        .children(
+            (!manager.reading && matches!(manager.read, Some(Err(_))))
+                .then(|| button(k, "manager-retry", "Retry reading Manager", Manager::read)),
+        )
+}
+
+fn agent(app: &App, k: &Kit, face: &ProjectManager, read: &ManagerSuccess, now: f64) -> El {
     let chain = read.agent.iter().map(|entry| {
         let mut said = format!("{} · {}", harness_name(&entry.harness), entry.model);
         if let Some(effort) = entry.effort.clone() {
@@ -926,64 +1087,22 @@ fn agent(app: &App, k: &Kit, face: &ProjectManager, read: &ManagerSuccess, now: 
             ),
         )
     });
-    let input = |key: &str, label: &str, edit: &TextEdit, lens: fn(&mut App) -> &mut TextEdit| {
-        TextInput::new(edit)
-            .label(label.to_string())
-            .placeholder(label.to_string())
-            .on_edit(lens)
-            .build(k)
-            .key(key.to_string())
-    };
-    let effort = face.effort.clone();
     panel(k, "manager-agent", "Agent")
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(heading(k, "Harness, model and effort"))
-                .child(
-                    text(whose)
-                        .key("manager-whose")
-                        .label(whose)
-                        .font(k.ty.text_small_medium)
-                        .color(k.c.text_muted),
-                ),
-        )
+        .child(heading(k, "Harness, model and effort"))
         .children(chain)
+        .child(heading(k, "Fallbacks"))
         .child(
-            col()
-                .gap(8.0)
-                .w_full()
-                .child(input(
-                    "manager-agent-input",
-                    "harness/model",
-                    &app.pages.manager.agent,
-                    |app| &mut app.pages.manager.agent,
-                ))
-                .child(input(
-                    "manager-fallbacks-input",
-                    "fallbacks, comma-separated",
-                    &app.pages.manager.fallbacks,
-                    |app| &mut app.pages.manager.fallbacks,
-                ))
-                .child(button(k, "manager-override", "Override", |app| {
-                    let set = app.pages.manager.overrides();
-                    if set.as_object().is_some_and(|set| !set.is_empty()) {
-                        app.manager_set(set);
-                    }
-                })),
+            TextInput::new(&app.pages.manager.fallbacks)
+                .label("Fallbacks, comma-separated")
+                .placeholder("fallbacks, comma-separated")
+                .on_edit(|app: &mut App| &mut app.pages.manager.fallbacks)
+                .build(k)
+                .key("manager-fallbacks-input"),
         )
-        .child(segments(k).children(EFFORTS.iter().map(|value| {
-            segment(value.to_string(), effort == *value, k)
-                .key(format!("manager-effort-{value}"))
-                .role("radio")
-                .label(format!("Effort {value}"))
-                .on_press(move |app: &mut App| app.manager_set(json!({ "effort": value })))
-        })))
-        .children(face.overridden.then(|| {
-            button(k, "manager-default", "Back to default", |app| {
-                app.manager_set(json!({ "default": true }))
-            })
+        .child(button(k, "manager-override", "Override", |app| {
+            if let Some(fallbacks) = app.pages.manager.changed_fallbacks() {
+                app.manager_set(json!({ "fallbacks": fallbacks }));
+            }
         }))
         .child(heading(k, "Usage"))
         .child(muted(k, used))
@@ -1074,6 +1193,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .padding(20.0)
         .gap(12.0)
+        .child(header(app, k, face, layer))
         .child(strip(app, k, face))
         .children(fallback)
         .child(
@@ -1115,7 +1235,14 @@ pub fn manager_glyph(k: &Kit, face: &ProjectManager, size: f32) -> El {
     glyph(manager_status(&face.state), size, k).label(manager_said(face))
 }
 
-pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bool) -> El {
+pub fn rail(
+    app: &App,
+    k: &Kit,
+    scope: &Scope,
+    face: &ProjectManager,
+    narrow: bool,
+    layer: &mut Vec<El>,
+) -> El {
     let needs = crate::board::model::needs_of(&app.machines, scope);
     let head = row()
         .w_full()
@@ -1151,6 +1278,7 @@ pub fn rail(app: &App, k: &Kit, scope: &Scope, face: &ProjectManager, narrow: bo
     let rail = panel(k, "manager-rail", "Project Manager")
         .padding(12.0)
         .child(head)
+        .children((!narrow).then(|| header(app, k, face, layer)))
         .child(woke)
         .children(waits);
     if narrow {

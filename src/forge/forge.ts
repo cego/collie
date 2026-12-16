@@ -421,6 +421,7 @@ export interface Forge {
     head: string,
     cwd: string,
     run: Runner<R>,
+    expectedTarget?: string,
   ) => Effect.Effect<MergeAnswer, never, R | ForgeHttp>;
   readonly reviewRequests: <R>(
     host: string,

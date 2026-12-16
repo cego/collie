@@ -9,6 +9,7 @@ export const ParkCause = Schema.Literals([
   "ci-job-absent",
   "ci-failed",
   "target-red",
+  "target-conflict",
   "forge-unavailable",
   "remote-unavailable",
   "herdr-unavailable",
@@ -61,6 +62,7 @@ export const PARK_CAUSES: Readonly<Record<ParkCause, Entry>> = {
   "ci-job-absent": { kind: "rechecks" },
   "ci-failed": { kind: "rechecks", neverHeals: true },
   "target-red": { kind: "rechecks" },
+  "target-conflict": { kind: "rechecks", neverHeals: true },
   "forge-unavailable": { kind: "rechecks" },
   "remote-unavailable": { kind: "rechecks" },
   "herdr-unavailable": { kind: "rechecks", neverHeals: true },
@@ -170,6 +172,7 @@ export const parkWithRecovery = (park: Park, actions: ReadonlyArray<Metric>) => 
   const tries = Arr.filter(same, (line) => line.action === "resumed" && line.outcome !== "skipped");
   // WARNING: tries before this park began still count when the same park is entered again.
   const exhausted =
+    park.cause !== "target-conflict" &&
     tries.length >= 3 &&
     Arr.every(
       tries,

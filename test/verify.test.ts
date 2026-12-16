@@ -11,9 +11,12 @@ import {
   TOO_LARGE,
   UNMEASURED,
   appendVerification,
+  clearVerifyCache,
   collect,
+  environmentOf,
   fingerprint,
   insideRun,
+  installedAt,
   readVerifications,
   resolveExecutable,
   resultOf,
@@ -1366,5 +1369,48 @@ test("an unstable result under a source edit names --isolated in its answer, and
       const installed = yield* movedBy("installs", "echo y > bun.lock");
       expect(installed.result).toBe("unstable");
       expect(isolatedHint(installed)).not.toContain("--isolated");
+    }),
+  ));
+
+test("installedAt and environmentOf cache safely, deduplicate concurrent calls, and invalidate on scoped package changes", () =>
+  inRepository(
+    Effect.gen(function* () {
+      clearVerifyCache();
+      const fs = yield* FileSystem.FileSystem;
+      const runDir = yield* fs.makeTempDirectoryScoped({ prefix: "hw-verify-cache-" });
+      yield* fs.writeFileString(`${repo}/.gitignore`, "node_modules/\n");
+      yield* fs.writeFileString(`${repo}/package.json`, "{}\n");
+      yield* git(["add", "-A"]);
+      yield* git(["commit", "-qm", "package root"]);
+      yield* fs.makeDirectory(`${repo}/node_modules/@acme/one`, { recursive: true });
+      yield* fs.writeFileString(`${repo}/node_modules/@acme/one/package.json`, "{}\n");
+
+      const executable = yield* tool(runDir, "exit 0");
+
+      const [e1, e2, e3] = yield* Effect.all(
+        [
+          environmentOf(executable, repo),
+          environmentOf(executable, repo),
+          environmentOf(executable, repo),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect(e1).toBeString();
+      expect(e2).toBe(e1);
+      expect(e3).toBe(e1);
+
+      const beforeInstalled = yield* installedAt(repo);
+      expect(beforeInstalled).toContain("@acme/one:");
+
+      clearVerifyCache();
+      expect(yield* environmentOf(executable, repo)).toBe(e1);
+      expect(yield* installedAt(repo)).toBe(beforeInstalled);
+
+      yield* fs.makeDirectory(`${repo}/node_modules/@acme/two`, { recursive: true });
+      yield* fs.writeFileString(`${repo}/node_modules/@acme/two/package.json`, "{}\n");
+      const afterInstalled = yield* installedAt(repo);
+      expect(afterInstalled).toContain("@acme/two:");
+      expect(afterInstalled).not.toBe(beforeInstalled);
+      expect(yield* environmentOf(executable, repo)).not.toBe(e1);
     }),
   ));

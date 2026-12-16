@@ -295,6 +295,35 @@ const COLLIE_AGY_MCP_ENTRY = {
   args: ["-c", 'if [ -n "$COLLIE_AGY_MCP" ]; then exec "$COLLIE_AGY_MCP"; fi'],
 };
 
+const isStringArray = Schema.is(Schema.Array(Schema.String));
+
+const posixQuote = (value: string) => `'${pipe(value, Str.replaceAll("'", String.raw`'\''`))}'`;
+
+const wrapAgyMcpEntry = (existing: Schema.Json | undefined) => {
+  if (existing === undefined) {
+    return COLLIE_AGY_MCP_ENTRY;
+  }
+  if (!isJsonObject(existing)) {
+    return null;
+  }
+  const command = existing["command"];
+  if (!isString(command) || command === "") {
+    return null;
+  }
+  const rawArgs = existing["args"];
+  const args = isStringArray(rawArgs) ? rawArgs : [];
+  if (Arr.some(args, (arg) => pipe(arg, Str.includes("COLLIE_AGY_MCP")))) {
+    return null;
+  }
+  const fallback = Arr.join(Arr.map(Arr.prepend(args, command), posixQuote), " ");
+  const script = `if [ -n "$COLLIE_AGY_MCP" ]; then exec "$COLLIE_AGY_MCP"; else exec ${fallback}; fi`;
+  const env = existing["env"];
+  const wrapped: JsonObject = isJsonObject(env)
+    ? { command: "sh", args: ["-c", script], env }
+    : { command: "sh", args: ["-c", script] };
+  return wrapped;
+};
+
 const ensureAgyMcpConfig = Effect.fn("AntigravityDriver.ensureAgyMcpConfig")(function* (
   home: string,
 ) {
@@ -315,22 +344,39 @@ const ensureAgyMcpConfig = Effect.fn("AntigravityDriver.ensureAgyMcpConfig")(fun
     current = decoded.value;
   }
   const servers = isJsonObject(current["mcpServers"]) ? current["mcpServers"] : {};
-  if (servers["collie"] !== undefined) {
+  const nextEntry = wrapAgyMcpEntry(servers["collie"]);
+  if (nextEntry === null) {
     return;
   }
-  const updated: JsonObject = Object.assign({}, servers, { collie: COLLIE_AGY_MCP_ENTRY });
+  const updated: JsonObject = Object.assign({}, servers, { collie: nextEntry });
   const encoded = `${stringifyJson({ ...current, mcpServers: updated }, 2)}\n`;
   const tmp = `${file}.collie-${process.pid}`;
   yield* fs.writeFileString(tmp, encoded);
   yield* fs.rename(tmp, file);
 });
 
-const mcpBridgeScript = (url: string, token: string) => `#!${process.execPath}
+// WARNING: In a compiled Desktop bundle, process.execPath is collie-core, not bun; resolve bun/node from PATH or fall back to curl.
+export const mcpBridgeScript = (
+  url: string,
+  token: string,
+  runtime: string | null = which("bun") ?? which("node"),
+) => {
+  if (runtime === null) {
+    const qUrl = posixQuote(url);
+    const qAuth = posixQuote(`Authorization: Bearer ${token}`);
+    return `#!/bin/sh
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  res=$(curl -sS -X POST ${qUrl} -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -H ${qAuth} --data-binary "$line")
+  [ -n "$res" ] && printf '%s\\n' "$res" | sed -n 's/^data: *//; /^{/p'
+done
+`;
+  }
+  return `#!${runtime}
 const URL = ${stringifyJson(url)};
 const TOKEN = ${stringifyJson(token)};
 let buf = "";
-const dec = new TextDecoder();
-const reader = Bun.stdin.stream().getReader();
+process.stdin.setEncoding("utf8");
 const send = async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -356,10 +402,8 @@ const send = async (line) => {
   }
 };
 (async () => {
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
+  for await (const chunk of process.stdin) {
+    buf += chunk;
     let nl;
     while ((nl = buf.indexOf("\\n")) !== -1) {
       const line = buf.slice(0, nl);
@@ -369,6 +413,7 @@ const send = async (line) => {
   }
 })();
 `;
+};
 
 export const readAntigravityModels = Effect.fn("Antigravity.models")(function* (cwd: string) {
   const binary = which("agy");

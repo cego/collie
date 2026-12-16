@@ -1623,6 +1623,31 @@ fn project_backlog_unreadable(app: &mut App) {
     );
 }
 
+fn manager_catalogues(app: &mut App) {
+    let machine = &app.machines[0].machine;
+    let entry = |model: &str, label: &str, efforts: &[&str]| {
+        json!({
+            "model": model, "label": label, "description": null, "efforts": efforts,
+            "defaultEffort": null, "hidden": false, "from": "harness"
+        })
+    };
+    let at = "2026-12-09T11:59:00.000Z";
+    app.pages.settings.catalogues = serde_json::from_value(json!([{
+        "profile": machine.profile, "name": machine.name, "problem": null,
+        "catalogues": [
+            {"harness": "claude", "at": at, "entries": [
+                entry("opus", "Opus", &["low", "medium", "high", "max"]),
+                entry("sonnet", "Sonnet", &["low", "medium", "high"]),
+                entry("haiku", "Haiku", &[])
+            ]},
+            {"harness": "codex", "at": at, "entries": [
+                entry("gpt-6.2-sol", "GPT-6.2 Sol", &["low", "medium", "high", "xhigh"])
+            ]}
+        ]
+    }]))
+    .unwrap();
+}
+
 /// Collie's Project Manager tab, its terminal connected and its host answering `manager`.
 fn manager_scene(
     app: &mut App,
@@ -1633,6 +1658,7 @@ fn manager_scene(
     use base64::Engine;
     use collie_desktop_terminal::view::Tab;
     project(app);
+    manager_catalogues(app);
     app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");
     app.machines[0].projects[0].manager = Some(serde_json::from_value(face).unwrap());
     let window = |label: &str, used: f64| {
@@ -1723,6 +1749,7 @@ fn project_manager(app: &mut App) {
 
 fn project_rail(app: &mut App) {
     project(app);
+    manager_catalogues(app);
     app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");
     app.machines[0].projects[0].manager = Some(
         serde_json::from_value(json!({"terminal": "collie-manager-collie", "harness": "claude",

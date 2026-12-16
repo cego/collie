@@ -161,6 +161,7 @@ export const managerFace = (
           ? "waiting"
           : "asleep",
     overridden: project.manager !== undefined,
+    ...(project.manager !== undefined && { agentOverride: project.manager }),
     held: told?.held ?? 0,
     paused: project.wake?.paused === true,
     ...(woke !== undefined && { woke }),
@@ -280,6 +281,16 @@ export const openManager = (
         );
         settingsArgs.push("--settings", settings);
       }
+      const { compactAtTokens } = yield* loadDefaults(env.userDir).pipe(
+        Effect.orElseSucceed(() => ({ compactAtTokens: COMPACT_AT_TOKENS })),
+      );
+      // WARNING: twice compact_at_tokens leaves a turn room to pass it, so the size rotation comes before the harness compacts.
+      const compacts = yield* autoCompactWindowFor(
+        adapter,
+        Math.min(AUTO_COMPACT_MOST, Math.max(AUTO_COMPACT_LEAST, 2 * compactAtTokens)),
+        installedHelp,
+      );
+      const autoCompact = "passed" in compacts ? (compacts.passed ?? undefined) : undefined;
       let reported: JsonObject | undefined = undefined;
       if (adapter.id === "opencode") {
         const settings = yield* Schema.decodeEffect(OperatorsSettings)(
@@ -290,7 +301,7 @@ export const openManager = (
         yield* fs.writeFileString(path.join(pluginDir, "package.json"), OPENCODE_PLUGIN_PACKAGE);
         yield* fs.writeFileString(
           path.join(pluginDir, "index.js"),
-          opencodeUsage(path.join(own, OPENCODE_USAGE)),
+          opencodeUsage(path.join(own, OPENCODE_USAGE), autoCompact ?? null),
         );
         yield* fs.writeFileString(
           path.join(pluginDir, "tui.js"),
@@ -365,16 +376,6 @@ export const openManager = (
           Effect.ignore,
         );
       }
-      const { compactAtTokens } = yield* loadDefaults(env.userDir).pipe(
-        Effect.orElseSucceed(() => ({ compactAtTokens: COMPACT_AT_TOKENS })),
-      );
-      // WARNING: twice compact_at_tokens leaves a turn room to pass it, so the size rotation comes before the harness compacts.
-      const compacts = yield* autoCompactWindowFor(
-        adapter,
-        Math.min(AUTO_COMPACT_MOST, Math.max(AUTO_COMPACT_LEAST, 2 * compactAtTokens)),
-        installedHelp,
-      );
-      const autoCompact = "passed" in compacts ? (compacts.passed ?? undefined) : undefined;
       const terminal = managerTerminal(project.id);
       const homeOf: Record<string, string> = {};
       if (adapter.id === "claude") {
