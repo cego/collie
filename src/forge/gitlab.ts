@@ -72,7 +72,14 @@ import {
   viewerLogin,
   myMergeRequests,
 } from "./threads";
-import { changeFileOf, judgeComments, REVISION, shortSha, unavailable } from "./review";
+import {
+  changeFileOf,
+  judgeComments,
+  mergeReadback,
+  REVISION,
+  shortSha,
+  unavailable,
+} from "./review";
 import { markedBody, threadNote, writeThread } from "./discussion";
 import type { ForgeComment, MergeAnswer, ReviewRead } from "./review";
 
@@ -1461,7 +1468,7 @@ const unmerged: (
 });
 
 // WARNING: never `glab mr merge`, whose --auto-merge defaults on.
-function merge(ref: MrRef, head: string, cwd: string) {
+function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expectedTarget?: string) {
   const returned: Effect.Effect<MergeAnswer, never, ForgeHttp> = Effect.gen(function* () {
     const where = whereOf(ref);
     const reached = projectRest(ref, cwd);
@@ -1473,25 +1480,30 @@ function merge(ref: MrRef, head: string, cwd: string) {
       sha: head,
     });
     const after = yield* reached.rest(ReviewMr, route);
-    const mr = after.ok ? after.value : null;
-    const mergedSha = (said: typeof ReviewMr.Type) =>
-      said.merge_commit_sha ?? said.squash_commit_sha ?? said.sha ?? "";
+    const mr = after.ok
+      ? after.value
+      : merging.ok
+        ? Option.getOrNull(Schema.decodeUnknownOption(ReviewMr)(merging.value))
+        : null;
+    if (mr?.state === "merged") {
+      return mergeReadback(
+        expectedTarget,
+        {
+          target: mr.target_branch ?? "",
+          sha: mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha ?? "",
+          head: mr.sha ?? "",
+          by: mr.merge_user?.username ?? mr.merged_by?.username ?? "",
+          at: mr.merged_at ?? "",
+        },
+        merging.ok && mr.sha === head,
+      );
+    }
     if (merging.ok) {
-      const merged = mr ?? Option.getOrNull(Schema.decodeUnknownOption(ReviewMr)(merging.value));
-      return { _tag: "Merged", merged: merged === null ? "" : mergedSha(merged) };
+      return { _tag: "Transient", reason: `GitLab has not confirmed the merge of ${where}` };
     }
     const refusal = unmerged(merging, `GitLab refused to merge ${where}: ${merging.reason}`);
     if (mr === null) {
       return refusal;
-    }
-    if (mr.state === "merged") {
-      return {
-        _tag: "AlreadyMerged",
-        merged: mergedSha(mr),
-        head: mr.sha ?? "",
-        by: mr.merge_user?.username ?? mr.merged_by?.username ?? "",
-        at: mr.merged_at ?? "",
-      };
     }
     if ((mr.sha ?? "") !== head) {
       return { _tag: "HeadMoved", head: mr.sha ?? "" };

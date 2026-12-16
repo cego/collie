@@ -71,6 +71,7 @@ import {
 import {
   changeFileOf,
   judgeComments,
+  mergeReadback,
   QUEUE_MERGERS,
   REVISION,
   shortSha,
@@ -1267,13 +1268,18 @@ const unmerged: (
   reason,
 });
 
-const alreadyMerged: (pull: Merged) => MergeAnswer = (pull) => ({
-  _tag: "AlreadyMerged",
-  merged: pull.mergeCommit?.oid ?? "",
-  head: pull.headRefOid ?? "",
-  by: pull.mergedBy?.login ?? "",
-  at: pull.mergedAt ?? "",
-});
+const mergedPull = (pull: Merged, expectedTarget: string | undefined, ours = false) =>
+  mergeReadback(
+    expectedTarget,
+    {
+      target: pull.baseRefName ?? "",
+      sha: pull.mergeCommit?.oid ?? "",
+      head: pull.headRefOid ?? "",
+      by: pull.mergedBy?.login ?? "",
+      at: pull.mergedAt ?? "",
+    },
+    ours,
+  );
 
 const readMergedPull = (ref: MrRef, cwd: string) => {
   const [owner, name = ""] = Str.split(mrPath(ref), "/");
@@ -1322,7 +1328,7 @@ const mergeQueued: (
       : { _tag: "HeadMoved", head: pull.headRefOid ?? "" };
   const before = yield* read;
   if (before?.state === "MERGED") {
-    return alreadyMerged(before);
+    return mergedPull(before, expectedTarget);
   }
   const movedBefore =
     targetChange(expectedTarget, before?.baseRefName, where) ??
@@ -1338,7 +1344,7 @@ const mergeQueued: (
     if (!enqueued.ok) {
       const after = yield* read;
       if (after?.state === "MERGED") {
-        return alreadyMerged(after);
+        return mergedPull(after, expectedTarget);
       }
       return (
         (after === null ? undefined : moved(after)) ??
@@ -1352,9 +1358,11 @@ const mergeQueued: (
     yield* Effect.sleep(QUEUE_POLL);
     const pull = yield* read;
     if (pull?.state === "MERGED") {
-      return (pull.headRefOid ?? "") === head && QUEUE_MERGERS.has(pull.mergedBy?.login ?? "")
-        ? { _tag: "Merged", merged: pull.mergeCommit?.oid ?? "" }
-        : alreadyMerged(pull);
+      return mergedPull(
+        pull,
+        expectedTarget,
+        pull.headRefOid === head && QUEUE_MERGERS.has(pull.mergedBy?.login ?? ""),
+      );
     }
     const movedNow = pull === null ? undefined : moved(pull);
     if (movedNow !== undefined) {
@@ -1439,15 +1447,15 @@ function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expect
       merge_method: Str.toLowerCase(method.value.repository.viewerDefaultMergeMethod),
     });
     const pull = yield* read;
+    if (pull?.state === "MERGED") {
+      return mergedPull(pull, expectedTarget, merging.ok && pull.headRefOid === head);
+    }
     if (merging.ok) {
-      return { _tag: "Merged", merged: pull?.mergeCommit?.oid ?? "" };
+      return { _tag: "Transient", reason: `GitHub has not confirmed the merge of ${where}` };
     }
     const refusal = unmerged(merging, `GitHub refused to merge ${where}: ${merging.reason}`);
     if (pull === null) {
       return refusal;
-    }
-    if (pull.state === "MERGED") {
-      return alreadyMerged(pull);
     }
     if ((pull.headRefOid ?? "") !== head) {
       return { _tag: "HeadMoved", head: pull.headRefOid ?? "" };

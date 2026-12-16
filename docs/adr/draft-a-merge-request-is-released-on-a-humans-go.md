@@ -229,8 +229,9 @@ Collie reads the tag back on origin rather than from the Output. Each agent step
 its Clearance.
 
 **D8. A merge does not stop the Run that lands it.** Before it merges, the Run records an
-attempt to land that merge request, naming the head. The attempt becomes landed when the
-forge answers the merge, and is withdrawn on a refusal or when the forge says the merge
+attempt to land that merge request, naming the head and approved target branch. The
+forge must confirm that destination on both direct and queued merges before the
+attempt becomes landed. The attempt is withdrawn on a refusal or when the forge says the merge
 request was already merged. When that merge request merges, the merge watch leaves the
 landing Run running, and the Runs it was started from too. It spares a Run whose attempt
 is in flight, too. It still stops every other Run of the Task. If a human merges the merge
@@ -238,16 +239,17 @@ request by hand first, the Release Run is stopped, as before.
 
 A restart can lose the forge's answer. An attempt left by an earlier host is then settled
 on the forge's word, the same way by the replayed merge and by the watch. A merge by
-Collie's login, at the attempt's head, no earlier than the attempt, is the lost answer.
-Any other merge is someone else's: the attempt is withdrawn and the Runs are stopped.
-Collie's login is the operator's own, so a hand merge by that login, at the very head the
-go approved, after the attempt, cannot be told from Collie's. It is taken as the merge the
-go asked for.
+Collie's login or GitHub's queue, at the attempt's head and into its recorded target,
+no earlier than the attempt, is the lost answer. An older attempt without a recorded
+target cannot establish that match. For any other merge the host withdraws the
+attempt and stops the Runs. A hand merge by the operator's login that matches all
+those facts cannot be distinguished from Collie's and counts as the approved merge.
 
 **D9. A release that failed after its merge is finished, not started again.** A failed
 Release Run offers `Release again`. A Release Run started on a merge request that is
 already merged goes on only where it takes over the landing of a Run that landed it and
-ended without succeeding, at the merged commit the forge reports. It then:
+ended without succeeding. Both the merged commit and the target branch the forge
+reports must match that Run's landing. It then:
 
 - skips the wait, the first go, the merge request's stage and the merge, because that go
   was spent;

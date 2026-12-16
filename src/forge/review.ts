@@ -59,6 +59,12 @@ export const QUEUE_MERGERS: ReadonlySet<string> = new Set([
 export type MergeAnswer =
   | { readonly _tag: "Merged"; readonly merged: string }
   | {
+      readonly _tag: "MergedOutside";
+      readonly sha: string;
+      readonly by: string;
+      readonly at: string;
+    }
+  | {
       readonly _tag: "AlreadyMerged";
       readonly merged: string;
       readonly head: string;
@@ -69,6 +75,19 @@ export type MergeAnswer =
   | { readonly _tag: "TargetMoved"; readonly target: string }
   | { readonly _tag: "Refused"; readonly reason: string; readonly integration?: boolean }
   | { readonly _tag: "Transient"; readonly reason: string };
+
+export const mergeReadback: (
+  expectedTarget: string | undefined,
+  observed: { target: string; head: string; sha: string; by: string; at: string },
+  ours: boolean,
+) => MergeAnswer = (expectedTarget, { target, head, sha, by, at }, ours) => {
+  if (expectedTarget !== undefined && target !== expectedTarget) {
+    return { _tag: "MergedOutside", sha, by, at };
+  }
+  return ours
+    ? { _tag: "Merged", merged: sha }
+    : { _tag: "AlreadyMerged", merged: sha, head, by, at };
+};
 
 export function judgeComments(
   comments: ReadonlyArray<ForgeComment>,

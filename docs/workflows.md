@@ -912,7 +912,9 @@ wait before the go waits, and a Hold or Stop ends that wait. The go no longer ho
 head or target changed, a comment is unanswered, the pipeline failed, changes are requested, the forge
 refuses the merge, or the merge request was merged or closed: the claim is given back, and
 the Run says why on its log and waits for a fresh go. Where it holds, Collie merges at exactly the head the go named — never an admin
-merge, never auto-merge. A head that moved before the merge gives the claim back and goes
+merge, never auto-merge. Collie records the approved branch with the head before
+submitting the merge. A merge into another branch cannot authorize a tag, even
+if GitHub's queue or Collie's own login merged the same head. A head that moved before the merge gives the claim back and goes
 back to waiting. A merge the forge refuses is read once more at that head: where it is no
 longer ready, as when another merge left it in conflict with its target branch, the claim is
 given back, the Run says why on its log and goes back to waiting. A confirmed target
@@ -1010,8 +1012,9 @@ production carries the merge.
 application `… released as <tag>, in production`, with `<mr> was left open, and stage rolled
 back` after staging the merge request, or with what stopped it. A rollback the forge cannot
 show fails the Run and keeps the claim. A failed Run offers **Release again**: before the merge it is a fresh
-release; after it, the new Run takes over the failed Run's landing — never a merge someone
-made outside a Release Run — and only tags, asking to adopt the claim the failed Run kept. For an application it
+release. After the merge the new Run takes over only if the forge confirms the failed
+Run's recorded commit and target branch. An older record missing the branch cannot
+authorize a tag. The new Run asks to adopt the claim the failed Run kept. For an application it
 finishes the tag that already carries the merge, stage included, and asks `production`
 afresh; where production already carries the merge it asks nothing and ends. A Run whose
 checkout was refused offers **Release again** only where another would get past its
