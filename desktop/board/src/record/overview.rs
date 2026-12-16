@@ -914,12 +914,15 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
 
 fn standing(record: &Record, task: &Task, k: &Kit) -> El {
     let mut body = vec![
-        text(format!("{} · {}", card_state_label(task), task.sentence))
-            .key("overview-state-said")
-            .font(k.ty.text_small)
-            .color(k.c.text_base)
-            .wrap()
-            .w_full(),
+        text(match task.sentence.trim() {
+            "" => card_state_label(task),
+            sentence => format!("{} · {sentence}", card_state_label(task)),
+        })
+        .key("overview-state-said")
+        .font(k.ty.text_small)
+        .color(k.c.text_base)
+        .wrap()
+        .w_full(),
     ];
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
         body.push(
@@ -972,9 +975,7 @@ fn checks_line(record: &Record, k: &Kit) -> Option<El> {
         said = format!("{said}; not proved: {}", open.join(", "));
     }
     Some(
-        Button::new(said)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
+        listed(said)
             .help("Open Evidence")
             .on_press(|app: &mut App| app.show_tab("evidence"))
             .build(k)
@@ -1199,7 +1200,16 @@ fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> 
             said = format!("{said} · asks you");
         }
         let pick = run.clone();
+        let line = said.clone();
         Button::new(said)
+            .label_with(move |font, ink| {
+                text(line)
+                    .font(font)
+                    .color(ink)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0)
+            })
             .variant(if shown {
                 ButtonVariant::Contrast
             } else {
@@ -1555,9 +1565,7 @@ fn review_row(app: &App, read: &TaskChangesSuccess, one: &TaskReview, k: &Kit) -
         machine_of(app, &one.installation)
     );
     let (installation, run, from) = (one.installation.clone(), one.run.clone(), key.clone());
-    Button::new(said)
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
+    listed(said)
         .on_press(move |app: &mut App| {
             app.open_from_overview(installation.clone(), run.clone(), "review", from.clone())
         })
@@ -1583,9 +1591,7 @@ fn located(one: &TaskReview, k: &Kit) -> Vec<El> {
             let (installation, run, from) =
                 (one.installation.clone(), one.run.clone(), key.clone());
             Some(
-                Button::new(said)
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
+                listed(said)
                     .on_press(move |app: &mut App| {
                         app.open_overview_finding(
                             installation.clone(),
@@ -1686,19 +1692,7 @@ fn evidence_row(app: &App, one: &TaskRun, item: &Artefact, k: &Kit) -> El {
         item.revision,
         key.clone(),
     );
-    let shown = said.clone();
-    Button::new(said)
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
-        .label_with(move |font, ink| {
-            text(shown.clone())
-                .font(font)
-                .color(ink)
-                .truncate()
-                .help_when_truncated(shown)
-                .min_w(0.0)
-                .shrink()
-        })
+    listed(said)
         .on_press(move |app: &mut App| {
             app.open_evidence(
                 installation.clone(),
@@ -1710,6 +1704,22 @@ fn evidence_row(app: &App, one: &TaskRun, item: &Artefact, k: &Kit) -> El {
         })
         .build(k)
         .key(key)
+}
+
+fn listed(said: String) -> Button {
+    let shown = said.clone();
+    Button::new(said)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .label_with(move |font, ink| {
+            text(shown.clone())
+                .font(font)
+                .color(ink)
+                .truncate()
+                .help_when_truncated(shown)
+                .grow(1.0)
+                .min_w(0.0)
+        })
 }
 
 /// The earlier pages kept in front of a newest read, unless entries between them are missing.

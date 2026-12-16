@@ -298,10 +298,20 @@ pub fn related_tasks(
                     .map(|one| one.name.clone())
             })
             .unwrap_or_else(|| "No Project".to_string());
+        let said = format!("{} · {named}", one.task.name);
+        let line = said.clone();
         list = list.child(
-            Button::new(format!("{} · {named}", one.task.name))
+            Button::new(said)
                 .variant(ButtonVariant::Ghost)
                 .expanded(true)
+                .label_with(move |font, ink| {
+                    text(line)
+                        .font(font)
+                        .color(ink)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0)
+                })
                 .on_press_tx(move |app: &mut App, tx: &mut Tx| {
                     app.open_scope(scope.clone(), tx);
                     app.click_card(&key, false);

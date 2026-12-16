@@ -374,7 +374,7 @@ fn cell(k: &Kit, said: impl Into<String>, width: f32) -> El {
     text(said.into())
         .font(k.ty.small)
         .color(k.c.text_muted)
-        .truncate()
+        .wrap()
         .w(width)
         .shrink()
         .a11y_hidden()
@@ -385,6 +385,7 @@ const PROJECT: f32 = 150.0;
 const ENDING: f32 = 104.0;
 const MR: f32 = 90.0;
 const WHEN: f32 = 176.0;
+const RESTORE: f32 = 72.0;
 
 fn columns(k: &Kit) -> El {
     row()
@@ -401,10 +402,10 @@ fn columns(k: &Kit) -> El {
         .child(cell(k, "Ending", ENDING))
         .child(cell(k, "MR", MR))
         .child(cell(k, "Archived", WHEN))
-        .child(el().w(72.0))
+        .child(el().w(RESTORE))
 }
 
-fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
+fn task_row(app: &App, k: &Kit, task: &FinishedTask, compact: bool) -> El {
     let state = &app.pages.archived;
     let project = task
         .project_id
@@ -449,37 +450,49 @@ fn task_row(app: &App, k: &Kit, task: &FinishedTask) -> El {
         title =
             title.on_press(move |app: &mut App| app.open_archived_task(task.clone(), run.clone()));
     }
-    row()
+    let line = row()
         .key(format!("archived-task-{}-{}", task.installation, task.task))
         .role("group")
         .label(said.join(" · "))
         .w_full()
         .gap(12.0)
-        .center_y()
-        .child(title)
-        .child(cell(k, project, PROJECT))
-        .child(cell(k, ending, ENDING))
-        .child(cell(k, mr, MR))
-        .child(
+        .center_y();
+    let line = if compact {
+        line.child(
             col()
-                .w(WHEN)
-                .shrink()
-                .a11y_hidden()
-                .child(cell(k, at, WHEN).w_full())
-                .children(why.map(|why| cell(k, why, WHEN).w_full())),
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(title.w_full())
+                .child(muted(k, said[1..].join(" · ")).a11y_hidden()),
         )
-        .child(
-            Button::new("Restore")
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Small)
-                .help("Put it back in Done")
-                .on_press(move |app: &mut App| app.restore_task(installation.clone(), id.clone()))
-                .build(k)
-                .key(format!(
-                    "archived-restore-{}-{}",
-                    task.installation, task.task
-                )),
-        )
+    } else {
+        line.child(title)
+            .child(cell(k, project, PROJECT))
+            .child(cell(k, ending, ENDING))
+            .child(cell(k, mr, MR))
+            .child(
+                col()
+                    .w(WHEN)
+                    .shrink()
+                    .a11y_hidden()
+                    .child(cell(k, at, WHEN).w_full())
+                    .children(why.map(|why| cell(k, why, WHEN).w_full())),
+            )
+    };
+    line.child(
+        Button::new("Restore")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .help("Put it back in Done")
+            .on_press(move |app: &mut App| app.restore_task(installation.clone(), id.clone()))
+            .build(k)
+            .w(RESTORE)
+            .key(format!(
+                "archived-restore-{}-{}",
+                task.installation, task.task
+            )),
+    )
 }
 
 fn tasks_section(app: &App, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
@@ -512,10 +525,11 @@ fn tasks_section(app: &App, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
             app.choose_archived_project(chosen);
         })
         .build(k, layer);
-    let filters = row()
+    let compact = app.nav.page_width.is_some_and(|width| width < 880.0);
+    let filters = if compact { col() } else { row().center_y() };
+    let filters = filters
         .w_full()
         .gap(8.0)
-        .center_y()
         .child(
             TextInput::new(&state.query)
                 .width(None)
@@ -531,10 +545,10 @@ fn tasks_section(app: &App, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
         .child(el().key("archived-project").child(select));
     let shown = state.shown();
     let mut part = vec![heading(k, "Tasks"), filters];
-    if !shown.is_empty() {
+    if !compact && !shown.is_empty() {
         part.push(columns(k));
     }
-    part.extend(shown.iter().map(|task| task_row(app, k, task)));
+    part.extend(shown.iter().map(|task| task_row(app, k, task, compact)));
     for (installation, source) in &state.sources {
         let machine = app.machine_name(installation);
         if source.reading {
@@ -631,13 +645,14 @@ fn projects_section(app: &App, k: &Kit) -> Vec<El> {
         part.push(
             row()
                 .key(format!("archived-project-{key}"))
+                .flex_wrap()
                 .role("group")
                 .label(said.join(" · "))
                 .w_full()
                 .gap(12.0)
                 .center_y()
                 .child(
-                    row().grow(1.0).shrink().min_w(0.0).child(
+                    row().grow(1.0).shrink().min_w(TITLE).child(
                         text(said[0].clone())
                             .font(k.ty.body_medium)
                             .color(k.c.text_strong)

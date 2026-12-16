@@ -658,8 +658,11 @@ Desktop draws the same Tasks as the loop they go round, in four columns by the p
 host serves: **Planning**, **Building**, **Review & test** and **Done**. Each column's head
 counts its Tasks and, in amber, how many need you; inside it, Tasks that need you come
 first, then the newest. A card that needs you wears an amber **Needs you** chip, and the
-sidebar counts those per Project. Done is a quiet list, a line per Task with how it ended,
-the day and its Project, unseen first, with **Archived Tasks** at its foot. A Task from a
+sidebar counts those per Project. Done is a quiet list, a line per Task with its Project's dot,
+how it ended and when, under day headings, newest first: unseen Tasks' days come first, headed
+**Unseen · Today** and so on, then the rest. A run of one name from one Project folds into a line
+with its count, which opens to show them; an unseen fold says so and opening it acknowledges
+nothing. **Archived Tasks** is at its foot. A Task from a
 host that serves no phase is drawn in Building with no chip, its question still on its
 card. The headline says `N need you · moving · plans ready to hand over · quiet`, leaving
 out a clause that counts nothing. **Needs you only** dims every other card and leaves the
@@ -2951,7 +2954,8 @@ stays open across tabs and the Task's Runs while the Task is open.
 The header gives the Task's state, its title, its next move as one button, **Steer…** while
 the Task works outside Planning, **Details**, and a menu with the card menu's actions; an
 archived Task, read only, shows none of them. Below the title, a line names its Phase, its
-Project, its Machine where it is not this computer, and "Run N of M", which opens **Flow**.
+Project, its Machine where it is not this computer, and "Run N of M", which opens **Flow** where
+the record has one.
 
 **Overview** puts what needs you first: each open decision with the Workflow, Run, Machine and
 agent it comes from, answered in place as the question dialog answers it. Then **Now**: how

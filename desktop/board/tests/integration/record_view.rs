@@ -1893,6 +1893,46 @@ fn a_cards_flow_strip_opens_its_record_on_flow_with_the_active_step_chosen_never
     assert!(shown.iter().any(|k| k == "inspector"), "{shown:?}");
 }
 
+#[test]
+fn the_chosen_step_stays_in_view_once_its_inspector_shortens_the_map() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    runtime.update(|app, _| {
+        app.open_record("inst-build".into(), "r1".into(), "Build box".into(), None)
+    });
+    let flows: Value = serde_json::from_str(include_str!("../../../fixtures/flows.json")).unwrap();
+    harness
+        .fake
+        .push("runDetail", Ok(detail(json!({"flow": flows["before"]}))));
+    for at in [100.0, 200.0, 300.0, 400.0] {
+        settle(&mut runtime, &harness, at);
+    }
+    let current = &flows["before"]["current"];
+    assert!(keys(&runtime).iter().any(|k| k == "inspector"));
+    let rect = |key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let [_, top, _, height] = rect("flow-map-scroll");
+    let step = format!(
+        "flow-{}-{}",
+        current["run"].as_str().unwrap(),
+        current["node"].as_str().unwrap()
+    );
+    let [_, y, _, h] = rect(&step);
+    assert!(
+        y >= top && y + h <= top + height,
+        "{step} at {y}..{} is outside the map's {top}..{}",
+        y + h,
+        top + height
+    );
+}
+
 fn width_of(runtime: &Runtime<App>, key: &str) -> f32 {
     runtime
         .elements()
