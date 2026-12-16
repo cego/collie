@@ -93,6 +93,7 @@ export const enter = (world: World, extra: Record<string, string> = {}) => {
   delete Bun.env.OTEL_EXPORTER_OTLP_ENDPOINT;
   delete Bun.env.HC_SESSION;
   delete Bun.env.XDG_CONFIG_HOME;
+  delete Bun.env.SHELL;
   Object.assign(Bun.env, {
     ...GIT_QUIET,
     TMPDIR: world.live,
