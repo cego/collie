@@ -1962,6 +1962,8 @@ take the first two together and record why the third can wait.
 ```sh
 collie --json run findings run-a
 collie --json run action run-a implement-selected --input 'findings=["run-a-F1","run-a-F2"]' --request-id picked-1
+collie --json run action run-a investigate-further --input 'findings=["run-a-F3"]' --request-id probe-1
+collie --json run action run-a plan-this --input 'findings=["run-a-F3"]' --request-id plan-1
 collie --json run finding run-a run-a-F3 --dismiss "Covered by the retry tests"
 collie --json run finding run-a run-a-F3 --reopen
 ```
@@ -1970,7 +1972,10 @@ On success `data` contains `{run, findings}`, `{run, from, offer}` (the new Run,
 and offer), or `{run, finding}` (the disposition receipt). Each finding read includes
 `id`, `status`, the underlying `judgement` and any `disposition` with `by`, `at` and
 the dismissal `reason` or the take's `offer` and child `run`. Older records without
-stamped IDs receive deterministic IDs when read. Retry with the same request ID and
+stamped IDs receive deterministic IDs when read. Single-finding offers (`investigate-further`,
+`plan-this`) require exactly one actionable ID in `findings` and bind the child's `goal` on
+the host from that finding's evidence, location and report reference (refusing extra `goal`
+overrides or zero/multiple IDs). Retry with the same request ID and
 arguments, including the same attachments in order.
 
 Chat reads `collie_run` with `{"run":"run-a"}`. Chat's `collie_do` and the board's

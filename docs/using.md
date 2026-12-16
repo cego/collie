@@ -3144,13 +3144,17 @@ and the list says nobody is live on the Run to take them. Desktop never edits th
 agent does, and the Plan & chat tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 
-In **Review & test**, **Findings** shows evidence and the current status. Tick the
-findings to include and use **Implement selected** to start one Run. A suggested fix
-starts checked, as does a blocking finding without a suggestion. Settled findings leave
-the selection. **Dismiss** needs a reason. **Reopen** restores the original judgement.
-A taken finding links to its child. Older Machines still show text and location links.
-A settled card waits while actionable findings have an eligible many offer. Clearing the
-last one releases that hold, and any outstanding merge request or plan still counts.
+In **Review & test**, **Findings** shows evidence, basis, suggestion and the current status,
+aligned to the record's left edge. Tick the findings to include and use a many-offer button
+(**Implement selected** or **Improve**) to start one Run. A suggested fix starts checked, as
+does a blocking finding without a suggestion. Beside each actionable finding, single-finding
+offers (**Investigate further**, **Plan this**) act on that row's ID alone, independent of
+the checkboxes; an unavailable offer stays disabled with its reason. Settled findings leave
+the selection and hide row actions. **Dismiss** needs a reason. **Reopen** restores the
+original judgement. A taken finding links to its child. Older Machines still show text and
+location links without unsupported actions. A settled card waits while actionable findings
+have an eligible many offer. Clearing the last one (by taking or dismissing) releases that
+hold, and any outstanding merge request or plan still counts.
 
 **Review & test** puts what says whether the Task is ready to ship beside its diff, from the
 top. The **Gate** says one fact a line, each with where it comes from: the merge request's

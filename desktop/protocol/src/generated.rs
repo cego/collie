@@ -909,6 +909,8 @@ pub struct Offer {
 pub enum Selects {
     #[serde(rename = "many")]
     Many,
+    #[serde(rename = "one")]
+    One,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

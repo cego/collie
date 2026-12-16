@@ -1621,3 +1621,62 @@ fn finding_choices_survive_refresh_and_only_checked_open_ids_reach_the_source_ma
         json!({"_tag":"Invoke","runId":"r1","offer":"choose","input":{"findings":["c"]}})
     );
 }
+
+#[test]
+fn one_finding_offer_sends_row_id_independent_of_checkboxes_and_hides_when_settled() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_finding(&harness);
+    let mut read = detail(HEAD, &[]);
+    read["detail"]["findings"] = json!([
+        {"id":"a","status":"open","title":"Retry","severity":"major"},
+        {"id":"b","status":"disputed","title":"Cache","severity":"minor","suggested":"fix"},
+        {"id":"c","status":"open","title":"Expiry","severity":"minor"}
+    ]);
+    harness.fake.push("runDetail", Ok(read.clone()));
+    harness.fake.answer(
+        "offers",
+        Ok(json!([
+            {"id":"choose","title":"Implement selected","workflow":"implement","selects":"many","kind":"action","primary":true},
+            {"id":"investigate-further","title":"Investigate further","workflow":"investigate","selects":"one","kind":"action","primary":false},
+            {"id":"plan-this","title":"Plan this","workflow":"plan","selects":"one","kind":"action","primary":false,"unavailable":"Needs plan sign-in"}
+        ])),
+    );
+    settle(&mut runtime, &harness, 200.0);
+    for width in [1700.0, 1050.0] {
+        runtime.set_viewport((width, 1400.0), 1.0);
+        runtime.settle_all();
+        runtime.frame(0.0);
+        let x = |key: &str| {
+            runtime
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key}"))
+                .rect[0]
+        };
+        assert!(
+            (x("review") - x("finding-one-row-0")).abs() < 1.0,
+            "one-offer row not left-aligned at {width}"
+        );
+    }
+    assert!(said(&runtime, "Needs plan sign-in"));
+    let before = harness.fake.asked_of("act").len();
+    press(&mut runtime, "finding-one-plan-this-2", 250.0);
+    assert_eq!(harness.fake.asked_of("act").len(), before);
+
+    press(&mut runtime, "finding-one-investigate-further-2", 300.0);
+    let sent = harness.fake.asked_of("act");
+    let last = sent.last().unwrap();
+    assert_eq!(last["installation"], "inst-build");
+    assert_eq!(
+        last["action"],
+        json!({"_tag":"Invoke","runId":"r1","offer":"investigate-further","input":{"findings":["c"]}})
+    );
+
+    read["detail"]["findings"][2]["status"] = json!("taken");
+    read["detail"]["revision"]["seq"] = json!(9.0);
+    harness.fake.push("runDetail", Ok(read));
+    settle(&mut runtime, &harness, 400.0);
+    assert!(runtime.find("finding-one-investigate-further-2").is_none());
+    assert!(runtime.find("finding-one-plan-this-2").is_none());
+}

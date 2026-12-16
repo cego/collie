@@ -1,6 +1,7 @@
 import { defineWorkflow } from "collie";
 import { Schema } from "effect";
 import review, { IMPROVE_ACTION, ReviewInputFields, runReview } from "./review.workflow.ts";
+import { reviewFindingOffers } from "./selected.ts";
 
 export default defineWorkflow({
   ...review,
@@ -15,6 +16,6 @@ export default defineWorkflow({
     ),
   }),
   follows: undefined,
-  actions: [IMPROVE_ACTION],
+  actions: [IMPROVE_ACTION, ...reviewFindingOffers],
   run: ({ input }) => runReview({ ...input, improving: true }),
 });

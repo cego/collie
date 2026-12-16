@@ -4,6 +4,7 @@ import { Host, leaveOutstanding, Run, agentWork, contentOf, defineWorkflow, step
 import { Effect, Schema } from "effect";
 import markdown from "./investigate.md" with { type: "text" };
 import { measuredBy } from "./measuring.ts";
+import { selectedOffers } from "./selected.ts";
 
 const Findings = Schema.Struct({
   summary: Schema.String,
@@ -41,17 +42,7 @@ export default defineWorkflow({
   hints: { goal: "goal" },
   checkout: "branch",
   closes: "reported",
-  actions: [
-    {
-      id: "implement-selected",
-      title: "Implement selected",
-      workflow: "implement",
-      selects: "many",
-      arguments: { findings: Schema.Array(Schema.String) },
-      inputs: { plan: "run-dir" },
-      eligible: (facts) => facts.succeeded && facts.openFindings > 0,
-    },
-  ],
+  actions: [...selectedOffers],
   run: ({ input }) =>
     Effect.gen(function* () {
       const run = yield* Run;

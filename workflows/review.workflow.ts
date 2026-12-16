@@ -42,6 +42,7 @@ import {
 import type { ActionProvider, Finding, SynthesisReport, Woke, Answered } from "collie";
 import { Effect, FileSystem, Schema } from "effect";
 import { connection } from "./connections.ts";
+import { reviewFindingOffers } from "./selected.ts";
 import { reassess, repliesTo, formatReplies } from "./reassessment.ts";
 import * as Activity from "effect/workflow/Activity";
 import {
@@ -1170,6 +1171,7 @@ export default defineWorkflow({
   outcome: { fixed: "review" },
   actions: [
     IMPROVE_ACTION,
+    ...reviewFindingOffers,
     {
       id: "run-again",
       title: "Review again",

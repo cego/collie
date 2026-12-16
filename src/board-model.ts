@@ -233,7 +233,7 @@ export const BoardChild = Schema.Struct({
 export type BoardChild = typeof BoardChild.Type;
 
 export const BoardOffer = Schema.Struct({
-  selects: Schema.optionalKey(Schema.Literal("many")),
+  selects: Schema.optionalKey(Schema.Literals(["many", "one"])),
   id: Schema.String,
   title: Schema.String,
   run: Schema.optionalKey(Schema.String),
@@ -1392,7 +1392,7 @@ export const RecordUnchanged = Schema.TaggedStruct("Unchanged", { revision: RunR
 export type RecordUnchanged = typeof RecordUnchanged.Type;
 
 export const OfferView = Schema.Struct({
-  selects: Schema.optionalKey(Schema.Literal("many")),
+  selects: Schema.optionalKey(Schema.Literals(["many", "one"])),
   unread: Schema.optionalKey(Schema.Boolean),
   pinsHead: Schema.optionalKey(Schema.Boolean),
   releaseSet: Schema.optionalKey(Schema.Boolean),

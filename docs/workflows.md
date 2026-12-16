@@ -552,7 +552,9 @@ Tasks. Invoking it requires explicit finding IDs; a direct legacy `review-improv
 without IDs takes only the remaining actionable findings at that head. Only the selected
 findings go to the fixer and the re-review's fix obligations; unselected findings keep their
 ID, judgement, head and note in the ledger and remain actionable on the resulting Run. One
-Improve runs at a time per change.
+Improve runs at a time per change. **Investigate further** and **Plan this** are
+single-finding (`one`) offers that bind the child's `goal` from one actionable finding's
+evidence, location and review report reference and mark that finding as taken.
 
 Module: [`workflows/review.workflow.ts`](../workflows/review.workflow.ts), with its prompts
 in [`workflows/review.md`](../workflows/review.md).
@@ -1372,9 +1374,10 @@ optionally, the branch with `branch`. A remote start can name the repository by 
 
 **What happens:** one investigator works in the Run's own checkout and returns
 `{ summary, findings: [{ what, evidence }] }`. It changes only what the goal asks,
-has no proof gate and offers **Implement selected** when observations remain. Each
-observation retains its evidence, a stable Run-scoped ID and the report reference when
-supplied. One invocation starts one Implement Run. The host reports
+has no proof gate and offers **Implement selected** (`many`), **Investigate further** (`one`)
+and **Plan this** (`one`) when observations remain. Each observation retains its evidence, a
+stable Run-scoped ID and the report reference when supplied. One invocation starts one child
+Run and marks the chosen finding(s) as taken. The host reports
 the result to the agent that started it, then closes the investigator and its Task
 workspace unless another Run or a human pane needs it (`closes: "reported"`).
 

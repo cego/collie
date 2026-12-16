@@ -324,6 +324,7 @@ test(
           hostHandle.child
             .kill({ killSignal: "SIGKILL" })
             .pipe(
+              Effect.ignore,
               Effect.andThen(hostHandle.child.exitCode.pipe(Effect.ignore)),
               Effect.andThen(stopHost(rig.stateDir).pipe(Effect.ignore)),
             ),

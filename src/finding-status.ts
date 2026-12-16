@@ -198,22 +198,69 @@ const idsAreStrings = Schema.is(Schema.Array(Schema.String));
 export const chooseFindings = Effect.fn("Findings.choose")(function* (
   dir: string,
   given: Schema.Json | undefined,
-  explicit: boolean,
+  mode: "many" | "one" | "direct",
 ) {
   const open = Arr.map(Arr.filter(yield* findingsWithStatus(dir), actionable), (one) => one.id!);
   const ids = given === undefined ? [] : given;
   if (
     !idsAreStrings(ids) ||
-    (explicit && !ids.length) ||
+    (mode === "many" && !ids.length) ||
+    (mode === "one" && ids.length !== 1) ||
     new Set(ids).size !== ids.length ||
     Arr.some(ids, (id) => !open.includes(id)) ||
     !open.length
   ) {
     return yield* new HostRefused({
-      reason: "Choose distinct, actionable finding IDs on this Run",
+      reason:
+        mode === "one"
+          ? "Choose exactly one actionable finding ID on this Run"
+          : "Choose distinct, actionable finding IDs on this Run",
     });
   }
   return ids.length ? ids : open;
+});
+
+export const findingGoal = Effect.fn("Findings.goal")(function* (
+  sourceRun: string,
+  sourceDir: string,
+  finding: ReviewFinding,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const reviewPath = `${sourceDir}/${REVIEW_FILE}`;
+  const findingsPath = `${sourceDir}/${FINDINGS_FILE}`;
+  const origin =
+    finding.report !== undefined && Str.trim(finding.report) !== ""
+      ? Str.trim(finding.report)
+      : (yield* fs.exists(reviewPath).pipe(Effect.orElseSucceed(() => false)))
+        ? reviewPath
+        : (yield* fs.exists(findingsPath).pipe(Effect.orElseSucceed(() => false)))
+          ? findingsPath
+          : null;
+  const place =
+    finding.file === null
+      ? null
+      : finding.line === null
+        ? finding.file
+        : `${finding.file}:${finding.line}`;
+  const lines = [
+    `${finding.id ?? sourceRun}: ${finding.title} (${finding.severity})`,
+    `Source: ${sourceRun}${finding.id === undefined ? "" : ` · ${finding.id}`}`,
+    ...(origin === null ? [] : [`Source report: ${origin}`]),
+    ...(place === null ? [] : [`Location: ${place}`]),
+    ...(finding.detail === null || Str.trim(finding.detail) === ""
+      ? []
+      : [`Detail: ${Str.trim(finding.detail)}`]),
+    ...(finding.basis === undefined || Str.trim(finding.basis) === ""
+      ? []
+      : [`Basis: ${Str.trim(finding.basis)}`]),
+    ...(finding.evidence === undefined || Str.trim(finding.evidence) === ""
+      ? []
+      : [`Evidence: ${Str.trim(finding.evidence)}`]),
+    ...(finding.note === undefined || Str.trim(finding.note) === ""
+      ? []
+      : [`Note: ${Str.trim(finding.note)}`]),
+  ];
+  return Arr.join(lines, "\n");
 });
 
 export const finishSelection = Effect.fn("Findings.finish")(function* (

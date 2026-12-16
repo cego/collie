@@ -291,6 +291,7 @@ import {
   changingFindings,
   Selection,
   chooseFindings,
+  findingGoal,
   finishSelection,
   findingsWithStatus,
   OPEN_FINDINGS,
@@ -2252,6 +2253,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | "diff-target"
     | "branch"
     | "merge-request"
+    | "finding"
     | "started-with";
 
   export interface FollowUp {
@@ -2264,7 +2266,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly when: "succeeded" | "failed" | "always";
     /** What Collie fills in from the Run itself; the rest is the caller's to give. */
     readonly inputs?: Readonly<Record<string, Source>>;
-    readonly selects?: "many";
+    readonly selects?: "many" | "one";
     /** A further condition on the facts, where how it ended is not the whole of it. */
     readonly eligible?: (facts: ActionFacts) => boolean;
     readonly given?: OfferGiven;
@@ -2309,7 +2311,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly eligible: (facts: ActionFacts) => boolean;
     /** What Collie fills in from the Run itself; the rest is the caller's to give. */
     readonly inputs?: Readonly<Record<string, Source>>;
-    readonly selects?: "many";
+    readonly selects?: "many" | "one";
     readonly given?: OfferGiven;
     readonly ships?: Ships;
     /** What taking it does, which a front door shows and asks about before taking it. */
@@ -7079,27 +7081,29 @@ export const hostLayer: (options: {
             }
             const id = mrId(asked.target);
             if (id !== null && panel.head !== null) {
-              const requests = yield* MergeRequests;
-              const existing = (yield* requests.entries).get(id);
-              if (existing !== undefined && existing.head !== panel.head) {
-                const now = yield* nowIso;
-                yield* requests.merge(
-                  new Map([
-                    [
-                      id,
-                      {
-                        ...existing,
-                        head: panel.head,
-                        author: panel.author,
-                        source: panel.sourceBranch,
-                        draft: panel.state === "draft",
-                        read: now,
-                        asked: now,
-                      },
-                    ],
-                  ]),
-                );
-              }
+              yield* Effect.gen(function* () {
+                const requests = yield* MergeRequests;
+                const existing = (yield* requests.entries).get(id);
+                if (existing !== undefined && existing.head !== panel.head) {
+                  const now = yield* nowIso;
+                  yield* requests.merge(
+                    new Map([
+                      [
+                        id,
+                        {
+                          ...existing,
+                          head: panel.head,
+                          author: panel.author,
+                          source: panel.sourceBranch,
+                          draft: panel.state === "draft",
+                          read: now,
+                          asked: now,
+                        },
+                      ],
+                    ]),
+                  );
+                }
+              }).pipe(Effect.provideContext(bun));
             }
             const read = readingOf(panel);
             const discussion = asked.replies
@@ -9130,7 +9134,12 @@ export interface StartOptions {
   readonly by?: string | undefined;
   readonly caller?: string | undefined;
   readonly invoked?: string;
-  readonly taking?: string;
+  readonly taking?: {
+    readonly offer: string;
+    readonly mode: "many" | "one";
+    readonly given?: Schema.Json | undefined;
+    readonly field?: string | undefined;
+  };
   readonly requestedBy?: RequestedBy;
   readonly heals?: string;
   readonly started?: Started;
@@ -12605,10 +12614,6 @@ const makeRegistry: (
   const startWork = Effect.fn("Engine.Registry.start")(function* (options: StartOptions) {
     const generation = options.generation;
     const runId = options.runId ?? `run-${pipe(yield* random.uuidV4(), Str.slice(0, 8))}`;
-    const { request, launch, settled, provenance, payload, approved } = yield* settleStart(
-      options,
-      runId,
-    );
     const previousClaim = yield* store.requested(options.request);
     const previous = previousClaim === null ? undefined : decodedRowFieldsOf(previousClaim).placing;
     if (
@@ -12618,6 +12623,43 @@ const makeRegistry: (
     ) {
       return yield* conflict(options.request, previousClaim);
     }
+    let selection: Selection | undefined;
+    let effective = options;
+    if (options.taking?.mode === "one") {
+      if (previousClaim !== null && previous?.selection !== undefined) {
+        return yield* replay(previousClaim);
+      }
+      const source = options.parent;
+      const goalField = options.taking.field;
+      if (source === undefined || source === null || goalField === undefined) {
+        return yield* new HostRefused({ reason: "Single-finding offer is missing its source" });
+      }
+      const sourcePath = runDir(dir, source);
+      const [id] = yield* chooseFindings(sourcePath, options.taking.given, "one");
+      const found = Arr.findFirst(
+        yield* findingsWithStatus(sourcePath).pipe(Effect.provideContext(bun)),
+        (one) => one.id === id,
+      );
+      if (Option.isNone(found)) {
+        return yield* new HostRefused({
+          reason: "Choose exactly one actionable finding ID on this Run",
+        });
+      }
+      const goal = yield* findingGoal(source, sourcePath, found.value).pipe(
+        Effect.provideContext(bun),
+      );
+      effective = { ...options, input: { ...options.input, [goalField]: goal } };
+      selection = {
+        source,
+        ids: [id!],
+        offer: options.taking.offer,
+        by: options.by ?? options.request,
+      };
+    }
+    const { request, launch, settled, provenance, payload, approved } = yield* settleStart(
+      effective,
+      runId,
+    );
     const field = fieldWith(generation.hints, "work-source");
     const plan = field === undefined ? undefined : settled.input[field];
     const direct =
@@ -12633,14 +12675,13 @@ const makeRegistry: (
             caller: options.caller,
           })
         : "";
-    let selection: Selection | undefined;
     if (previousClaim !== null && previous?.selection !== undefined) {
       if (previous.direct !== direct) {
         return yield* conflict(options.request, previousClaim);
       }
       return yield* replay(previousClaim);
     }
-    if ("findings" in generation.fields) {
+    if (selection === undefined && "findings" in generation.fields) {
       const selecting = options.taking !== undefined;
       const path = isText(plan) ? Str.trim(plan) : "";
       const canonicalPath =
@@ -12695,12 +12736,16 @@ const makeRegistry: (
         }
       }
       if (source && (selecting || managed)) {
-        const ids = yield* chooseFindings(sourcePath, settled.input.findings, selecting);
+        const ids = yield* chooseFindings(
+          sourcePath,
+          settled.input.findings,
+          selecting ? "many" : "direct",
+        );
         settled.input.findings = ids;
         selection = {
           source,
           ids,
-          offer: options.taking ?? generation.id,
+          offer: options.taking?.offer ?? generation.id,
           by: options.by ?? options.request,
         };
         if (field !== undefined) {
@@ -13218,9 +13263,20 @@ const makeRegistry: (
         });
       }
       const starting = yield* resolve({ project: row.project, id: offer.workflow });
+      const findingField = Option.getOrUndefined(
+        Arr.findFirst(Rec.toEntries(offer.inputs), ([, source]) => source === "finding"),
+      )?.[0];
       if (
-        offer.selects &&
+        offer.selects === "many" &&
         (!("findings" in starting.fields) ||
+          Arr.some(Rec.keys(options.input), (name) => name !== "findings"))
+      ) {
+        return yield* refusedInput("Give only the selected finding IDs");
+      }
+      if (
+        offer.selects === "one" &&
+        (findingField === undefined ||
+          !(findingField in starting.fields) ||
           Arr.some(Rec.keys(options.input), (name) => name !== "findings"))
       ) {
         return yield* refusedInput("Give only the selected finding IDs");
@@ -13252,7 +13308,7 @@ const makeRegistry: (
       // WARNING: the caller's own values win over an offer's fill-ins, but a change it names is written as the Run's own.
       const offered = {
         ...inputsFor(offer, { runId: row.run, runDir: where, facts, input }),
-        ...(offer.selects ? inputGiven : options.input),
+        ...(offer.selects === "one" ? {} : offer.selects === "many" ? inputGiven : options.input),
         ...Rec.map(
           Rec.filter(
             offer.inputs,
@@ -13318,7 +13374,16 @@ const makeRegistry: (
         invoked,
         by: options.by,
         caller: options.caller,
-        ...(offer.selects && { taking: offer.id }),
+        ...(offer.selects !== undefined && {
+          taking: {
+            offer: offer.id,
+            mode: offer.selects,
+            ...(offer.selects === "one" && {
+              given: inputGiven.findings,
+              field: findingField,
+            }),
+          },
+        }),
         continues: sameWork ? yield* consumedCard(row.run, where) : undefined,
         generation: starting,
         request: options.request,
@@ -13331,11 +13396,13 @@ const makeRegistry: (
         started: options.started,
         options: launch,
       });
-      return yield* "findings" in starting.fields ? changingFindings(startingWork) : startingWork;
+      return yield* offer.selects !== undefined || "findings" in starting.fields
+        ? changingFindings(startingWork)
+        : startingWork;
     }, invoking.withPermits(1)),
 
     start: (options) =>
-      "findings" in options.generation.fields
+      options.taking !== undefined || "findings" in options.generation.fields
         ? changingFindings(startWork(options))
         : startWork(options),
     check: (options) => settleStart(options, "run-check").pipe(Effect.asVoid),

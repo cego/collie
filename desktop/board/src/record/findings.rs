@@ -4,7 +4,8 @@ use super::tabs::Target;
 use super::view::{markdown, quiet, recorded_at, section};
 use crate::App;
 use collie_desktop_protocol::generated::{
-    ActPayloadAction, Detail, Finding, Invoke, InvokeInput, InvokeTag, SetFinding, SetFindingTag,
+    ActPayloadAction, Detail, Finding, Invoke, InvokeInput, InvokeTag, Selects, SetFinding,
+    SetFindingTag,
 };
 use rune::{El, col, edit::TextEdit, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, Kit, TextArea};
@@ -120,10 +121,19 @@ fn dismiss(picker: &Picker, id: String, at: usize, k: &Kit) -> El {
 
 pub(super) fn pane(record: &Record, detail: &Detail, k: &Kit) -> El {
     let picker = &record.findings;
-    let offers: Vec<_> = record
+    let many_offers: Vec<_> = record
         .offers
         .iter()
-        .filter(|o| o.selects.is_some() && o.run.as_ref().is_none_or(|run| run == &record.run))
+        .filter(|o| {
+            o.selects == Some(Selects::Many) && o.run.as_ref().is_none_or(|run| run == &record.run)
+        })
+        .collect();
+    let one_offers: Vec<_> = record
+        .offers
+        .iter()
+        .filter(|o| {
+            o.selects == Some(Selects::One) && o.run.as_ref().is_none_or(|run| run == &record.run)
+        })
         .collect();
     let mut selected = Vec::new();
     let mut body = Vec::new();
@@ -154,6 +164,8 @@ pub(super) fn pane(record: &Record, detail: &Detail, k: &Kit) -> El {
         for part in [
             f.id.as_ref(),
             f.status.as_ref(),
+            f.basis.as_ref(),
+            f.suggested.as_ref(),
             disposition.and_then(|d| d.reason.as_ref()),
         ]
         .into_iter()
@@ -186,7 +198,7 @@ pub(super) fn pane(record: &Record, detail: &Detail, k: &Kit) -> El {
         }
         if let Some(id) = f.id.clone() {
             if let Some(&checked) = picker.choices.get(&id) {
-                if !offers.is_empty() {
+                if !many_offers.is_empty() {
                     if checked {
                         selected.push(id.clone());
                     }
@@ -207,6 +219,50 @@ pub(super) fn pane(record: &Record, detail: &Detail, k: &Kit) -> El {
                             .build(k)
                             .key(format!("finding-check-{at}")),
                     );
+                }
+                if !one_offers.is_empty() {
+                    let mut actions = row().gap(8.0);
+                    let mut reasons = Vec::new();
+                    for offer in &one_offers {
+                        let action = ActPayloadAction::Invoke(Invoke {
+                            tag: InvokeTag::Invoke,
+                            run_id: record.run.clone(),
+                            offer: offer.id.clone(),
+                            input: InvokeInput {},
+                            head: None,
+                            reviewed: None,
+                        });
+                        let installation = record.installation.clone();
+                        let input = serde_json::json!({"findings": [&id]});
+                        actions = actions.child(
+                            Button::new(offer.title.clone())
+                                .variant(ButtonVariant::Ghost)
+                                .disabled(offer.unavailable.is_some())
+                                .on_press(move |app: &mut App| {
+                                    app.act_again(Sent {
+                                        installation: installation.clone(),
+                                        action: action.clone(),
+                                        request: new_request(),
+                                        input: Some(input.clone()),
+                                        after: After::Nothing,
+                                    });
+                                })
+                                .build(k)
+                                .key(format!("finding-one-{}-{at}", offer.id)),
+                        );
+                        if let Some(why) = &offer.unavailable {
+                            reasons.push(
+                                quiet(format!("{}: {why}", offer.title), k)
+                                    .key(format!("finding-one-why-{}-{at}", offer.id))
+                                    .wrap()
+                                    .w_full(),
+                            );
+                        }
+                    }
+                    item = item.child(actions.key(format!("finding-one-row-{at}")));
+                    for note in reasons {
+                        item = item.child(note);
+                    }
                 }
                 item = item.child(dismiss(picker, id, at, k));
             } else if f.status.as_deref() == Some("dismissed") {
@@ -238,7 +294,7 @@ pub(super) fn pane(record: &Record, detail: &Detail, k: &Kit) -> El {
         }
         body.push(item);
     }
-    for offer in offers {
+    for offer in many_offers {
         let action = ActPayloadAction::Invoke(Invoke {
             tag: InvokeTag::Invoke,
             run_id: record.run.clone(),
