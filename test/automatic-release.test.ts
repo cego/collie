@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Layer, Stream, SubscriptionRef } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Layer, Stream, SubscriptionRef } from "effect";
 import type { Action } from "../src/actions";
 import { agentsLayer } from "../src/agents";
 import type { TaskView } from "../src/board-model";
@@ -755,7 +755,17 @@ test("pending automatic release claim with no admitted Run is recovered after re
         const afterDoor = yield* doorAs(world, { frontDoor: "desktop" });
         const report = yield* afterDoor.manager({ project });
         const entries = report.log?.entries ?? [];
-        expect(Arr.some(entries, (one) => one.act?.kind === "release_start")).toBe(true);
+        const recoveredStart = Option.getOrUndefined(
+          Arr.findFirst(
+            entries,
+            (one) => one.act?.kind === "release_start" && one.receipt?.request === pendingRequest,
+          ),
+        );
+        expect(recoveredStart).toBeDefined();
+        expect(recoveredStart?.evidence).toContain(`run:${prod}`);
+        expect(recoveredStart?.evidence).toContain(
+          `mr:${mrKey}@6060606060606060606060606060606060606060`,
+        );
         expect(Arr.some(entries, (one) => one.act?.kind === "release_merge")).toBe(true);
         expect(Arr.some(entries, (one) => one.act?.kind === "release_tag")).toBe(true);
       }),
@@ -1125,6 +1135,10 @@ test("recovered automatic release claim with an already-admitted Run row logs re
         );
         expect(recoveredStart).toBeDefined();
         expect(recoveredStart?.run).toBe(releaseRun.runId);
+        expect(recoveredStart?.evidence).toContain(`run:${prod}`);
+        expect(recoveredStart?.evidence).toContain(
+          `mr:${mrKey}@6161616161616161616161616161616161616161`,
+        );
       }),
     ["records-mr.workflow.ts", "release.workflow.ts"],
   ));
@@ -1137,6 +1151,31 @@ test("recovery sweep preserves a live in-flight manual pending claim and deletes
         yield* Effect.addFinalizer(() => rig.close().pipe(Effect.ignore));
         const env = rig.pluginEnv({ COLLIE_ROOT: new URL("../", import.meta.url).pathname });
         const dir = env.stateDir;
+        const claimed = yield* Deferred.make<void>();
+        const proceed = yield* Deferred.make<void>();
+        yield* git(rig.projectDir, "init", "-b", "main");
+        yield* commit(rig.projectDir, "README.md", "init\n", "init");
+        const foundation = foundationLayer({ dir, userDir: rig.userDir });
+        const latchedStore = Layer.effect(Store)(
+          Effect.gen(function* () {
+            const real = yield* Store;
+            return {
+              ...real,
+              claimRelease: (rows) =>
+                real
+                  .claimRelease(rows)
+                  .pipe(
+                    Effect.tap(() =>
+                      Arr.some(rows, (row) => row.request === "manual-live-req")
+                        ? Deferred.succeed(claimed, undefined).pipe(
+                            Effect.andThen(Deferred.await(proceed)),
+                          )
+                        : Effect.void,
+                    ),
+                  ),
+            };
+          }),
+        );
         yield* Effect.gen(function* () {
           const registry = yield* Registry;
           const store = yield* Store;
@@ -1144,15 +1183,6 @@ test("recovery sweep preserves a live in-flight manual pending claim and deletes
           const liveMr = `${PROJECT_PATH}!91`;
           const abandonedMr = `${PROJECT_PATH}!92`;
           yield* store.claimRelease([
-            {
-              mr: liveMr,
-              project: "project-live",
-              task: "task-live",
-              request: "manual-live-req",
-              run_id: null,
-              policy: "manual",
-              created_at: "2026-12-16T00:00:00Z",
-            },
             {
               mr: abandonedMr,
               project: "project-live",
@@ -1163,21 +1193,34 @@ test("recovery sweep preserves a live in-flight manual pending claim and deletes
               created_at: "2026-12-16T00:00:00Z",
             },
           ]);
-          const sweep = autoReleaseOver(
-            {
-              resolve: registry.resolve,
-              start: registry.start,
-              releaseStartInFlight: (request) => request === "manual-live-req",
-            },
-            store,
-            env,
-            hosted,
+          const generation = yield* registry.load(
+            new URL("./fixtures/workflows/release.workflow.ts", import.meta.url).pathname,
           );
+          const starting = yield* Effect.forkChild(
+            registry
+              .start({
+                generation,
+                request: "manual-live-req",
+                project: rig.projectDir,
+                input: { mr: `mr:${liveMr}` },
+                handsOver: true,
+              })
+              .pipe(Effect.tapCause((cause) => Deferred.die(claimed, cause))),
+          );
+          yield* Deferred.await(claimed);
+          const sweep = autoReleaseOver(registry, store, env, hosted);
           yield* sweep([]);
           const liveClaims = yield* store.releaseClaims([liveMr]);
           const abandonedClaims = yield* store.releaseClaims([abandonedMr]);
           expect(Arr.map(liveClaims, (one) => one.request)).toEqual(["manual-live-req"]);
+          expect(liveClaims[0]?.run_id).toBeNull();
           expect(abandonedClaims).toEqual([]);
+
+          yield* Deferred.succeed(proceed, undefined);
+          const started = yield* Fiber.join(starting);
+          const boundClaims = yield* store.releaseClaims([liveMr]);
+          expect(boundClaims[0]?.run_id).toBe(started.runId);
+          expect(registry.releaseStartInFlight("manual-live-req")).toBe(false);
         }).pipe(
           Effect.provide(
             registryLayer(dir, { placing: { herdr: new Herdr(env), env } }).pipe(
@@ -1194,7 +1237,7 @@ test("recovery sweep preserves a live in-flight manual pending claim and deletes
                   collectMs: 60_000,
                 }),
               ),
-              Layer.provideMerge(foundationLayer({ dir, userDir: rig.userDir })),
+              Layer.provideMerge(latchedStore.pipe(Layer.provideMerge(foundation))),
             ),
           ),
         );

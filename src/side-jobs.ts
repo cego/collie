@@ -473,14 +473,46 @@ export const autoReleaseOver = (
           : Arr.map(rows, (row) => row.mr);
         return orderedIds.length > 0 ? orderedIds : Arr.map(rows, (row) => row.mr);
       };
+      const candidateByMr = new Map(Arr.map(candidates, (one) => [one.id, one] as const));
       const recordRecoveredAutomaticStart = (
         first: ReleaseClaimRow,
         request: string,
         mrs: ReadonlyArray<string>,
         started: typeof Started.Type,
+        projectPath: string,
+        releaseWorkflows: ReadonlySet<string>,
       ) =>
         Effect.gen(function* () {
           const now = yield* nowIso;
+          const finishedRuns: Array<string> = [];
+          const mrEvidence: Array<string> = [];
+          for (const id of mrs) {
+            const candidate = candidateByMr.get(id);
+            if (candidate !== undefined) {
+              finishedRuns.push(`run:${candidate.owner.id}`);
+              mrEvidence.push(`mr:${id}@${candidate.head}`);
+              continue;
+            }
+            const carriers = yield* store.onMergeRequest(id);
+            const nonRelease = Arr.filter(
+              carriers,
+              (row) => row.run !== started.runId && !releaseWorkflows.has(row.workflow),
+            );
+            const inTask = Arr.filter(nonRelease, (row) => row.task === first.task);
+            const owners = inTask.length > 0 ? inTask : nonRelease;
+            for (const owner of owners) {
+              finishedRuns.push(`run:${owner.run}`);
+            }
+            const ref = mrRefOf(`mr:${id}`);
+            const panel =
+              ref === null
+                ? null
+                : yield* forgeOf(ref)
+                    .details(ref, projectPath, shell)
+                    .pipe(Effect.orElseSucceed(() => null));
+            const head = panel?._tag === "Details" ? panel.head || panel.headSha : "";
+            mrEvidence.push(head !== "" ? `mr:${id}@${head}` : `mr:${id}`);
+          }
           yield* recordAudit(runDir(env.stateDir, started.runId), {
             operation: "start",
             request,
@@ -503,7 +535,7 @@ export const autoReleaseOver = (
             task: first.task,
             run: started.runId,
             why: "Project Release policy is automatic; recovered pending Release Run for finished merge requests in stack order",
-            evidence: Arr.map(mrs, (id) => `mr:${id}`),
+            evidence: [...Arr.dedupe(finishedRuns), ...mrEvidence],
             receipt: {
               request,
               state: "applied",
@@ -526,16 +558,24 @@ export const autoReleaseOver = (
           }
           const existing = yield* store.requested(request);
           if (existing !== null) {
-            yield* store.bindReleaseClaim(request, existing.run);
             if (first.policy === "automatic") {
               const mrs = orderedClaimMrs(request, first.task, rows);
-              yield* recordRecoveredAutomaticStart(first, request, mrs, {
-                runId: existing.run,
-                registration: existing.generation,
-                execution: existing.execution,
-                fresh: false,
-              });
+              const releaseWorkflows = new Set(yield* releaseWorkflowsFor(existing.project));
+              yield* recordRecoveredAutomaticStart(
+                first,
+                request,
+                mrs,
+                {
+                  runId: existing.run,
+                  registration: existing.generation,
+                  execution: existing.execution,
+                  fresh: false,
+                },
+                existing.project,
+                releaseWorkflows,
+              );
             }
+            yield* store.bindReleaseClaim(request, existing.run);
             continue;
           }
           if (first.policy !== "automatic") {
@@ -587,8 +627,15 @@ export const autoReleaseOver = (
             ),
           );
           if (recovered !== null) {
+            yield* recordRecoveredAutomaticStart(
+              first,
+              request,
+              mrs,
+              recovered,
+              projectPath,
+              new Set(releaseWorkflows),
+            );
             yield* store.bindReleaseClaim(request, recovered.runId);
-            yield* recordRecoveredAutomaticStart(first, request, mrs, recovered);
           }
         }
       }
