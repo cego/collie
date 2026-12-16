@@ -7929,6 +7929,34 @@ const diagnose = Effect.fn("Host.diagnose")(function* (dir: string) {
   );
 });
 
+const UNSUPPORTED_LOGIN_SHELLS = new Set([
+  "fish",
+  "csh",
+  "tcsh",
+  "nu",
+  "nushell",
+  "pwsh",
+  "elvish",
+  "xonsh",
+  "ion",
+  "nologin",
+  "false",
+]);
+
+const hostLauncher = Effect.fn("Host.launcher")(function* (shell: string | undefined) {
+  const fs = yield* FileSystem.FileSystem;
+  if (shell !== undefined && Str.startsWith("/")(shell)) {
+    const name = Option.getOrElse(Arr.last(Arr.filter(Str.split(shell, "/"), Boolean)), () => "");
+    if (name.length > 0 && !UNSUPPORTED_LOGIN_SHELLS.has(name)) {
+      const info = yield* fs.stat(shell).pipe(Effect.option);
+      if (Option.isSome(info) && info.value.type === "File" && (info.value.mode & 0o111) !== 0) {
+        return { shell, flag: "-lc" as const };
+      }
+    }
+  }
+  return { shell: "/bin/sh", flag: "-c" as const };
+});
+
 // WARNING: Detached and unreferenced: the host must outlive whoever started it.
 const spawnHost = Effect.fn("Host.spawn")(function* (
   named: string,
@@ -7944,11 +7972,26 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
     // WARNING: Resolved before the host starts in it, so a relative path would name somewhere else.
     const dir = yield* fs.realPath(named);
     yield* rotateInPlace(outputOf(dir));
+    // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
+    const spawnEnv = withoutLauncher(
+      withoutHerdrOne(
+        withoutOwnMarks(
+          {
+            ...process.env,
+            ...hostEnv,
+            COLLIE_ROOT: pluginRoot,
+            COLLIE_USER_DIR: userDir,
+          },
+          [named, dir],
+        ),
+      ),
+    );
+    const launcher = yield* hostLauncher(spawnEnv.SHELL);
     const handle = yield* spawner.spawn(
       ChildProcess.make(
-        "/bin/sh",
+        launcher.shell,
         [
-          "-c",
+          launcher.flag,
           'out=$1; shift; exec "$@" >>"$out" 2>&1',
           "sh",
           outputOf(dir),
@@ -7959,20 +8002,7 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
         ],
         {
           cwd: dir,
-          // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
-          env: withoutLauncher(
-            withoutHerdrOne(
-              withoutOwnMarks(
-                {
-                  ...process.env,
-                  ...hostEnv,
-                  COLLIE_ROOT: pluginRoot,
-                  COLLIE_USER_DIR: userDir,
-                },
-                [named, dir],
-              ),
-            ),
-          ),
+          env: spawnEnv,
           extendEnv: false,
           detached: true,
           stdin: "ignore",

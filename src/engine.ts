@@ -347,6 +347,7 @@ import { Herdr } from "./herdr";
 
 import type { PluginEnv } from "./env";
 import { connectionOnMachine } from "./connections";
+import { recordHostConnectionNews } from "./environment-news";
 import { ConnectionRows } from "./connection-rows";
 import { Branches } from "./branches";
 import { isDirectMessage, slackApi, slackText } from "./slack";
@@ -5182,6 +5183,7 @@ export const hostLayer: (options: {
         if (on === "collie") {
           const { env } = yield* placing;
           const reading = yield* connectionOnMachine({ ...env, cwd: env.home }, "github");
+          yield* recordHostConnectionNews(env, "github", reading);
           if (reading.state !== "ok") {
             return yield* new WorkflowError({
               reason: `${reading.detail}. Fix: ${reading.fix}`,
@@ -5221,6 +5223,7 @@ export const hostLayer: (options: {
           return yield* new WorkflowError({ reason: here.reason });
         }
         const reading = yield* connectionOnMachine({ ...env, cwd }, here.forge.name);
+        yield* recordHostConnectionNews(env, here.forge.name, reading);
         if (reading.state !== "ok") {
           return yield* new WorkflowError({
             reason: `${reading.detail}. Fix: ${reading.fix}`,
@@ -5632,6 +5635,7 @@ export const hostLayer: (options: {
             ref?.project != null ? forgeOfRef(ref) : here.ok ? here.forge.name : null;
           if (provider !== null) {
             const reading = yield* connectionOnMachine({ ...env, cwd: asked.cwd }, provider);
+            yield* recordHostConnectionNews(env, provider, reading);
             if (reading.state !== "ok") {
               const refused: Sdk.MrReady = {
                 ok: false,
@@ -12216,6 +12220,7 @@ const makeRegistry: (
                     Context.get(bun, ConnectionRows).put({ id, cwd }, read, at),
                   ),
                 ),
+                Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
                 Effect.provideContext(bun),
               )
             : yield* Context.get(bun, ConnectionRows).of({ id, cwd }));
@@ -12488,6 +12493,7 @@ const makeRegistry: (
       );
       for (const id of needed) {
         const reading = yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
+          Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
           Effect.provideContext(bun),
         );
         if (reading.state !== "ok") {
