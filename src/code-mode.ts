@@ -134,3 +134,14 @@ export const acceptClaudeCodeModeCaveats = (configPath: string, backupDir: strin
       `accepted Code Mode's caveats for claude (previous config saved to ${backup})`,
     restoreMessage: `could not record Code Mode caveats; ${configPath} restored`,
   });
+
+export const piCodeModeArgs = (env: Readonly<Record<string, string | undefined>>) =>
+  env.COLLIE_CODE_MODE === "0" ? [] : ["--tools", "+codemode"];
+
+export const piChatCodeMode = (env: Readonly<Record<string, string | undefined>>) =>
+  env.COLLIE_CODE_MODE === "0"
+    ? { extensions: [] as ReadonlyArray<string>, tools: [] as ReadonlyArray<string> }
+    : {
+        extensions: ["-e", "builtin:codemode"] as ReadonlyArray<string>,
+        tools: ["codemode"] as ReadonlyArray<string>,
+      };

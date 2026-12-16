@@ -16,7 +16,7 @@ import type { HarnessModels } from "./harness-choice";
 import type { YamlValue } from "./yaml";
 import { stringifyJson } from "./json";
 import { codexCodeModeArgs } from "./codex";
-import { CLAUDE_CODE_MODE_ENV } from "./code-mode";
+import { CLAUDE_CODE_MODE_ENV, piCodeModeArgs } from "./code-mode";
 
 export {
   DEFAULT_MODEL,
@@ -188,6 +188,7 @@ export const HARNESSES: Harnesses = {
     mcp: ({ extension }) => ({ args: ["-e", extension], env: {} }),
     skillCommand: (name) => `/skill:${name}`,
     modelArgs: (model) => ["--model", model],
+    codeModeArgs: piCodeModeArgs,
     // WARNING: pi reads a path here as file contents, so the persona file is passed directly.
     personaArgs: (file) => ["--append-system-prompt", file],
     effortArgs: (effort) => ["--thinking", effort],

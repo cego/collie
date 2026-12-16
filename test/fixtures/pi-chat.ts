@@ -14,7 +14,9 @@ const emit = (record: JsonObject) =>
   );
 const update = (type: string, extra: JsonObject = {}) =>
   emit({ type: "message_update", assistantMessageEvent: { type, contentIndex: 0, ...extra } });
-const path = Bun.argv[Bun.argv.indexOf("builtin:mcp") + 2]!;
+const path = Bun.argv.find(
+  (arg, i) => i > 0 && Bun.argv[i - 1] === "-e" && !pipe(arg, Str.startsWith("builtin:")),
+)!;
 const extension = await Bun.file(path).text();
 const server = /registerMcpServer\("([^"]+)"/.exec(extension)![1]!;
 const namespace = `mcp__${pipe(server, Str.replaceAll("-", "_"))}__`;

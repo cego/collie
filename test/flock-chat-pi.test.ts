@@ -189,12 +189,14 @@ test("Pi's start isolates resources, keeps the token in its environment and send
         "-e",
         "builtin:mcp",
         "-e",
+        "builtin:codemode",
+        "-e",
         `${context.dir}/pi-collie.ts`,
         "--no-skills",
         "--no-prompt-templates",
         "--no-context-files",
         "--tools",
-        "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
+        "read,bash,edit,write,grep,find,ls,tool_search,codemode,mcp__*",
         "--model",
         "openai-codex/gpt-6.1-sol",
         "--thinking",
@@ -224,6 +226,43 @@ test("Pi's start isolates resources, keeps the token in its environment and send
       expect(details.prompt.message).toContain("A Run ended");
       expect(details.prompt.message).toContain("This is the chat of the Project");
       expect(details.prompt.message).not.toContain("cGRm");
+    }),
+  ));
+
+test("Pi's chat omits builtin:codemode and codemode from --tools when COLLIE_CODE_MODE=0", () =>
+  withPi((driver) =>
+    Effect.gen(function* () {
+      const env = Bun.env;
+      const previous = env.COLLIE_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previous === undefined) {
+            delete env.COLLIE_CODE_MODE;
+          } else {
+            env.COLLIE_CODE_MODE = previous;
+          }
+        }),
+      );
+      env.COLLIE_CODE_MODE = "0";
+      const session = yield* driver.open("pi-no-codemode", "openai-codex/gpt-6.1-sol", "medium");
+      yield* Effect.addFinalizer(() => session.close);
+      yield* session.offer("inspect");
+      const events = yield* Stream.runCollect(session.events.pipe(Stream.takeUntil(ends)));
+      const text = Option.getOrUndefined(
+        Arr.findFirst(events, (event) => event.type === "TEXT_MESSAGE_CONTENT"),
+      );
+      if (text?.type !== "TEXT_MESSAGE_CONTENT") {
+        return yield* Effect.die(new Error("No reply"));
+      }
+      const details = yield* Schema.decodeEffect(
+        Schema.fromJsonString(Schema.Struct({ args: Schema.Array(Schema.String) })),
+      )(text.delta).pipe(Effect.orDie);
+      expect(details.args).not.toContain("builtin:codemode");
+      const toolsIndex = details.args.indexOf("--tools");
+      expect(toolsIndex).toBeGreaterThanOrEqual(0);
+      expect(details.args[toolsIndex + 1]).toBe(
+        "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
+      );
     }),
   ));
 
