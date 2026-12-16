@@ -1,7 +1,7 @@
 //! A Task's Overview as the human meets it: opened from its card, read from the Task's spec,
 //! its open decisions answered in place, and Back and the breadcrumb keeping the Task.
 
-mod support;
+use crate::support;
 
 use collie_desktop_board::App;
 use collie_desktop_board::calls::testing::Harness;

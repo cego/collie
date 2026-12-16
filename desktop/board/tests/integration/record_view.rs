@@ -1901,7 +1901,7 @@ fn the_chosen_step_stays_in_view_once_its_inspector_shortens_the_map() {
     runtime.update(|app, _| {
         app.open_record("inst-build".into(), "r1".into(), "Build box".into(), None)
     });
-    let flows: Value = serde_json::from_str(include_str!("../../fixtures/flows.json")).unwrap();
+    let flows: Value = serde_json::from_str(include_str!("../../../fixtures/flows.json")).unwrap();
     harness
         .fake
         .push("runDetail", Ok(detail(json!({"flow": flows["before"]}))));
