@@ -826,3 +826,76 @@ test("opening two Claude chats concurrently serializes on the config lock and le
       expect(yield* fs.readDirectory(home)).toEqual([".claude.json"]);
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   ));
+
+test("opening a Claude chat respects the stale-lock break guard when breaking a dead lock", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-chat-break-guard-" });
+      const home = `${root}/home`;
+      const state = `${root}/state`;
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* fs.makeDirectory(state, { recursive: true });
+      const configPath = `${home}/.claude.json`;
+      const lockPath = `${configPath}.herdr-lock`;
+      const guardPath = `${lockPath}.break`;
+      const initial = {
+        installMethod: "native",
+        projects: { "/other": { hasTrustDialogAccepted: true } },
+      };
+      const before = `${stringifyJson(initial)}\n`;
+      yield* fs.writeFileString(configPath, before);
+      yield* fs.writeFileString(lockPath, '{"pid":999999,"start":null}\n');
+      yield* fs.writeFileString(guardPath, `{"pid":${globalThis.process.pid},"start":null}\n`);
+
+      const env = Bun.env;
+      const previousDir = env.CLAUDE_CONFIG_DIR;
+      const previousCodeMode = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousDir === undefined) {
+            delete env.CLAUDE_CONFIG_DIR;
+          } else {
+            env.CLAUDE_CONFIG_DIR = previousDir;
+          }
+          if (previousCodeMode === undefined) {
+            delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+          } else {
+            env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previousCodeMode;
+          }
+        }),
+      );
+      env.CLAUDE_CONFIG_DIR = home;
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
+      const claude: ClaudeCode<string> = {
+        query: () =>
+          Object.assign(Stream.toAsyncIterable(Stream.never), {
+            interrupt: () => Promise.resolve(),
+            close: () => {},
+          }),
+        getSessionInfo: () => Promise.resolve(undefined),
+        getSessionMessages: () => Promise.resolve([]),
+        listSessions: () => Promise.resolve([]),
+        server: () => "collie",
+        userServers: () => Promise.resolve({}),
+      };
+      const driver = claudeDriver(claude, {
+        dir: state,
+        cwd: () => state,
+        run: Effect.runPromiseWith(services),
+        // WARNING: opening a session reads only flock.scope, which is undefined for the Flock chat.
+        flock: {} as DriverContext["flock"],
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      });
+      yield* driver.open("conversation-break-guard", "opus", "medium");
+
+      expect(yield* fs.readFileString(configPath)).toBe(before);
+      expect(yield* fs.exists(lockPath)).toBe(true);
+      expect(yield* fs.exists(guardPath)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));

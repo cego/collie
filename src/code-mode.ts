@@ -1,7 +1,7 @@
 // WARNING: imported by both Run-agent launch and Desktop's main process; must not reach host or lock.
 import * as Arr from "effect/Array";
-import { Clock, Data, Effect, FileSystem, Option, Random, Result, Schema, flow } from "effect";
-import { retryOnProcesses } from "./syncers/processes";
+import { Effect, FileSystem, Random, Schema } from "effect";
+import { withLock } from "./file-lock";
 import { YamlMapSchema } from "./yaml";
 import type { YamlMap } from "./yaml";
 
@@ -34,135 +34,6 @@ export const setClaudeCaveats = (config: YamlMap) => {
 const ClaudeConfigJson = Schema.fromJsonString(YamlMapSchema);
 const GRANT_ATTEMPTS = 3;
 const CHANGED = "changed" as const;
-const LOCK_CLAIM_RETRIES = 40;
-const LOCK_CLAIM_SPACING_MS = 25;
-const LOCK_WRITE_GRACE_MS = 10_000;
-
-class LockContended extends Data.TaggedError("LockContended") {}
-
-const LockHolderSchema = Schema.Struct({ pid: Schema.Int, start: Schema.NullOr(Schema.String) });
-const LockHolderJson = Schema.fromJsonString(LockHolderSchema);
-const decodeLockHolderJson = flow(Schema.decodeUnknownResult(LockHolderJson), Result.getOrThrow);
-
-function decodeLockHolder(raw: string) {
-  try {
-    const holder = decodeLockHolderJson(raw);
-    return Number.isInteger(holder.pid) && holder.pid > 0 ? holder : null;
-  } catch {
-    return null;
-  }
-}
-
-const pidLives = (pid: number) =>
-  Effect.sync(() => {
-    try {
-      globalThis.process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-
-const readClaim = Effect.fn("CodeMode.readClaim")(function* (lock: string) {
-  const fs = yield* FileSystem.FileSystem;
-  return yield* fs
-    .readFileString(lock)
-    .pipe(
-      Effect.catchTag("PlatformError", (error) =>
-        error.reason._tag === "NotFound" ? Effect.succeed(null) : Effect.fail(error),
-      ),
-    );
-});
-
-const tryClaimLock = Effect.fn("CodeMode.tryClaimLock")(function* (lock: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const encoded = `${yield* Schema.encodeEffect(LockHolderJson)({ pid: globalThis.process.pid, start: null })}\n`;
-  return yield* fs.writeFileString(lock, encoded, { flag: "wx" }).pipe(
-    Effect.as(true),
-    Effect.catchTag("PlatformError", (error) =>
-      error.reason._tag === "AlreadyExists" ? Effect.succeed(false) : Effect.fail(error),
-    ),
-  );
-});
-
-const breakStaleLock = Effect.fn("CodeMode.breakStaleLock")(function* (lock: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const claim = yield* readClaim(lock);
-  if (claim === null) {
-    return true;
-  }
-  const holder = decodeLockHolder(claim);
-  let stale: boolean;
-  if (holder !== null) {
-    stale = !(yield* pidLives(holder.pid));
-  } else {
-    const at = yield* Clock.currentTimeMillis;
-    const fresh = yield* fs.stat(lock).pipe(
-      Effect.map(
-        (stat) =>
-          at - (Option.isSome(stat.mtime) ? stat.mtime.value.getTime() : at) <= LOCK_WRITE_GRACE_MS,
-      ),
-      Effect.catchTag("PlatformError", (error) => Effect.succeed(error.reason._tag === "NotFound")),
-    );
-    stale = !fresh;
-  }
-  if (!stale || (yield* readClaim(lock)) !== claim) {
-    return false;
-  }
-  yield* fs.remove(lock, { force: true });
-  return true;
-});
-
-const claimLock = Effect.fn("CodeMode.claimLock")(function* (lock: string) {
-  if (yield* tryClaimLock(lock)) {
-    return true;
-  }
-  return (yield* breakStaleLock(lock)) && (yield* tryClaimLock(lock));
-});
-
-const releaseOwnLock = Effect.fn("CodeMode.releaseOwnLock")(function* (lock: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const claim = yield* readClaim(lock).pipe(Effect.orElseSucceed(() => null));
-  if (claim !== null && decodeLockHolder(claim)?.pid === globalThis.process.pid) {
-    yield* fs.remove(lock, { force: true });
-  }
-});
-
-// WARNING: shares the same .herdr-lock path and JSON shape as src/lock.ts without importing host/lock.
-const withClaudeConfigLock = <A, E, R>(
-  lock: string,
-  contended: Effect.Effect<A, E, R>,
-  effect: Effect.Effect<A, E, R>,
-) =>
-  Effect.suspend(() => {
-    let held = false;
-    const claim = claimLock(lock).pipe(
-      Effect.tap((claimed) =>
-        Effect.sync(() => {
-          held = claimed;
-        }),
-      ),
-      Effect.uninterruptible,
-    );
-    return retryOnProcesses(
-      claim.pipe(
-        Effect.flatMap((claimed) =>
-          claimed ? Effect.succeed(true) : Effect.fail(new LockContended()),
-        ),
-      ),
-      LOCK_CLAIM_SPACING_MS,
-      {
-        times: LOCK_CLAIM_RETRIES,
-        while: (error) => error instanceof LockContended,
-      },
-    ).pipe(
-      Effect.catchTag("LockContended", () => Effect.succeed(false)),
-      Effect.flatMap((claimed) => (claimed ? effect : contended)),
-      Effect.ensuring(
-        Effect.suspend(() => (held ? releaseOwnLock(lock).pipe(Effect.ignore) : Effect.void)),
-      ),
-    );
-  });
 
 export interface ClaudeConfigWriteResult {
   readonly ok: boolean;
@@ -256,7 +127,7 @@ export const writeClaudeConfig = Effect.fn("CodeMode.writeClaudeConfig")(functio
 
 export const acceptClaudeCodeModeCaveats = (configPath: string, backupDir: string) => {
   const lock = `${configPath}.herdr-lock`;
-  return withClaudeConfigLock(
+  return withLock(
     lock,
     Effect.succeed({
       ok: false,

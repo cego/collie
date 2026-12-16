@@ -3,7 +3,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { homedir } from "node:os";
-import { Config, Effect, Option, Path, Queue, Schema, Stream } from "effect";
+import { BunChildProcessSpawner } from "@effect/platform-bun";
+import { Config, Effect, Layer, Option, Path, Queue, Schema, Stream } from "effect";
 import type { FileSystem } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { startState, step } from "./agui";
@@ -96,7 +97,12 @@ export const claudeDriver: <Server>(
       });
       if (options.env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE !== "0" && opts.run !== undefined) {
         yield* Effect.tryPromise(() =>
-          opts.run(acceptClaudeCodeModeCaveats(userMcpServersPath(), opts.dir).pipe(Effect.ignore)),
+          opts.run(
+            acceptClaudeCodeModeCaveats(userMcpServersPath(), opts.dir).pipe(
+              Effect.provide(BunChildProcessSpawner.layer.pipe(Layer.provide(Path.layer))),
+              Effect.ignore,
+            ),
+          ),
         ).pipe(Effect.ignore);
       }
       const session = claude.query({
