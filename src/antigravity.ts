@@ -29,6 +29,13 @@ export const COLLIE_AGY_MCP_ENTRY = {
   args: ["-c", 'if [ -n "$COLLIE_AGY_MCP" ]; then exec "$COLLIE_AGY_MCP"; fi'],
 };
 
+// WARNING: agy 1.5.32 fires SessionStart only when the first prompt is submitted, not when the TUI draws its prompt.
+const AGY_PROMPT_BOX = /─{10,}\r?\n>[^\n]*\r?\n─{10,}/;
+
+export const agyPromptReady = (screen: string) =>
+  AGY_PROMPT_BOX.test(screen) &&
+  (Str.includes("? for shortcuts")(screen) || Str.includes("esc to cancel")(screen));
+
 const JsonObjectText = Schema.fromJsonString(Schema.JsonObject);
 
 const mergeGlobalJson = Effect.fn("Antigravity.mergeGlobalJson")(function* (

@@ -108,6 +108,7 @@ export interface Installed {
 
 export interface ReadyContext extends LaunchContext {
   endpoint: string | null;
+  readonly readPane?: () => Effect.Effect<string | null, never, PlatformServices>;
 }
 
 export const StopStates = ["submitted", "acknowledged", "quiet", "failed"] as const;
@@ -324,7 +325,7 @@ export interface CompactionDeps {
   ports: CompactionPorts;
   stateDir: string;
   configured: number;
-  herdr: Pick<Herdr, "agentList">;
+  herdr: Pick<Herdr, "agentList"> & Partial<Pick<Herdr, "terminalRead">>;
   log: (line: string) => Effect.Effect<void, PortError, PortServices>;
   warn: (line: string) => Effect.Effect<void, PortError, PortServices>;
   sample?: (
@@ -682,7 +683,9 @@ export const lostServer = Effect.fnUntraced(function* (
 
 // WARNING: herdr answers agent start before the harness draws its prompt, so text typed early is lost.
 export const awaitReady = Effect.fn("Compaction.awaitReady")(function* (
-  deps: Pick<CompactionDeps, "ports" | "stateDir" | "log" | "pollMs">,
+  deps: Pick<CompactionDeps, "ports" | "stateDir" | "log" | "pollMs"> & {
+    readonly herdr?: Partial<Pick<Herdr, "agentList" | "terminalRead">>;
+  },
   agent: string,
   budgetMs: number,
 ) {
@@ -692,10 +695,19 @@ export const awaitReady = Effect.fn("Compaction.awaitReady")(function* (
     yield* deps.log(`${agent}: nothing of Collie's can say its harness is up; core's word stands`);
     return null;
   }
+  const herdr = deps.herdr;
+  const terminalRead = herdr?.terminalRead;
+  const readyCtx: ReadyContext =
+    terminalRead === undefined
+      ? record
+      : {
+          ...record,
+          readPane: () => terminalRead.call(herdr, agent).pipe(Effect.orElseSucceed(() => null)),
+        };
   const deadline = (yield* Clock.currentTimeMillis) + budgetMs;
   let why = "";
   const up = yield* untilHarness(
-    ready(record).pipe(
+    ready(readyCtx).pipe(
       Effect.tap(() => Effect.sync(() => (why = ""))),
       Effect.catch((cause) => {
         why = reason(cause);
