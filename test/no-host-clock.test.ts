@@ -3,8 +3,6 @@ import { Effect, FileSystem, Order, Path } from "effect";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { stringifyJson } from "../src/json";
-import { hostClockOverrides } from "../tools/oxlint/collie/host-clocks";
 import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { root } from "./support/host";
@@ -14,21 +12,15 @@ const lint = (files: Record<string, string>) =>
     const fs = yield* FileSystem.FileSystem;
     const paths = yield* Path.Path;
     const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-host-clock-" });
-    yield* fs.writeFileString(
-      `${dir}/.oxlintrc.json`,
-      stringifyJson({
-        plugins: [],
-        categories: { correctness: "off" },
-        jsPlugins: [{ name: "collie", specifier: `${root}tools/oxlint/collie/index.ts` }],
-        overrides: hostClockOverrides,
-      }),
-    );
+    yield* fs.symlink(`${root}oxlint.config.ts`, `${dir}/oxlint.config.ts`);
+    yield* fs.symlink(`${root}tools`, `${dir}/tools`);
+    yield* fs.symlink(`${root}node_modules`, `${dir}/node_modules`);
     for (const [path, text] of Rec.toEntries(files)) {
       yield* fs.makeDirectory(paths.dirname(`${dir}/${path}`), { recursive: true });
       yield* fs.writeFileString(`${dir}/${path}`, text);
     }
     const ran = yield* exec(
-      [`${root}node_modules/.bin/oxlint`, "-c", ".oxlintrc.json", "--format", "unix", "src"],
+      [`${root}node_modules/.bin/effect-tsgo`, "oxlint", "--format", "unix", "src"],
       { cwd: dir },
     );
     return Arr.flatMap(Str.split(ran.stdout, "\n"), (line) => {
@@ -123,6 +115,25 @@ export const waits = (queue: Queue.Queue<number>, names: Iterable<string>) =>
     }
   });
 `,
+  "sampled.ts": `import { Effect, Queue } from "effect";
+export const waits = (queue: Queue.Queue<number>, deadline: number) =>
+  Effect.gen(function* () {
+    const period = deadline - Date.now();
+    for (;;) {
+      yield* Queue.take(queue).pipe(Effect.timeoutOption(period));
+    }
+  });
+`,
+  "reset.ts": `import { Effect, Queue } from "effect";
+export const waits = (queue: Queue.Queue<number>) =>
+  Effect.gen(function* () {
+    let period = 0;
+    for (;;) {
+      period = 5000;
+      yield* Queue.take(queue).pipe(Effect.timeoutOption(period));
+    }
+  });
+`,
   "deadline.ts": `import { Clock, Effect, Queue } from "effect";
 export const waits = (queue: Queue.Queue<number>, deadline: number) =>
   Effect.gen(function* () {
@@ -183,7 +194,9 @@ test("a sleeping whileLoop, a delayed retry or repeat and a timeout in a loop fa
           "src/local.ts: A timeout in a loop",
           "src/named.ts: Effect.retry with a delayed Schedule",
           "src/polled.ts: A timeout in a loop",
+          "src/reset.ts: A timeout in a loop",
           "src/retry.ts: Effect.retry with a delayed Schedule",
+          "src/sampled.ts: A timeout in a loop",
           "src/stream.ts: Stream.repeat with a delayed Schedule",
           "src/ticked.ts: Stream.tick",
           "src/timeout.ts: A timeout in a loop",
