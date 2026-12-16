@@ -16,6 +16,7 @@ import type { HarnessModels } from "./harness-choice";
 import type { YamlValue } from "./yaml";
 import { stringifyJson } from "./json";
 import { codexCodeModeArgs } from "./codex";
+import { CLAUDE_CODE_MODE_ENV } from "./code-mode";
 
 export {
   DEFAULT_MODEL,
@@ -151,7 +152,7 @@ export const HARNESSES: Harnesses = {
     },
     bypassForbidden: (env) => claudeForbidsBypass(env.claudeManagedDir),
     autoCompactFlag: "--autocompact",
-    env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" },
+    env: CLAUDE_CODE_MODE_ENV,
     trust: claudeTrust,
     ...HARNESS_MODELS.claude!,
   },

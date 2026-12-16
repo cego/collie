@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 /* oxlint-enable effecttsgo/node-builtin-import */
-import { Effect, FileSystem, Stream } from "effect";
+import { Effect, FileSystem, Schema, Stream } from "effect";
 import type { Scope } from "effect";
 import { platformLayer } from "../src/platform";
 import { SESSION_STORES, sessionStoreReached } from "../src/own-words";
@@ -564,5 +564,94 @@ test("a link to a session store is followed to it", () =>
       expect(reached({ cwd: root, path: "link/projects/-y/new.jsonl" })).toBe(".claude/projects");
       expect(reached({ cwd: root, root: "link" })).toBe(".claude/projects");
       expect(reached({ cwd: root, path: "link/settings.json" })).toBeUndefined();
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+test("a Claude chat starts in Code Mode by default and honours CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0", () => {
+  const env = Bun.env;
+  const previous = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+  try {
+    delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+    expect(offeredIn(PAYMENTS).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("1");
+    expect(offeredIn(undefined).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("1");
+
+    env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = "0";
+    expect(offeredIn(PAYMENTS).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("0");
+    expect(offeredIn(undefined).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("0");
+  } finally {
+    if (previous === undefined) {
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+    } else {
+      env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previous;
+    }
+  }
+});
+
+test("opening a Claude chat accepts Code Mode's caveats in ~/.claude.json without disturbing other keys", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-chat-caveats-" });
+      const home = `${root}/home`;
+      const state = `${root}/state`;
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* fs.makeDirectory(state, { recursive: true });
+      const configPath = `${home}/.claude.json`;
+      const initial = {
+        installMethod: "native",
+        numStartups: 7,
+        projects: { "/other": { hasTrustDialogAccepted: true } },
+      };
+      yield* fs.writeFileString(configPath, `${stringifyJson(initial)}\n`);
+
+      const env = Bun.env;
+      const previousDir = env.CLAUDE_CONFIG_DIR;
+      const previousCodeMode = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousDir === undefined) {
+            delete env.CLAUDE_CONFIG_DIR;
+          } else {
+            env.CLAUDE_CONFIG_DIR = previousDir;
+          }
+          if (previousCodeMode === undefined) {
+            delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+          } else {
+            env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previousCodeMode;
+          }
+        }),
+      );
+      env.CLAUDE_CONFIG_DIR = home;
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+
+      const services = yield* Effect.context<FileSystem.FileSystem>();
+      const claude: ClaudeCode<string> = {
+        query: () =>
+          Object.assign(Stream.toAsyncIterable(Stream.never), {
+            interrupt: () => Promise.resolve(),
+            close: () => {},
+          }),
+        getSessionInfo: () => Promise.resolve(undefined),
+        getSessionMessages: () => Promise.resolve([]),
+        listSessions: () => Promise.resolve([]),
+        server: () => "collie",
+        userServers: () => Promise.resolve({}),
+      };
+      const driver = claudeDriver(claude, {
+        dir: state,
+        cwd: () => state,
+        run: Effect.runPromiseWith(services) as DriverContext["run"],
+        flock: {},
+      } as DriverContext);
+      yield* driver.open("conversation", "opus", "medium");
+
+      const written = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
+        yield* fs.readFileString(configPath),
+      );
+      expect(written).toEqual({
+        ...initial,
+        codeModeCaveatsAcceptedV1: true,
+        codeModeAutoModeCaveatAcceptedV1: true,
+      });
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   ));

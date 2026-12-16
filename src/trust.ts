@@ -6,6 +6,11 @@ import type { ChildProcessSpawner } from "effect/process";
 import { isYamlMap, YamlMapSchema } from "./yaml";
 import type { YamlMap } from "./yaml";
 import { currentPid, withLock } from "./lock";
+import {
+  claudeCaveatsAccepted,
+  setClaudeCaveats,
+  writeClaudeConfig,
+} from "./code-mode";
 
 export type TrustState = "trusted" | "untrusted" | "unknown";
 
@@ -47,15 +52,9 @@ function trustedIn(config: YamlMap, cwds: ReadonlyArray<string>) {
   });
 }
 
-// WARNING: Collie launches claude in Code Mode, and these keep claude from asking in the pane.
-const CODE_MODE_CAVEATS = ["codeModeCaveatsAcceptedV1", "codeModeAutoModeCaveatAcceptedV1"];
-
 function answeredIn(config: YamlMap, cwds: ReadonlyArray<string>) {
-  return trustedIn(config, cwds) && Arr.every(CODE_MODE_CAVEATS, (key) => config[key] === true);
+  return trustedIn(config, cwds) && claudeCaveatsAccepted(config);
 }
-
-const GRANT_ATTEMPTS = 3;
-const CHANGED = "changed" as const;
 
 export function claudeTrust(home: string, backupDir: string) {
   const configPath = `${home}/.claude.json`;
@@ -90,79 +89,32 @@ export function claudeTrust(home: string, backupDir: string) {
     return yield* withLock(
       lock,
       Effect.succeed({ ok: false, message: `${lock} is held by another collie; nothing written` }),
-      writeGrant(cwd),
+      Effect.gen(function* () {
+        const cwds = yield* paths(cwd);
+        return yield* writeClaudeConfig(configPath, backupDir, {
+          alreadyDone: (config) => answeredIn(config, cwds),
+          alreadyMessage: `${cwd} is already trusted`,
+          mutate: (config) => {
+            setClaudeCaveats(config);
+            const entries = projects(config);
+            config.projects = entries;
+            for (const projectPath of cwds) {
+              const current = entries[projectPath];
+              const updated: YamlMap = { mcpServers: {} };
+              if (isYamlMap(current)) {
+                Object.assign(updated, current);
+              }
+              updated.hasTrustDialogAccepted = true;
+              entries[projectPath] = updated;
+            }
+          },
+          verify: (config) => answeredIn(config, cwds),
+          doneMessage: (backup) =>
+            `trusted ${cwd} and accepted Code Mode's caveats for claude (previous config saved to ${backup})`,
+          restoreMessage: `could not record trust for ${cwd}; ${configPath} restored`,
+        });
+      }),
     );
-  });
-
-  // WARNING: claude takes no lock, so each attempt lands only while the bytes it read are still on disk.
-  const writeGrant = Effect.fn("Trust.writeGrant")(function* (cwd: string) {
-    for (let attempt = 0; attempt < GRANT_ATTEMPTS; attempt++) {
-      const result = yield* tryGrant(cwd);
-      if (result !== CHANGED) {
-        return result;
-      }
-    }
-    return { ok: false, message: `${configPath} kept changing under the grant; nothing written` };
-  });
-
-  const tryGrant = Effect.fn("Trust.tryGrant")(function* (cwd: string) {
-    const fs = yield* FileSystem.FileSystem;
-    const pathService = yield* Path.Path;
-    const { raw, config } = yield* readConfig();
-    if (raw === null || config === null) {
-      return {
-        ok: false,
-        message:
-          raw === null
-            ? "claude has not run on this machine yet, so it will ask you the first time"
-            : `${configPath} is not readable JSON; left alone`,
-      };
-    }
-    const cwds = yield* paths(cwd);
-    if (answeredIn(config, cwds)) {
-      return { ok: true, message: `${cwd} is already trusted` };
-    }
-    for (const key of CODE_MODE_CAVEATS) {
-      config[key] = true;
-    }
-
-    const entries = projects(config);
-    config.projects = entries;
-    for (const projectPath of cwds) {
-      const current = entries[projectPath];
-      const updated: YamlMap = { mcpServers: {} };
-      if (isYamlMap(current)) {
-        Object.assign(updated, current);
-      }
-      updated.hasTrustDialogAccepted = true;
-      entries[projectPath] = updated;
-    }
-
-    const info = yield* fs.stat(configPath);
-    const backup = pathService.join(backupDir, "claude.json.bak");
-    // WARNING: the backup holds claude's secrets, so it is no more readable than the original.
-    yield* fs.writeFileString(backup, raw);
-    yield* fs.chmod(backup, info.mode & 0o777);
-    const tmp = `${configPath}.herdr-${yield* currentPid}`;
-    yield* fs.writeFileString(
-      tmp,
-      `${yield* Schema.encodeEffect(ClaudeConfigJson)(config).pipe(Effect.orDie)}\n`,
-    );
-    yield* fs.chmod(tmp, info.mode & 0o777);
-    if ((yield* readRaw()) !== raw) {
-      yield* fs.remove(tmp, { force: true });
-      return CHANGED;
-    }
-    yield* fs.rename(tmp, configPath);
-
-    if ((yield* state(cwd)) !== "trusted") {
-      yield* fs.copyFile(backup, configPath);
-      return { ok: false, message: `could not record trust for ${cwd}; ${configPath} restored` };
-    }
-    return {
-      ok: true,
-      message: `trusted ${cwd} and accepted Code Mode's caveats for claude (previous config saved to ${backup})`,
-    };
   });
 
   return { state, grant };

@@ -16,6 +16,7 @@ import { FLOCK_TOOLS } from "./flock-tools";
 import { childEnv } from "./login-env";
 import { standingDirectionContext } from "../../../src/standing-direction";
 import type { StandingDirection } from "../../../src/standing-direction";
+import { claudeCodeModeEnv } from "../../../src/code-mode";
 import { SESSION_STORES, SESSIONS_CLOSED, sessionStoreReached } from "../../../src/own-words";
 import type { SessionCall } from "../../../src/own-words";
 
@@ -377,7 +378,7 @@ export const sessionOptions = <Server>(opts: {
       ],
     },
     includePartialMessages: true,
-    env: childEnv(),
+    env: claudeCodeModeEnv(childEnv()),
     pathToClaudeCodeExecutable: opts.claude ?? undefined,
   };
 };
