@@ -16,7 +16,7 @@ import {
 } from "../src/memory-wait";
 import type { DiskReserve } from "../src/disk";
 import { RUNNING_CHECK, RunRecords } from "../src/run-records";
-import { hostCheckProcesses, runningChecks } from "../src/check-processes";
+import { EXIT_POLL, hostCheckProcesses, runningChecks } from "../src/check-processes";
 import { startedOf, stillRunning } from "../src/processes";
 import { until } from "./support/host";
 import type { CheckSlot } from "../src/check-slot";
@@ -641,7 +641,7 @@ const handedOverCheck = (
       second,
       waiter,
       reads,
-      read: TestClock.adjust("1 second").pipe(
+      read: TestClock.adjust(EXIT_POLL).pipe(
         Effect.provideContext(reads),
         Effect.andThen(Effect.sleep("300 millis")),
       ),

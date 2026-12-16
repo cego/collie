@@ -8,7 +8,7 @@ import { connect, frontDoor, socketOf } from "../src/host";
 import type { FakeHc } from "./support/fake-hc";
 import { until } from "./support/host";
 import { act, calls, hostEnvOf, projectsDrawn, sendsTo } from "./manager.test-utils";
-import { proves } from "./support/world";
+import { collie, proves } from "./support/world";
 import { epochMs, isoAt } from "../src/time";
 import claudeSession from "./fixtures/usage-ledger/claude.jsonl" with { type: "text" };
 import codexSession from "./fixtures/usage-ledger/codex.jsonl" with { type: "text" };
@@ -189,6 +189,46 @@ test("changing the override rotates the Manager onto the new agent, as a setting
         const [rotated] = yield* rotations(world, project, 1);
         expect(rotated).toMatchObject({ cause: "setting", harness: "codex" });
         expect((yield* launches(core, terminal))[1]?.params?.labels?.harness).toBe("codex");
+      }),
+    [],
+  ));
+
+test("effort null drops only the override's effort, keeps its agent and fallbacks, and rotates the Manager as a setting", () =>
+  proves(
+    "collie-manager-effort-null-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project } = yield* opened(world, core, "idle");
+        yield* act(
+          world,
+          {
+            kind: "manager_set",
+            project,
+            agent: "codex/gpt-5.5",
+            effort: "low",
+            fallbacks: ["claude/sonnet"],
+          },
+          "s-1",
+        );
+        yield* rotations(world, project, 1);
+        expect(
+          (yield* act(world, { kind: "manager_set", project, effort: null }, "s-2"))?.state,
+        ).toBe("applied");
+        const [, dropped] = yield* rotations(world, project, 2);
+        expect(dropped).toMatchObject({ cause: "setting", harness: "codex", effort: "high" });
+        const door = yield* frontDoor(socketOf(world.state));
+        const { agent } = yield* door.manager({ project });
+        expect(Arr.map(agent, ({ harness, model }) => [harness, model])).toEqual([
+          ["codex", "gpt-5.5"],
+          ["claude", "sonnet"],
+        ]);
+        const listed = yield* collie(world, ["project", "list"], hostEnvOf(world, core));
+        expect(listed.envelope.data).toMatchObject({
+          projects: [
+            { id: project, manager: { agent: "codex/gpt-5.5", fallbacks: ["claude/sonnet"] } },
+          ],
+        });
+        expect(listed.envelope.data).not.toHaveProperty(["projects", 0, "manager", "effort"]);
       }),
     [],
   ));

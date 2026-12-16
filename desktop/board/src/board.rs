@@ -456,17 +456,9 @@ impl App {
         let seen = self.board.focus_seen.borrow().clone();
         self.pages.machines.heard(&item);
         let was_live = self.record_live();
-        let manager = self.shown_manager();
-        let served = self.scoped_manager_served();
-        let woke = self.scoped_manager_woke();
+        let manager = self.scoped_manager().cloned();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
         self.manager_heard(manager);
-        if served != self.scoped_manager_served() {
-            self.manager_came_or_went();
-        } else if woke != self.scoped_manager_woke() && self.nav.page != crate::shell::Page::Manager
-        {
-            self.read_rail();
-        }
         if !was_live && self.record_live() {
             self.route_returned();
         }
@@ -1016,6 +1008,17 @@ impl App {
             again.action = self.filings_of(plan);
         }
         self.tried(&again.tried, &again.request, None);
+        if again.action["_tag"] == "ManagerSet"
+            && let Some(id) = again.action["project"].as_str()
+        {
+            self.pages.manager.saving.insert(
+                again.request.clone(),
+                model::Scope {
+                    installation: again.installation.clone(),
+                    id: id.into(),
+                },
+            );
+        }
         let mut payload = json!({
             "installation": again.installation,
             "action": again.action,
@@ -1034,6 +1037,7 @@ impl App {
     /// What came of an act is said; a host's refusal gets no Try again, since the same
     /// request would be refused again.
     fn acted(&mut self, again: Again, answer: Result<String, Failure>) {
+        let saved = self.pages.manager.saving.remove(&again.request);
         match answer {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
@@ -1044,7 +1048,9 @@ impl App {
                 if tag == "ManagerTell" {
                     self.manager_told(&again.request, &again.action, true);
                 }
-                if tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager {
+                if (saved.is_some() && saved == self.nav.scope)
+                    || (tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager)
+                {
                     crate::pages::manager::Manager::read(self);
                 }
                 let said = if tag == "ProjectArchive" {

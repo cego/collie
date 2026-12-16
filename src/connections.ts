@@ -132,9 +132,8 @@ const cachedForgeProbe = <R>(
     bucket.inFlight.set(key, deferred);
     return yield* probe.pipe(
       Effect.tap((value) =>
-        value.state !== "ok"
-          ? Effect.void
-          : Clock.currentTimeMillis.pipe(
+        value.state === "ok"
+          ? Clock.currentTimeMillis.pipe(
               Effect.map((doneAt) => {
                 if (bucket.generation === generation && forgeProbeCacheGeneration === generation) {
                   bucket.entries.set(key, {
@@ -143,7 +142,8 @@ const cachedForgeProbe = <R>(
                   });
                 }
               }),
-            ),
+            )
+          : Effect.void,
       ),
       Effect.onExit((exit) =>
         Effect.sync(() => {

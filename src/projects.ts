@@ -152,52 +152,41 @@ const statStamp = (info: FileSystem.File.Info) => {
   return `${info.type}:${String(info.size)}:${mtime}`;
 };
 
-const resolvedPath = Effect.fnUntraced(function* (at: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  if (!Str.startsWith("/")(at)) {
-    return yield* fs.realPath(at).pipe(Effect.orElseSucceed(() => at));
-  }
-  let current = "/";
-  const pending = Arr.filter(
-    Arr.fromIterable(Str.split(at, "/")),
-    (one) => one !== "" && one !== ".",
-  );
-  let links = 0;
-  while (pending.length > 0) {
-    const next = pending.shift()!;
-    if (next === "..") {
-      current = path.dirname(current);
-      continue;
+const hasParentSegment = (value: string) => /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value);
+
+// WARNING: FileSystem.realPath and path.join collapse symlink/.. lexically; resolve symlinks before each "..".
+const resolveRealDir = (checkoutDir: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    if (!hasParentSegment(checkoutDir)) {
+      return yield* fs.realPath(checkoutDir);
     }
-    const candidate = current === "/" ? `/${next}` : `${current}/${next}`;
-    const target = yield* fs.readLink(candidate).pipe(Effect.option);
-    if (Option.isSome(target) && links < 40) {
-      links += 1;
-      if (Str.startsWith("/")(target.value)) {
-        current = "/";
+    let current = path.isAbsolute(checkoutDir) ? path.parse(checkoutDir).root : ".";
+    for (const segment of Str.split(checkoutDir, /[\\/]+/)) {
+      if (segment === "" || segment === ".") {
+        continue;
       }
-      const parts = Arr.filter(
-        Arr.fromIterable(Str.split(target.value, "/")),
-        (one) => one !== "" && one !== ".",
-      );
-      for (let index = parts.length - 1; index >= 0; index -= 1) {
-        pending.unshift(parts[index]!);
+      if (segment === "..") {
+        current = path.dirname(yield* fs.realPath(current));
+      } else {
+        current = path.join(current, segment);
       }
-      continue;
     }
-    current = candidate;
-  }
-  return current;
-});
+    return yield* fs.realPath(current);
+  });
 
 export const readGitCheckoutInfo = Effect.fn("Projects.readGitCheckoutInfo")(function* (
   checkoutDir: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const canonical = yield* resolvedPath(checkoutDir);
-  const dotGit = path.join(canonical, ".git");
+  const realDir = yield* resolveRealDir(checkoutDir).pipe(Effect.result);
+  if (Result.isFailure(realDir)) {
+    return null;
+  }
+  const baseDir = hasParentSegment(checkoutDir) ? realDir.success : checkoutDir;
+  const dotGit = path.join(baseDir, ".git");
   const dotGitStat = yield* fs.stat(dotGit).pipe(Effect.result);
   if (Result.isFailure(dotGitStat)) {
     return null;
@@ -216,7 +205,7 @@ export const readGitCheckoutInfo = Effect.fn("Projects.readGitCheckoutInfo")(fun
     if (match === null) {
       return null;
     }
-    gitDir = path.resolve(canonical, Str.trim(match[1] ?? ""));
+    gitDir = path.resolve(baseDir, Str.trim(match[1] ?? ""));
   } else {
     return null;
   }
@@ -238,10 +227,10 @@ export const readGitCheckoutInfo = Effect.fn("Projects.readGitCheckoutInfo")(fun
     return null;
   }
 
-  const stamp = `${gitDir}|${commonDir}|${statStamp(configStat.success)}|${
+  const stamp = `${baseDir}|${gitDir}|${commonDir}|${statStamp(configStat.success)}|${
     Result.isSuccess(headStat) ? statStamp(headStat.success) : "missing"
   }`;
-  const cached = remotesCache.get(canonical);
+  const cached = remotesCache.get(realDir.success);
   if (cached !== undefined && cached.stamp === stamp) {
     return cached.info;
   }
@@ -268,7 +257,7 @@ export const readGitCheckoutInfo = Effect.fn("Projects.readGitCheckoutInfo")(fun
     upstream: parsed.upstream,
     needsFallback: parsed.needsFallback,
   };
-  remotesCache.set(canonical, { stamp, info });
+  remotesCache.set(realDir.success, { stamp, info });
   return info;
 });
 

@@ -24,7 +24,7 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { ProjectOrigin, ProjectRef } from "./project";
+import { ManagerOverride, ProjectOrigin, ProjectRef } from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
@@ -680,6 +680,9 @@ export const ProjectView = Schema.Struct({
         identifier: "ManagerState",
       }),
       overridden: Schema.Boolean,
+      agentOverride: Schema.optionalKey(
+        ManagerOverride.annotate({ identifier: "ManagerOverride" }),
+      ),
       woke: Schema.optionalKey(
         Schema.Struct({
           at: Schema.String,
