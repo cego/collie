@@ -24,6 +24,13 @@ import type { Runner } from "../mr";
 import { glabLoginTo } from "./gitlab";
 import type { ConnectionReading as Probe } from "../connection-model";
 
+export const GITLAB_CLI = {
+  cli: "glab",
+  label: "GitLab",
+  installFix: "install glab — https://gitlab.com/gitlab-org/cli",
+  loginFix: "glab auth login",
+} as const;
+
 export const glabLoginOn = (env: PluginEnv) =>
   Effect.map(gitlabHostOf(env), (host) => glabLoginTo(host));
 

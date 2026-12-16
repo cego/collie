@@ -4,6 +4,8 @@ import { hostname } from "node:os";
 import type { ConnectionId, ConnectionReading } from "./connection-model";
 import { onPath } from "./doctor-check";
 import type { PluginEnv } from "./env";
+import { GITHUB_CLI } from "./forge/github-checks";
+import { GITLAB_CLI } from "./forge/gitlab-checks";
 import { append as appendNews, newsPath, pending, read as readNews, supersede } from "./news";
 import { machineHerd } from "./steering";
 import type { Subscription, UsageReading } from "./usage-model";
@@ -51,18 +53,8 @@ const HARNESS_INFO: Readonly<Record<Subscription, HarnessInfo>> = {
 };
 
 const FORGE_INFO = {
-  github: {
-    cli: "gh",
-    label: "GitHub",
-    installFix: "install gh — https://cli.github.com",
-    loginFix: "gh auth login --hostname github.com",
-  },
-  gitlab: {
-    cli: "glab",
-    label: "GitLab",
-    installFix: "install glab — https://gitlab.com/gitlab-org/cli",
-    loginFix: "glab auth login",
-  },
+  github: GITHUB_CLI,
+  gitlab: GITLAB_CLI,
 } as const;
 
 export const syncEnvironmentNews = Effect.fn("EnvironmentNews.sync")(function* (
