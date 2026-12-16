@@ -81,6 +81,7 @@ pub struct Settings {
     pub connections_reading: bool,
     asked_connections: u64,
     asked_catalogues: u64,
+    pub(super) reading_catalogues: bool,
     asked_slack: u64,
 
     /// The section to scroll to once it is laid out, by its group.
@@ -391,6 +392,7 @@ pub fn refresh_catalogues(app: &mut App) {
         return;
     };
     let page = &mut app.pages.settings;
+    page.reading_catalogues = true;
     page.asked_catalogues += 1;
     let asked = page.asked_catalogues;
     core.request(
@@ -412,6 +414,7 @@ pub fn refresh_catalogues(app: &mut App) {
             if asked != page.asked_catalogues {
                 return;
             }
+            page.reading_catalogues = false;
             match read {
                 Ok(fresh) => {
                     page.catalogues =
