@@ -17,9 +17,6 @@ export const PERMISSION_MODES = ["auto", "bypass", "harness"] as const;
 
 export const HARNESS_NAMES = ["claude", "codex", "opencode", "pi", "antigravity"] as const;
 
-export const ROUTING_MODES = ["auto", "default"] as const;
-export type RoutingMode = (typeof ROUTING_MODES)[number];
-
 export const WORK_DOMAINS = [
   "frontend",
   "design",
@@ -63,10 +60,11 @@ export interface Defaults {
   compactAtTokens: number;
   claudeAutoCompactWindow: number | string;
   models: Readonly<Record<string, ReadonlyArray<string>>>;
-  routing: RoutingMode;
   modelPool: ReadonlyArray<string>;
   roleModels: Readonly<Record<string, ReadonlyArray<string>>>;
   fallbacks: ReadonlyArray<string>;
+  decisionApiKey: string;
+  decisionModel: string;
   trust: "auto" | "never";
   permissions: string;
   notifications: Readonly<Record<string, boolean>>;
@@ -92,10 +90,11 @@ export const FALLBACK_DEFAULTS: Defaults = {
   compactAtTokens: COMPACT_AT_TOKENS,
   claudeAutoCompactWindow: AUTO_COMPACT_WINDOW,
   models: {},
-  routing: "auto",
   modelPool: [],
   roleModels: {},
   fallbacks: [],
+  decisionApiKey: "",
+  decisionModel: "gemini-decision-2",
   trust: "auto",
   permissions: "auto",
   notifications: {},
@@ -209,12 +208,6 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "How hard every step's agent thinks, unless the step names its own. Unset leaves it to the harness.",
   }),
-  choice("routing", ROUTING_MODES, D.routing, {
-    group: "Agents",
-    label: "Model routing",
-    description:
-      "Whether Collie picks the best enabled model from your pool per role and domain (auto), or uses only your single harness/model default and flat fallbacks (default).",
-  }),
   of("models", "list", "", {
     group: "Agents",
     label: "Model pool",
@@ -226,6 +219,19 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     label: "Role model overrides",
     description:
       'Optional JSON object mapping "<role>" or "<role>:<domain>" to an ordered list of harness or harness/model entries that override auto-routing.',
+  }),
+  of("decision_api_key", "text", D.decisionApiKey, {
+    group: "Agents",
+    label: "Decision classifier API key",
+    description:
+      "Optional Gemini API key for classifying ambiguous work domains when repository stack detection returns general. Empty uses GEMINI_API_KEY if set, or skips classification.",
+    machine: true,
+  }),
+  of("decision_model", "text", D.decisionModel, {
+    group: "Agents",
+    label: "Decision classifier model",
+    description:
+      "Gemini Decision model used to classify ambiguous work domains when an API key is configured.",
   }),
   ...Arr.map(HARNESS_NAMES, (harness) =>
     of(`models.${harness}`, "list", "", {

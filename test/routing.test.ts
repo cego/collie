@@ -125,7 +125,6 @@ describe("routing config persistence", () => {
           ["claude/opus", "antigravity/gemini-4-neon"],
           "2026-10-08T08:00:01Z",
         );
-        yield* setSetting(userDir, "routing", "auto", "2026-10-08T08:00:02Z");
         yield* setSetting(
           userDir,
           "role_models",
@@ -138,28 +137,39 @@ describe("routing config persistence", () => {
         const defaults = yield* loadDefaults(userDir);
         expect(defaults.models).toEqual({ claude: ["claude-custom"] });
         expect(defaults.modelPool).toEqual(["claude/opus", "antigravity/gemini-4-neon"]);
-        expect(defaults.routing).toBe("auto");
         expect(defaults.roleModels).toEqual({ reviewer: ["codex", "claude/opus"] });
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    ));
+
+  test("unifies legacy fallbacks into modelPool on read when models is unset", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const userDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-legacy-fb-" });
+        yield* setSetting(
+          userDir,
+          "fallbacks",
+          ["codex", "antigravity/gemini-4-neon"],
+          "2026-10-08T08:00:00Z",
+        );
+        const legacy = yield* loadDefaults(userDir);
+        expect(legacy.fallbacks).toEqual(["codex", "antigravity/gemini-4-neon"]);
+        expect(legacy.modelPool).toEqual(["claude/opus", "codex", "antigravity/gemini-4-neon"]);
+
+        yield* setSetting(userDir, "models", ["claude/opus", "codex"], "2026-10-08T08:00:01Z");
+        const explicit = yield* loadDefaults(userDir);
+        expect(explicit.modelPool).toEqual(["claude/opus", "codex"]);
+        expect(explicit.fallbacks).toEqual(["codex", "antigravity/gemini-4-neon"]);
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     ));
 });
 
 describe("pure capability routing engine", () => {
-  test("empty models pool or routing=default returns default with no auto-routing override", () => {
+  test("empty models pool returns default with no auto-routing override", () => {
     expect(
       planRoute({
         role: "architect",
-        routing: "auto",
         modelPool: [],
-        catalogue: liveCatalogue,
-      }),
-    ).toMatchObject({ source: "default", primary: null, fallbacks: [] });
-
-    expect(
-      planRoute({
-        role: "architect",
-        routing: "default",
-        modelPool: FULL_POOL,
         catalogue: liveCatalogue,
       }),
     ).toMatchObject({ source: "default", primary: null, fallbacks: [] });
@@ -178,7 +188,6 @@ describe("pure capability routing engine", () => {
 
     const arch = planRoute({
       role: "architect",
-      routing: "auto",
       modelPool: FULL_POOL,
       catalogue: liveCatalogue,
     });
@@ -193,7 +202,6 @@ describe("pure capability routing engine", () => {
     const implBackend = planRoute({
       role: "implementer",
       domain: "backend",
-      routing: "auto",
       modelPool: FULL_POOL,
       catalogue: liveCatalogue,
     });
@@ -206,7 +214,6 @@ describe("pure capability routing engine", () => {
     const implFrontend = planRoute({
       role: "implementer",
       domain: "frontend",
-      routing: "auto",
       modelPool: FULL_POOL,
       catalogue: liveCatalogue,
     });
@@ -219,7 +226,6 @@ describe("pure capability routing engine", () => {
     const implDevops = planRoute({
       role: "implementer",
       domain: "devops",
-      routing: "auto",
       modelPool: FULL_POOL,
       catalogue: liveCatalogue,
     });
@@ -253,7 +259,6 @@ describe("pure capability routing engine", () => {
   test("reviewer prefers cross-vendor model when avoidProvider is given", () => {
     const reviewAfterClaude = planRoute({
       role: "reviewer",
-      routing: "auto",
       modelPool: FULL_POOL,
       avoidProvider: providerOf({ harness: "claude", model: "opus" }),
       catalogue: liveCatalogue,
@@ -262,7 +267,6 @@ describe("pure capability routing engine", () => {
 
     const reviewAfterCodex = planRoute({
       role: "reviewer",
-      routing: "auto",
       modelPool: FULL_POOL,
       avoidProvider: providerOf({ harness: "codex", model: "gpt-6.3-astra" }),
       catalogue: liveCatalogue,
@@ -275,7 +279,6 @@ describe("pure capability routing engine", () => {
     const byDomain = planRoute({
       role: "implementer",
       domain: "backend",
-      routing: "auto",
       modelPool: FULL_POOL,
       roleModels: {
         implementer: ["claude/sonnet"],
@@ -294,7 +297,6 @@ describe("pure capability routing engine", () => {
     const byRole = planRoute({
       role: "implementer",
       domain: "frontend",
-      routing: "auto",
       modelPool: FULL_POOL,
       roleModels: {
         implementer: ["claude/sonnet"],
@@ -309,7 +311,6 @@ describe("pure capability routing engine", () => {
   test("inspectRoutes falls back through pool models when primary subscription is exhausted", () => {
     const report = inspectRoutes({
       machine: "dev-box",
-      routing: "auto",
       modelPool: FULL_POOL,
       roleModels: {},
       fallbacks: [],
@@ -337,7 +338,6 @@ describe("pure capability routing engine", () => {
 describe("Agents.choose integration with routing and provenance", () => {
   const chooseWith = (
     hostOptions: {
-      readonly routing?: "auto" | "default";
       readonly modelPool?: ReadonlyArray<string>;
       readonly roleModels?: Readonly<Record<string, ReadonlyArray<string>>>;
       readonly readings?: ReadonlyArray<UsageReading>;
@@ -373,7 +373,6 @@ describe("Agents.choose integration with routing and provenance", () => {
         model: "opus",
         permissions: "auto",
         compactAtTokens: 150_000,
-        routing: hostOptions.routing,
         modelPool: hostOptions.modelPool,
         roleModels: hostOptions.roleModels,
         fallbacks: Effect.succeed(hostOptions.fallbacks ?? []),
@@ -391,7 +390,7 @@ describe("Agents.choose integration with routing and provenance", () => {
   test("preserves Claude-only default when models is empty and records default provenance", () =>
     runEffect(
       Effect.gen(function* () {
-        const chosen = yield* chooseWith({ routing: "auto", modelPool: [] }, [], {
+        const chosen = yield* chooseWith({ modelPool: [] }, [], {
           role: "architect",
           domain: "backend",
         });
@@ -408,11 +407,10 @@ describe("Agents.choose integration with routing and provenance", () => {
   test("routes automatically with models pool, falls back on exhaustion, and lets explicit overrides win", () =>
     runEffect(
       Effect.gen(function* () {
-        const autoChoice = yield* chooseWith(
-          { routing: "auto", modelPool: FULL_POOL },
-          [{ effort: "high" }],
-          { role: "architect", domain: "backend" },
-        );
+        const autoChoice = yield* chooseWith({ modelPool: FULL_POOL }, [{ effort: "high" }], {
+          role: "architect",
+          domain: "backend",
+        });
         expect(autoChoice).toMatchObject({
           harness: "antigravity",
           model: "gemini-4-neon-high",
@@ -422,7 +420,6 @@ describe("Agents.choose integration with routing and provenance", () => {
 
         const exhaustedFallback = yield* chooseWith(
           {
-            routing: "auto",
             modelPool: FULL_POOL,
             readings: [usageReading("antigravity", [usageWindow(100, { resetsAt: null })])],
           },
@@ -438,7 +435,7 @@ describe("Agents.choose integration with routing and provenance", () => {
         });
 
         const explicitOverride = yield* chooseWith(
-          { routing: "auto", modelPool: FULL_POOL },
+          { modelPool: FULL_POOL },
           [{ harness: "claude", model: "sonnet", effort: "medium" }],
           { role: "architect", domain: "backend" },
         );
@@ -450,7 +447,7 @@ describe("Agents.choose integration with routing and provenance", () => {
         });
 
         const opencodeOnly = yield* chooseWith(
-          { routing: "auto", modelPool: ["opencode/deepseek-v4.1-flash"] },
+          { modelPool: ["opencode/deepseek-v4.1-flash"] },
           [{ effort: "high" }],
           { role: "architect", domain: "devops" },
         );
@@ -482,7 +479,6 @@ const CliRoutingEnvelope = Schema.fromJsonString(
     ok: Schema.Literal(true),
     data: Schema.Struct({
       machine: Schema.Null,
-      routing: Schema.Literals(["auto", "default"]),
       models: Schema.Array(Schema.String),
       fallbacks: Schema.Array(Schema.String),
       routes: Schema.Array(
@@ -559,7 +555,6 @@ describe("collie routing CLI", () => {
           );
 
         const all = yield* cli();
-        expect(all.routing).toBe("auto");
         expect(all.models).toEqual([
           "claude/opus",
           "codex",

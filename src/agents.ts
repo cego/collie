@@ -126,8 +126,10 @@ import {
 } from "./config";
 import type { Defaults } from "./config";
 import { entryString, planRoute, providerOf, ROUTING_SOURCES, WORK_DOMAINS } from "./routing";
-import type { RoutingMode, RoutingSource, WorkDomain } from "./routing";
+import type { RoutingSource, WorkDomain } from "./routing";
 import { detectRepoDomain } from "./repo-domain";
+import { classifyDomain } from "./decision-classifier";
+import type { DecisionTransport } from "./decision-classifier";
 import { autoModeBlock, autoModeFacts } from "./automode";
 import type { AutoModeBlock, RunAuthority } from "./automode";
 import { shell } from "./mr";
@@ -427,6 +429,7 @@ export interface ChooseWork {
   readonly domain?: WorkDomain;
   readonly cwd?: string;
   readonly avoidProvider?: string;
+  readonly promptSummary?: string;
 }
 
 export interface AgentsApi {
@@ -803,6 +806,7 @@ export const agentWork: <
       operation: work.operation,
       role,
       cwd: work.cwd,
+      promptSummary: prompt.text,
     };
     if (given.domain !== undefined) {
       chooseWork.domain = given.domain;
@@ -816,6 +820,10 @@ export const agentWork: <
       error: WorkflowError,
       execute: held === null ? agents.choose(layers, chooseWork) : Effect.succeed(held),
     });
+    const fallbackWork: ChooseWork =
+      chooseWork.domain === undefined && choice.routing !== undefined
+        ? { ...chooseWork, domain: choice.routing.domain }
+        : chooseWork;
     const ask: Types.Mutable<AgentAsk> = {
       runId: work.runId,
       operation: work.operation,
@@ -1407,11 +1415,14 @@ export const agentWork: <
         name: `${work.operation}.fallback-${n}.agent`,
         success: AgentChoiceSchema,
         error: WorkflowError,
-        execute: agents.choose(layers, chooseWork, spent),
+        execute: agents.choose(layers, fallbackWork, spent),
       });
       if (nothingHasRoom(next)) {
         const room = untilUsageRoom(
-          Effect.map(agents.choose(layers, chooseWork, spent), (chosen) => !nothingHasRoom(chosen)),
+          Effect.map(
+            agents.choose(layers, fallbackWork, spent),
+            (chosen) => !nothingHasRoom(chosen),
+          ),
           READING_EVERY_MS,
         ).pipe(
           Effect.as(out),
@@ -1977,9 +1988,10 @@ export interface AgentHost {
   readonly model: string;
   readonly effort?: string;
   readonly models?: Readonly<Record<string, ReadonlyArray<string>>>;
-  readonly routing?: RoutingMode;
   readonly modelPool?: ReadonlyArray<string>;
   readonly roleModels?: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly decisionTransport?: DecisionTransport;
+  readonly decisionTimeoutMs?: number;
   readonly catalogue?: Effect.Effect<MachineCatalogue>;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly ownReading?: (agent: string) => Effect.Effect<UsageReading | null>;
@@ -5309,13 +5321,32 @@ const makeAgents: (
         Effect.gen(function* () {
           const { runId, operation } = work;
           const role = work.role ?? operation;
-          const domain =
+          const defaults = yield* loadDefaults(host.env.userDir).pipe(
+            Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
+          );
+          const repoDomain =
             work.domain ??
             (work.cwd === undefined
               ? "general"
               : yield* detectRepoDomain(work.cwd).pipe(
                   Effect.mapError((cause) => new WorkflowError({ reason: cause.message })),
                 ));
+          const decisionApiKey =
+            Str.trim(host.env.raw["GEMINI_API_KEY"] ?? "") || defaults.decisionApiKey;
+          const promptSummary = Str.trim(work.promptSummary ?? "");
+          const domain =
+            work.domain === undefined &&
+            repoDomain === "general" &&
+            decisionApiKey !== "" &&
+            promptSummary !== ""
+              ? yield* classifyDomain({
+                  promptSummary,
+                  apiKey: decisionApiKey,
+                  model: defaults.decisionModel,
+                  timeoutMs: host.decisionTimeoutMs,
+                  transport: host.decisionTransport,
+                })
+              : repoDomain;
           const raw = (yield* readConfig(host.env.userDir).pipe(
             Effect.mapError((cause) => new WorkflowError({ reason: String(cause) })),
           )).claude_subagents;
@@ -5334,11 +5365,7 @@ const makeAgents: (
             claudeSubagents: policy,
           };
           const readings = yield* host.readings ?? Effect.succeed([]);
-          const defaults = yield* loadDefaults(host.env.userDir).pipe(
-            Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
-          );
           const fallbacks = yield* host.fallbacks ?? Effect.succeed(defaults.fallbacks);
-          const routingMode = host.routing ?? defaults.routing;
           const modelPool = host.modelPool ?? defaults.modelPool;
           const roleModels = host.roleModels ?? defaults.roleModels;
           const now = yield* Clock.currentTimeMillis;
@@ -5363,7 +5390,6 @@ const makeAgents: (
             : planRoute({
                 role,
                 domain,
-                routing: routingMode,
                 modelPool,
                 roleModels,
                 avoidProvider: work.avoidProvider,

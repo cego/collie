@@ -11,12 +11,12 @@ import {
   said,
 } from "./harness-choice";
 import type { AgentChoice, MachineCatalogue, Preferences, Room } from "./harness-choice";
-import { ROUTING_MODES, WORK_DOMAINS, isWorkDomain } from "./settings";
-import type { RoutingMode, WorkDomain } from "./settings";
+import { WORK_DOMAINS, isWorkDomain } from "./settings";
+import type { WorkDomain } from "./settings";
 import { subscriptionOf } from "./usage-model";
 
-export { ROUTING_MODES, WORK_DOMAINS, isWorkDomain };
-export type { RoutingMode, WorkDomain };
+export { WORK_DOMAINS, isWorkDomain };
+export type { WorkDomain };
 
 export const ROUTING_SOURCES = ["auto", "role-override", "explicit", "default"] as const;
 export type RoutingSource = (typeof ROUTING_SOURCES)[number];
@@ -338,7 +338,6 @@ export const rankCandidates: (
 export interface RoutePlanInput {
   readonly role: string;
   readonly domain?: WorkDomain;
-  readonly routing: RoutingMode;
   readonly modelPool: ReadonlyArray<string>;
   readonly roleModels?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly avoidProvider?: string;
@@ -379,7 +378,7 @@ export const planRoute: (input: RoutePlanInput) => RoutePlan = (input) => {
       };
     }
   }
-  if (input.routing === "default" || input.modelPool.length === 0) {
+  if (input.modelPool.length === 0) {
     return {
       role: input.role,
       domain,
@@ -430,7 +429,6 @@ export interface RouteEntry {
 
 export interface RoutingReport {
   readonly machine: string | null;
-  readonly routing: RoutingMode;
   readonly models: ReadonlyArray<string>;
   readonly roleModels: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly fallbacks: ReadonlyArray<string>;
@@ -455,7 +453,6 @@ const defaultTargets: (onlyDomain?: WorkDomain) => ReadonlyArray<readonly [strin
 
 export const inspectRoutes: (options: {
   readonly machine: string | null;
-  readonly routing: RoutingMode;
   readonly modelPool: ReadonlyArray<string>;
   readonly roleModels: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly fallbacks: ReadonlyArray<string>;
@@ -469,7 +466,6 @@ export const inspectRoutes: (options: {
     const plan = planRoute({
       role,
       domain,
-      routing: options.routing,
       modelPool: options.modelPool,
       roleModels: options.roleModels,
       effortHint: options.configured.effort,
@@ -542,7 +538,6 @@ export const inspectRoutes: (options: {
   });
   return {
     machine: options.machine,
-    routing: options.routing,
     models: options.modelPool,
     roleModels: options.roleModels,
     fallbacks: options.fallbacks,
@@ -556,7 +551,6 @@ const paddedLabel = (text: string) =>
 
 export const routingLines: (report: RoutingReport) => string = (report) => {
   const header = [
-    `routing: ${report.routing}`,
     `models: ${report.models.length === 0 ? "(empty — single default)" : Arr.join(report.models, ", ")}`,
     ...(report.fallbacks.length === 0 ? [] : [`fallbacks: ${Arr.join(report.fallbacks, ", ")}`]),
   ];

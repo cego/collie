@@ -157,13 +157,24 @@ describe("Collie's settings", () => {
     expect(parseSetting("claude_subagents", "[]")).toHaveProperty("refused");
   });
 
-  test("validate routing, models pool, and role_models settings", () => {
-    expect(settingOf("routing")).toMatchObject({ kind: "choice", fallback: "auto" });
+  test("validate models pool, role_models, and decision classifier settings", () => {
+    expect(settingOf("routing")).toBeUndefined();
     expect(settingOf("models")).toMatchObject({ kind: "list", fallback: "" });
     expect(settingOf("role_models")).toMatchObject({ kind: "json", fallback: "" });
-    expect(parseSetting("routing", "auto")).toEqual({ value: "auto" });
-    expect(parseSetting("routing", "default")).toEqual({ value: "default" });
-    expect(parseSetting("routing", "smart")).toHaveProperty("refused");
+    expect(settingOf("decision_api_key")).toMatchObject({
+      kind: "text",
+      fallback: "",
+      machine: true,
+    });
+    expect(settingOf("decision_model")).toMatchObject({
+      kind: "text",
+      fallback: "gemini-decision-2",
+    });
+    expect(parseSetting("routing", "auto")).toHaveProperty("refused");
+    expect(parseSetting("decision_api_key", " AIza-test ")).toEqual({ value: "AIza-test" });
+    expect(parseSetting("decision_model", " gemini-decision-2 ")).toEqual({
+      value: "gemini-decision-2",
+    });
     expect(parseSetting("models", "claude/opus, codex, antigravity/gemini-4-neon")).toEqual({
       value: ["claude/opus", "codex", "antigravity/gemini-4-neon"],
     });
@@ -223,9 +234,10 @@ describe("Each setting explains itself", () => {
       "harness",
       "model",
       "effort",
-      "routing",
       "models",
       "role_models",
+      "decision_api_key",
+      "decision_model",
       ...Arr.map(harnessNames(), (harness) => `models.${harness}`),
       "fallbacks",
       "manager.agent",

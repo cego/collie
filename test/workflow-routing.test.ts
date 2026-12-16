@@ -166,7 +166,6 @@ const chooseFor = (options: {
       model: "opus",
       permissions: "auto",
       compactAtTokens: 150_000,
-      routing: "auto",
       modelPool: options.modelPool ?? [],
       fallbacks: Effect.succeed([]),
       readings: Effect.succeed(options.readings ?? []),
@@ -334,7 +333,6 @@ describe("shipped workflow unpinning", () => {
         for (const role of ["renovate", "release"] as const) {
           const routed = planRoute({
             role,
-            routing: "auto",
             modelPool: FULL_POOL,
             catalogue: liveCatalogue,
           });

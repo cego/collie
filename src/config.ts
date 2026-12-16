@@ -336,9 +336,24 @@ const roleModelsOf = (value: YamlValue | undefined) => {
 
 export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir: string) {
   const raw = yield* readConfig(userDir);
+  const harness = isString(raw.harness) ? raw.harness : FALLBACK_DEFAULTS.harness;
+  const model = isString(raw.model) ? raw.model : FALLBACK_DEFAULTS.model;
+  const fallbacks = Option.getOrElse(
+    Schema.decodeUnknownOption(StringList)(raw.fallbacks),
+    () => [],
+  );
+  const explicitPool = Schema.decodeUnknownOption(StringList)(
+    raw[MODEL_POOL_KEY] ?? (Arr.isArray(raw.models) ? raw.models : undefined),
+  );
+  const primaryEntry = model === "default" || model === "" ? harness : `${harness}/${model}`;
+  const modelPool = Option.isSome(explicitPool)
+    ? explicitPool.value
+    : fallbacks.length > 0
+      ? Arr.dedupe([primaryEntry, ...fallbacks])
+      : [];
   const defaults: Defaults = {
-    harness: isString(raw.harness) ? raw.harness : FALLBACK_DEFAULTS.harness,
-    model: isString(raw.model) ? raw.model : FALLBACK_DEFAULTS.model,
+    harness,
+    model,
     maxIterations: isNumber(raw.max_iterations)
       ? raw.max_iterations
       : FALLBACK_DEFAULTS.maxIterations,
@@ -370,16 +385,16 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
       : FALLBACK_DEFAULTS.compactAtTokens,
     claudeAutoCompactWindow: autoCompactWindowAsWritten(raw.claude_auto_compact_window),
     models: Option.getOrElse(Schema.decodeUnknownOption(Models)(raw.models), () => ({})),
-    routing:
-      raw.routing === "auto" || raw.routing === "default" ? raw.routing : FALLBACK_DEFAULTS.routing,
-    modelPool: Option.getOrElse(
-      Schema.decodeUnknownOption(StringList)(
-        raw[MODEL_POOL_KEY] ?? (Arr.isArray(raw.models) ? raw.models : undefined),
-      ),
-      () => [],
-    ),
+    modelPool,
     roleModels: roleModelsOf(raw.role_models),
-    fallbacks: Option.getOrElse(Schema.decodeUnknownOption(StringList)(raw.fallbacks), () => []),
+    fallbacks,
+    decisionApiKey: isString(raw.decision_api_key)
+      ? Str.trim(raw.decision_api_key)
+      : FALLBACK_DEFAULTS.decisionApiKey,
+    decisionModel:
+      isString(raw.decision_model) && Str.trim(raw.decision_model) !== ""
+        ? Str.trim(raw.decision_model)
+        : FALLBACK_DEFAULTS.decisionModel,
     trust: raw.trust === "auto" || raw.trust === "never" ? raw.trust : FALLBACK_DEFAULTS.trust,
     // WARNING: kept as written, not coerced, since readers would otherwise hide it; validation names it.
     permissions: permissionsAsWritten(raw.permissions) ?? FALLBACK_DEFAULTS.permissions,

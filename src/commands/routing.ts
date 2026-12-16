@@ -47,7 +47,6 @@ export const routing = Command.make(
             : { harness: defaults.harness, model: defaults.model, effort: defaults.effort };
         const report = inspectRoutes({
           machine: catalogues.machine,
-          routing: defaults.routing,
           modelPool: defaults.modelPool,
           roleModels: defaults.roleModels,
           fallbacks: defaults.fallbacks,
