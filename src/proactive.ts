@@ -5,6 +5,7 @@ import { pipe as pipe_ } from "effect/Function";
 import { Effect, Path, Schema } from "effect";
 import { appendJournal, readJournal } from "./journal";
 import { runTitle } from "./naming";
+import type { Finding } from "./output";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { mrLabel } from "./board-model";
@@ -21,15 +22,88 @@ export interface Event {
   significance: Significance;
 }
 
+const WAKE_FINDINGS_CAP = 10;
+
+export function rootsOf(runs: ReadonlyArray<Pick<RunFacts, "id" | "parent">>) {
+  const parents = new Map(Arr.map(runs, (run) => [run.id, run.parent] as const));
+  const roots = new Map<string, string>();
+  for (const run of runs) {
+    if (run.parent === null) {
+      continue;
+    }
+    const seen = new Set<string>([run.id]);
+    let cur = run.parent;
+    while (true) {
+      if (seen.has(cur)) {
+        break;
+      }
+      seen.add(cur);
+      const next = parents.get(cur);
+      if (next === undefined || next === null) {
+        break;
+      }
+      cur = next;
+    }
+    roots.set(run.id, cur);
+  }
+  return roots;
+}
+
+const formatFinding = (finding: Finding) => {
+  const id = finding.id ?? "(no id)";
+  const where =
+    finding.file === undefined
+      ? null
+      : finding.line === undefined
+        ? finding.file
+        : `${finding.file}:${finding.line}`;
+  return where === null
+    ? `- ${id} (${finding.severity}): ${finding.title}`
+    : `- ${id} (${finding.severity}) ${where} — ${finding.title}`;
+};
+
+const wakeMaterial = (
+  run: RunFacts,
+  findings: ReadonlyArray<Finding>,
+  root: string | undefined,
+) => {
+  const lines: Array<string> = [];
+  if (run.park?.cause !== undefined) {
+    lines.push(`Park cause: ${run.park.cause}`);
+  }
+  if (root !== undefined) {
+    lines.push(`Root Run: ${root}`);
+  }
+  if (findings.length === 0) {
+    lines.push("Open findings: none.");
+    return lines;
+  }
+  const shown = findings.slice(0, WAKE_FINDINGS_CAP);
+  const more = findings.length - shown.length;
+  lines.push(`Open findings (${findings.length}):`);
+  for (const finding of shown) {
+    lines.push(formatFinding(finding));
+  }
+  if (more > 0) {
+    lines.push(`and ${more} more`);
+  }
+  return lines;
+};
+
 export function eventsIn(
   runs: ReadonlyArray<RunFacts>,
   drifting: ReadonlyMap<string, string> = new Map(),
   ready: ReadonlyMap<string, { at: string; sentence: string }> = new Map(),
   done: ReadonlyMap<string, Reopened> = new Map(),
+  openFindings: ReadonlyMap<string, ReadonlyArray<Finding>> = new Map(),
+  roots: ReadonlyMap<string, string> = rootsOf(runs),
 ) {
   return Arr.flatMap(runs, (run) => [
     ...reopenedOf(run, done),
-    ...causesOf(run, drifting, ready).slice(0, 1),
+    ...causesOf(run, drifting, ready, openFindings.get(run.id) ?? [], roots.get(run.id)).slice(
+      0,
+      1,
+    ),
   ]);
 }
 
@@ -99,13 +173,26 @@ function causesOf(
   run: RunFacts,
   drifting: ReadonlyMap<string, string>,
   ready: ReadonlyMap<string, { at: string; sentence: string }>,
+  findings: ReadonlyArray<Finding> = [],
+  root?: string,
 ) {
   const about = runTitle(run);
+  const material =
+    run.asking.length > 0 ||
+    (run.state === "waiting" && run.asking.length === 0 && run.park?.kind !== "rechecks")
+      ? wakeMaterial(run, findings, root)
+      : [];
   const out: Array<Event> = Arr.map(run.asking, (asked) => ({
     run: run.id,
     key: `${run.id}:asking:${asked.name}`,
     significance: "decision",
-    text: `Run ${run.id} (${about}) is waiting on me (${asked.name}). What is it asking, and what turns on the answer?`,
+    text: Arr.join(
+      [
+        `Run ${run.id} (${about}) is waiting on me (${asked.name}). What is it asking, and what turns on the answer?`,
+        ...material,
+      ],
+      "\n",
+    ),
   }));
   const drifted = drifting.get(run.id);
   if (drifted !== undefined && !settled(run)) {
@@ -121,7 +208,13 @@ function causesOf(
       run: run.id,
       key: `${run.id}:parked:${run.note ?? ""}`,
       significance: "consequential",
-      text: `Run ${run.id} (${about}) parked its work${run.note === null ? "" : `: ${run.note}`}. What does it need, and from whom?`,
+      text: Arr.join(
+        [
+          `Run ${run.id} (${about}) parked its work${run.note === null ? "" : `: ${run.note}`}. What does it need, and from whom?`,
+          ...material,
+        ],
+        "\n",
+      ),
     });
   }
   const shippable = ready.get(run.id);

@@ -1,9 +1,11 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
+import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
 import { Clock, Effect, Schema } from "effect";
 import type { Action } from "../src/actions";
 import { connect, frontDoor, socketOf } from "../src/host";
-import { append as appendNews, newsPath } from "../src/news";
+import { append as appendNews, newsPath, read as readNews } from "../src/news";
 import { herdOf } from "../src/steering";
 import type { FakeHc } from "./support/fake-hc";
 import { until } from "./support/host";
@@ -350,4 +352,148 @@ test("quiet hours hold a routine item while the Manager is warm", () =>
         yield* heldUntilUrgent(world, core, { wake: { quiet } });
       }),
     ["asks.workflow.ts", "naps.workflow.ts"],
+  ));
+
+test("a parked child Run with 12 open findings wakes its Manager with cause, root, 10 findings and 'and 2 more'", () =>
+  proves(
+    "collie-manager-wake-findings-parked-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal } = yield* managed(world, core);
+        const task =
+          (yield* act(world, { kind: "create_task", instruction: "Parked child", project }, "t-p"))
+            ?.task ?? "";
+        const started = yield* collie(world, [
+          "run",
+          "start",
+          "parks-with-findings",
+          "--task",
+          task,
+          "--input",
+          "role=parent",
+          "--input",
+          "findings=12",
+          "--input",
+          "mode=park",
+          "--input",
+          "cause=output-absent",
+        ]);
+        const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data).pipe(
+          Effect.orDie,
+        );
+        const [woke] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(woke).toContain(`${runId}.kid`);
+        expect(woke).toContain("output-absent");
+        expect(woke).toContain(`Root Run: ${runId}`);
+        const severities = ["blocker", "major", "minor"] as const;
+        for (let n = 1; n <= 10; n++) {
+          expect(woke).toContain(`F${n}`);
+          expect(woke).toContain(severities[(n - 1) % severities.length]);
+          expect(woke).toContain(`src/mod-${n}.ts:${n * 10}`);
+          expect(woke).toContain(`Finding ${n}`);
+        }
+        expect(woke).not.toContain("F11");
+        expect(woke).not.toContain("F12");
+        expect(woke).not.toContain("F-fixed");
+        expect(pipe(woke ?? "", Str.trimEnd, Str.endsWith("and 2 more"))).toBe(true);
+      }),
+    ["parks-with-findings.workflow.ts"],
+  ));
+
+test("a Run that asks a question carries its open findings in its asking News item, and says when there are none", () =>
+  proves(
+    "collie-manager-wake-findings-asking-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal } = yield* managed(world, core);
+        const taskWith =
+          (yield* act(world, { kind: "create_task", instruction: "Ask with", project }, "t-a1"))
+            ?.task ?? "";
+        const startedWith = yield* collie(world, [
+          "run",
+          "start",
+          "parks-with-findings",
+          "--task",
+          taskWith,
+          "--input",
+          "role=child",
+          "--input",
+          "findings=12",
+          "--input",
+          "mode=ask",
+          "--input",
+          "cause=none",
+        ]);
+        const withId = (yield* Schema.decodeUnknownEffect(Started)(startedWith.envelope.data).pipe(
+          Effect.orDie,
+        )).runId;
+        const [wokeWith] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(wokeWith).toContain(withId);
+        const file = yield* newsPath(
+          world.state,
+          yield* herdOf(core.socketPath).pipe(Effect.orDie),
+        );
+        const lines = yield* readNews(file);
+        const askingItem = Arr.findLast(
+          lines,
+          (line) => line.kind === "item" && line.key === `${withId}:asking:q1`,
+        );
+        expect(askingItem._tag).toBe("Some");
+        if (askingItem._tag === "Some" && askingItem.value.kind === "item") {
+          const text = askingItem.value.text;
+          const severities = ["blocker", "major", "minor"] as const;
+          for (let n = 1; n <= 10; n++) {
+            expect(text).toContain(`F${n}`);
+            expect(text).toContain(severities[(n - 1) % severities.length] ?? "");
+            expect(text).toContain(`src/mod-${n}.ts:${n * 10}`);
+            expect(text).toContain(`Finding ${n}`);
+          }
+          expect(text).not.toContain("F11");
+          expect(text).not.toContain("F12");
+          expect(text).not.toContain("F-fixed");
+          expect(pipe(text, Str.trimEnd, Str.endsWith("and 2 more"))).toBe(true);
+        }
+
+        const taskNone =
+          (yield* act(world, { kind: "create_task", instruction: "Ask none", project }, "t-a2"))
+            ?.task ?? "";
+        const startedNone = yield* collie(world, [
+          "run",
+          "start",
+          "parks-with-findings",
+          "--task",
+          taskNone,
+          "--input",
+          "role=child",
+          "--input",
+          "findings=0",
+          "--input",
+          "mode=ask",
+          "--input",
+          "cause=none",
+        ]);
+        const noneId = (yield* Schema.decodeUnknownEffect(Started)(startedNone.envelope.data).pipe(
+          Effect.orDie,
+        )).runId;
+        yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 2,
+        );
+        const linesAfter = yield* readNews(file);
+        const noneItem = Arr.findLast(
+          linesAfter,
+          (line) => line.kind === "item" && line.key === `${noneId}:asking:q1`,
+        );
+        expect(noneItem._tag).toBe("Some");
+        if (noneItem._tag === "Some" && noneItem.value.kind === "item") {
+          expect(noneItem.value.text).toContain("Open findings: none");
+        }
+      }),
+    ["parks-with-findings.workflow.ts"],
   ));
