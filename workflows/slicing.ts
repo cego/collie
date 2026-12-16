@@ -21,7 +21,6 @@ import {
   ask as askUser,
   conflictsWithTarget,
   contentOf,
-  detectRepoDomain,
   findingKey,
   formatFindings,
   identityProblem,
@@ -171,7 +170,7 @@ const inlinePlanRefusal = (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const stated = source.kind === "text" ? criteriaIn(source.value) : [];
-    const read = yield* planReposOf(plan, root);
+    const read = yield* planReposOf(plan, root, { requireDomain: true });
     if (read.refusal !== null) {
       return read.refusal.message;
     }
@@ -1144,14 +1143,6 @@ export const slicePath = (ask: {
       success: Schema.String,
       execute: Effect.succeed(place.options.outcome ?? ""),
     });
-    const repoDomain: WorkDomain = yield* Activity.make({
-      name: "slices.repo-domain",
-      success: Schema.Literals(WORK_DOMAINS),
-      error: WorkflowError,
-      execute: detectRepoDomain(cwd).pipe(
-        Effect.mapError((cause) => new WorkflowError({ reason: cause.message })),
-      ),
-    });
     let told = {
       inputs: {
         plan: source.value,
@@ -1190,7 +1181,6 @@ export const slicePath = (ask: {
           operation,
           agent: BUILDER,
           role: "implementer",
-          domain: repoDomain,
           repairs: "until-no-progress",
           instructions: prompts.plan,
           input: {
@@ -1565,9 +1555,8 @@ export const slicePath = (ask: {
     let holder: {
       readonly agent: string;
       readonly last: string;
-      readonly domain: WorkDomain;
+      readonly domain?: WorkDomain;
     } | null = null;
-    const domainOf = (ticket: Slice) => ticket.domain ?? repoDomain ?? ("general" as const);
     let firstBase = "";
     // WARNING: a ruling holds for the whole Run, so a later Slice's or the gate's review cannot raise it again.
     const overruled: Array<Finding> = [];
@@ -1575,7 +1564,8 @@ export const slicePath = (ask: {
     const buildSlice = (ticket: Slice) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
-        const sliceDomain = domainOf(ticket);
+        // WARNING: leave domain unset when a legacy ticket omits **Domain:** so choose() runs run-option, repo detection, and classifier fallback instead of stamping "general".
+        const sliceDomain = ticket.domain ?? undefined;
         const agent = holder === null ? BUILDER : `${BUILDER}-${stem}`;
         const about = { ticket: { file: ticket.file, title: ticket.title } };
         const doing = {
@@ -1714,7 +1704,7 @@ export const slicePath = (ask: {
           notes.push(noteOf(built));
           builds.push(built);
         }
-        holder = { agent, last, domain: sliceDomain };
+        holder = sliceDomain === undefined ? { agent, last } : { agent, last, domain: sliceDomain };
         accepted.push(`${ticket.file} — ${built.changed}`);
         acceptedTickets.push(ticket);
         for (const one of builds) {
@@ -1753,7 +1743,7 @@ export const slicePath = (ask: {
       // WARNING: the work as given, not the plan written from it, so a Linear issue is still linked.
       source: ask.source,
       told,
-      from: holder ?? { agent: BUILDER, last: "", domain: repoDomain },
+      from: holder ?? { agent: BUILDER, last: "" },
       accepted,
       tickets: acceptedTickets,
       assumed: Arr.dedupe(assumed),

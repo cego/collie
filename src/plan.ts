@@ -247,8 +247,13 @@ export interface PlanRefusal {
     | "duplicate-ticket"
     | "bad-change"
     | "bad-prerequisite"
-    | "bad-domain";
+    | "bad-domain"
+    | "missing-domain";
   message: string;
+}
+
+export interface PlanReposOptions {
+  readonly requireDomain?: boolean;
 }
 
 export interface PlanRepos {
@@ -336,6 +341,7 @@ export function isSingleRepo(plan: PlanRepos) {
 export function readPlanRepos(
   tickets: ReadonlyArray<{ file: string; text: string }>,
   checkouts: ReadonlySet<string>,
+  options?: PlanReposOptions,
 ) {
   const parsed: Array<Ticket> = Arr.map(tickets, (ticket) => {
     const written =
@@ -417,6 +423,22 @@ export function readPlanRepos(
         `A **Domain:** line must be a single work domain: one of ${Arr.join(WORK_DOMAINS, ", ")}.`,
     );
     return outcome;
+  }
+
+  if (options?.requireDomain === true) {
+    const missingDomain = Arr.filter(
+      parsed,
+      (ticket) => ticket.domain.ok && ticket.domain.domain === null,
+    );
+    if (missingDomain.length > 0) {
+      const named = Arr.map(missingDomain, (ticket) => ticket.file);
+      const outcome: PlanRepos = refuse(
+        "missing-domain",
+        `These tickets have no **Domain:** line: ${Arr.join(named, ", ")}. ` +
+          `Every ticket must name a single primary work domain: one of ${Arr.join(WORK_DOMAINS, ", ")}.`,
+      );
+      return outcome;
+    }
   }
 
   // WARNING: checked before the single-repository shortcut, so one plan is never judged differently as one repo or two.
@@ -632,7 +654,11 @@ export function readPlanRepos(
   return outcome;
 }
 
-export const planReposOf = Effect.fn("Plan.planReposOf")(function* (planDir: string, root: string) {
+export const planReposOf = Effect.fn("Plan.planReposOf")(function* (
+  planDir: string,
+  root: string,
+  options?: PlanReposOptions,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
@@ -664,7 +690,7 @@ export const planReposOf = Effect.fn("Plan.planReposOf")(function* (planDir: str
     }
   }
 
-  return readPlanRepos(tickets, checkouts);
+  return readPlanRepos(tickets, checkouts, options);
 });
 
 export interface Slice {

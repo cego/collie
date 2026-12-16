@@ -7,6 +7,8 @@ import { agentName } from "../src/naming";
 import { Registry, runDir } from "../src/engine";
 import type { MachineCatalogue } from "../src/harness-choice";
 import { readLaunches } from "../src/launches";
+import type { DecisionTransport } from "../src/decision-classifier";
+import implementPrompt from "../workflows/implement.md" with { type: "text" };
 import planPrompt from "../workflows/plan.md" with { type: "text" };
 import plannerPersona from "../personas/planner.md" with { type: "text" };
 import { FakeBin } from "./support/bin";
@@ -161,6 +163,9 @@ const runPlanImplement = (options: {
   readonly tickets: ReadonlyArray<TicketSpec>;
   readonly modelPool: ReadonlyArray<string>;
   readonly repoFiles?: Readonly<Record<string, string>>;
+  readonly runOptions?: Readonly<Record<string, string>>;
+  readonly decisionTransport?: DecisionTransport;
+  readonly decisionApiKey?: string;
 }) =>
   Effect.gen(function* () {
     const rig = yield* Rig.scoped();
@@ -175,6 +180,12 @@ const runPlanImplement = (options: {
         readyMs: 200,
         help: () => Effect.succeed(""),
         version: () => Effect.succeed("2.1.309 (Claude Code)"),
+        decisionTransport: options.decisionTransport,
+        env: rig.pluginEnv(
+          options.decisionApiKey === undefined
+            ? { COLLIE_ROOT: ROOT }
+            : { COLLIE_ROOT: ROOT, GEMINI_API_KEY: options.decisionApiKey },
+        ),
       },
       false,
       "20 millis",
@@ -220,6 +231,7 @@ const runPlanImplement = (options: {
             // oxlint-disable-next-line unicorn/no-thenable -- implement's input selects post-MR action.
             then: "finish",
           },
+          options: options.runOptions,
         });
 
         let head = "";
@@ -464,13 +476,128 @@ describe("domain-keyed slice routing in implement", () => {
       ),
     ));
 
-  test("plan workflow prompt and planner persona instruct single-domain ticket splitting", () => {
-    for (const text of [planPrompt, plannerPersona]) {
+  test("plan workflow prompt, implement inline-plan prompt, and planner persona instruct single-domain ticket splitting", () => {
+    for (const text of [planPrompt, plannerPersona, implementPrompt]) {
       expect(text).toContain("**Domain:**");
       expect(text).toContain("**Blocked by:**");
       expect(text).toContain("frontend");
       expect(text).toContain("backend");
+    }
+    for (const text of [planPrompt, plannerPersona]) {
       expect(text).toContain("micro-tickets");
     }
   });
+
+  test("run-level domain option overrides repo detection while per-ticket Domain still wins", () =>
+    runEffect(
+      fastForward(
+        Effect.gen(function* () {
+          const { launches } = yield* runPlanImplement({
+            modelPool: ["claude/opus", "antigravity/gemini-4-neon"],
+            repoFiles: { "pnpm-workspace.yaml": "packages:\n  - apps/*\n" },
+            runOptions: { domain: "backend" },
+            tickets: [
+              { file: "01-untagged.md", title: "Untagged backend work" },
+              {
+                file: "02-ui.md",
+                title: "Explicit frontend work",
+                domain: "frontend",
+                blockedBy: "01",
+              },
+            ],
+          });
+          const builders = Arr.filter(
+            launches,
+            (one) => one.role === "implementer" && one.operation !== "mr",
+          );
+          expect(Arr.map(builders, (one) => [one.operation, one.harness, one.model])).toEqual([
+            ["01-untagged.md", "antigravity", "gemini-4-neon-medium"],
+            ["02-ui.md", "claude", "opus"],
+          ]);
+        }),
+        100,
+      ),
+    ));
+
+  test("an untagged legacy ticket in a monorepo reaches the decision classifier instead of being stamped general", () =>
+    runEffect(
+      fastForward(
+        Effect.gen(function* () {
+          let classified = 0;
+          const { launches } = yield* runPlanImplement({
+            modelPool: ["claude/opus", "antigravity/gemini-4-neon"],
+            repoFiles: { "pnpm-workspace.yaml": "packages:\n  - apps/*\n" },
+            decisionApiKey: "test-gemini-key",
+            decisionTransport: () =>
+              Effect.sync(() => {
+                classified += 1;
+                return { status: 200, body: json({ choice: "performance" }) };
+              }),
+            tickets: [{ file: "01-slow.md", title: "Eliminate N+1 query in board snapshot" }],
+          });
+          expect(classified).toBeGreaterThan(0);
+          const builders = Arr.filter(
+            launches,
+            (one) => one.role === "implementer" && one.operation !== "mr",
+          );
+          expect(Arr.map(builders, (one) => [one.operation, one.harness, one.model])).toEqual([
+            ["01-slow.md", "antigravity", "gemini-4-neon-high"],
+          ]);
+        }),
+        100,
+      ),
+    ));
+
+  test("implement refuses an invalid run-level domain option before starting", () =>
+    runEffect(
+      fastForward(
+        Effect.gen(function* () {
+          const rig = yield* Rig.scoped();
+          const host = watching(rig, undefined, {}, false, "20 millis");
+          yield* rig.startCore();
+          yield* installFakeSkills(rig.root);
+          yield* repo(rig, false, false);
+          const forge = yield* host.gitlab({
+            installed: true,
+            loggedIn: [FORGE_HOST.gitlab, "gitlab.cego.dk"],
+            login: "tester",
+            mrs: [],
+          });
+          const plan = yield* writePlan(`${rig.root}/ok-plan`, [
+            { file: "01-api.md", title: "API", domain: "backend" },
+          ]);
+          yield* host.session(
+            forge,
+            Effect.gen(function* () {
+              const registry = yield* Registry;
+              yield* registry.load(`${ROOT}workflows/implement.workflow.ts`);
+              const door = yield* host.door;
+              const started = yield* door
+                .start({
+                  project: rig.projectDir,
+                  request: "start-bad-opt-domain",
+                  id: "implement",
+                  input: {
+                    plan,
+                    // oxlint-disable-next-line unicorn/no-thenable -- implement's input selects post-MR action.
+                    then: "finish",
+                  },
+                  options: { domain: "mobile" },
+                })
+                .pipe(Effect.result);
+              expect(started._tag).toBe("Failure");
+              if (started._tag === "Failure") {
+                const text =
+                  "reason" in started.failure
+                    ? String(started.failure.reason)
+                    : String(started.failure);
+                expect(text).toContain('"mobile"');
+                expect(text).toContain("frontend, design, backend, devops, performance, general");
+              }
+            }),
+          );
+        }),
+        100,
+      ),
+    ));
 });

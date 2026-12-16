@@ -506,6 +506,7 @@ const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this
 ## Tickets
 ### 01 <ticket title>
 **Repo:** <the repository it changes>
+**Domain:** <frontend | design | backend | devops | performance | general — one primary domain per ticket; split cross-domain work with Blocked by>
 **Blocked by:** <the tickets it waits on, where one does>
 - [ ] <an acceptance criterion>`;
 

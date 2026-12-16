@@ -326,6 +326,7 @@ export {
   type PlanRefusal,
   type PlanRepo,
   type PlanRepos,
+  type PlanReposOptions,
   type Slice,
 } from "./plan";
 
@@ -2226,6 +2227,8 @@ export const RESERVED_INPUTS = {
   harness: "The harness this Run's agents run on, over the workflow's own preference",
   model: "The model this Run's agents run on, over the workflow's own preference",
   effort: "The effort this Run's agents are asked for, over the workflow's own preference",
+  domain:
+    "The work domain for model routing (frontend, design, backend, devops, performance, general), over repository detection",
 } as const;
 
 const IDENTITY = /^[a-z][a-z0-9-]*$/;
