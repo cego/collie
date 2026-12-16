@@ -111,6 +111,7 @@ const mergeWorld = Effect.fn("test.mergeWorld")(function* (
     checkout: string,
   ) => Effect.Effect<ReadonlyArray<FakeMr>, never, FileSystem.FileSystem>,
   modelOverrides: Partial<ForgeModel> = {},
+  envOverrides: Readonly<Record<string, string>> = {},
 ) {
   const { checkout, origin } = yield* shop(world);
   const fs = yield* FileSystem.FileSystem;
@@ -181,6 +182,7 @@ const mergeWorld = Effect.fn("test.mergeWorld")(function* (
     COLLIE_HOST_MERGES_EVERY: "150 millis",
     COLLIE_HOST_REVIEW_POLL: "100 millis",
     COLLIE_RELEASE_MERGE_SPACING: "10 millis",
+    ...envOverrides,
   };
   const client = yield* connect(world.state, { hostEnv });
   const installation = (yield* hostInstallation(world.state)) ?? "";
@@ -665,6 +667,242 @@ test("retargeted to default branch, final MR, another Project's shared branch, a
           expect((view?.waiting.length ?? 0) > 0).toBe(true);
         }
         expect((yield* forge.model()).merges ?? []).toEqual([]);
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
+const MERGE_OFFERED = `import { Host, Run, defineWorkflow } from "collie";
+import { Effect, Schema } from "effect";
+
+export default defineWorkflow({
+  id: "merge-offered",
+  input: Schema.Struct({ mr: Schema.String }),
+  hints: { mr: "goal" },
+  output: Schema.String,
+  followUps: [
+    {
+      id: "release",
+      title: "Release",
+      workflow: "release",
+      when: "succeeded",
+      ships: "release",
+      given: { ship: "release" },
+      inputs: { mr: "merge-request" },
+    },
+    {
+      id: "merge",
+      title: "Merge",
+      workflow: "release",
+      when: "succeeded",
+      ships: "merge",
+      given: { ship: "merge" },
+      inputs: { mr: "merge-request" },
+    },
+  ],
+  run: ({ input }) =>
+    Effect.gen(function* () {
+      yield* (yield* Host).mergeRequest((yield* Run).id, input.mr);
+      return input.mr;
+    }),
+});
+`;
+
+test("a Manager taking the Merge offer is admitted under start and lands a shared-branch merge, while the Release offer is still refused", () =>
+  proves(
+    "collie-manager-merge-offer-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(`${world.user}/merge-offered.workflow.ts`, MERGE_OFFERED);
+        let provedHead = "";
+        const { checkout, forge, client, human, manager, project } = yield* mergeWorld(
+          world,
+          core,
+          (cwd) =>
+            Effect.gen(function* () {
+              provedHead = yield* pushBranch(cwd, SHARED, "mk/718", "offer.ts");
+              return [readyMr("718", SHARED, "mk/718", provedHead)];
+            }),
+        );
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Merge via offer", project },
+            "t-offer",
+          ))?.task ?? "";
+        const parent =
+          (yield* actAs(
+            human,
+            {
+              kind: "start",
+              workflow: "merge-offered",
+              workspace: checkout,
+              task,
+              inputs: { mr: mrUrl("718") },
+            },
+            "s-offer-parent",
+          ))?.run ?? "";
+        yield* until(
+          () => client.run({ runId: parent }),
+          (view) => view?.status.status === "complete",
+          world.state,
+        );
+
+        const refusedRelease = yield* actAs(
+          manager,
+          { kind: "take_offer", run: parent, offer: "release" },
+          "m-offer-release",
+        );
+        expect(refusedRelease?.state).toBe("skipped");
+        expect(refusedRelease?.note).toContain("ships it (release)");
+
+        const takenMerge = yield* actAs(
+          manager,
+          { kind: "take_offer", run: parent, offer: "merge" },
+          "m-offer-merge",
+        );
+        expect(takenMerge?.state).toBe("applied");
+        const runId = takenMerge?.run ?? "";
+        expect(runId).not.toBe("");
+
+        const done = yield* until(
+          () => client.run({ runId }),
+          (view) => view?.status.status === "complete",
+          world.state,
+        );
+        expect(done?.status.status).toBe("complete");
+        expect(done?.waiting).toEqual([]);
+        expect((yield* forge.model()).merges ?? []).toHaveLength(1);
+
+        const log = (yield* human.manager({ project })).log;
+        const entries = Arr.filter(log?.entries ?? [], (one) => one.grant === "merge_shared");
+        expect(entries).toHaveLength(1);
+        expect(entries[0]?.run).toBe(runId);
+
+        const snapshot = yield* snapshotOf(human);
+        const card = Option.getOrUndefined(Arr.findFirst(snapshot.tasks, (one) => one.id === task));
+        expect(card?.target?.merge?.by).toBe("manager");
+        expect(card?.target?.merge?.entry).toBe(entries[0]?.id);
+      }).pipe(Effect.orDie),
+    [],
+  ));
+
+test("a later human Go after an earlier granted Go failed writes no Manager log entry or target.merge", () =>
+  proves(
+    "collie-manager-merge-stale-go-",
+    (world, core) =>
+      Effect.gen(function* () {
+        let provedHead = "";
+        const { checkout, forge, client, human, manager, project } = yield* mergeWorld(
+          world,
+          core,
+          (cwd) =>
+            Effect.gen(function* () {
+              provedHead = yield* pushBranch(cwd, SHARED, "mk/717", "stale.ts");
+              return [readyMr("717", SHARED, "mk/717", provedHead)];
+            }),
+          {
+            mergeFailures: [
+              { status: 503, message: "retry 1" },
+              { status: 503, message: "retry 2" },
+              { status: 503, message: "retry 3" },
+            ],
+          },
+          { COLLIE_RELEASE_MERGE_SPACING: "1500 millis" },
+        );
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Retry after human Go", project },
+            "t-stale",
+          ))?.task ?? "";
+        const runId =
+          (yield* actAs(
+            manager,
+            {
+              kind: "start",
+              workflow: "release",
+              workspace: checkout,
+              task,
+              inputs: { mr: mrUrl("717"), ship: "merge" },
+            },
+            "m-stale-1",
+          ))?.run ?? "";
+
+        yield* until(
+          () => forge.model(),
+          (seen) => (seen.mergeFailures?.length ?? 0) < 3,
+          world.state,
+        );
+
+        const narrowed = yield* actAs(
+          human,
+          { kind: "manager_set", project, grants: { merge_shared: "ask" } },
+          "h-narrow-stale",
+        );
+        expect(narrowed?.state).toBe("applied");
+
+        const duringRetry = yield* forge.model();
+        yield* forge.set({
+          ...duringRetry,
+          mrs: Arr.map(duringRetry.mrs, (one) =>
+            one.iid === "717"
+              ? { ...one, approved: false, approvers: [], reviews: [], required: 1 }
+              : one,
+          ),
+        });
+
+        yield* until(
+          () => cardOf(human, runId),
+          (seen) => seen?.approval !== undefined,
+          world.state,
+        );
+
+        const waitingApproval = yield* forge.model();
+        yield* forge.set({
+          ...waitingApproval,
+          mergeFailures: [],
+          mrs: Arr.map(waitingApproval.mrs, (one) =>
+            one.iid === "717"
+              ? {
+                  ...one,
+                  approved: true,
+                  approvers: ["alice"],
+                  reviews: APPROVED_REVIEW,
+                  required: 1,
+                }
+              : one,
+          ),
+        });
+
+        const askedGo2 = yield* until(
+          () => client.run({ runId }),
+          (view) => Arr.some(view?.waiting ?? [], (one) => one.name === "go-2"),
+          world.state,
+        );
+        expect(Arr.some(askedGo2?.waiting ?? [], (one) => one.name === "go-2")).toBe(true);
+
+        yield* human.answer({
+          runId,
+          decision: "go-2",
+          value: "Merge",
+          request: "h-go2-stale",
+        });
+
+        const done = yield* until(
+          () => client.run({ runId }),
+          (view) => view?.status.status === "complete",
+          world.state,
+        );
+        expect(done?.status.status).toBe("complete");
+        expect((yield* forge.model()).merges ?? []).toHaveLength(1);
+
+        const log = (yield* human.manager({ project })).log;
+        expect(Arr.filter(log?.entries ?? [], (one) => one.grant === "merge_shared")).toEqual([]);
+
+        const snapshot = yield* snapshotOf(human);
+        const card = Option.getOrUndefined(Arr.findFirst(snapshot.tasks, (one) => one.id === task));
+        expect(card?.target?.merge).toBeUndefined();
       }).pipe(Effect.orDie),
     [],
   ));

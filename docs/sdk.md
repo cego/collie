@@ -1267,7 +1267,9 @@ the first.
   says picking it ships, and `humansSay: "merge_default" | "release" | "stage"` on an option,
   or on the whole question (one with no options included), says it is the human's say under
   that grant. `shipsOnStart` names the grant a definition's start ships under, when it can
-  ship with no further Go (Release and Stage). A Project's Manager is refused each of these,
+  ship with no further Go (Release and Stage), and optional `shipsOnStartUnless` names an
+  input match (such as `{ ship: "merge" }`) whose starts stay under `start` instead because
+  they cannot ship without a Go. A Project's Manager is refused each of these,
   and a shipping Go, under the grant it names; those grants are always
   [the human's](using.md#what-a-manager-does-on-its-own).
 - **The question survives a restart**, and so does its answer. What is waiting is in

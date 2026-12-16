@@ -7040,6 +7040,7 @@ export const hostLayer: (options: {
           ),
         mergeGoGrant: (asked) =>
           Effect.gen(function* () {
+            yield* runRecords.put(asked.runId, GRANTED_MERGE_GO, null);
             const deny = (reason: string) =>
               ({ _tag: "NotGranted", reason }) satisfies MergeGoGrant;
             if (!asked.mergeOnly) {

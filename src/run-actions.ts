@@ -4707,9 +4707,12 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
     if (Option.isNone(offer)) {
       return null;
     }
-    if (offer.value.ships !== undefined) {
+    if (offer.value.ships === "merge") {
+      return null;
+    }
+    if (offer.value.ships === "release") {
       return {
-        grant: offer.value.ships === "merge" ? ("merge_default" as const) : ("release" as const),
+        grant: "release" as const,
         why: `taking ${offer.value.id} ships it (${offer.value.ships})`,
       };
     }
