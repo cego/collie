@@ -1691,6 +1691,24 @@ fn a_machine_that_refused_the_settings_says_its_reason_and_the_fold_tries_the_sy
 }
 
 #[test]
+fn the_sync_status_wraps_between_the_sidebar_and_chat() {
+    let (harness, mut runtime) = opened_at(960.0);
+    runtime.state.nav.chat.set_open(true);
+    runtime.state.nav.rail = Some(false);
+    runtime.state.machines = vec![
+        machine("Build box"),
+        machine("Studio"),
+        machine("Local workstation"),
+    ];
+    settle(&harness, &mut runtime, 800.0);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let [x, _, w, _] = element(&runtime, "sync-pill").unwrap().rect;
+    let [left, _, width, height] = element(&runtime, "sync-pill-said").unwrap().rect;
+    assert!(left + width <= x + w + 0.5 && height > 28.0);
+}
+
+#[test]
 fn every_machine_in_sync_is_one_grey_line_and_no_fix() {
     let (_harness, runtime) = opened();
     assert_eq!(

@@ -1021,6 +1021,13 @@ pub struct Target {
     pub branch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reverted: Option<Reverted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reverted {
+    pub mr: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6293,7 +6300,7 @@ pub struct FinishedTask {
     #[serde(rename = "archivedBy", default, skip_serializing_if = "Option::is_none")]
     pub archived_by: Option<ArchivedBy>,
     #[serde(rename = "mergedInto", default, skip_serializing_if = "Option::is_none")]
-    pub merged_into: Option<Target>,
+    pub merged_into: Option<MergedInto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6302,6 +6309,13 @@ pub enum ArchivedBy {
     Age,
     #[serde(rename = "hand")]
     Hand,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MergedInto {
+    pub branch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

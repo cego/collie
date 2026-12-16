@@ -1047,10 +1047,14 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
             items = items.child(toned(k, error.clone(), Tone::Bad).px(10.0));
         }
     }
-    let list = col()
+    let stacked = app.nav.page_width.is_some_and(|w| w < 600.0);
+    let list = if stacked {
+        col().w_full().h(200.0)
+    } else {
+        col().w(300.0).h_full()
+    };
+    let list = list
         .key("definitions-list")
-        .w(300.0)
-        .h_full()
         .padding(8.0)
         .gap(8.0)
         .border(1.0, k.c.border_muted)
@@ -1090,7 +1094,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
             one,
             state,
             read.connection_uses.as_deref().unwrap_or_default(),
-            width <= 1180.0,
+            width <= 1180.0 || app.nav.page_width.is_some_and(|w| w < 1000.0),
         ),
         Some(Chosen::Persona(one)) => persona(k, one),
         Some(Chosen::Problem(path, message)) => col()
@@ -1122,19 +1126,21 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
                 ),
             )),
     };
-    row()
-        .key("workflows-page")
+    let (page, definition) = if stacked {
+        (col(), col().w_full().min_h(0.0))
+    } else {
+        (row(), col().h_full().min_w(0.0))
+    };
+    page.key("workflows-page")
         .label("Workflows")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .child(list)
         .child(collie_desktop_chat::glide::smooth::<App>(
-            col()
+            definition
                 .key("definition")
                 .grow(1.0)
-                .min_w(0.0)
-                .h_full()
                 .scroll(rune::ScrollSpec {
                     stick_bottom: false,
                 })

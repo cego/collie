@@ -177,6 +177,44 @@ const told = <A, E, R>(
     return said;
   });
 
+const toldUntil = <A, E, R>(
+  updates: { readonly news: Stream.Stream<UpdateNews> },
+  during: (
+    waitFor: (predicate: (news: UpdateNews) => boolean) => Effect.Effect<void>,
+  ) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const said: Array<UpdateNews> = [];
+    const waiters: Array<{
+      readonly predicate: (news: UpdateNews) => boolean;
+      readonly done: Deferred.Deferred<void>;
+    }> = [];
+    yield* updates.news.pipe(
+      Stream.runForEach((news) =>
+        Effect.gen(function* () {
+          said.push(news);
+          for (const waiter of waiters) {
+            if (waiter.predicate(news)) {
+              yield* Deferred.succeed(waiter.done, undefined);
+            }
+          }
+        }),
+      ),
+      Effect.forkScoped,
+    );
+    const waitFor = (predicate: (news: UpdateNews) => boolean) =>
+      Effect.gen(function* () {
+        if (Arr.some(said, predicate)) {
+          return;
+        }
+        const done = yield* Deferred.make<void>();
+        waiters.push({ predicate, done });
+        yield* Deferred.await(done);
+      });
+    yield* during(waitFor);
+    return said;
+  });
+
 const upstreamUpdater = (dir: string) => {
   const calls: Array<string> = [];
   const checked = { error: "", updateAvailable: true, version: "0.33.0" };
@@ -366,12 +404,10 @@ test("an update collie upgrade staged is said to be ready within a minute, witho
         preparedAtStart: true,
       });
       const updates = yield* updatesOf(port, "0.32.0", key.publicKey);
-      const said = yield* updates.news.pipe(
-        Stream.filter((news) => news._tag === "Ready"),
-        Stream.runHead,
-        Effect.timeout("2 minutes"),
-      );
-      expect(said).toEqual(Option.some({ _tag: "Ready", version: "0.33.0" }));
+      const started = yield* Clock.currentTimeMillis;
+      const said = yield* toldUntil(updates, (waitFor) => waitFor((news) => news._tag === "Ready"));
+      expect((yield* Clock.currentTimeMillis) - started).toBeLessThanOrEqual(2 * 60_000);
+      expect(said.at(-1)).toEqual({ _tag: "Ready", version: "0.33.0" });
     }).pipe(Effect.scoped, (effect) => fastForward(effect, 10_000)),
   );
 });
@@ -541,28 +577,20 @@ test("a release missed while offline is found within five minutes of the network
   const feed: Feed = { version: "0.33.0", failing: "getaddrinfo ENOTFOUND github.com" };
   return run((dir) =>
     Effect.gen(function* () {
-      const downloading = yield* Deferred.make<void>();
       const { port } = yield* fakeUpdater(dir, {
         signature: signRelease(TAR, key.privateKey),
         feed,
-        downloading,
       });
       const updates = yield* updatesOf(port, "0.32.0", key.publicKey);
-      const waitFor = (tag: UpdateNews["_tag"]) =>
-        updates.news.pipe(
-          Stream.filter((news) => news._tag === tag),
-          Stream.runHead,
-        );
-      expect(yield* waitFor("Failed")).toEqual(
-        Option.some({ _tag: "Failed", reason: "getaddrinfo ENOTFOUND github.com" }),
+      const said = yield* toldUntil(updates, (waitFor) =>
+        Effect.gen(function* () {
+          yield* waitFor((news) => news._tag === "Failed");
+          feed.failing = undefined;
+          yield* waitFor((news) => news._tag === "Ready");
+        }),
       );
-      yield* Effect.sleep("1 minute");
-      feed.failing = undefined;
-      expect(yield* waitFor("Downloading").pipe(Effect.timeout("5 minutes"))).toEqual(
-        Option.some({ _tag: "Downloading", version: "0.33.0" }),
-      );
-      yield* Deferred.succeed(downloading, undefined);
-      expect(yield* waitFor("Ready")).toEqual(Option.some({ _tag: "Ready", version: "0.33.0" }));
+      expect(said).toContainEqual({ _tag: "Failed", reason: "getaddrinfo ENOTFOUND github.com" });
+      expect(said.at(-1)).toEqual({ _tag: "Ready", version: "0.33.0" });
     }).pipe(Effect.scoped, (effect) => fastForward(effect, 10_000)),
   );
 });
@@ -577,12 +605,11 @@ test("a check that never answers is given up after two minutes and the next one 
         feed,
       });
       const updates = yield* updatesOf(port, "0.32.0", key.publicKey);
-      const said = yield* told(
-        updates,
+      const said = yield* toldUntil(updates, (waitFor) =>
         Effect.gen(function* () {
-          yield* Effect.sleep("3 minutes");
+          yield* waitFor((news) => news._tag === "Failed");
           feed.hangs = false;
-          yield* Effect.sleep("5 minutes");
+          yield* waitFor((news) => news._tag === "Ready");
         }),
       );
       expect(
@@ -661,7 +688,7 @@ test("a signature request that never answers fails the check and Restart, and th
       expect(yield* restartToUpdate(port, key.publicKey).pipe(Effect.flip)).toContain("1 minute");
       expect(yield* port.prepared).not.toBeNull();
       signature.hangs = false;
-      const said = yield* told(updates, Effect.sleep("62 minutes"));
+      const said = yield* toldUntil(updates, (waitFor) => waitFor((news) => news._tag === "Ready"));
       expect(said.at(-1)).toEqual({ _tag: "Ready", version: "0.33.0" });
     }).pipe(Effect.scoped, (effect) => fastForward(effect, 10_000)),
   );

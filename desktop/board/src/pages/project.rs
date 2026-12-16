@@ -287,10 +287,11 @@ fn header(app: &App, k: &Kit, layer: &mut Vec<El>, installation: &str, project: 
         })
         .build(k)
         .key("star-project");
-    let title = row()
-        .w_full()
+    let name = row()
         .gap(8.0)
         .center_y()
+        .shrink()
+        .min_w(0.0)
         .child(swatch(k, &project.name))
         .child(
             text(project.name.clone())
@@ -298,19 +299,35 @@ fn header(app: &App, k: &Kit, layer: &mut Vec<El>, installation: &str, project: 
                 .role("heading")
                 .label(project.name.clone())
                 .font(k.ty.body_medium)
-                .color(k.c.text_strong),
-        )
-        .children((!project.archived).then_some(star))
-        .child(
-            text(said.clone())
-                .key("project-facts")
-                .label(said)
-                .font(k.ty.text_small)
-                .color(k.c.text_muted)
+                .color(k.c.text_strong)
+                .truncate()
                 .shrink()
                 .min_w(0.0),
         )
-        .child(el().grow(1.0))
+        .children((!project.archived).then_some(star));
+    let facts = text(said.clone())
+        .key("project-facts")
+        .label(said)
+        .font(k.ty.text_small)
+        .color(k.c.text_muted)
+        .wrap()
+        .shrink()
+        .min_w(0.0);
+    let title = row()
+        .w_full()
+        .gap(8.0)
+        .items_start()
+        .child(
+            row()
+                .flex_wrap()
+                .gap(8.0)
+                .center_y()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(name)
+                .child(facts),
+        )
         .child(actions(app, k, layer, installation, project));
     let archived = project.archived.then(|| {
         super::common::muted(
@@ -365,6 +382,9 @@ fn tabs(app: &App, k: &Kit, installation: &str, project: &Project) -> El {
         segments(k)
             .key("project-tabs")
             .role("tablist")
+            .flex_wrap()
+            .shrink()
+            .min_w(0.0)
             .label(format!("{}'s pages", project.name))
             .focus_group()
             .child(tab("board", "Board".into(), "Board".into(), Page::Board))

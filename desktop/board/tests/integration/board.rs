@@ -248,7 +248,7 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
                     "Report",
                     "done",
                     "done",
-                    json!({"landed": true, "unseen": true, "ended": NOW - 2.0 * DAY}),
+                    json!({"landed": true, "unseen": true, "ended": NOW - DAY - 60_000.0}),
                 ),
             ],
         )],
@@ -264,6 +264,10 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
         })
         .collect();
     assert_eq!(rows, ["done-t-unseen", "done-t-seen"]);
+    assert_eq!(
+        keyed_in(&runtime, "done-list", "done-day-")[0]["name"],
+        "Unseen · Yesterday"
+    );
     let (done, _) = runtime.presented("done").expect("the Done column");
     let (fold, _) = runtime
         .presented("finished-archived")
@@ -272,6 +276,393 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
         fold[0] >= done[0] - 0.5 && fold[0] + fold[2] <= done[0] + done[2] + 0.5,
         "Archived Tasks stays inside Done: {fold:?} in {done:?}"
     );
+}
+
+fn keyed_in(runtime: &Runtime<App>, under: &str, prefix: &str) -> Vec<Value> {
+    within(&node(runtime, under).unwrap())
+        .into_iter()
+        .filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with(prefix)))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn done_groups_its_rows_under_their_days_with_each_time_right_aligned() {
+    let harness = Harness::new();
+    let ended = |id: &str, name: &str, state: &str, at: f64| {
+        phased(
+            id,
+            name,
+            state,
+            "done",
+            json!({"landed": state == "done", "unseen": false, "ended": at}),
+        )
+    };
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                ended("t-old", "Ship C", "done", NOW - 3.0 * DAY),
+                ended("t-today", "Ship A", "done", NOW - 3_600_000.0),
+                ended("t-failed", "Ship B", "failed", NOW - DAY),
+            ],
+        )],
+    );
+    let days: Vec<Value> = keyed_in(&runtime, "done-list", "done-day-")
+        .iter()
+        .map(|n| n["name"].clone())
+        .collect();
+    assert_eq!(days, ["Today", "Yesterday", "8 Nov"]);
+    for size in [(960.0, 720.0), (1920.0, 1080.0)] {
+        runtime.set_viewport(size, 1.0);
+        settle_layout(&mut runtime);
+        let elements = runtime.elements();
+        let rect_of = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key}"))
+                .rect
+        };
+        let done = rect_of("done");
+        for (row, said) in [("done-t-today", "11:00"), ("done-t-failed", "Failed 12:00")] {
+            let at = rect_of(row);
+            let path = &elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(row))
+                .unwrap()
+                .path;
+            let words: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.starts_with(&format!("{path}/")) && e.text.is_some())
+                .collect();
+            let title = words[0];
+            let time = words
+                .iter()
+                .find(|e| e.text.as_deref() == Some(said))
+                .unwrap_or_else(|| panic!("{row} does not say {said}"));
+            assert!(
+                title.rect[0] - done[0] < 32.0,
+                "{row}'s title starts at {} in Done at {} ({size:?})",
+                title.rect[0],
+                done[0]
+            );
+            assert!(
+                (at[0] + at[2]) - (time.rect[0] + time.rect[2]) < 16.0
+                    && time.rect[0] + time.rect[2] <= done[0] + done[2] + 0.5,
+                "{row}'s time ends at {} in a row ending at {} ({size:?})",
+                time.rect[0] + time.rect[2],
+                at[0] + at[2]
+            );
+        }
+    }
+}
+
+#[test]
+fn done_folds_a_run_of_same_named_rows_into_one_with_a_count_that_opens_them() {
+    let harness = Harness::new();
+    let ended = |id: &str, name: &str, ago: f64| {
+        phased(
+            id,
+            name,
+            "done",
+            "done",
+            json!({"landed": true, "unseen": false, "ended": NOW - ago * 60_000.0}),
+        )
+    };
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                ended("t-1", "PM tick", 60.0),
+                ended("t-other", "Other", 30.0),
+                ended("t-2", "PM tick", 70.0),
+                ended("t-3", "PM tick", 80.0),
+            ],
+        )],
+    );
+    let rows = |runtime: &Runtime<App>| -> Vec<String> {
+        keyed_in(runtime, "done-list", "done-")
+            .iter()
+            .filter_map(|n| n["key"].as_str().map(String::from))
+            .filter(|k| !k.starts_with("done-day-") && k != "done-list")
+            .collect()
+    };
+    assert_eq!(rows(&runtime), ["done-t-other", "done-fold-t-1"]);
+    let fold = node(&runtime, "done-fold-t-1").unwrap();
+    let name = fold["name"].as_str().unwrap();
+    assert!(
+        name.starts_with("PM tick") && name.contains("3 times"),
+        "{name}"
+    );
+    press(&mut runtime, "done-fold-t-1");
+    assert_eq!(
+        rows(&runtime),
+        [
+            "done-t-other",
+            "done-fold-t-1",
+            "done-t-1",
+            "done-t-2",
+            "done-t-3"
+        ]
+    );
+    assert!(has_state(
+        &node(&runtime, "done-fold-t-1").unwrap(),
+        "expanded"
+    ));
+    press(&mut runtime, "done-fold-t-1");
+    assert_eq!(rows(&runtime), ["done-t-other", "done-fold-t-1"]);
+}
+
+#[test]
+fn an_unseen_task_is_never_folded_behind_a_same_named_one() {
+    let harness = Harness::new();
+    let ended = |id: &str, ago: f64, unseen: bool| {
+        phased(
+            id,
+            "PM tick",
+            "done",
+            "done",
+            json!({"landed": true, "unseen": unseen, "ended": NOW - ago * 60_000.0}),
+        )
+    };
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                ended("t-1", 60.0, false),
+                ended("t-2", 70.0, true),
+                ended("t-3", 80.0, false),
+            ],
+        )],
+    );
+    let rows: Vec<String> = keyed_in(&runtime, "done-list", "done-")
+        .iter()
+        .filter_map(|n| n["key"].as_str().map(String::from))
+        .filter(|k| !k.starts_with("done-day-") && k != "done-list")
+        .collect();
+    assert_eq!(rows, ["done-t-2", "done-fold-t-1"]);
+    let fold = node(&runtime, "done-fold-t-1").unwrap();
+    assert!(
+        fold["name"].as_str().unwrap().contains("2 times"),
+        "{}",
+        fold["name"]
+    );
+}
+
+#[test]
+fn unseen_repeats_fold_under_their_days_and_still_say_they_are_unseen() {
+    let harness = Harness::new();
+    let ended = |id: &str, name: &str, ago: f64, unseen: bool| {
+        phased(
+            id,
+            name,
+            "done",
+            "done",
+            json!({"landed": true, "unseen": unseen, "ended": NOW - ago * 60_000.0}),
+        )
+    };
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                ended("t-1", "PM tick", 60.0, true),
+                ended("t-2", "PM tick", 70.0, true),
+                ended("t-3", "PM tick", 80.0, true),
+                ended("t-4", "PM tick", 24.0 * 60.0 + 10.0, true),
+                ended("t-5", "Read", 30.0, false),
+            ],
+        )],
+    );
+    let rows = |runtime: &Runtime<App>| -> Vec<String> {
+        keyed_in(runtime, "done-list", "done-")
+            .iter()
+            .filter_map(|n| n["key"].as_str().map(String::from))
+            .filter(|k| !k.starts_with("done-day-") && k != "done-list")
+            .collect()
+    };
+    assert_eq!(rows(&runtime), ["done-fold-t-1", "done-t-4", "done-t-5"]);
+    let days: Vec<Value> = keyed_in(&runtime, "done-list", "done-day-")
+        .iter()
+        .map(|n| n["name"].clone())
+        .collect();
+    assert_eq!(days, ["Unseen · Today", "Unseen · Yesterday", "Today"]);
+    let name = node(&runtime, "done-fold-t-1").unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        name.contains("3 times") && name.contains("unseen"),
+        "{name}"
+    );
+    press(&mut runtime, "done-fold-t-1");
+    assert_eq!(
+        rows(&runtime),
+        [
+            "done-fold-t-1",
+            "done-t-1",
+            "done-t-2",
+            "done-t-3",
+            "done-t-4",
+            "done-t-5"
+        ]
+    );
+}
+
+#[test]
+fn a_folded_done_row_keeps_its_projects_dot_named_for_the_reader() {
+    let harness = Harness::new();
+    let refunds = |id: &str, ago: f64| {
+        in_payments(
+            phased(
+                id,
+                "Refunds",
+                "done",
+                "done",
+                json!({"landed": true, "ended": NOW - ago * 60_000.0}),
+            ),
+            false,
+        )
+    };
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![refunds("t-1", 60.0), refunds("t-2", 70.0)],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("done-fold-t-1-project")),
+        "the fold's Project dot"
+    );
+    let name = node(&runtime, "done-fold-t-1").unwrap()["name"].clone();
+    assert!(name.as_str().unwrap().ends_with("Payments"), "{name}");
+}
+
+#[test]
+fn a_done_row_keeps_its_projects_dot_named_for_the_reader() {
+    let harness = Harness::new();
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(
+                phased(
+                    "t-1",
+                    "Refunds",
+                    "done",
+                    "done",
+                    json!({"landed": true, "ended": NOW - DAY}),
+                ),
+                false,
+            )],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("done-t-1-project")),
+        "the Project dot"
+    );
+    let name = node(&runtime, "done-t-1").unwrap()["name"].clone();
+    assert!(name.as_str().unwrap().ends_with("Payments"), "{name}");
+}
+
+#[test]
+fn a_long_done_row_ends_inside_done_and_is_cut_with_an_ellipsis() {
+    let harness = Harness::new();
+    let name = "Employee Agent Gateway PM management tick for 23 tasks on the platform";
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![phased(
+                "t-1",
+                name,
+                "done",
+                "done",
+                json!({"landed": true, "ended": NOW - DAY}),
+            )],
+        )],
+    );
+    for size in [(960.0, 720.0), (1920.0, 1080.0)] {
+        runtime.set_viewport(size, 1.0);
+        settle_layout(&mut runtime);
+        let elements = runtime.elements();
+        let done = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("done"))
+            .expect("the Done column");
+        let row = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("done-t-1"))
+            .expect("the row");
+        let words = elements
+            .iter()
+            .find(|e| e.path.starts_with(&format!("{}/", row.path)) && e.text.is_some())
+            .expect("the row's words");
+        assert!(
+            words.rect[0] + words.rect[2] <= done.rect[0] + done.rect[2] + 0.5,
+            "the row's words at {:?} run past Done at {:?} ({size:?})",
+            words.rect,
+            done.rect
+        );
+        assert!(
+            words.text_cut,
+            "the row's words are clipped, not cut with an ellipsis ({size:?})"
+        );
+    }
+}
+
+#[test]
+fn done_starts_its_rows_and_archived_tasks_at_its_left_edge_like_every_column() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![phased(
+                "t-1",
+                "Read",
+                "done",
+                "done",
+                json!({"landed": true, "ended": NOW - DAY}),
+            )],
+        )],
+    );
+    runtime.set_viewport((1920.0, 1080.0), 1.0);
+    settle_layout(&mut runtime);
+    let elements = runtime.elements();
+    let done = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("done"))
+        .expect("the Done column");
+    for key in ["done-t-1", "finished-archived"] {
+        let button = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"));
+        let words = elements
+            .iter()
+            .find(|e| e.path.starts_with(&format!("{}/", button.path)) && e.text.is_some())
+            .unwrap_or_else(|| panic!("{key} says nothing"));
+        assert!(
+            words.rect[0] - done.rect[0] < 32.0,
+            "{key} starts its words at {} in Done at {}",
+            words.rect[0],
+            done.rect[0]
+        );
+    }
 }
 
 #[test]
@@ -2044,6 +2435,11 @@ fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
         && b[1] + 0.5 < a[1] + a[3]
 }
 
+/// Whether `a` and `b` share a line with less than a space between them.
+fn crowd(a: [f32; 4], b: [f32; 4]) -> bool {
+    overlap([a[0] - 4.0, a[1], a[2] + 8.0, a[3]], b)
+}
+
 fn inside(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] >= b[0] - 0.5
         && a[1] >= b[1] - 0.5
@@ -2129,8 +2525,8 @@ fn foot_fits(
     for (i, (a, ra)) in parts.iter().enumerate() {
         for (b, rb) in &parts[i + 1..] {
             assert!(
-                !overlap(*ra, *rb),
-                "{a} at {ra:?} overlaps {b} at {rb:?} ({at})"
+                !crowd(*ra, *rb),
+                "{a} at {ra:?} runs into {b} at {rb:?} ({at})"
             );
         }
     }
@@ -2299,6 +2695,64 @@ fn in_payments(mut card: Value, following: bool) -> Value {
     }
     card
 }
+#[test]
+fn a_cards_long_project_name_truncates_before_its_menu_on_a_narrow_board() {
+    let harness = Harness::new();
+    let name = "Collie Desktop redesign of the Employee Agent Gateway";
+    let mut app = app(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(
+                task(
+                    "t-1",
+                    "Implement",
+                    "blocked",
+                    json!({"phase": "review", "needs": true}),
+                ),
+                false,
+            )],
+            vec![project("project-payments", name, false, false)],
+        )],
+    );
+    app.nav.chat.set_open(false);
+    let mut runtime = runtime(app);
+    for size in [(960.0, 720.0), (1920.0, 1080.0)] {
+        runtime.set_viewport(size, 1.0);
+        settle_layout(&mut runtime);
+        let elements = runtime.elements();
+        let rect = |pick: &dyn Fn(&rune::ElementInfo) -> bool, what: &str| {
+            elements
+                .iter()
+                .find(|e| pick(e))
+                .unwrap_or_else(|| panic!("no {what} at {size:?}"))
+                .rect
+        };
+        let card_path = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("card-t-1"))
+            .map(|e| format!("{}/", e.path))
+            .expect("the card");
+        let card = rect(&|e| e.key.as_deref() == Some("card-t-1"), "card");
+        let state = rect(&|e| e.key.as_deref() == Some("card-t-1-state"), "state");
+        let menu = rect(&|e| e.key.as_deref() == Some("card-t-1-menu"), "menu");
+        let chip = rect(
+            &|e| e.path.starts_with(&card_path) && e.text.as_deref() == Some(name),
+            "project",
+        );
+        for (what, part) in [("state", state), ("project", chip), ("menu", menu)] {
+            assert!(
+                inside(part, card),
+                "{what} at {part:?} leaves the card at {card:?} ({size:?})"
+            );
+        }
+        assert!(
+            !overlap(chip, menu) && !overlap(chip, state),
+            "the project at {chip:?} runs under the state {state:?} or menu {menu:?} ({size:?})"
+        );
+    }
+}
+
 #[test]
 fn the_sidebar_lists_projects_starred_first_with_what_needs_you_and_settings_still_last() {
     let harness = Harness::new();
@@ -3153,6 +3607,7 @@ fn a_resource_page_opens_a_related_task_in_the_project_it_is_filed_into() {
         related["name"], "Refunds · Payments",
         "the link names the Project it opens in"
     );
+    support::says_from_its_left(&runtime, "related-inst-pc:t-1");
     // The other pages that name a Machine carry the same link.
     press(&mut runtime, "nav-usage");
     assert!(
@@ -4598,12 +5053,12 @@ fn a_card_with_several_questions_answers_the_one_it_shows_in_one_press() {
 }
 
 #[test]
-fn a_proposal_card_lists_each_action_and_whether_it_still_needs_your_yes() {
+fn a_proposal_card_and_its_dialog_emphasize_the_same_action_that_needs_your_yes() {
     let harness = Harness::new();
     let proposal = json!({"kind": "proposal", "id": "p1", "hash": "h1", "text": "Merge and tag it",
         "actions": [{"text": "Merge collie#12", "allowed": true},
             {"text": "Tag v2.0.0", "allowed": false}]});
-    let runtime = runtime_of(
+    let mut runtime = runtime_of(
         &harness,
         vec![snapshot(
             &pc(),
@@ -4627,6 +5082,24 @@ fn a_proposal_card_lists_each_action_and_whether_it_still_needs_your_yes() {
         Some("Tag v2.0.0, needs your yes")
     );
     assert_eq!(said("card-t1-review").as_deref(), Some("Review…"));
+
+    let color = |elements: &[rune::ElementInfo], text: &str| {
+        elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(text))
+            .and_then(|e| e.text_color)
+            .unwrap_or_else(|| panic!("no text color for {text}"))
+            .hex()
+    };
+    let card = runtime.elements();
+    let allowed = color(&card, "✓ Merge collie#12");
+    let needs_yes = color(&card, "? Tag v2.0.0");
+    assert_ne!(allowed, needs_yes);
+
+    press(&mut runtime, "card-t1-review");
+    let dialog = runtime.elements();
+    assert_eq!(color(&dialog, "1. Merge collie#12"), allowed);
+    assert_eq!(color(&dialog, "2. Tag v2.0.0 — needs your yes"), needs_yes);
 }
 
 #[test]
@@ -5618,6 +6091,7 @@ fn the_unsorted_page_lists_the_cards_in_no_project_and_says_when_everything_is_f
     press(&mut runtime, "nav-unsorted");
     assert!(cards_in(&runtime, "unsorted-page").is_empty());
     let empty = node(&runtime, "unsorted-empty").expect("the empty state");
+    support::says_from_its_left(&runtime, "unsorted-empty");
     let said: Vec<&str> = within(&empty)
         .into_iter()
         .filter_map(|n| n["name"].as_str())
@@ -7746,6 +8220,85 @@ fn new_project_sends_one_request_again_after_a_lost_answer_and_a_new_one_after_a
 }
 
 #[test]
+fn a_toast_told_while_new_project_is_open_lies_under_its_scrim() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, new_project_board(true));
+    runtime.state.act(
+        "inst-pc",
+        json!({"_tag": "ProjectCreate", "suggestion": CONTENT}),
+        None,
+    );
+    open_new_project(&harness, &mut runtime);
+    assert!(harness.fake.refuse("act", "Not suggested now."));
+    settle(&harness, &mut runtime);
+    settle_layout(&mut runtime);
+    let id = runtime.state.board.notices.last().expect("a toast").id;
+    let toast = support::path_of(&runtime, &format!("notice-{id}")).expect("the toast is drawn");
+    let (x, y) = runtime.find(&toast).expect("the toast is placed");
+    let top = runtime.element_at(x, y).expect("something is drawn there");
+    let top = top.path();
+    assert!(
+        !top.starts_with(&toast),
+        "the toast at {toast} is drawn over New Project's scrim"
+    );
+}
+
+#[test]
+fn a_receipt_drawn_behind_a_dialog_keeps_its_undo_for_a_full_time_after_it_closes() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie()]);
+    open_new_project(&harness, &mut runtime);
+    local_settings(&harness, &mut runtime, json!({}));
+    assert_eq!(runtime.state.board.notices[0].title, RECEIPT[0]);
+    assert!(!runtime.state.expire_toasts(1_000.0));
+    assert!(
+        !runtime.state.expire_toasts(30_000.0),
+        "kept while the dialog covers it"
+    );
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+    assert!(runtime.state.board.dialog.is_none());
+    assert!(
+        !runtime.state.expire_toasts(31_000.0),
+        "its time starts when the dialog closes"
+    );
+    assert!(!runtime.state.expire_toasts(35_999.0));
+    press_named(&mut runtime, "button", "Undo");
+    assert_eq!(acts(&harness).len(), 2, "Undo still files and archives");
+}
+
+#[test]
+fn new_project_opened_from_the_toolbar_on_archived_shows_there_and_lets_its_receipt_go() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![created_by_collie()]);
+    local_settings(&harness, &mut runtime, json!({}));
+    press(&mut runtime, Page::Archived.key());
+    assert_eq!(runtime.state.nav.page, Page::Archived);
+    assert!(!runtime.state.expire_toasts(1_000.0));
+    open_new_project(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "new-project-form").is_some(),
+        "New Project shows over Archived"
+    );
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+    assert!(runtime.state.board.dialog.is_none());
+    assert_eq!(runtime.state.nav.page, Page::Archived);
+    assert!(!runtime.state.expire_toasts(2_000.0));
+    assert!(
+        runtime.state.expire_toasts(7_000.0),
+        "the receipt goes once its time is over"
+    );
+    assert!(runtime.state.board.notices.is_empty());
+}
+
+#[test]
 fn another_creates_answer_leaves_new_project_open_and_is_told_as_its_own() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness, new_project_board(true));
@@ -8975,4 +9528,62 @@ fn the_shared_branches_tab_is_empty_tells_a_project_without_a_repository_and_an_
     assert!(says(&runtime, &["Upgrade this Machine's Collie host"]));
     assert!(node(&runtime, "shared-empty").is_none());
     assert!(harness.fake.asked_of("sharedBranches").is_empty());
+}
+
+#[test]
+fn a_long_projects_facts_wrap_clear_of_its_actions_in_a_narrow_window() {
+    let harness = Harness::new();
+    let long = json!({"machine": pc(), "message": {
+        "_tag": "Snapshot", "installation": "inst-pc", "build": "0.110.0",
+        "protocol": 7, "files": true, "herds": [{"id": "h1"}], "seq": 1, "tasks": [],
+        "projects": [{"installation": "inst-pc", "id": "project-payments",
+            "name": "CustomerAccountsAndPaymentsReconciliationPlatform",
+            "starred": true, "archived": false, "tasks": 0.0, "needs": 0.0,
+            "repository": "github.com/cego/collie", "forge": "github",
+            "linear": {"name": "Collie", "url": "https://linear.app/cego/project/collie"},
+            "guidanceWaiting": 1.0}],
+    }});
+    let mut runtime = runtime_of(&harness, vec![long]);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    let rect_of = |runtime: &Runtime<App>, key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    runtime.set_viewport((1920.0, 1080.0), 1.0);
+    settle_layout(&mut runtime);
+    let whole = rect_of(&runtime, "project-facts");
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    settle_layout(&mut runtime);
+    for state in ["chat closed", "open-chat", "sidebar-toggle"] {
+        if state != "chat closed" {
+            press(&mut runtime, state);
+            settle_layout(&mut runtime);
+        }
+        let page = rect_of(&runtime, "project-page");
+        let edge = page[0] + page[2];
+        let facts = rect_of(&runtime, "project-facts");
+        let actions = rect_of(&runtime, "project-actions");
+        let room = actions[0] - 8.0 - (page[0] + 20.0);
+        assert!(
+            facts[2] >= whole[2].min(room) - 0.5,
+            "{state}: the facts get the header's {room}pt, not {facts:?}"
+        );
+        for key in [
+            "project-name",
+            "star-project",
+            "project-facts",
+            "project-actions",
+            "project-tab-guidance",
+        ] {
+            let r = rect_of(&runtime, key);
+            assert!(
+                r[0] >= page[0] && r[0] + r[2] <= edge,
+                "{state}: {key} {r:?} ends inside the page {page:?}"
+            );
+        }
+    }
 }

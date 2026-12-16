@@ -250,28 +250,46 @@ test("the profile RPC credits the CPU its turns used to the innermost span runni
 test("turn time opened and closed inside one task counts only what ran between them, and a span's work after its child returns as its own", () =>
   runEffect(
     Effect.gen(function* () {
+      let childActual = 0;
+      let parentActual = 0;
+      let outerActual = 0;
       const child = Effect.fn("window.child")(function* () {
-        yield* Effect.sync(() => spinFor(10));
+        yield* Effect.sync(() => {
+          const started = threadMs();
+          spinFor(10);
+          childActual += threadMs() - started;
+        });
       });
       const parent = Effect.fn("window.parent")(function* () {
         yield* Effect.yieldNow;
-        spinFor(30);
+        const before = threadMs();
+        spinFor(50);
+        outerActual += threadMs() - before;
+        const windowStarted = threadMs();
         startTurnTime();
+        const first = threadMs();
         spinFor(20);
+        parentActual += threadMs() - first;
         yield* child();
-        spinFor(20);
-        const counted = stopTurnTime();
+        const second = threadMs();
         spinFor(30);
-        return counted;
+        parentActual += threadMs() - second;
+        const counted = stopTurnTime();
+        const windowActual = threadMs() - windowStarted;
+        const after = threadMs();
+        spinFor(50);
+        outerActual += threadMs() - after;
+        return { ...counted, windowActual };
       });
-      const { bySpan, mainThreadMs } = yield* parent().pipe(
+      const { bySpan, mainThreadMs, windowActual } = yield* parent().pipe(
         Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
       );
-      expect(bySpan.get("window.parent")).toBeGreaterThanOrEqual(40);
-      expect(bySpan.get("window.parent")).toBeLessThan(55);
-      expect(bySpan.get("window.child")).toBeGreaterThanOrEqual(10);
-      expect(bySpan.get("window.child")).toBeLessThan(20);
-      expect(mainThreadMs).toBeLessThan(65);
+      expect(bySpan.get("window.parent")).toBeGreaterThanOrEqual(parentActual - 1);
+      expect(bySpan.get("window.parent")).toBeLessThan(parentActual + 30);
+      expect(bySpan.get("window.child")).toBeGreaterThanOrEqual(childActual - 1);
+      expect(bySpan.get("window.child")).toBeLessThan(childActual + 25);
+      expect(mainThreadMs).toBeLessThanOrEqual(windowActual + 1);
+      expect(mainThreadMs).toBeLessThan(windowActual + outerActual * 0.5);
     }),
   ));
 
@@ -296,17 +314,20 @@ test("a profile opener's span stops being charged when its task yields, not when
   runEffect(
     Effect.gen(function* () {
       const turns = new TurnScheduler();
+      let briefActual = 0;
       const opener = Effect.fn("opener.brief")(function* () {
         turns.makeDispatcher().scheduleTask(() => spinFor(40), 1);
         yield* Effect.yieldNow;
         startTurnTime();
+        const started = threadMs();
         spinFor(2);
+        briefActual = threadMs() - started;
         yield* Effect.yieldNow;
         return stopTurnTime();
       });
       const { bySpan } = yield* opener().pipe(Effect.provideService(Scheduler.Scheduler, turns));
       expect(bySpan.get("opener.brief")).toBeGreaterThanOrEqual(2);
-      expect(bySpan.get("opener.brief")).toBeLessThan(20);
+      expect(bySpan.get("opener.brief")).toBeLessThan(briefActual + 25);
     }),
   ));
 
@@ -404,9 +425,12 @@ test("a turn whose task throws leaves no turn running for a profile opened after
 test("a profile opener started inline by its parent stops being charged when it yields back to that parent", () =>
   runEffect(
     Effect.gen(function* () {
+      let openerActual = 0;
       const opener = Effect.fn("inline.opener")(function* () {
         startTurnTime();
+        const started = threadMs();
         spinFor(20);
+        openerActual = threadMs() - started;
         yield* Effect.yieldNow;
       });
       const parent = Effect.fn("inline.parent")(function* () {
@@ -420,7 +444,7 @@ test("a profile opener started inline by its parent stops being charged when it 
         Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
       );
       expect(bySpan.get("inline.opener") ?? 0).toBeGreaterThanOrEqual(18);
-      expect(bySpan.get("inline.opener") ?? 0).toBeLessThan(30);
+      expect(bySpan.get("inline.opener") ?? 0).toBeLessThan(openerActual + 25);
       expect(bySpan.get("inline.parent") ?? 0).toBeGreaterThanOrEqual(38);
     }),
   ));

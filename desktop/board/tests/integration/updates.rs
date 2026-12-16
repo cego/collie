@@ -29,6 +29,20 @@ fn heard(harness: &Harness<App>, runtime: &mut Runtime<App>, value: Value, at: f
 }
 
 #[test]
+fn the_update_notice_is_pressable_in_the_middle_of_the_rail() {
+    let harness = Harness::<App>::new();
+    let mut runtime = started(&harness);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    heard(&harness, &mut runtime, news("Ready", "1.3.0"), 100.0);
+    let (x, _) = runtime.find("nav-settings").unwrap();
+    let (_, y) = runtime.find("update-notice").unwrap();
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.frame_at(200.0);
+    assert!(shown(&runtime, "update-restart"));
+}
+
+#[test]
 fn a_ready_update_is_offered_on_the_board_without_opening_settings() {
     let harness = Harness::<App>::new();
     let mut runtime = started(&harness);

@@ -709,6 +709,25 @@ fn rect_of(runtime: &rune::Runtime<App>, key: &str) -> [f32; 4] {
 }
 
 #[test]
+fn start_a_run_stays_in_the_definition_beside_chat_and_sidebar() {
+    let harness = Harness::new();
+    let workflow = one_workflow("implement", "Implement", json!([]), json!({}));
+    let mut runtime = shown(&harness, read_of(vec![workflow], json!([])));
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Implement", &mut at);
+    runtime.state.nav.chat.set_open(true);
+    runtime.state.nav.rail = Some(false);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    faded(&mut runtime, &mut at);
+    let [x, _, w, _] = rect_of(&runtime, "definition");
+    let [start, _, width, _] = rect_of(&runtime, "start-run");
+    assert!(
+        start >= x && start + width <= x + w,
+        "{start}+{width} in {x}+{w}"
+    );
+}
+
+#[test]
 fn connections_sit_beside_inputs_and_offers_when_wide_and_under_them_when_narrow() {
     let harness = Harness::<App>::new();
     let metadata = json!({ "connections": {

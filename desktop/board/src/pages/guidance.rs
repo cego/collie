@@ -747,7 +747,6 @@ fn empty_state(k: &Kit) -> El {
         .w_full()
         .padding(36.0)
         .gap(8.0)
-        .items_center()
         .radius(k.radius.lg)
         .fill(k.c.surface_raised_base)
         .border(1.0, k.c.border_weak)
@@ -763,8 +762,7 @@ fn empty_state(k: &Kit) -> El {
                 .font(k.ty.text_small)
                 .color(k.c.text_muted)
                 .wrap()
-                .max_w(520.0)
-                .align(rune::Align::Center),
+                .max_w(520.0),
         )
 }
 

@@ -890,9 +890,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "Moved"; readonly head: string; readonly environments?: ReadonlyArray<string> }
     | { readonly _tag: "Failed"; readonly why: string; readonly environments?: ReadonlyArray<string> };
   export const StageReadSchema: Schema.Codec<StageRead, unknown, never, never>;
-  /** A merge request as its forge reads it now: its state and the branches it merges, and its plan's wave where a fan-out's Change run opened it. */
+  /** A merge request as its forge reads it now: its state, title, address and the branches it merges, and its plan's wave where a fan-out's Change run opened it. */
   export type MergeRequestRead =
-    | { readonly _tag: "Read"; readonly state: string; readonly source: string; readonly target: string; readonly fork?: boolean; readonly merged?: string; readonly checkout?: string; readonly wave?: { readonly plan: string; readonly at: number } }
+    | { readonly _tag: "Read"; readonly state: string; readonly title: string; readonly source: string; readonly target: string; readonly url: string; readonly fork?: boolean; readonly merged?: string; readonly checkout?: string; readonly wave?: { readonly plan: string; readonly at: number } }
     | { readonly _tag: "Unreadable"; readonly why: string };
   export const MergeRequestReadSchema: Schema.Codec<MergeRequestRead, unknown, never, never>;
   /** A set's merge requests, blockers first, each with those of the set it waits on, by branch and by its plan's earlier waves; or those waiting on each other. */
@@ -7888,20 +7888,27 @@ export const hostLayer: (options: {
           Effect.gen(function* () {
             const at = yield* watched(runId);
             // WARNING: bounded, or a hung approved command holds the Run's ending forever.
-            for (const name of yield* under(grantedToRun(at))) {
-              const outcome = yield* check({ runId, name, cwd: at.cwd }, { pass: "finish" }).pipe(
-                Effect.map((one) => `${one.result} (exit ${one.exit})`),
-                Effect.catch((cause) => Effect.succeed(`refused — ${cause.reason}`)),
-                // oxlint-disable-next-line collie/no-host-clock -- bounds each granted check once; the list is finite
-                Effect.timeoutOption(Duration.minutes(10)),
-              );
-              yield* under(
-                said(
-                  at,
-                  `verification ${name}: ${Option.getOrElse(outcome, () => "gave up after 10 minutes")}`,
-                ),
-              );
-            }
+            yield* Effect.forEach(
+              yield* under(grantedToRun(at)),
+              (name) =>
+                Effect.gen(function* () {
+                  const outcome = yield* check(
+                    { runId, name, cwd: at.cwd },
+                    { pass: "finish" },
+                  ).pipe(
+                    Effect.map((one) => `${one.result} (exit ${one.exit})`),
+                    Effect.catch((cause) => Effect.succeed(`refused — ${cause.reason}`)),
+                    Effect.timeoutOption(Duration.minutes(10)),
+                  );
+                  yield* under(
+                    said(
+                      at,
+                      `verification ${name}: ${Option.getOrElse(outcome, () => "gave up after 10 minutes")}`,
+                    ),
+                  );
+                }),
+              { discard: true },
+            );
             yield* drift(runId, "finish", "finish");
             const settled = yield* watched(runId);
             const proposed = yield* settleAtFinish(settled).pipe(Effect.provideContext(bun));
