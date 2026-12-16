@@ -443,11 +443,11 @@ has been built; Changes that block nothing start together. Ticket order inside a
 that run's own business, as in a single-repository run. A Change blocked by another in its
 own repository is **stacked** on it: its branch is cut from the blocker's pushed branch, and
 its merge request is opened against that branch, so it shows only its own work. When the
-blocker merges and its branch is deleted, the forge retargets the stacked merge request to
-the default branch where the project allows it; Collie reads that and never retargets it
-itself, except in a release set, which retargets it onto the default branch once the set
-has merged its blocker
-([ADR-draft-a-release-set-tags-once](adr/draft-a-release-set-tags-once.md)). A Change blocked only by other repositories' Changes is cut from the default branch.
+blocker merges, even by hand, the host retargets open requests still stacked on that
+branch to the blocker's target and logs why on their owning Runs. It reads back the
+forge's answer and leaves a target already changed alone. Only a source branch in
+the same repository can be a blocker. Shared branches retain their own merge flow.
+[Release sets](adr/draft-a-release-set-tags-once.md) use the same write. A Change blocked only by other repositories' Changes is cut from the default branch.
 The
 `implement` that fanned out is their parent until the last one ends, so stopping it stops
 them, resuming it goes on with the ones it already has rather than starting them again, and
@@ -729,7 +729,7 @@ conflict; its Release Run repairs that and asks for a fresh Go.
 For merge requests in another repository, the set uses that repository's checkout under
 the Projects root for its merge children and tag Run.
 Each child keeps its own review, Checks, Go at its own head and Helle claims. Its Go is
-withdrawn only when its own head moves. It merges and ends **merged**, without tagging,
+withdrawn when its head or target changes. It merges and ends **merged**, without tagging,
 staging the tag or asking for production. Once every child of a repository has ended,
 the set starts one more Release Run for that repository, entering at Tag. It tags once
 over all the children that merged, proves the tag carries every merge and, for an
@@ -740,8 +740,11 @@ waiting on a release that failed, or on a merge request left open, is not starte
 ends saying how many released, failed and were not started, and how many were left open
 or left out, naming each, and fails where one failed or was left out, once the rest are
 released and tagged. A failed child offers **Release again** with its
-one merge request; the set's Run never offers the whole set again. Picking several Gos in
-one question is not yet offered: each child asks its own.
+one merge request. The set's Run never offers the whole set again. The board's
+**Release set…** offers a Go for each ready head. A merge child checks the human's
+selection against its own request and head. It asks again if an approver recorded
+at selection has withdrawn or the host could not read the approvers then. In a set started directly
+or by an agent, each child asks for its Go.
 
 The set fills `merge_only=true` on its children. Each repository's tag Run starts with
 `together` naming the merged merge requests its tag must carry. Both are hinted `internal`:
@@ -778,10 +781,19 @@ existing fixer. The fixer merges the actual target into the source branch, prese
 branches' work, and plain-pushes the repair. It never assumes the target is the default
 branch. Collie first checks source-branch ownership and refuses a detached checkout,
 another branch, uncommitted changes, or a head that cannot be safely adopted. Nothing is
-reset or force-pushed. An unchanged remote head or four unsuccessful conflict repairs
-parks the Run with the reason. Resume reads the forge again without repeating completed
-repairs. A bounded fresh read lets the forge catch up after a push. Hold and Stop still
+reset or force-pushed. An unchanged remote head parks the Run. Four unsuccessful
+repairs at one target SHA cause a `target-conflict` park. Collie rechecks the target
+and resumes when it moves or the conflict clears. Each new target SHA has four rounds.
+A retarget or a pushed repair requires fresh proof and Go. A bounded fresh read lets the forge catch up after a push. Hold and Stop still
 prevent further repair work. Only the repaired remote head is proved with the Run's checks.
+For a finished Task with an open, conflicting request, the host starts one `repair`
+Run on the Task for the observed source head. It leaves drafts, forks, requests set
+to merge themselves, Shared branches and busy, held or stopped work alone. A live
+Release handles its own repairs. Both Runs reserve the request before checkout.
+A competing start ends with the owning Run's name. If Stop leaves a fixer running,
+the owner keeps the checkout until the host confirms the Run and its agents
+have stopped. The idle repair ends after proof, leaving Release
+available to the operator. It never merges the request, tags or deploys.
 See [the conflict-repair decision](adr/draft-release-repairs-actionable-forge-blockers.md).
 Collie then waits, at no token cost, reading the review every five minutes until the merge request is
 approved, has no unanswered external comment, is green and mergeable at the proved head.
@@ -866,17 +878,17 @@ row that leave a check failing, or one that changes nothing, park the Run with w
 resuming it runs the checks again. Collie's own `check` is left to CI's `test` job, so a
 Release of Collie is proved by that job at its head, never by a local `bun run check`.
 
-Once ready, it asks **`go-<n>`**, naming the head and who approved it: **Release** or
+Once ready, it asks **`go-<n>`**, naming the head, target branch and who approved it. Choose **Release** or
 **Finish** for a package. For an application it offers **Stage the merge request** where
 the assessment named a stage deploy of its merge request pipelines, **Merge, tag and stage**
 where it named one of its tag pipelines, and **Finish**, and says what each does. Anyone
 may answer, from any door, and the answer is recorded with who gave it. A Release Run a
 human's own **Release** started — their answer to implement's **What next?**, or their
 taking a Run's **Release** offer, from the board, Desktop, a terminal or chat in their own
-words — asks no `go-<n>` while the head is the one the Run read at its start and nobody
+words — asks no `go-<n>` while the head and target match the Run's first reading and nobody
 who had approved it then has withdrawn: that **Release** is the go, its first option is
 taken, and its log says `go <n>: the human's Release at <head> is the go, so nobody was
-asked`. A moved head or a withdrawn approval asks as above, and every wait before it stays
+asked`. A retarget, a moved head or a withdrawn approval asks as above, and every wait before it stays
 ([ADR-draft-a-humans-release-is-the-go-for-its-head](adr/draft-a-humans-release-is-the-go-for-its-head.md)).
 **Finish** ends the Run with the merge request left open. Any other answer claims, in Helle, every project the
 release deploys under, one at a time in a fixed order and each waited for — before it waits
@@ -903,10 +915,12 @@ back only what is still in its record, and a project you claim through Desktop's
 them, it reads the review again, as
 the claims may have waited. A pipeline still running at the go's head is waited out, as the
 wait before the go waits, and a Hold or Stop ends that wait. The go no longer holds where the
-head moved, a comment is unanswered, the pipeline failed, changes are requested, the forge
+head or target changed, a comment is unanswered, the pipeline failed, changes are requested, the forge
 refuses the merge, or the merge request was merged or closed: the claim is given back, and
 the Run says why on its log and waits for a fresh go. Where it holds, Collie merges at exactly the head the go named — never an admin
-merge, never auto-merge. A head that moved before the merge gives the claim back and goes
+merge, never auto-merge. Collie records the approved branch with the head before
+submitting the merge. A merge into another branch cannot authorize a tag, even
+if GitHub's queue or Collie's own login merged the same head. A head that moved before the merge gives the claim back and goes
 back to waiting. A merge the forge refuses is read once more at that head: where it is no
 longer ready, as when another merge left it in conflict with its target branch, the claim is
 given back, the Run says why on its log and goes back to waiting. A confirmed target
@@ -918,7 +932,11 @@ again at the same head within the same go, 10 seconds apart, while the merge req
 reads ready, up to three attempts in all. Where it still cannot merge, or the merge request
 cannot be read, the Run keeps its claim and parks `forge-unavailable`, naming the head and the
 forge's last reason; once the forge answers again it resumes and merges that head, with no new
-go and no new Run. Only a refusal while the forge still says it is ready fails the Run. The
+go and no new Run. A refusal while the forge still says it is ready fails the Run,
+except when Collie's own merge queue rejects the integration. Then Release parks
+with the queue's reason. Push the correction and resume for fresh proof and a new Go.
+If a retarget invalidates a Go after staging, Collie rolls stage back before
+releasing the claim. The
 agent then tags by the repository's own conventions, and Collie reads
 the tag back on origin, carrying the merged commit, with its pipeline finished and
 succeeded by the forge's word: the pipeline the agent named, or the newest the forge shows
@@ -1000,8 +1018,9 @@ production carries the merge.
 application `… released as <tag>, in production`, with `<mr> was left open, and stage rolled
 back` after staging the merge request, or with what stopped it. A rollback the forge cannot
 show fails the Run and keeps the claim. A failed Run offers **Release again**: before the merge it is a fresh
-release; after it, the new Run takes over the failed Run's landing — never a merge someone
-made outside a Release Run — and only tags, asking to adopt the claim the failed Run kept. For an application it
+release. After the merge the new Run takes over only if the forge confirms the failed
+Run's recorded commit and target branch. An older record missing the branch cannot
+authorize a tag. The new Run asks to adopt the claim the failed Run kept. For an application it
 finishes the tag that already carries the merge, stage included, and asks `production`
 afresh; where production already carries the merge it asks nothing and ends. A Run whose
 checkout was refused offers **Release again** only where another would get past its

@@ -50,11 +50,12 @@ Outcome is `plan`:
 | Queued         | Planning                        | Review & test             |
 | Finished       | Done                            | Done                      |
 
-**D3. Needs you is an attention mark, not a place.** The host serves it with the phase: a Task
-needs you exactly when `sectionOf` puts it in the Needs you section, so a shipping Go whose
-gates hold, which is Ready to ship, carries no mark. Desktop draws it as a badge on the card,
-a count on the column header and a filter that dims the rest. A Task that needs you stays in its
-phase.
+**D3. Needs you is an attention mark.** The host marks Tasks in both the Needs you and
+Ready to ship sections. This lets the human find finished work that needs only a Go
+alongside blockers, while the sections still distinguish them. Desktop keeps each Task
+in its Phase, draws the badge and dims unmarked cards under the filter. The header and
+Project counts include a Task once, however many merge requests or questions it has.
+A Release Run doing the work clears the handoff mark. A later Go needs you again.
 
 **D4. Both travel as optional fields of `TaskView` at protocol 5.** An older Desktop ignores them.
 A Desktop reading a host that serves neither (a development checkout, or the moment before an

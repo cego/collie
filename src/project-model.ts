@@ -168,7 +168,7 @@ export const describedText = (about: ProjectAbout) => {
       ...(waiting.length === 0
         ? []
         : ["Description proposals waiting for the operator:", ...waiting, ""]),
-      `Only the human writes it. Propose a change with collie_propose and one project_description action {"kind": "project_description", "project": "${about.project}", "text": "<the whole new text>", "base": ${description?.revision ?? 0}}, your reason as the interpretation.`,
+      `On the human's words, write it with collie_do and one project_describe action {"kind": "project_describe", "project": "${about.project}", "text": "<the whole new text>", "base": ${description?.revision ?? 0}}. Without them, propose it with collie_propose and one project_description action {"kind": "project_description", "project": "${about.project}", "text": "<the whole new text>", "base": ${description?.revision ?? 0}}, your reason as the interpretation.`,
     ],
     "\n",
   );

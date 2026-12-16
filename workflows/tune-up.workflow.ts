@@ -50,7 +50,7 @@ import * as Activity from "effect/workflow/Activity";
 import * as Workflow from "effect/workflow/Workflow";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import markdown from "./tune-up.md" with { type: "text" };
-import { IMPLEMENTER, REVIEWER, ROUNDS, rally, reviewPass, reviewRound } from "./reviewing.ts";
+import { REVIEWER, ROUNDS, rally, reviewPass, reviewRound } from "./reviewing.ts";
 import { Tree, deliver, gate, mergeRequest } from "./delivering.ts";
 
 const content = contentOf(markdown);
@@ -1077,7 +1077,7 @@ export default defineWorkflow({
     ),
   }),
   output: Schema.String,
-  agents: { roles: { tuner: IMPLEMENTER, reviewer: REVIEWER } },
+  agents: { roles: { tuner: { effort: "high" }, reviewer: REVIEWER } },
   hints: { repository: "repository" },
   path: [
     discover,
@@ -2062,6 +2062,7 @@ export default defineWorkflow({
             disputed: [],
             prefix,
             obstacle: REVIEWING,
+            peerAgent: TUNER,
           });
           return { reviewed: synthesis, on };
         });
@@ -2173,6 +2174,7 @@ export default defineWorkflow({
         criteria: "",
         prefix: "",
         obstacle: REVIEWING,
+        peerAgent: TUNER,
         integrate: (operation) =>
           Effect.gen(function* () {
             const merged = yield* integrated(operation);

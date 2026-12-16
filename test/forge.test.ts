@@ -27,6 +27,7 @@ import { productionCarries, shell } from "../src/mr";
 import type { Runner } from "../src/mr";
 import { FakeBin } from "./support/bin";
 import { epochMs } from "../src/time";
+import { isString } from "../src/schema";
 import { runEffect } from "./support/effect";
 import { exec } from "./support/command";
 import {
@@ -2817,6 +2818,39 @@ for (const name of ["gitlab", "github"] as const) {
     );
 
   describe(`the ${name} forge's review read`, () => {
+    for (const failed of [false, true]) {
+      test(`a direct merge read back on another branch is outside the Go after ${failed ? "failure" : "success"}`, () =>
+        runEffect(
+          Effect.gen(function* () {
+            const at = "2026-10-20T12:00:00Z";
+            const fake = fakeForge(
+              name,
+              model(name, {
+                now: at,
+                mrs: [mr(name, { targetBranch: "main", mergedSha: MERGED })],
+                mergeFailures: failed
+                  ? [{ status: 502, message: "lost reply", applied: true }]
+                  : [],
+              }),
+            );
+            const http = forgeHttpTest(fake.run, (input, init) => {
+              if (init?.method === "PUT") {
+                fake.set({
+                  ...fake.model(),
+                  mrs: [mr(name, { targetBranch: "other", mergedSha: MERGED })],
+                });
+              }
+              return fake.fetch(input, init);
+            });
+            expect(
+              yield* forge
+                .merge(ref(name), HEAD, "/w", fake.run, "main")
+                .pipe(Effect.provide(http)),
+            ).toEqual({ _tag: "MergedOutside", sha: MERGED, by: "me", at });
+          }),
+        ));
+    }
+
     test("merges over HTTP from a cold login", () => {
       const fake = fakeForge(
         name,
@@ -3864,6 +3898,59 @@ describe("GitHub's merge where the base branch requires a merge queue", () => {
   };
   const merges = (fake: ReturnType<typeof fakeForge>) =>
     Arr.filter(fake.requests, (one) => one.method === "PUT");
+
+  for (const when of ["before enqueue", "on failed enqueue", "while queued"] as const) {
+    test(`a merge into another branch ${when} is outside the Go`, () =>
+      runEffect(
+        Effect.gen(function* () {
+          const fake = queueing();
+          const by = when === "while queued" ? "github-merge-queue" : "me";
+          const at = "2026-10-20T12:30:00Z";
+          const merged = () =>
+            fake.set({
+              ...fake.model(),
+              mrs: [
+                mr("github", {
+                  state: "merged",
+                  targetBranch: "other",
+                  mergedBy: by,
+                  mergedAt: at,
+                  mergedSha: MERGED,
+                }),
+              ],
+            });
+          const http = forgeHttpTest(fake.run, (input, init) => {
+            const query = isString(init?.body) ? init.body : "";
+            const enqueue = pipe(query, Str.includes("enqueuePullRequest"));
+            if (when === "on failed enqueue" && enqueue) {
+              merged();
+            }
+            return fake.fetch(input, init).then((response) => {
+              if (
+                (when === "before enqueue" && pipe(query, Str.includes("mergeQueue("))) ||
+                (when === "while queued" && enqueue)
+              ) {
+                merged();
+              }
+              return response;
+            });
+          });
+          const merging = yield* Effect.forkChild(
+            github.merge(ref("github"), HEAD, "/w", fake.run, "main").pipe(Effect.provide(http)),
+          );
+          while (merging.pollUnsafe() === undefined) {
+            yield* TestClock.adjust("30 seconds");
+            yield* Effect.yieldNow;
+          }
+          expect(yield* Fiber.join(merging)).toEqual({
+            _tag: "MergedOutside",
+            sha: MERGED,
+            by,
+            at,
+          });
+        }).pipe(Effect.provide(TestClock.layer())),
+      ));
+  }
 
   test("enqueues the asked head, never merges through REST, and answers the queue's merge", () =>
     runEffect(

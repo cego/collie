@@ -124,6 +124,10 @@ and no commits. `{{run.dir}}/plan/SPEC.md` is the spec, and each ticket is
 `{{run.dir}}/plan/issues/NN-<slug>.md`, numbered from 01. Each ticket carries:
 
 - a `**Repo:** .` line;
+- a `**Domain:**` line naming the ticket's single primary work domain — one of `frontend`,
+  `design`, `backend`, `devops`, `performance`, or `general`. Do not mix distinct domains
+  in one ticket; split cross-domain work into separate single-domain tickets connected by
+  `**Blocked by:**`;
 - a `**Blocked by:**` line naming the numbers of the tickets it waits for, or `None`;
 - a `**Checks:**` line naming, comma-separated, the verifications that prove it: one of
   this run's checks above, or a name its builder records with `collie verify --name

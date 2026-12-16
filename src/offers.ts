@@ -26,6 +26,8 @@ export interface Declared {
 }
 
 export interface Offer {
+  readonly pinsHead?: boolean;
+  readonly releaseSet?: boolean;
   readonly textField?: string;
   readonly id: string;
   readonly title: string;

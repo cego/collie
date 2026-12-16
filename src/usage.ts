@@ -29,10 +29,12 @@ import { sha256Hex } from "./attachments";
 import { reason } from "./naming";
 import { epochMs } from "./time";
 import {
+  AgyUsage,
   ClaudeJson,
   ClaudeUsage,
   CodexAccount,
   CodexRateLimits,
+  agyUsage,
   claudeLogin,
   claudeWindows,
   codexLogin,
@@ -55,6 +57,7 @@ export interface Asked {
 export interface UsageSources {
   readonly claude: Effect.Effect<Asked>;
   readonly chatgpt: Effect.Effect<Asked>;
+  readonly antigravity?: Effect.Effect<Asked>;
   readonly statusLine: Effect.Effect<StatusSample | null>;
 }
 
@@ -63,7 +66,11 @@ export class Usage extends Context.Service<
   { readonly readings: Effect.Effect<ReadonlyArray<UsageReading>> }
 >()("collie/Usage") {}
 
-const SOURCE = { claude: "claude-usage", chatgpt: "codex-app-server" } as const;
+const SOURCE = {
+  claude: "claude-usage",
+  chatgpt: "codex-app-server",
+  antigravity: "agy-usage",
+} as const;
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
@@ -165,9 +172,18 @@ function withSample(reading: UsageReading, sample: StatusSample | null) {
 export const makeUsage = Effect.fn("Usage.make")(function* (sources: UsageSources) {
   const claude = yield* paced("claude", sources.claude);
   const chatgpt = yield* paced("chatgpt", sources.chatgpt);
+  const antigravity =
+    sources.antigravity === undefined ? null : yield* paced("antigravity", sources.antigravity);
   return Usage.of({
-    readings: Effect.all([claude, chatgpt, sources.statusLine], { concurrency: "unbounded" }).pipe(
-      Effect.map(([claude, chatgpt, sample]) => [withSample(claude, sample), chatgpt]),
+    readings: Effect.all(
+      [claude, chatgpt, antigravity ?? Effect.succeed(null), sources.statusLine],
+      { concurrency: "unbounded" },
+    ).pipe(
+      Effect.map(([claude, chatgpt, agy, sample]) =>
+        agy === null
+          ? [withSample(claude, sample), chatgpt]
+          : [withSample(claude, sample), chatgpt, agy],
+      ),
     ),
   });
 });
@@ -192,6 +208,7 @@ const decodeClaudeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Claude
 const decodeClaudeUsage = Schema.decodeUnknownOption(ClaudeUsage);
 const decodeCodexAccount = Schema.decodeUnknownOption(CodexAccount);
 const decodeCodexRateLimits = Schema.decodeUnknownOption(CodexRateLimits);
+const decodeAgyUsage = Schema.decodeUnknownOption(Schema.fromJsonString(AgyUsage));
 
 export interface ClaudeLoginSource {
   readonly credentials: Effect.Effect<string | null>;
@@ -502,6 +519,79 @@ const viaStdio: Effect.Effect<
   return { rateLimits: answers.get(2), account: answers.get(3) };
 }).pipe(Effect.scoped);
 
+export type AgyAsk = Effect.Effect<string | null, Cause.UnknownError>;
+
+export const agyReading: (ask: AgyAsk) => Effect.Effect<Asked> = (ask) =>
+  Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const answered = yield* Effect.result(ask);
+    if (answered._tag === "Failure") {
+      return { reading: problem("antigravity", now, answered.failure.message), called: true };
+    }
+    if (answered.success === null) {
+      return {
+        reading: problem("antigravity", now, "Antigravity is not installed on this Machine"),
+        called: false,
+      };
+    }
+    const decoded = Option.getOrNull(decodeAgyUsage(answered.success));
+    if (decoded === null) {
+      return {
+        reading: problem(
+          "antigravity",
+          now,
+          "agy usage --json answered in a shape Collie does not read",
+        ),
+        called: true,
+      };
+    }
+    const parsed = agyUsage(decoded);
+    return {
+      reading: {
+        subscription: "antigravity",
+        ...parsed.login,
+        windows: parsed.windows,
+        at: iso(now),
+        source: "agy-usage",
+        problem: null,
+      },
+      called: true,
+    };
+  });
+
+const viaAgyUsage: Effect.Effect<
+  string | null,
+  Cause.UnknownError,
+  ChildProcessSpawner.ChildProcessSpawner
+> = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const spawned = yield* spawner
+    .spawn(
+      ChildProcess.make("agy", ["usage", "--json"], {
+        stdout: "pipe",
+        stderr: "pipe",
+        extendEnv: true,
+      }),
+    )
+    .pipe(Effect.option);
+  if (Option.isNone(spawned)) {
+    return null;
+  }
+  const [out, err, code] = yield* Effect.all(
+    [
+      spawned.value.stdout.pipe(Stream.decodeText(), Stream.mkString),
+      spawned.value.stderr.pipe(Stream.decodeText(), Stream.mkString),
+      spawned.value.exitCode,
+    ],
+    { concurrency: "unbounded" },
+  ).pipe(Effect.mapError((cause) => new Cause.UnknownError(cause, reason(cause))));
+  if (Number(code) !== 0) {
+    const first = Str.split(Str.trim(err || out), "\n")[0] ?? `agy usage exited ${code}`;
+    return yield* new Cause.UnknownError(undefined, first);
+  }
+  return out;
+}).pipe(Effect.scoped);
+
 export const liveSources = (env: PluginEnv) =>
   Effect.gen(function* () {
     const services = yield* Effect.context<
@@ -517,6 +607,7 @@ export const liveSources = (env: PluginEnv) =>
     const returned: UsageSources = {
       claude: askClaude(login).pipe(Effect.provide(FetchHttpClient.layer)),
       chatgpt: codexReading(codex),
+      antigravity: agyReading(Effect.provideContext(viaAgyUsage, services)),
       statusLine: (yield* rateLimitsReader(env.stateDir)).newest.pipe(
         Effect.orElseSucceed(() => null),
         Effect.provideContext(services),

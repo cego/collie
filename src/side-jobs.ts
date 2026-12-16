@@ -14,7 +14,12 @@ import { SESSIONS_EVERY, liveHerds } from "./herds";
 import type { LiveHerd } from "./herds";
 import { landingNow } from "./landing";
 import { settleMerges } from "./merges";
-import type { MrPanels } from "./merges";
+import { recordAudit } from "./audit";
+import { Started } from "./board-model";
+import { runDir } from "./engine";
+import type { HostServices, RegistryApi } from "./engine";
+import type { Context } from "effect";
+import type { MrPanels, Repair } from "./merges";
 import { settleWatches } from "./mr-watch";
 import type { Watches } from "./mr-watch";
 import { startRequested } from "./review-requests";
@@ -46,6 +51,7 @@ import { ConnectionRows } from "./connection-rows";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
 import { gitSyncRead, syncer } from "./costs";
+import { recordPass } from "./host-metrics";
 import { everyOnForge } from "./syncers/forge";
 import { BACKSTOP_EVERY, everyOnGit, gitBackstop } from "./syncers/git";
 import { everyOnModules } from "./syncers/modules";
@@ -294,6 +300,7 @@ export const gitSync = <E, R>(
       }
       const took = (yield* Clock.currentTimeMillis) - start;
       gitSyncRead(took);
+      yield* recordPass("git_sync", took);
       if (took >= GIT_SLOW_MS) {
         yield* Effect.logWarning(`git sync read ${due.size} branches in ${took} ms`);
       }
@@ -366,6 +373,39 @@ const demanding = (rows: ReadonlyArray<WatchRow>) => {
   return demand;
 };
 
+export const repairOver = (
+  registry: RegistryApi,
+  env: PluginEnv,
+  hosted: Context.Context<HostServices>,
+) => {
+  const repair: Repair = (owner, mr, head) =>
+    Effect.gen(function* () {
+      const request = `repair:${mr}:${head}`;
+      const generation = yield* registry.resolve({ project: owner.project, id: "repair" });
+      const admitted = yield* registry.start({
+        generation,
+        request,
+        project: owner.project,
+        task: owner.task ?? owner.id,
+        input: { mr },
+      });
+      if (admitted.fresh) {
+        yield* recordAudit(runDir(env.stateDir, admitted.runId), {
+          operation: "start",
+          request,
+          origin: "host",
+          reason: `${mr} conflicts with its target at ${head}`,
+          result: Started,
+          value: admitted,
+        });
+      }
+    }).pipe(
+      Effect.provideContext(hosted),
+      Effect.catch(({ reason }) => Effect.logWarning(`could not repair ${mr}`, reason)),
+    );
+  return repair;
+};
+
 export const mergeWatch = <E, R>(opts: {
   readonly env: PluginEnv;
   readonly board: Effect.Effect<
@@ -377,6 +417,7 @@ export const mergeWatch = <E, R>(opts: {
   readonly record: (runId: string, url: string) => Effect.Effect<void>;
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
   readonly watches: Watches;
+  readonly repair?: Repair;
   readonly requested: Requested;
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
@@ -414,6 +455,7 @@ export const mergeWatch = <E, R>(opts: {
       views,
       runs,
       record: opts.record,
+      repair: opts.repair,
       stop: opts.stop,
       gitlabHost,
       now: yield* Clock.currentTimeMillis,
@@ -478,6 +520,7 @@ export const sideJobs = <E, R>(opts: {
   readonly record: (runId: string, url: string) => Effect.Effect<void>;
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
   readonly watches: Watches;
+  readonly repair?: Repair;
   readonly requested: Requested;
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;

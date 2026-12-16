@@ -685,6 +685,13 @@ export class Herdr {
     return returned;
   }
 
+  terminalRead(target: string) {
+    const returned: HerdrEffect<string> = this.onCore((socket) =>
+      coreCall(socket, "terminal.read", { terminal: target }).pipe(Effect.map((read) => read.text)),
+    );
+    return returned;
+  }
+
   // WARNING: A send that started no turn gets one Enter, never the text again: the work would run twice.
   agentPrompt(target: string, text: string, handing: Effect.Effect<void> = Effect.void) {
     const returned: HerdrEffect<Submission> = this.onCore((socket) =>

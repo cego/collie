@@ -31,10 +31,10 @@ anything merges: a shared branch, or a branch no merge request of the set merges
 names it with that branch and fails once the rest are tagged. A stacked one waits for its
 blocker's merge, as before. Then, if the forge has not retargeted it, the set's Run
 retargets it to the default branch and logs it before its Release Run starts, so its
-review, Checks and Go are on what lands. For a release set only, this amends D7 of
-ADR-draft-tasks-merge-into-a-shared-branch and D2 of
-ADR-draft-a-tasks-merge-requests-are-its-waves-changes. Elsewhere Collie still reads the
-retarget and never makes it.
+review, Checks and Go are on what lands. The set and the host's merge watcher use the same guarded forge write
+([D7](draft-tasks-merge-into-a-shared-branch.md)). Either can observe that the
+other already moved the request. A target changed elsewhere leaves the member out.
+Its live Release owns any conflict repair. A move after proof requires fresh proof and Go.
 
 ## Rejected
 

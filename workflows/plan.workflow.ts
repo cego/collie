@@ -212,11 +212,7 @@ export default defineWorkflow({
     ),
   }),
   output: Schema.String,
-  agents: {
-    harness: "claude",
-    model: "opus",
-    effort: "high",
-  },
+  agents: { effort: "high" },
   // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
   hints: { goal: "goal", then: "reach", onto: "target-branch" },
   path: [spec, tickets, menu],
@@ -255,7 +251,7 @@ export default defineWorkflow({
         Activity.make({
           name: `repos.${at}`,
           success: Schema.NullOr(Schema.String),
-          execute: planReposOf(planDir, place.cwd).pipe(
+          execute: planReposOf(planDir, place.cwd, { requireDomain: true }).pipe(
             Effect.map((plan) => plan.refusal?.message ?? null),
             Effect.catch((cause) =>
               Effect.succeed(`the plan at ${planDir} could not be read: ${cause.message}`),

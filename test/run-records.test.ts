@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
+import { conflictFacts } from "../src/park-recheck";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import * as Rec from "effect/Record";
@@ -1072,6 +1073,28 @@ test("a held Run's journal decodes once per cached lines array and drops when a 
         Effect.provideService(RunRecords, one),
       );
       expect(fourth.lines).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a recovery round reads all cold conflict targets together and no warm ones from SQL", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runs = ["run-a", "run-b"];
+      const one = yield* builtBy(yield* held(runs));
+      yield* one.put("run-a", "conflict.json", "first");
+      yield* one.put("run-b", "conflict.json", "second");
+      const read = conflictFacts(runs).pipe(Effect.provideService(RunRecords, one));
+      const cold = yield* issued(read);
+      yield* one.fact("run-a", "conflict.json");
+      yield* one.fact("run-b", "conflict.json");
+      const warm = yield* issued(read);
+      expect([cold.statements, warm.statements]).toEqual([1, 0]);
+      expect(warm.value).toEqual(
+        new Map([
+          ["run-a", "first"],
+          ["run-b", "second"],
+        ]),
+      );
     }).pipe(Effect.scoped),
   ));
 

@@ -109,6 +109,7 @@ const build = Effect.fn("Test.build")(function* (out: string) {
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const cacheDir = path.resolve(".scratch/test-bin-cache");
+  const fixtureCacheDir = path.resolve(".scratch/test-fixture-cache");
   const release = (target: string) =>
     spawner
       .spawn(
@@ -144,21 +145,21 @@ const build = Effect.fn("Test.build")(function* (out: string) {
         release,
       ),
       cachedBinary(
-        cacheDir,
+        fixtureCacheDir,
         out,
         "fake-forward",
         ["test/support/forwarder.ts", "package.json", "bun.lock"],
         (target) => compile("test/support/forwarder.ts", target),
       ),
       cachedBinary(
-        cacheDir,
+        fixtureCacheDir,
         out,
         "fake-ssh",
         ["test/support/fake-ssh*.ts", "package.json", "bun.lock"],
         (target) => compile("test/support/fake-ssh-main.ts", target),
       ),
       cachedBinary(
-        cacheDir,
+        fixtureCacheDir,
         out,
         "codex-server",
         ["test/support/codex-server.ts", "package.json", "bun.lock"],

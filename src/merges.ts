@@ -6,17 +6,30 @@ import type { Path } from "effect";
 import { MergeRequests } from "./merge-requests";
 import type { MergeRequestsApi, MrEntry } from "./merge-requests";
 import type { ForgeFacts } from "./board";
-import { mrId, mrIdProject, mrLabel, mrRefOf, parseMrTarget, readMrRef } from "./board-model";
+import {
+  LANDED_STATES,
+  mrId,
+  mrIdProject,
+  mrLabel,
+  mrRefOf,
+  parseMrTarget,
+  readMrRef,
+} from "./board-model";
 import type { MrPanel, MrState, TaskView } from "./board-model";
 import { latest, readDispositions, recordDisposition } from "./disposition";
 import { Asking } from "./forge/http";
 import type { Asked } from "./forge/http";
 import { forgeOf } from "./forge/forge";
 import type { ReviewRead } from "./forge/review";
+import { retarget } from "./releasing";
+import { appendLog } from "./oversight";
 import { readLanding, settleLeft } from "./landing";
 import { forgeHere, mrIdIn } from "./mr";
 import type { Runner } from "./mr";
 import { runDir } from "./engine";
+import { conflictsWithTarget } from "./review-wait";
+import { sharedNamed } from "./project-model";
+import { listProjects } from "./project";
 import type { RunFacts } from "./runs";
 import { diffTargetOf } from "./strategies";
 import { epochMs } from "./time";
@@ -122,11 +135,14 @@ const stateOf: (state: string) => MrState = (state) => {
   return "open";
 };
 
+export type Repair = (owner: RunFacts, mr: string, head: string) => Effect.Effect<void>;
+
 export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   stateDir: string;
   cwd: string;
   run: Runner<R>;
   views: ReadonlyArray<TaskView>;
+  repair?: Repair | undefined;
   runs: ReadonlyArray<RunFacts>;
   record: (runId: string, url: string) => Effect.Effect<void>;
   stop: (runId: string, reason: string) => Effect.Effect<void>;
@@ -258,6 +274,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         );
     if (mr !== null && !several) {
       watched.push({
+        view,
         visible: true,
         mr,
         abandoned: view.mrs?.[0]?.settled === "abandoned",
@@ -269,6 +286,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     for (const repo of repos) {
       if (repo !== shown) {
         watched.push({
+          view,
           visible: true,
           mr: repo.mr,
           abandoned: yield* abandonedIn(runDir(opts.stateDir, repo.run)),
@@ -281,6 +299,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     for (const one of adopted) {
       if (one !== found) {
         watched.push({
+          view,
           visible: true,
           mr: one.url,
           abandoned: false,
@@ -294,6 +313,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       for (const entry of view.mrs!) {
         if (!Arr.some(repos, (repo) => repo.run === entry.run)) {
           watched.push({
+            view,
             visible: true,
             mr: entry.mr,
             abandoned: entry.settled === "abandoned",
@@ -347,7 +367,8 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   for (const [label, state] of yield* readMrStates(opts.stateDir, ids)) {
     opts.states.set(label, state);
   }
-  forge = new Map(yield* readForge(opts.stateDir, ids));
+  const before = yield* readForge(opts.stateDir, ids);
+  forge = new Map(before);
   const readNow = new Set<string>();
   const kept = new Set(
     Arr.map(
@@ -467,6 +488,119 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     for (const run of going) {
       if (!spared.has(run.id)) {
         yield* opts.stop(run.id, `${label} merged`);
+      }
+    }
+  }
+  if (asked) {
+    const projects = yield* Effect.cached(listProjects);
+    const owed = Arr.filter(resolved, ({ settles, abandoned, id, view }) => {
+      return (
+        settles &&
+        !abandoned &&
+        opts.states.get(id) === "open" &&
+        !Arr.some(view?.mrs ?? [], (one) => one.id === id && one.settled != null)
+      );
+    });
+    const blockers = new Map<string, string>();
+    for (const [id, state] of opts.states) {
+      const { source, fork } = forge.get(id) ?? {};
+      if (source && !fork && LANDED_STATES.has(state)) {
+        blockers.set(`${mrIdProject(id)}:${source}`, id);
+      }
+    }
+    for (const { id, owner, at, mr } of owed) {
+      const current = forge.get(id)?.target;
+      const previous = before.get(id)?.target;
+      const from = previous && blockers.has(`${mrIdProject(id)}:${previous}`) ? previous : current;
+      if (!from) {
+        continue;
+      }
+      const base = blockers.get(`${mrIdProject(id)}:${from}`);
+      if (!base || (!readNow.has(base) && !readNow.has(id))) {
+        continue;
+      }
+      const blocker = mrRefOf(`mr:${base}`)!;
+      const cached = readNow.has(base) ? opts.panels.get(base)?.panel : undefined;
+      const merged = cached ?? (yield* forgeOf(blocker).details(blocker, at, opts.run));
+      if (
+        merged._tag !== "Details" ||
+        stateOf(merged.state) !== "merged" ||
+        merged.fork ||
+        merged.sourceBranch !== from ||
+        !merged.targetBranch ||
+        merged.targetBranch === from
+      ) {
+        continue;
+      }
+      const onto = merged.targetBranch;
+      if (current !== from && current !== onto) {
+        continue;
+      }
+      const moved = yield* retarget({
+        projects: yield* projects,
+        ref: mrRefOf(`mr:${id}`)!,
+        cwd: at,
+        run: opts.run,
+        from,
+        onto,
+      });
+      if (moved.panel !== undefined) {
+        const now = yield* answerTime;
+        opts.panels.set(id, { panel: moved.panel, at: now });
+        forge.set(id, { ...panelFacts(moved.panel), asked: isoOf(now), read: isoOf(now) });
+        readNow.add(id);
+      }
+      if (moved.ok) {
+        yield* appendLog(
+          runDir(opts.stateDir, owner),
+          `retargeted ${mr} from ${from} to ${onto} because ${base} merged`,
+        );
+      }
+    }
+    if (opts.repair !== undefined) {
+      const repairing = new Set<string>();
+      for (const { id, owner, view } of owed) {
+        if (!readNow.has(id) || repairing.has(id)) {
+          continue;
+        }
+        const panel = opts.panels.get(id)?.panel;
+        if (
+          panel?._tag !== "Details" ||
+          panel.fork ||
+          panel.autoMerge ||
+          panel.state === "draft" ||
+          !panel.head ||
+          !panel.sourceBranch ||
+          !panel.targetBranch ||
+          !conflictsWithTarget(panel.mergeable)
+        ) {
+          continue;
+        }
+        const producer = Arr.findFirst(opts.runs, (one) => one.id === owner).pipe(
+          Option.getOrUndefined,
+        );
+        if (!producer || producer.state !== "succeeded" || view?.state !== "done" || view.held) {
+          continue;
+        }
+        const owners = yield* workingOn(id, owner, panel.sourceBranch, opts);
+        if (
+          Arr.some(
+            opts.runs,
+            (one) =>
+              owners.includes(one.id) &&
+              (one.held ||
+                one.state === "running" ||
+                one.state === "waiting" ||
+                one.state === "stopped"),
+          )
+        ) {
+          continue;
+        }
+        if (sharedNamed(yield* projects, mrIdProject(id), panel.targetBranch)) {
+          continue;
+        }
+        repairing.add(id);
+        yield* opts.repair(producer, `mr:${id}`, panel.head);
       }
     }
   }
@@ -626,6 +760,7 @@ const sparedBy = Effect.fn("Merges.sparedBy")(function* <R>(
 });
 
 interface Watched {
+  readonly view?: TaskView;
   readonly mr: string;
   readonly abandoned: boolean;
   readonly runs: ReadonlyArray<string>;
@@ -800,6 +935,7 @@ const forgeAnswer = Effect.fn("Merges.forgeAnswer")(function* <R>(
 
 const panelFacts: (panel: Extract<MrPanel, { _tag: "Details" }>) => ForgeFacts = (panel) => {
   const facts: ForgeFacts = {
+    ...(panel.fork && { fork: true }),
     checks: panel.checks ?? { state: "unknown" },
     head: (panel.head ?? "") === "" ? null : panel.head!,
     draft: panel.state === "draft",

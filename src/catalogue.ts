@@ -17,6 +17,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import {
   ClaudeModels,
   CodexModelList,
+  agyEntries,
   claudeEntries,
   codexEntries,
   opencodeEntries,
@@ -41,10 +42,11 @@ export interface HarnessAdapters {
   readonly codex: Effect.Effect<CodexModelList | null, string>;
   readonly pi: Effect.Effect<string | null, string>;
   readonly opencode: Effect.Effect<string | null, string>;
+  readonly antigravity: Effect.Effect<string | null, string>;
 }
 
 export type Harness = keyof HarnessAdapters;
-const HARNESSES: ReadonlyArray<Harness> = ["claude", "codex", "pi", "opencode"];
+const HARNESSES: ReadonlyArray<Harness> = ["claude", "codex", "pi", "opencode", "antigravity"];
 export type CatalogueSources = Readonly<Record<Harness, HarnessSource>>;
 
 export class HarnessCatalogues extends Context.Service<
@@ -57,6 +59,7 @@ const SOURCE = {
   codex: "codex app-server model/list",
   pi: "pi --list-models",
   opencode: "opencode models",
+  antigravity: "agy models",
 } satisfies Record<Harness, string>;
 
 const firstLine = (text: string) => Str.split(Str.trim(text), "\n")[0] ?? "";
@@ -81,6 +84,7 @@ export const sourcesOf = (adapters: HarnessAdapters) => ({
   codex: Effect.map(adapters.codex, (list) => (list === null ? null : codexEntries(list))),
   pi: listed("pi", adapters.pi, piEntries),
   opencode: listed("opencode", adapters.opencode, opencodeEntries),
+  antigravity: listed("antigravity", adapters.antigravity, agyEntries),
 });
 
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
@@ -311,6 +315,7 @@ export const liveAdapters = (cwd: string) =>
     codex: Effect.provideContext(codexModels(cwd), services),
     pi: Effect.provideContext(printed("pi", ["--list-models"]), services),
     opencode: Effect.provideContext(printed("opencode", ["models"]), services),
+    antigravity: Effect.provideContext(printed("agy", ["models"]), services),
   }));
 
 export const catalogueLayer = (cwd: string) =>

@@ -13,6 +13,7 @@ import {
   WorkflowError,
   MAX_ROUNDS,
   ROUNDS,
+  WORK_DOMAINS,
   afterMergeIn,
   agentWork,
   benchmarkFile,
@@ -43,7 +44,15 @@ import {
   stackedBranch,
   stepFailed,
 } from "collie";
-import type { Finding, Integration, Place, Round, Slice, SynthesisReport } from "collie";
+import type {
+  Finding,
+  Integration,
+  Place,
+  Round,
+  Slice,
+  SynthesisReport,
+  WorkDomain,
+} from "collie";
 import { Effect, FileSystem, Option, Result, Schedule, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
@@ -197,7 +206,7 @@ const inlinePlanRefusal = (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const stated = source.kind === "text" ? criteriaIn(source.value) : [];
-    const read = yield* planReposOf(plan, root);
+    const read = yield* planReposOf(plan, root, { requireDomain: true });
     if (read.refusal !== null) {
       return read.refusal.message;
     }
@@ -259,6 +268,7 @@ const RECOVERY: Slice = {
   file: "recovery",
   number: "",
   title: "the follow-up",
+  domain: null,
   blockedBy: [],
   checks: [],
   criteria: [],
@@ -325,6 +335,7 @@ const SliceSchema = Schema.Struct({
   file: text,
   number: text,
   title: text,
+  domain: Schema.optionalKey(Schema.NullOr(Schema.Literals(WORK_DOMAINS))),
   blockedBy: Schema.Array(text),
   checks: Schema.Array(text),
   criteria: Schema.Array(text),
@@ -673,7 +684,7 @@ const ontoOf = (place: Place) =>
 const provenBy = <R, RS, ES>(ask: {
   readonly place: Place;
   readonly told: Omit<Schema.Struct<typeof Given>["Type"], "verify">;
-  readonly from: { readonly agent: string; readonly last: string };
+  readonly from: { readonly agent: string; readonly last: string; readonly domain?: WorkDomain };
   readonly tickets: ReadonlyArray<Slice>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
@@ -774,6 +785,7 @@ const provenBy = <R, RS, ES>(ask: {
           reviewers: `gate.review-${r.n}.r1.`,
           base,
           source: null,
+          peerAgent: from.agent,
           criteria: `This review is of the whole change since ${base}, read as \`git diff ${base} HEAD\`, held to the outcome ${outcome}, which the Run was given after its Slices were reviewed.`,
         });
         const unjudged = yield* Activity.make({
@@ -923,6 +935,7 @@ const provenBy = <R, RS, ES>(ask: {
       const built = yield* agentWork({
         agent: from.agent,
         role: "implementer",
+        domain: from.domain,
         pushes: true,
         repairs: "until-no-progress",
         output: SliceBuilt,
@@ -943,7 +956,7 @@ const provenBy = <R, RS, ES>(ask: {
         },
       });
       claimed = { ...claimed, ...claimsOf(built) };
-      from = { agent: from.agent, last: operation };
+      from = { ...from, last: operation };
       disputes = built.disputed ?? [];
     }
   });
@@ -952,7 +965,7 @@ const deliverSlices = <R, RS, ES>(ask: {
   readonly place: Place;
   readonly source: { readonly kind: string; readonly value: string };
   readonly told: Omit<Schema.Struct<typeof Given>["Type"], "verify">;
-  readonly from: { readonly agent: string; readonly last: string };
+  readonly from: { readonly agent: string; readonly last: string; readonly domain?: WorkDomain };
   readonly accepted: ReadonlyArray<string>;
   readonly tickets: ReadonlyArray<Slice>;
   readonly assumed: ReadonlyArray<string>;
@@ -1283,7 +1296,17 @@ export const slicePath = (ask: {
           place.options.repo ?? "",
           place.options.change ?? "",
         ),
-      });
+      }).pipe(
+        Effect.map((rows) =>
+          Arr.map(rows, (row) => {
+            const slice: Slice = {
+              ...row,
+              domain: row.domain ?? null,
+            };
+            return slice;
+          }),
+        ),
+      );
     });
 
     const needing = (one: Slice) => ({ runId, cwd, ticket: `${source.value}/issues/${one.file}` });
@@ -1449,6 +1472,7 @@ export const slicePath = (ask: {
       readonly notes: ReadonlyArray<string>;
       readonly answered: string;
       readonly overruled: ReadonlyArray<Finding>;
+      readonly peerAgent: string;
     }) =>
       Effect.gen(function* () {
         const report = yield* reviewPass({
@@ -1466,6 +1490,7 @@ export const slicePath = (ask: {
           reviewers: `${r.stem}.r${r.round}.`,
           base: r.base,
           source: null,
+          peerAgent: r.peerAgent,
           criteria: `This review is of one Slice, ${r.ticket.file} — ${r.ticket.title} (\`${source.value}/issues/${r.ticket.file}\`): what changed since ${r.base}. Its acceptance criteria:\n\n${r.criteria}\n\nIts builder's note:\n\n${Arr.join(r.notes, "\n")}`,
         });
         judged.set(r.ticket.file, report);
@@ -1591,7 +1616,11 @@ export const slicePath = (ask: {
     const everyBuild: Array<Built> = [];
     const judged = new Map<string, SynthesisReport>();
     const done = new Set<string>();
-    let holder: { readonly agent: string; readonly last: string } | null = null;
+    let holder: {
+      readonly agent: string;
+      readonly last: string;
+      readonly domain?: WorkDomain;
+    } | null = null;
     let firstBase = "";
     // WARNING: a ruling holds for the whole Run, so a later Slice's or the gate's review cannot raise it again.
     const overruled: Array<Finding> = [];
@@ -1599,11 +1628,14 @@ export const slicePath = (ask: {
     const buildSlice = (ticket: Slice) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
+        // WARNING: leave domain unset when a legacy ticket omits **Domain:** so choose() runs run-option, repo detection, and classifier fallback instead of stamping "general".
+        const sliceDomain = ticket.domain ?? undefined;
         const agent = holder === null ? BUILDER : `${BUILDER}-${stem}`;
         const about = { ticket: { file: ticket.file, title: ticket.title } };
         const doing = {
           agent,
           role: "implementer",
+          domain: sliceDomain,
           pushes: true,
           repairs: "until-no-progress",
           output: SliceBuilt,
@@ -1658,7 +1690,7 @@ export const slicePath = (ask: {
           accepted: [...accepted],
           checks: ticket.checks,
         } as const;
-        // WARNING: the agent that planned builds Slice 1; a plan written elsewhere goes to a fresh agent with the Hand-over.
+        // WARNING: the agent that planned builds Slice 1; a plan written elsewhere goes to a fresh agent with the Hand-over. Each later Slice starts fresh so its domain routes freely without changing a running Harness (ADR-0030).
         let built = yield* holder === null
           ? agentWork(planned ? first : { ...first, handOver })
           : agentWork({
@@ -1702,6 +1734,7 @@ export const slicePath = (ask: {
               notes,
               answered: last,
               overruled,
+              peerAgent: agent,
             });
             handed = review.handed;
             failures = [...Arr.map(handed, (one) => handedBack(one)), ...review.unjudged];
@@ -1739,7 +1772,7 @@ export const slicePath = (ask: {
           notes.push(noteOf(built));
           builds.push(built);
         }
-        holder = { agent, last };
+        holder = sliceDomain === undefined ? { agent, last } : { agent, last, domain: sliceDomain };
         accepted.push(`${ticket.file} — ${built.changed}`);
         acceptedTickets.push(ticket);
         for (const one of builds) {

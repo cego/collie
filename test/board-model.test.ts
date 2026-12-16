@@ -905,7 +905,7 @@ test("a Question decodes with every questionnaire key kept, and without any of t
   expect(decode(questionnaire)).toEqual(questionnaire);
 });
 
-test("a Task's phase is where its work is, and needs marks only the Needs you section", () => {
+test("a Task's phase is where its work is, and needs marks blockers and ready shipping Gos", () => {
   const nothingBuilt = { branch: null, mr: null };
   const onlyMr = { branch: null, mr: "https://gitlab.cego.dk/content/app/-/merge_requests/7" };
   const cases: ReadonlyArray<readonly [string, Partial<Task>, string]> = [
@@ -933,7 +933,7 @@ test("a Task's phase is where its work is, and needs marks only the Needs you se
     "blocked on a question with a branch: review, needs you",
     "blocked on a question with nothing built: building, needs you",
     "Waiting on you with a merge request: review",
-    "Ready to ship: review",
+    "Ready to ship: review, needs you",
     "Finished: done",
   ]);
 });
