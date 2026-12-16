@@ -605,7 +605,11 @@ export default defineWorkflow({
           expect(card?.runs).toEqual(expect.arrayContaining([current, final]));
           expect(card?.mr).toBe(mrUrl(opened[0]?.iid ?? ""));
           expect(card?.landed).toBe(false);
-          expect(yield* shipping(client, final)).toEqual({
+          const offered = yield* until(
+            () => shipping(client, final),
+            (seen) => seen.merge === true,
+          );
+          expect(offered).toEqual({
             release: true,
             merge: true,
             stage: true,
