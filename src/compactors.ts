@@ -104,7 +104,7 @@ const submitCompaction = Effect.fn("Compactors.submitCompaction")(function* (
   return yield* new Unsubmitted({ message: outcome.detail, cause: outcome });
 });
 import { harnessBinary } from "./harness";
-import { agyCheckpoints, agyContextTokens, agyTranscriptPath } from "./antigravity";
+import { agyCheckpoints, agyContextTokens, agyPromptReady, agyTranscriptPath } from "./antigravity";
 import { selfCommand } from "./env";
 import { shell } from "./mr";
 import { reason } from "./naming";
@@ -2131,7 +2131,22 @@ const antigravity: CompactionPort = {
         ? [{ path: fallback, format: "antigravity" as const, parent: null }]
         : [];
     }),
-  ready: reported,
+  ready: (ctx) =>
+    Effect.gen(function* () {
+      if (ctx.readPane !== undefined) {
+        const screen = yield* ctx.readPane();
+        if (screen !== null && agyPromptReady(screen)) {
+          return true;
+        }
+        // WARNING: install writes a synthetic session event without a transcript before --resume starts; ignore it until the TUI prompt or a real hook event arrives.
+        const events = yield* readEvents(ctx.dir).pipe(Effect.orElseSucceed(() => []));
+        return Arr.some(
+          events,
+          (event) => event.kind !== "session" || event.transcript !== undefined,
+        );
+      }
+      return yield* reported(ctx);
+    }),
   request: (ctx, requestId) =>
     Effect.gen(function* () {
       const events = yield* readEvents(ctx.dir).pipe(Effect.orElseSucceed(() => []));
