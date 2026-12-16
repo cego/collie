@@ -4,13 +4,47 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { Effect, FileSystem, Path, Schema } from "effect";
 import { decodeBenchmarkPlan } from "./measurement-model";
+import { WORK_DOMAINS, isWorkDomain } from "./settings";
+import type { WorkDomain } from "./settings";
 
 export const REPO_LINE = /^[ \t]*\*\*Repo:\*\*[ \t]*(.*?)[ \t]*$/m;
 const BLOCKED_LINE = /^\s*\*\*Blocked by:\*\*\s*(.*?)\s*$/m;
 export const CHANGE_LINE = /^[ \t]*\*\*Change:\*\*[ \t]*(.*?)[ \t]*$/m;
+export const DOMAIN_LINE = /^[ \t]*\*\*Domain:\*\*[ \t]*(.*?)[ \t]*$/m;
 const NEEDS_LINE = /^[ \t]*\*\*Needs merged:\*\*[ \t]*(.*?)[ \t]*$/m;
 const CHECKS_LINE = /^\s*\*\*Checks:\*\*\s*(.*?)\s*$/m;
 const BENCHMARK_LINE = /^\s*\*\*Benchmark:\*\*\s*(.*?)\s*$/m;
+
+export type DomainParse =
+  | { readonly ok: true; readonly domain: WorkDomain | null }
+  | { readonly ok: false; readonly raw: string; readonly message: string };
+
+const domainLineOf: (text: string) => string | null = (text) => DOMAIN_LINE.exec(text)?.[1] ?? null;
+
+export function parseDomain(text: string): DomainParse {
+  const raw = domainLineOf(text);
+  if (raw === null) {
+    return { ok: true, domain: null };
+  }
+  const trimmed = Str.trim(raw);
+  const normalized = Str.toLowerCase(trimmed);
+  if (isWorkDomain(normalized)) {
+    return { ok: true, domain: normalized };
+  }
+  return {
+    ok: false,
+    raw: trimmed,
+    message: `invalid **Domain:** "${trimmed}"; expected one of ${Arr.join(WORK_DOMAINS, ", ")}`,
+  };
+}
+
+export function domainIn(text: string): WorkDomain | null {
+  const parsed = parseDomain(text);
+  if (!parsed.ok) {
+    throw new Error(parsed.message);
+  }
+  return parsed.domain;
+}
 
 export function benchmarkIn(text: string) {
   const named = Str.trim(BENCHMARK_LINE.exec(text)?.[1] ?? "");
@@ -211,7 +245,8 @@ export interface PlanRefusal {
     | "unknown-blocker"
     | "duplicate-ticket"
     | "bad-change"
-    | "bad-prerequisite";
+    | "bad-prerequisite"
+    | "bad-domain";
   message: string;
 }
 
@@ -252,6 +287,7 @@ interface Ticket {
   blockedBy: ReadonlyArray<string> | null;
   change: string | null;
   needsText: string;
+  domain: DomainParse;
 }
 
 type Placed = Ticket & { repo: string };
@@ -324,6 +360,7 @@ export function readPlanRepos(
       blockedBy: blockersIn(blockedText),
       change: changeLineOf(ticket.text),
       needsText: needsLineOf(ticket.text),
+      domain: parseDomain(ticket.text),
     };
   });
 
@@ -363,6 +400,20 @@ export function readPlanRepos(
       `These tickets name a Change to wait for that Collie cannot read: ${Arr.join(named, ", ")}. ` +
         `A **Needs merged:** line is Run ids separated by commas, each optionally followed by that Run's Change name, ` +
         `like "run-ac644eef card, run-e15f4a62", or "None".`,
+    );
+    return outcome;
+  }
+
+  const badDomain = Arr.filter(parsed, (ticket) => !ticket.domain.ok);
+  if (badDomain.length > 0) {
+    const named = Arr.map(
+      badDomain,
+      (ticket) => `${ticket.file} (Domain: "${ticket.domain.ok ? "" : ticket.domain.raw}")`,
+    );
+    const outcome: PlanRepos = refuse(
+      "bad-domain",
+      `These tickets name a Domain Collie does not recognize: ${Arr.join(named, ", ")}. ` +
+        `A **Domain:** line must be a single work domain: one of ${Arr.join(WORK_DOMAINS, ", ")}.`,
     );
     return outcome;
   }
@@ -619,6 +670,7 @@ export interface Slice {
   file: string;
   number: string;
   title: string;
+  domain: WorkDomain | null;
   blockedBy: ReadonlyArray<string>;
   checks: ReadonlyArray<string>;
   criteria: ReadonlyArray<string>;
@@ -655,25 +707,32 @@ export function orderedTickets(
       (changeLineOf(ticket.text) ?? "") === change
     );
   });
-  const slices: Array<Slice> = Arr.map(mine, (ticket) => ({
-    file: ticket.file,
-    number: ticketId(ticket.file),
-    title: titleOf(ticket.file, ticket.text),
-    blockedBy:
-      blockersIn(
-        Option.getOrUndefined(
-          Option.flatMap(Option.fromNullishOr(BLOCKED_LINE.exec(ticket.text)), (present______) =>
-            Option.map(Option.fromNullishOr(present______[1]), (present_______) =>
-              Str.trim(present_______),
+  const slices: Array<Slice> = Arr.map(mine, (ticket) => {
+    const domain = parseDomain(ticket.text);
+    if (!domain.ok) {
+      throw new Error(`${ticket.file}: ${domain.message}`);
+    }
+    return {
+      file: ticket.file,
+      number: ticketId(ticket.file),
+      title: titleOf(ticket.file, ticket.text),
+      domain: domain.domain,
+      blockedBy:
+        blockersIn(
+          Option.getOrUndefined(
+            Option.flatMap(Option.fromNullishOr(BLOCKED_LINE.exec(ticket.text)), (present______) =>
+              Option.map(Option.fromNullishOr(present______[1]), (present_______) =>
+                Str.trim(present_______),
+              ),
             ),
-          ),
-        ) ?? "",
-      ) ?? [],
-    checks: checksIn(ticket.text),
-    criteria: criteriaIn(ticket.text),
-    benchmark: benchmarkIn(ticket.text),
-    prerequisites: prerequisitesOf(ticket.text) ?? [],
-  }));
+          ) ?? "",
+        ) ?? [],
+      checks: checksIn(ticket.text),
+      criteria: criteriaIn(ticket.text),
+      benchmark: benchmarkIn(ticket.text),
+      prerequisites: prerequisitesOf(ticket.text) ?? [],
+    };
+  });
 
   const here = new Set(Arr.map(slices, (slice) => slice.number));
   const done = new Set<string>();

@@ -5,8 +5,10 @@ import {
   afterMergeIn,
   checksIn,
   criteriaIn,
+  domainIn,
   isSingleRepo,
   orderedTickets,
+  parseDomain,
   planReposOf,
   readPlanRepos,
 } from "../src/plan";
@@ -622,4 +624,83 @@ test("a Needs merged line Collie cannot read is refused, naming the ticket", () 
     readPlanRepos([needing("01-a", "run-ac644eef.implement card, run-e15f4a62")], new Set())
       .refusal,
   ).toBeNull();
+});
+
+function withDomain(
+  file: string,
+  domain: string,
+  opts: { repo?: string; blockedBy?: string } = {},
+) {
+  const plain = ticket(file, opts);
+  return { file, text: `${plain.text}**Domain:** ${domain}\n` };
+}
+
+test("a ticket's optional Domain line is parsed case-insensitively and defaults to null when omitted", () => {
+  expect(domainIn("# 01\n\n**Blocked by:** None\n")).toBeNull();
+  expect(parseDomain("# 01\n\n**Blocked by:** None\n")).toEqual({ ok: true, domain: null });
+
+  for (const [raw, expected] of [
+    ["frontend", "frontend"],
+    ["  FRONTEND  ", "frontend"],
+    ["Design", "design"],
+    ["backend", "backend"],
+    ["DevOps", "devops"],
+    ["PERFORMANCE", "performance"],
+    ["general", "general"],
+  ] as const) {
+    expect(domainIn(`# 01\n\n**Domain:** ${raw}\n`)).toBe(expected);
+  }
+
+  const order = orderedTickets([
+    withDomain("01-api.md", "  Backend "),
+    withDomain("02-ui.md", "FRONTEND", { blockedBy: "01" }),
+    ticket("03-plain.md", { blockedBy: "02" }),
+  ]);
+  expect(Arr.map(order, (slice) => [slice.file, slice.domain])).toEqual([
+    ["01-api.md", "backend"],
+    ["02-ui.md", "frontend"],
+    ["03-plain.md", null],
+  ]);
+
+  const plan = readPlanRepos(
+    [
+      withDomain("01-api.md", "backend", { repo: "." }),
+      withDomain("02-ui.md", "frontend", { repo: ".", blockedBy: "01" }),
+      ticket("03-plain.md", { repo: ".", blockedBy: "02" }),
+    ],
+    new Set(["."]),
+  );
+  expect(plan.refusal).toBeNull();
+});
+
+test("an invalid Domain line produces a clear validation error rather than falling back", () => {
+  for (const bad of ["", "mobile", "frontend, backend", "fullstack"]) {
+    const parsed = parseDomain(`# 01\n\n**Domain:** ${bad}\n`);
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.message).toContain(`"${bad}"`);
+      expect(parsed.message).toContain("frontend");
+    }
+
+    expect(() => domainIn(`# 01\n\n**Domain:** ${bad}\n`)).toThrow(`invalid **Domain:** "${bad}"`);
+
+    expect(() => orderedTickets([withDomain("02-bad.md", bad)])).toThrow("02-bad.md");
+
+    const single = readPlanRepos([ticket("01-a.md"), withDomain("02-bad.md", bad)], new Set(["."]));
+    expect([bad, single.refusal?.kind]).toEqual([bad, "bad-domain"]);
+    expect(single.refusal?.message).toContain(`02-bad.md (Domain: "${bad}")`);
+    expect(single.refusal?.message).toContain(
+      "frontend, design, backend, devops, performance, general",
+    );
+
+    const multi = readPlanRepos(
+      [
+        ticket("01-api.md", { repo: "api" }),
+        withDomain("02-web.md", bad, { repo: "web", blockedBy: "01" }),
+      ],
+      new Set(["api", "web"]),
+    );
+    expect([bad, multi.refusal?.kind]).toEqual([bad, "bad-domain"]);
+    expect(multi.refusal?.message).toContain(`02-web.md (Domain: "${bad}")`);
+  }
 });

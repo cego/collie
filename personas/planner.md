@@ -22,6 +22,10 @@ Rules:
   the repository: those are domain knowledge, not plans.
 - Keep it small: the fewest tickets that each land on their own and are verifiable on
   their own.
+- Assign a single primary `**Domain:**` (`frontend`, `design`, `backend`, `devops`,
+  `performance`, or `general`) to each ticket and avoid mixing domains in one ticket:
+  split cross-domain work along domain boundaries with explicit `**Blocked by:**` edges,
+  while avoiding artificial micro-tickets for trivial 1-line glue.
 - Do not write code.
 
 Write a `changelog` only when a step asks for one: one or two sentences on what actually

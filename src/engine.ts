@@ -2684,10 +2684,27 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function identityProblem(keys: ReadonlyArray<string>): string | null;
 
   /** One ticket of a plan: where it is, what it is called, what it waits for. */
+  export type WorkDomain = "frontend" | "design" | "backend" | "devops" | "performance" | "general";
+
+  export const WORK_DOMAINS: readonly [
+    "frontend",
+    "design",
+    "backend",
+    "devops",
+    "performance",
+    "general",
+  ];
+
+  export function detectRepoDomain(
+    cwd: string,
+  ): Effect.Effect<WorkDomain, { readonly message: string }, FileSystem.FileSystem | Path.Path>;
+
   export interface Slice {
     readonly file: string;
     readonly number: string;
     readonly title: string;
+    /** Optional work domain from the ticket's **Domain:** header, or null when omitted. */
+    readonly domain: WorkDomain | null;
     readonly blockedBy: ReadonlyArray<string>;
     /** The verification names its **Checks:** line promised will prove it. */
     readonly checks: ReadonlyArray<string>;
@@ -2777,7 +2794,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       | "unknown-blocker"
       | "duplicate-ticket"
       | "bad-change"
-      | "bad-prerequisite";
+      | "bad-prerequisite"
+      | "bad-domain";
     readonly message: string;
   }
 
