@@ -770,8 +770,9 @@ as unavailable while the same resolution would still refuse.
 
 `place.dir` is where what a Run produces belongs, and where the things that read a Run look:
 a plan's tickets under `plan/issues/`, a review's prose in `review.md` and its findings in
-`findings.json` — `leaveReview` writes both. A card counts those; nothing counts a Run's
-prose. `findingsIn(dir)` reads the findings back. After a last fix `settleFinalFix`
+`findings.json` — `leaveReview` writes both. The host updates the counts for cards and offers
+whenever the workflow calls `leaveReview` or `leaveOutstanding`, so Improve is available
+while the review waits for a decision. `findingsIn(dir)` reads the findings back. After a last fix `settleFinalFix`
 accepted, `leaveOutstanding(dir, outstanding)` leaves the findings it says still stand, and
 the review's prose as it was.
 

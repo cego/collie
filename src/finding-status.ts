@@ -1,10 +1,19 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, Schema, Semaphore } from "effect";
+import { Effect, FileSystem, Option, Schema, Semaphore } from "effect";
 import { FindingDisposition, HostRefused } from "./board-model";
 import type { ReviewFinding } from "./board-model";
 import { asJsonText } from "./canonical";
-import { findingsIn, identified, isBlocking } from "./output";
+import {
+  encodeFindings,
+  FINDINGS_FILE,
+  findingsIn,
+  identified,
+  isBlocking,
+  renderReview,
+  REVIEW_FILE,
+} from "./output";
+import type { Finding, SynthesisSchema } from "./output";
 import { readAhead, RunRecords, runOfDir } from "./run-records";
 import { nowIso } from "./time";
 
@@ -17,9 +26,12 @@ const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Fin
 export const actionable = (finding: ReviewFinding) =>
   finding.status === "open" || finding.status === "disputed";
 
-export const findingsWithStatus = Effect.fn("Findings.read")(function* (dir: string) {
+const withStatus = Effect.fn("Findings.status")(function* (
+  dir: string,
+  saved: ReadonlyArray<Finding>,
+) {
   const run = runOfDir(dir);
-  const findings = identified(dir, yield* findingsIn(dir));
+  const findings = identified(dir, saved);
   if (findings.length === 0) {
     return [];
   }
@@ -44,6 +56,9 @@ export const findingsWithStatus = Effect.fn("Findings.read")(function* (dir: str
   return result;
 });
 
+export const findingsWithStatus = (dir: string) =>
+  Effect.flatMap(findingsIn(dir), (saved) => withStatus(dir, saved));
+
 export const projectFindings = Effect.fn("Findings.project")(function* (
   run: string,
   findings: ReadonlyArray<ReviewFinding>,
@@ -60,16 +75,36 @@ export const projectFindings = Effect.fn("Findings.project")(function* (
   yield* records.put(run, OPEN_FINDINGS, String(Arr.filter(findings, actionable).length));
 });
 
+export const leaveOutstanding = Effect.fn("Findings.leave")(function* (
+  dir: string,
+  findings: ReadonlyArray<Finding>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.writeFileString(`${dir}/${FINDINGS_FILE}`, encodeFindings(findings)).pipe(Effect.orDie);
+  const records = yield* Effect.serviceOption(RunRecords);
+  if (Option.isSome(records)) {
+    yield* withStatus(dir, findings).pipe(
+      Effect.flatMap((found) => projectFindings(runOfDir(dir), found)),
+      Effect.provideService(RunRecords, records.value),
+    );
+  }
+}, changingFindings);
+
+export const leaveReview = (dir: string, synthesis: typeof SynthesisSchema.Type) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.writeFileString(`${dir}/${REVIEW_FILE}`, renderReview(synthesis)).pipe(Effect.orDie);
+    yield* leaveOutstanding(dir, synthesis.findings);
+  });
+
 export const materializeFindings = Effect.fn("Findings.materialize")(function* (
   dir: string,
   initialIds: ReadonlyArray<string>,
 ) {
   const runRecords = yield* RunRecords;
   const counts = yield* runRecords.factsOf(initialIds, OPEN_FINDINGS);
-  const missingCounts = Arr.filter(initialIds, (id) => !counts.has(id));
-  if (missingCounts.length) {
-    const endedRuns = yield* runRecords.factsOf(missingCounts, "terminal.json");
-    const missing = [...endedRuns.keys()];
+  const missing = Arr.filter(initialIds, (id) => !counts.has(id));
+  if (missing.length) {
     const ahead = readAhead(runRecords, missing);
     yield* Effect.forEach(
       missing,

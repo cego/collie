@@ -723,6 +723,7 @@ test("forking a module writes a file that imports what it keeps, and the merge f
       expect(described.layer).toBe("project");
       expect(Arr.map(described.inputs, (one) => one.name)).toEqual([
         "plan",
+        "findings",
         "recovery",
         "onto",
         "then",

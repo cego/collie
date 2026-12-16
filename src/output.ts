@@ -332,28 +332,7 @@ const SavedFinding = Schema.Struct({
 });
 const FindingsJson = Schema.fromJsonString(Schema.Array(SavedFinding));
 const decodeFindings = Schema.decodeUnknownEffect(FindingsJson);
-const encodeFindings = flow(Schema.encodeResult(FindingsJson), Result.getOrThrow);
-
-// WARNING: written together: a review with no findings file is one nothing can count.
-export const leaveReview = (dir: string, synthesis: typeof SynthesisSchema.Type) =>
-  FileSystem.FileSystem.pipe(
-    Effect.flatMap((fs) =>
-      Effect.all([
-        fs.writeFileString(`${dir}/${REVIEW_FILE}`, renderReview(synthesis)),
-        fs.writeFileString(`${dir}/${FINDINGS_FILE}`, encodeFindings(synthesis.findings)),
-      ]),
-    ),
-    Effect.asVoid,
-    Effect.orDie,
-  );
-
-export const leaveOutstanding = (dir: string, outstanding: ReadonlyArray<Finding>) =>
-  FileSystem.FileSystem.pipe(
-    Effect.flatMap((fs) =>
-      fs.writeFileString(`${dir}/${FINDINGS_FILE}`, encodeFindings(outstanding)),
-    ),
-    Effect.orDie,
-  );
+export const encodeFindings = flow(Schema.encodeResult(FindingsJson), Result.getOrThrow);
 
 export function riskLine(risks: string) {
   const asked = Str.trim(risks);

@@ -244,11 +244,11 @@ export {
   REVIEW_FILE,
   findingsIn,
   identified,
-  leaveOutstanding,
-  leaveReview,
   openFindingsIn,
   riskLine,
 } from "./output";
+
+export { leaveOutstanding, leaveReview } from "./finding-status";
 
 export type { FailedTest, Snapshot, Verification } from "./verify";
 export type { VerifySpec } from "./verify-spec";
