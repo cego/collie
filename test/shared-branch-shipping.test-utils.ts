@@ -15,7 +15,7 @@ import { registerAgent } from "../src/registry";
 import { recordsAt } from "./support/records";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
-import { acted, created, doorAs, git, shop } from "./shared-branches.test-utils";
+import { acted, commit, created, doorAs, git, shop } from "./shared-branches.test-utils";
 import type { Door } from "./shared-branches.test-utils";
 import { shardedTest } from "./support/sharded";
 
@@ -98,7 +98,7 @@ export default defineWorkflow({
     yield* fs.writeFileString(`${world.user}/aims.workflow.ts`, AIMS);
     yield* fs.makeDirectory(`${world.home}/.config/helle`, { recursive: true });
     yield* fs.writeFileString(`${world.home}/.config/helle/env`, "HELLE_API_TOKEN=fixture-token\n");
-    for (const shipped of ["release", "stage", "shared-branch"]) {
+    for (const shipped of ["release", "stage", "shared-branch", "revert-merge"]) {
       yield* fs.writeFileString(
         `${world.user}/${shipped}.workflow.ts`,
         `export { default } from "${import.meta.dir}/../workflows/${shipped}.workflow.ts";\n`,
@@ -123,6 +123,7 @@ export default defineWorkflow({
       PATH: `${bin.dir}:${Bun.env.PATH}`,
       COLLIE_FORGE_API: api,
       COLLIE_HELLE_URL: `http://127.0.0.1:${helle.port}`,
+      COLLIE_HOST_MERGES_EVERY: "200 millis",
     };
     const door = yield* doorAs(world, { frontDoor: "desktop", from: { client: "mk-pc" } }, env);
     const project = yield* created(door, "Shop", "github.com/cego/shop");
@@ -604,7 +605,11 @@ export default defineWorkflow({
           expect(card?.runs).toEqual(expect.arrayContaining([current, final]));
           expect(card?.mr).toBe(mrUrl(opened[0]?.iid ?? ""));
           expect(card?.landed).toBe(false);
-          expect(yield* shipping(client, final)).toEqual({
+          const offered = yield* until(
+            () => shipping(client, final),
+            (seen) => seen.merge === true,
+          );
+          expect(offered).toEqual({
             release: true,
             merge: true,
             stage: true,
@@ -874,6 +879,104 @@ export default defineWorkflow({
           expect(view.parked).toContain(PROTECTED);
           expect(view.parked).toContain(`then resume ${runId}`);
           expect(yield* git(origin, "log", "-1", "--format=%s", SHARED)).toBe("Move master on");
+        }).pipe(Effect.orDie),
+      [],
+    ));
+
+  test("revert-merge runs in the reverted merge request's Task and offers Merge, Follow up and Finish with Release and Stage refused", () =>
+    proves(
+      "collie-revert-merge-",
+      (world) =>
+        Effect.gen(function* () {
+          const { client, door, project, checkout, forge } = yield* sharedShop(world, []);
+          yield* git(checkout, "checkout", "-q", "-b", SHARED, "master");
+          yield* git(checkout, "checkout", "-q", "-b", "feature/one", SHARED);
+          const sourceHead = yield* commit(
+            checkout,
+            "reverted.txt",
+            "one\n",
+            "Add the reverted file",
+          );
+          yield* git(checkout, "checkout", "-q", SHARED);
+          yield* git(checkout, "merge", "--no-ff", "--no-edit", "feature/one");
+          const mergeSha = yield* git(checkout, "rev-parse", "HEAD");
+          yield* git(checkout, "checkout", "-q", "-b", "feature/two", SHARED);
+          yield* commit(checkout, "other.txt", "other\n", "Later change");
+          yield* git(checkout, "checkout", "-q", SHARED);
+          yield* git(checkout, "merge", "--no-ff", "--no-edit", "feature/two");
+          yield* git(checkout, "push", "-q", "origin", SHARED);
+          yield* git(checkout, "checkout", "-q", "master");
+          const model = yield* forge.model();
+          yield* forge.set({
+            ...model,
+            mrs: [
+              {
+                ...mrOf("7", SHARED, "merged"),
+                title: "Add the reverted file",
+                sourceBranch: "feature/one",
+                head: sourceHead,
+                mergedSha: mergeSha,
+                mergedAt: "2026-12-14T00:00:00Z",
+              },
+            ],
+          });
+
+          const original = yield* filedRun(door, checkout, project, "carry-7", "carries", {
+            mr: mrUrl("7"),
+          });
+          yield* until(
+            () => client.run({ runId: original.runId }),
+            (view) => view?.status.status === "complete",
+          );
+          const { runId } = yield* client.start({
+            project: checkout,
+            id: "revert-merge",
+            request: "revert-7",
+            input: { mr: mrUrl("7") },
+            taskLabel: "Revert the merge",
+          });
+          const waiting = yield* until(
+            () => client.run({ runId }),
+            (view) =>
+              view?.status.status === "complete" ||
+              view?.status.status === "failed" ||
+              (view?.waiting.length ?? 0) > 0,
+          );
+          expect(waiting?.status.status === "failed" ? waiting.status.reason : "").toBe("");
+          const next = Option.getOrUndefined(
+            Arr.findFirst(waiting?.waiting ?? [], (one) => one.name === "next"),
+          );
+          expect(Arr.map(next?.options ?? [], (one) => one.id)).toEqual(["Merge", "Finish"]);
+          yield* client.answer({
+            runId,
+            decision: "next",
+            request: "revert-7-finish",
+            value: "Finish",
+          });
+          yield* until(
+            () => client.run({ runId }),
+            (view) => view?.status.status === "complete",
+          );
+          const openCard = yield* until(
+            () => cardOf(door, runId),
+            (card) => (card?.mr ?? null) !== null,
+          );
+          expect(openCard?.runs).toEqual(expect.arrayContaining([original.runId, runId]));
+          const offered = yield* until(
+            () => shipping(client, runId),
+            (seen) => seen.merge === true,
+          );
+          expect(offered).toEqual({
+            release: false,
+            merge: true,
+            stage: false,
+            "follow-up": true,
+          });
+
+          const opened = Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== "7");
+          expect(opened).toHaveLength(1);
+          expect(opened[0]?.title).toBe("Revert #7: Add the reverted file");
+          expect(opened[0]?.targetBranch).toBe(SHARED);
         }).pipe(Effect.orDie),
       [],
     ));

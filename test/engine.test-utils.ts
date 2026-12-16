@@ -378,6 +378,8 @@ export default defineWorkflow({
           "heal.md",
           "shared-branch.workflow.ts",
           "shared-branch.md",
+          "revert-merge.workflow.ts",
+          "revert-merge.md",
         ]) {
           yield* fs.copyFile(`${root}workflows/${name}`, `${wf}/${name}`).pipe(Effect.orDie);
         }
@@ -431,6 +433,7 @@ export default defineWorkflow({
           "tune-up",
           "heal",
           "shared-branch",
+          "revert-merge",
         ];
         const checked = yield* host.ask({
           op: "checks",

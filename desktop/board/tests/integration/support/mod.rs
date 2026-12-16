@@ -57,6 +57,27 @@ pub fn tap(runtime: &mut Runtime<App>, key: &str, at: &mut f64) {
     *at += 600.0;
 }
 
+/// Panics unless every line said inside the element keyed `key` starts near that element's left edge.
+pub fn says_from_its_left(runtime: &Runtime<App>, key: &str) {
+    let path = path_of(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    let elements = runtime.elements();
+    let left = elements.iter().find(|e| e.path == path).unwrap().rect[0];
+    let inside = format!("{path}/");
+    let lines: Vec<_> = elements
+        .iter()
+        .filter(|e| e.path.starts_with(&inside) && e.text.is_some())
+        .collect();
+    assert!(!lines.is_empty(), "{key} says nothing");
+    for line in lines {
+        assert!(
+            line.rect[0] - left <= 60.0,
+            "{key} starts {:?} at {}, past its left edge at {left}",
+            line.text,
+            line.rect[0]
+        );
+    }
+}
+
 pub fn said(runtime: &Runtime<App>, text: &str) -> bool {
     runtime.elements().iter().any(|e| {
         e.text.as_deref().is_some_and(|t| t.contains(text))

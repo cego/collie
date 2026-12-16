@@ -1,6 +1,6 @@
 import { defineRule } from "@oxlint/plugins";
 
-import type { ESTree } from "@oxlint/plugins";
+import type { ESTree, Variable } from "@oxlint/plugins";
 
 const CLOCKS = new Set(["Schedule.spaced", "Schedule.fixed", "Stream.tick"]);
 const LOOPS = new Set([
@@ -153,34 +153,56 @@ export const noHostClockRule = defineRule({
     };
     const within = (node: ESTree.Node, loop: ESTree.Node) =>
       node.range[0] >= loop.range[0] && node.range[1] <= loop.range[1];
-    const countsDown = (
+    const varies = (
       duration: ESTree.Node,
       loop: ESTree.Node,
-      seen: Set<ESTree.Node> = new Set(),
+      seen: Set<Variable> = new Set(),
     ): boolean =>
       nodes(duration).some((part) => {
         const read = memberName(part);
-        if (read === "Date.now" || read?.startsWith("Clock.") === true) return true;
-        if (part.type !== "Identifier" || seen.has(part)) return false;
-        seen.add(part);
+        if ((read === "Date.now" || read?.startsWith("Clock.") === true) && within(part, loop)) {
+          return true;
+        }
+        if (part.type !== "Identifier") return false;
         let scope: ReturnType<typeof context.sourceCode.getScope> | null =
           context.sourceCode.getScope(part);
         while (scope !== null && !scope.set.has(part.name)) scope = scope.upper;
         const variable = scope?.set.get(part.name);
-        if (variable === undefined) return false;
-        if (
-          variable.references.some(
-            (reference) =>
-              reference.isWrite() && !reference.init && within(reference.identifier, loop),
-          )
-        ) {
-          return true;
+        if (variable === undefined || seen.has(variable)) return false;
+        const already = new Set(seen);
+        already.add(variable);
+        const writes = variable.references.filter(
+          (reference) =>
+            reference.isWrite() && !reference.init && within(reference.identifier, loop),
+        );
+        if (writes.length > 0) {
+          return writes.some((reference) => {
+            const write = reference.identifier.parent;
+            if (write?.type === "UpdateExpression") return true;
+            if (write?.type !== "AssignmentExpression" || write.left !== reference.identifier) {
+              return false;
+            }
+            if (write.operator !== "=") return true;
+            if (write.right.type === "Identifier" && write.right.name === part.name) {
+              return false;
+            }
+            if (
+              write.right.type === "BinaryExpression" &&
+              nodes(write.right).some(
+                (inner) => inner.type === "Identifier" && inner.name === part.name,
+              )
+            ) {
+              return true;
+            }
+            return varies(write.right, loop, already);
+          });
         }
         const declarator = variable.defs[0]?.node;
         return (
           declarator?.type === "VariableDeclarator" &&
           declarator.init != null &&
-          countsDown(declarator.init, loop, seen)
+          within(declarator, loop) &&
+          varies(declarator.init, loop, already)
         );
       });
     return {
@@ -206,7 +228,7 @@ export const noHostClockRule = defineRule({
           report(node, "A sleep in a loop");
         } else if (name === "Effect.timeoutOption" && given !== undefined) {
           const loop = loopOf(node);
-          if (loop !== null && !countsDown(given, loop)) {
+          if (loop !== null && !varies(given, loop)) {
             report(node, "A timeout in a loop");
           }
         }

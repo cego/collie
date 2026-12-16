@@ -2311,8 +2311,8 @@ its time.
   D14). `collie/no-host-clock` fails lint on a clock in host code outside a syncer module:
   `Schedule.spaced`, `Schedule.fixed`, `Stream.tick`, `setInterval`, `Effect.repeat` with a
   schedule, `Effect.retry`, `Effect.repeat`, `Stream.repeat` or `Stream.retry` driven by a
-  delayed Schedule, a sleep in a loop or in an `Effect.whileLoop`'s body, and a fixed
-  `timeoutOption` in an open loop. The clocks the host keeps, each in the syncer of what it
+  delayed Schedule, a sleep in a loop or in an `Effect.whileLoop`'s body, and a
+  `timeoutOption` in a loop whose duration does not count down. The clocks the host keeps, each in the syncer of what it
   waits on:
   - core (`src/syncers/core.ts`): subscribing to core's events again, at once and then from
     100 ms doubling to 30 s while core cannot be reached, and starting the Home's chat

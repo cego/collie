@@ -23,6 +23,7 @@ const SHIPPED = [
   "review-improve",
   "self-improve",
   "shared-branch",
+  "revert-merge",
   "stage",
   "tune-up",
 ];

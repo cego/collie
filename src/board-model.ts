@@ -666,7 +666,12 @@ export const TaskView = Schema.Struct({
   approval: Schema.optionalKey(TaskApproval),
   // WARNING: absent where its work goes to the default branch, or its host is older.
   target: Schema.optionalKey(
-    Schema.Struct({ branch: Schema.String, shared: Schema.optionalKey(Schema.String) }),
+    Schema.Struct({
+      branch: Schema.String,
+      shared: Schema.optionalKey(Schema.String),
+      // WARNING: the revert merge request that last merged over its work, where one did.
+      reverted: Schema.optionalKey(Schema.Struct({ mr: Schema.String })),
+    }),
   ),
   // WARNING: present only while the Task's chat terminal is live on core.
   chat: Schema.optionalKey(TaskChat),

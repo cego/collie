@@ -223,6 +223,11 @@ fn with_projects(width: f32) -> Runtime<App> {
 }
 /// A board of one Machine with one Task in Building, which a second item moves to Review & test.
 fn moving() -> Runtime<App> {
+    moving_beside(vec![])
+}
+
+/// A board with Refunds under way, beside `others`.
+fn moving_beside(others: Vec<serde_json::Value>) -> Runtime<App> {
     let task = |state: &str| {
         json!({"id": "t-1", "name": "Refunds", "project": "content", "state": state,
             "steps": [], "sentence": "Refunds is under way.", "age": "5m", "drift": null,
@@ -237,7 +242,7 @@ fn moving() -> Runtime<App> {
             "machine": {"installation": "inst-pc", "profile": "local", "name": "mk-pc"},
             "message": {"_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0",
                 "protocol": 7, "files": true, "herds": [{"id": "h1"}],
-                "tasks": [task("active")], "seq": 1},
+                "tasks": ([vec![task("active")], others].concat()), "seq": 1},
         }))
         .unwrap(),
     );
@@ -304,16 +309,15 @@ fn a_card_that_moves_to_another_column_keeps_the_keyboard_on_its_control() {
     );
 }
 
-#[test]
-fn a_focused_card_that_finishes_hands_the_keyboard_to_its_row_in_done() {
-    let mut runtime = moving();
+/// Puts the keyboard on Refunds' card, then has the host finish it.
+fn finish_focused(runtime: &mut Runtime<App>) {
     for _ in 0..60 {
-        press(&mut runtime, Key::Tab);
-        if focused(&runtime).is_some_and(|key| key.starts_with("card-")) {
+        press(runtime, Key::Tab);
+        if focused(runtime).is_some_and(|key| key.starts_with("card-")) {
             break;
         }
     }
-    collie_desktop_board::frame_drawn(&runtime, 0.0);
+    collie_desktop_board::frame_drawn(runtime, 0.0);
     runtime.state.apply(
         serde_json::from_value(json!({
             "machine": {"installation": "inst-pc", "profile": "local", "name": "mk-pc"},
@@ -333,7 +337,29 @@ fn a_focused_card_that_finishes_hands_the_keyboard_to_its_row_in_done() {
     for at in 1..8 {
         runtime.frame(f64::from(at) * 0.1);
     }
+}
+
+#[test]
+fn a_focused_card_that_finishes_hands_the_keyboard_to_its_row_in_done() {
+    let mut runtime = moving();
+    finish_focused(&mut runtime);
     assert_eq!(focused(&runtime).as_deref(), Some("done-t-1"));
+    assert_eq!(
+        runtime.state.board.refocus, None,
+        "nothing is left waiting to take the keyboard back"
+    );
+}
+
+#[test]
+fn a_focused_card_that_finishes_into_a_closed_fold_hands_the_keyboard_to_the_fold() {
+    let mut runtime = moving_beside(vec![json!({"id": "t-0", "name": "Refunds",
+        "project": "content", "state": "done", "phase": "done", "steps": [],
+        "sentence": "Refunds landed.", "age": "5m", "drift": null, "held": null,
+        "heldBy": null, "decision": null, "agents": [], "children": [], "mr": null,
+        "branch": null, "disposition": null, "landed": true, "ended": 1.0, "mrState": null,
+        "planReady": false, "offer": null, "run": "r-0", "runs": ["r-0"], "at": 1.0})]);
+    finish_focused(&mut runtime);
+    assert_eq!(focused(&runtime).as_deref(), Some("done-fold-t-1"));
     assert_eq!(
         runtime.state.board.refocus, None,
         "nothing is left waiting to take the keyboard back"

@@ -1,6 +1,8 @@
 //! A Task's Overview as the human meets it: opened from its card, read from the Task's spec,
 //! its open decisions answered in place, and Back and the breadcrumb keeping the Task.
 
+use crate::support;
+
 use collie_desktop_board::App;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::view;
@@ -275,6 +277,7 @@ fn the_overview_reads_the_goal_and_done_when_from_the_tasks_current_spec_and_lis
     );
     assert!(said_in(&runtime, "overview-done").contains("A replayed refund request is refused."));
     assert!(node(&runtime, "overview-runs/overview-run-r-review").is_some());
+    support::says_from_its_left(&runtime, "overview-runs/overview-run-r-review");
     assert!(node(&runtime, "overview-runs/overview-run-r-implement").is_none());
     assert_eq!(
         name(&runtime, "overview-runs/overview-runs-earlier"),
@@ -1340,6 +1343,45 @@ fn a_reviews_finding_opens_the_reader_at_its_recorded_head_on_the_old_side_and_b
         "Back returns to the finding"
     );
     assert_eq!(harness.fake.asked_of("taskChanges").len(), 1);
+}
+
+#[test]
+fn the_overviews_rows_say_from_their_left() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    let mut read = detail("r-review");
+    read["detail"]["verifications"] = json!([{"id": "v1", "name": "test", "result": "fail",
+        "expect": "pass", "exit": 1, "at": "2026-11-11T11:00:00Z", "by": "collie"}]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.push("runDetail", Ok(read));
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.answer("taskChanges", Ok(refunds_changes()));
+    settle(&harness, &mut runtime);
+    for row in [
+        "overview-checks",
+        "review-r-retention-review-claude",
+        "review-r-plan-review-review",
+        "review-r-retention-review-claude-finding-0",
+        "evidence-r-review-a-review",
+    ] {
+        support::says_from_its_left(&runtime, row);
+    }
+}
+
+#[test]
+fn a_task_with_no_sentence_says_only_its_state_under_now() {
+    let harness = Harness::new();
+    let (mut task, _) = refunds();
+    task["sentence"] = json!("");
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    let said = name(&runtime, "overview-state-said");
+    assert!(
+        !said.is_empty() && !said.trim_end().ends_with('·'),
+        "{said:?} trails a separator with nothing after it"
+    );
 }
 
 #[test]
@@ -2661,6 +2703,21 @@ fn run_n_of_m_in_the_header_opens_the_flow() {
     assert_eq!(name(&runtime, "record-runs"), "Run 3 of 11");
     press(&mut runtime, "record-runs");
     assert_eq!(selected_tab(&runtime).as_deref(), Some("tab-flow"));
+}
+
+#[test]
+fn run_n_of_m_without_a_flow_tab_says_the_count_and_offers_no_press() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![traced()])]);
+    press(&mut runtime, "card-t2-name");
+    harness
+        .fake
+        .push("runDetail", Ok(settled("r-trace", json!({}))));
+    settle(&harness, &mut runtime);
+    assert!(!tab_keys(&runtime).contains(&"tab-flow".to_string()));
+    let runs = node(&runtime, "record-runs").expect("the Run count");
+    assert_eq!(runs["name"], "Run 2 of 2");
+    assert_ne!(runs["role"], "button");
 }
 
 #[test]

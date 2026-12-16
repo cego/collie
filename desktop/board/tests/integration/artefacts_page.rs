@@ -506,6 +506,7 @@ fn filters_that_match_nothing_say_so_and_clearing_them_brings_the_list_back() {
     settle(&harness, &mut runtime);
     runtime.frame_at(100.0);
     assert!(said(&runtime, "Nothing matches"));
+    support::says_from_its_left(&runtime, "artefacts-empty");
     let mut at = 200.0;
     tap(&mut runtime, "artefacts-clear", &mut at);
     assert_eq!(
@@ -1104,6 +1105,129 @@ fn a_start_read_while_another_page_shows_is_marked_seen_only_once_it_is_drawn() 
     let seen = harness.fake.asked_of("artefactSeen");
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert_eq!(seen[0]["revision"], json!(2));
+}
+
+#[test]
+fn open_stays_in_the_artefacts_page_beside_chat_and_sidebar() {
+    let harness = Harness::new();
+    let mut runtime = opened(&harness);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.state.nav.chat.set_open(true);
+    runtime.state.nav.rail = Some(false);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    drawn(&mut runtime, 200.0);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let ([_, top, _, height], _) = runtime.presented("artefacts-list").unwrap();
+    let ([_, preview, _, _], _) = runtime.presented("artefacts-preview").unwrap();
+    assert!(preview >= top + height, "the preview covers the results");
+    let ([x, _, w, _], _) = runtime.presented("artefacts-page").unwrap();
+    let ([left, _, width, _], _) = runtime.presented("open").unwrap();
+    assert!(
+        left + width <= x + w,
+        "Open ends at {}, page at {}",
+        left + width,
+        x + w
+    );
+}
+
+#[test]
+fn a_long_task_name_leaves_mark_all_seen_inside_the_artefacts_page() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    board_of(
+        &mut app,
+        "i-vm",
+        "p-vm",
+        "vm",
+        vec![task_with(
+            "t-1",
+            "Investigate intermittent authentication failures across deployments",
+            &["r-old"],
+        )],
+    );
+    app.open_page(Page::Artefacts);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.state.nav.chat.set_open(true);
+    runtime.state.nav.rail = Some(false);
+    runtime.state.nav.sidebar.set_width(360.0);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    drawn(&mut runtime, 200.0);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let ([page_x, _, page_w, _], _) = runtime.presented("artefacts-page").unwrap();
+    let ([x, _, w, _], _) = runtime.presented("artefacts-seen-all").unwrap();
+    assert!(
+        x >= page_x && x + w <= page_x + page_w,
+        "Mark all seen spans {x}..{}, page {page_x}..{}",
+        x + w,
+        page_x + page_w
+    );
+}
+
+#[test]
+fn a_result_age_stays_inside_the_selection_and_selects_the_result() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.board.clock = Some(1_797_000_000_000.0);
+    app.open_page(Page::Artefacts);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.state.nav.chat.set_open(true);
+    runtime.state.nav.rail = Some(false);
+    runtime.state.nav.sidebar.set_width(360.0);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    drawn(&mut runtime, 200.0);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let pick = runtime
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("pick"))
+        .unwrap();
+    let age = runtime
+        .elements()
+        .into_iter()
+        .find(|e| is_age(&e.text) && e.path.starts_with(&format!("{}/", pick.path)))
+        .expect("the age");
+    let [pick_x, _, pick_w, _] = pick.rect;
+    let [age_x, _, age_w, _] = age.rect;
+    assert!(
+        age_x >= pick_x && age_x + age_w <= pick_x + pick_w,
+        "Age spans {age_x}..{}, selection {pick_x}..{}",
+        age_x + age_w,
+        pick_x + pick_w
+    );
+    let (x, y) = runtime.find(&age.path).unwrap();
+    runtime.invalidate();
+    runtime.frame_at(400.0);
+    runtime.pointer_move(x, y);
+    runtime.frame_at(416.0);
+    runtime.pointer_down(x, y);
+    runtime.frame_at(450.0);
+    runtime.pointer_up(x, y);
+    runtime.frame_at(500.0);
+    assert!(
+        runtime.state.pages.artefacts.selected.is_some(),
+        "pressing the age did not preview the result"
+    );
+}
+
+fn is_age(text: &Option<String>) -> bool {
+    text.as_deref().is_some_and(|t| t.ends_with(" ago"))
 }
 
 #[test]

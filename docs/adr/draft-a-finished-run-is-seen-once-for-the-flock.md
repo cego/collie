@@ -43,6 +43,10 @@ meant to outlast it.
 **D4. An unseen card is drawn where it is not collapsed.** Its section is still Finished,
 so Cleanup and the board's counts are unchanged. Desktop and the TUI draw it above the
 collapsed Finished list, marked unseen, until it is seen. Then it folds into the list.
+Desktop's Done groups unseen cards under their own days, headed **Unseen**, ahead of the
+seen ones, and folds a run of one name from one Project into a line with its count, marked
+unseen. A Flock that repeats a scheduled report hundreds of times would otherwise bury Done
+under it; the fold still says unseen, counts each card, and opening it acknowledges nothing.
 
 **D5. Its sentence keeps the Run's status apart from what it reported.** The status comes
 first, as the Run's own word. The report follows, quoted as what the Run said. Nothing in
