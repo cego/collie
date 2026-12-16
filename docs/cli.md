@@ -37,6 +37,15 @@ It needs neither `--title` nor `--file`, and returns `pushed` in JSON.
 Add `--skip-ci` to skip GitLab CI for a review push; GitHub ignores this flag.
 CI fixes omit `--skip-ci` so their pipeline runs. `--skip-ci` requires `--push-only`.
 
+A rebased branch is published with `--force-with-lease`, with or without `--push-only`.
+It covers only a branch a Run of the same Task created on this origin and the forge reports
+unprotected; a forge that cannot say counts as protected. The host pushes with a lease at
+the newest head a Run of the Task recorded publishing to that branch, not at the checkout's
+`origin/<branch>`, which a fetch moves. A push nobody in the Task made, a protected
+branch, a branch the Task did not create, or one it never published is refused, and origin
+keeps what it had. Without the flag a rebased head is refused as non-fast-forward, and the
+reason names `--force-with-lease`.
+
 ## Global flags
 
 Put these before the subcommand:
@@ -790,8 +799,8 @@ the Task that is not closed unmerged with its `id`, `url` and `state` (`open`, `
 `in-prod`, or `tagged` with its `tag`); `going`, whether a Run of the Task is still going;
 `verdict`, `finished`, `waits` or `unjudged`; and `why`, the first of "Its Task is on
 <Machine>", "<Forge> could not be read: <reason>", "No merge request yet", "Merge request still
-open", "Merged, waits for production", "No production environment and no release tag" and "A Run
-is still going" that holds, or for a finished one "In production" or "Released in <tag>". The
+open", "Merged, waits for production", "No production environment and no release tag" (unjudged)
+and "A Run is still going" that holds, or for a finished one "In production" or "Released in <tag>". The
 text output prints each row's verdict and `why` under it (see
 [A Project's backlog](using.md#a-projects-backlog) for when an issue counts as finished).
 The answer's `suggestion` is the pending Proposal to move the finished issues, and `moved` is
@@ -908,9 +917,10 @@ lost. Only a door that speaks for the human writes it: a terminal, Desktop, or c
 what the human just said. An agent, and a script whose standard input is not a terminal, is
 refused with nothing written, and told to propose the whole new text instead, through
 `collie_propose` and one `project_description` action naming the Project, the text and the
-revision it read as `base`, with its reason as the interpretation. That proposal waits for
-the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
-wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
+revision it read as `base`, with its reason as the interpretation. Only a door that speaks
+for the human can accept it with `collie confirm <id> --hash <hash>` or substitute your
+wording with `--text`. Any Actor can use `collie decline <id> --hash <hash>`, leaving the description
+unchanged. A proposal whose `base` the description
 has since moved past is refused `stale_base`, and one whose text, or your wording, is over the
 limit is refused `too_long`; either stays pending, and nothing is written. An empty `--text`
 clears the description. A `project_describe` may name the prefill its text came from as
@@ -946,6 +956,7 @@ labels, and do not decide membership. A label you change is left alone.
 collie project manager project-1a2b3c4d
 collie project manager project-1a2b3c4d --set agent=codex/gpt-5.5 --set effort=low
 collie project manager project-1a2b3c4d --set "fallbacks=claude/sonnet, pi"
+collie project manager project-1a2b3c4d --set effort=
 collie project manager project-1a2b3c4d --set default
 collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
 collie project manager project-1a2b3c4d --pause
@@ -958,7 +969,8 @@ the one already live, and answers its terminal, harness, model, effort and the `
 that opens it ([Project Managers](using.md#project-managers)). With `--set` it edits this
 Project's override of the `manager.agent`, `manager.effort` and `manager.fallbacks`
 settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comma list of
-the same, and `default` drops the override so the settings decide again. A name no harness
+the same, `effort=` with no value drops only the override's effort (an override left
+empty is removed), and `default` drops the override so the settings decide again. A name no harness
 answers to is refused with nothing changed. The override is the Project's `manager` field in
 `project list`; a live Manager moves onto it when its turn ends. `--rotate` starts it on a
 fresh session seeded with its Project's handover, once its turn ends or at once if idle (if
@@ -968,8 +980,8 @@ refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
 `project tell` wakes it now with the words and what is held for it, and is refused while it
 is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
-fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`quiet: null` clears
-it), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
+fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`effort: null` and
+`quiet: null` clear them), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
 reply in the Flock's News.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
@@ -1295,8 +1307,9 @@ Task.
 
 Beside `tasks`, the snapshot carries `projects[]`: each Project of the Machine serving it,
 with its `installation`, `id`, `name`, `starred` and `archived` flags, how many Tasks are
-filed into it (`tasks`), and how many of those need you (`needs`, one per Task however many
-questions it carries). A `Projects` message follows a Snapshot when only the Projects
+filed into it (`tasks`), and how many of those need you (`needs`). Tasks in Needs you
+and Ready to ship count once each, however many questions or ready merge requests they
+carry. A `Projects` message follows a Snapshot when only the Projects
 change, so an empty new Project reaches a reader without a Task changing.
 Herd-wide, and never narrowed by which workspace you typed it in: one board per Herd
 ([ADR-0009](adr/0009-the-collie-tab-is-the-herds.md)). A Run belonging to no Task is a
@@ -1809,10 +1822,14 @@ comes through these: the evaluator's proposals wait on the board, and chat asks 
 last-moment admission check and the same executors a confirmation runs. `take_offer` takes
 one of a run's offers by the id `collie_run` lists, with what its own arguments take as
 `inputs`, as `collie run action` does: the offer is decided again as it is taken, one the
-run no longer makes is refused with why, and the answer names the run it started. It also takes the
-board's decisions, which are not actions on a run: `confirm` a waiting proposal by its id
-and the hash `collie_receipts` lists beside it, `decline` one by the same two, and `disposition` to record
-what became of a finished run's work. It answers a line per action saying what each one
+run no longer makes is refused with why, and the answer names the run it started.
+
+To `confirm` or `decline` a waiting proposal, use the id and hash from `collie_guidance` for
+guidance, `collie_project` for a Project description or `collie_receipts` for a run. In Desktop
+chat with several Machines, set `proposal` to `<machine>:<proposal id>` using the Machine
+that listed it. Use `disposition` to record what became of a finished run's work.
+
+`collie_do` answers a line per action saying what each one
 came to. A kind outside that set is refused with the name of the tool that does take it:
 amending an Intent, forking a definition, changing the defaults, keeping a run's checks for
 its repository, a cleanup and an upgrade are `collie_propose`'s.

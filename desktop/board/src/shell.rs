@@ -43,6 +43,8 @@ pub enum Page {
     Suggested,
     /// A Project's backlog, a tab of its page.
     Backlog,
+    /// A Project's Project Manager, a tab of its page while its host serves one.
+    Manager,
     /// A Project's shared branches, a tab of its page.
     SharedBranches,
 }
@@ -76,6 +78,7 @@ impl Page {
             Page::Settings => "Settings",
             Page::About => "About",
             Page::Backlog => "Backlog",
+            Page::Manager => "Project Manager",
             Page::SharedBranches => "Shared branches",
         }
     }
@@ -95,6 +98,7 @@ impl Page {
             Page::Settings => "nav-settings",
             Page::About => "nav-about",
             Page::Backlog => "nav-backlog",
+            Page::Manager => "nav-manager",
             Page::SharedBranches => "nav-shared",
         }
     }
@@ -113,6 +117,7 @@ impl Page {
             Page::Settings => &icons::SETTINGS,
             Page::About => &icons::INFO,
             Page::Backlog | Page::SharedBranches => &icons::INFO,
+            Page::Manager => &icons::TERMINAL,
         }
     }
 }
@@ -248,25 +253,36 @@ impl App {
     pub(crate) fn enter_scope(&mut self, scope: Option<Scope>) {
         // WARNING: an open record and its pane belong to the scope left; its Run carries on.
         self.back();
+        self.give_back_manager();
         let leaving = self.view_key();
         let mut left = self.view_of();
         left.chat_open = self.nav.chat.is_open();
         self.nav.views.set(&leaving, left);
+        if self.nav.scope != scope {
+            self.forget_ask();
+        }
         self.nav.scope = scope;
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
         self.nav.chat.set_open(self.view_of().chat_open);
         self.chat_to_board();
+        self.read_rail();
     }
     /// Shows the board's own chat: its Project's, or the Flock's.
     pub(crate) fn chat_to_board(&mut self) {
-        let chat_scope = self.nav.scope.as_ref().map(|scope| ChatScope {
+        let served = self
+            .nav
+            .scope
+            .as_ref()
+            .filter(|scope| self.manager_face(scope).is_none());
+        let chat_scope = served.map(|scope| ChatScope {
             installation: scope.installation.clone(),
             id: scope.id.clone(),
             kind: None,
         });
-        let name = self
-            .scoped_project()
+        let name = chat_scope
+            .as_ref()
+            .and_then(|_| self.scoped_project())
             .map(|(_, project)| project.name.clone());
         collie_desktop_chat::chat::scope_to(self, chat_scope, name);
     }
@@ -303,7 +319,10 @@ impl App {
                 Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
                 None => self.nav.page.title().to_string(),
             },
-            (Page::About | Page::Backlog | Page::SharedBranches, Some((_, project))) => {
+            (
+                Page::About | Page::Backlog | Page::SharedBranches | Page::Manager,
+                Some((_, project)),
+            ) => {
                 format!("{} {}", project.name, self.nav.page.title())
             }
             (page, _) => page.title().to_string(),
@@ -320,6 +339,9 @@ impl App {
         if page == Page::Board {
             self.back();
         }
+        if page != Page::Manager {
+            self.give_back_manager();
+        }
         self.nav.returns_to = None;
         self.nav.page = page;
         match page {
@@ -335,6 +357,7 @@ impl App {
             Page::Archived => pages::archived::Archived::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
             Page::About => pages::about::About::opened(self),
+            Page::Manager => pages::manager::Manager::opened(self),
         }
     }
 
@@ -482,6 +505,7 @@ struct Entry {
     takes: Option<Option<Target>>,
     /// Drawn with a dashed swatch: a Project only suggested.
     dashed: bool,
+    manager: Option<(String, collie_desktop_protocol::generated::ProjectManager)>,
 }
 
 fn dashed_swatch(size: f32, ink: rune::Color) -> El {
@@ -520,6 +544,9 @@ impl Entry {
         if let Some(badge) = self.badge {
             row = row.badge(badge);
         }
+        if let Some((key, face)) = &self.manager {
+            row = row.trailing(pages::manager::manager_glyph(k, face, 14.0).key(key.clone()));
+        }
         let row = row
             .on_select(move |app: &mut App, tx: &mut Tx| select(app, tx))
             .build(k)
@@ -528,7 +555,11 @@ impl Entry {
     }
 
     fn rail(self, k: &Kit) -> El {
-        let said: Vec<String> = [self.detail, self.badge.clone()]
+        let manager = self
+            .manager
+            .as_ref()
+            .map(|(_, face)| pages::manager::manager_said(face));
+        let said: Vec<String> = [self.detail, self.badge.clone(), manager]
             .into_iter()
             .flatten()
             .collect();
@@ -560,7 +591,7 @@ impl Entry {
         let select = self.select;
         let takes = self.takes;
         let mut rail = row()
-            .key(self.key)
+            .key(self.key.clone())
             .role("listitem")
             .label(self.name.clone())
             .description(said.join(", "))
@@ -572,7 +603,12 @@ impl Entry {
             .focusable(true)
             .focus_selected(self.selected)
             .on_press_tx(move |app: &mut App, tx: &mut Tx| select(app, tx))
-            .child(lead.a11y_hidden());
+            .child(lead.a11y_hidden())
+            .children(self.manager.map(|(key, face)| {
+                pages::manager::manager_glyph(k, &face, 8.0)
+                    .key(key)
+                    .absolute(27.0, 23.0)
+            }));
         rail = k.interactive(rail);
         if self.selected {
             rail = rail.fill(k.c.pressed);
@@ -580,6 +616,7 @@ impl Entry {
         if let Some(badge) = self.badge.filter(|_| !self.dashed) {
             rail = rail.child(
                 row()
+                    .key(format!("{}-badge", self.key))
                     .a11y_hidden()
                     .absolute(20.0, 1.0)
                     .h(14.0)
@@ -619,6 +656,12 @@ fn project_entry(
                 name: row.project.name.clone(),
             })
         }),
+        manager: app.manager_face(&scope).map(|face| {
+            (
+                format!("manager-glyph-{}-{}", scope.installation, scope.id),
+                face.clone(),
+            )
+        }),
         select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
             app.open_scope(Some(scope.clone()), tx)
         }),
@@ -639,6 +682,7 @@ fn suggested_entry(app: &App, installation: &str, suggestion: &Suggestion) -> En
             app.open_suggestion(open.clone(), tx)
         }),
         dashed: true,
+        manager: None,
     }
 }
 fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
@@ -677,6 +721,7 @@ fn nav_entry(app: &App, page: Page) -> Entry {
         selected: app.nav.page == page,
         takes: (page == Page::Unsorted).then_some(None),
         dashed: false,
+        manager: None,
         select: std::rc::Rc::new(move |app: &mut App, tx: &mut Tx| {
             // WARNING: the Board is the whole Flock, so choosing it leaves whatever Project was open.
             if page == Page::Board {
@@ -788,13 +833,46 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     let page = page_of(app, k, layer, cx);
     if app.nav.page != Page::Board && pages::project::shown(app).is_some() {
         crate::board::dialog(app, k, layer);
+    } else if app.nav.page != Page::Board {
+        crate::board::new_task::form(app, k, layer);
     }
     pages::project::view(app, k, layer, page)
 }
 
+const MANAGER_FOLDS: f32 = 1440.0;
+
+fn beside_rail(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
+    let board = board_pane(app, k, layer);
+    let served = app
+        .nav
+        .scope
+        .as_ref()
+        .filter(|_| app.record.open.is_none())
+        .and_then(|scope| Some((scope, app.manager_face(scope)?)));
+    let Some((scope, face)) = served else {
+        return board;
+    };
+    let narrow = width < MANAGER_FOLDS;
+    let rail = col()
+        .px(24.0)
+        .pt(16.0)
+        .child(pages::manager::rail(app, k, scope, face, narrow, layer));
+    let board = col().grow(1.0).shrink().min_h(0.0).child(board);
+    let (shelf, first, second) = if narrow {
+        (col(), rail.w_full(), board)
+    } else {
+        (row(), board, rail.self_start())
+    };
+    shelf
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(first)
+        .child(second)
+}
 fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     match app.nav.page {
-        Page::Board => board_pane(app, k, layer),
+        Page::Board => beside_rail(app, k, layer, cx.window_size().0),
         Page::Unsorted => crate::board::view::unsorted(app, k, layer),
         Page::Workflows => pages::workflows::view(app, k, layer, cx.window_size().0),
         Page::Machines => pages::machines::view(app, k, layer),
@@ -807,6 +885,7 @@ fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
         Page::About => pages::about::view(app, k, layer),
         Page::Suggested => pages::suggested::view(app, k, layer),
         Page::Backlog => pages::backlog::view(app, k, layer),
+        Page::Manager => pages::manager::view(app, k, layer),
         Page::SharedBranches => pages::shared_branches::view(app, k, layer),
     }
 }
@@ -817,7 +896,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Vec::new();
     let rail = app.rail_at(cx.window_size().0);
     let sidebar = sidebar(app, k, side, rail, &mut layer);
-    for held in [&app.terminal, &app.beside, &app.step]
+    for held in [&app.terminal, &app.beside, &app.step, &app.manager]
         .into_iter()
         .flatten()
     {
@@ -855,6 +934,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             let mut toolbar = Toolbar::new()
                 .leading(rail_toggle(rail, k))
                 .leading(titlebar::breadcrumb(app, k))
+                .trailing(titlebar::new_task_button(k))
                 .trailing(titlebar::switcher_button(k));
             if let Some(update) = crate::updates::toolbar(app, k) {
                 toolbar = toolbar.trailing(update);

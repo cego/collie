@@ -21,6 +21,7 @@ export const fakeAdapters: HarnessAdapters = {
   ),
   pi: recorded("pi-list-models.txt"),
   opencode: recorded("opencode-models.txt"),
+  antigravity: recorded("agy-models.txt"),
 };
 
 export const fakeSources = (replaced: Partial<CatalogueSources> = {}) => ({

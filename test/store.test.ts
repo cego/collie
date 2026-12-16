@@ -11,6 +11,7 @@ import type { Path } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { RunModel, runModelLayer } from "../src/run-model";
 import { Store, migrate, storeLayer } from "../src/store";
+import { TaskSchema } from "../src/task";
 import { RunReport } from "../src/board-model";
 import { runEffect } from "./support/effect";
 import { isVersionProbe } from "./support/records";
@@ -992,5 +993,48 @@ test("an upgrade leaves each older Run's merge requests for the engine to read o
       yield* store.mrsRead("older", ["gitlab.com/g/p!12"]);
       expect(yield* store.mrsUnread(10)).toEqual([]);
       expect(ids(yield* store.onMergeRequest("gitlab.com/g/p!12"))).toEqual(["older"]);
+    }),
+  ));
+
+test("readTasks batches, deduplicates, ignores missing ids, and chunks above 500 ids", () =>
+  onStore(
+    "collie-store-read-tasks-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const sql = yield* SqlClient.SqlClient;
+      expect(yield* store.readTasks([])).toEqual([]);
+      const encodeTask = Schema.encodeEffect(Schema.fromJsonString(TaskSchema));
+      const total = 510;
+      const taskIds: Array<string> = [];
+      for (let i = 0; i < total; i++) {
+        const id = `task-${Str.padStart(4, "0")(String(i))}`;
+        taskIds.push(id);
+        const record = yield* encodeTask({
+          id,
+          workspace: null,
+          label: `Label ${i}`,
+          cwd: "/tmp/work",
+          herd: null,
+          created_at: "2026-12-15T12:00:00.000Z",
+        });
+        yield* sql`INSERT INTO collie_tasks (id, record) VALUES (${id}, ${record})`;
+      }
+      const found = yield* store.readTasks([...taskIds, taskIds[0]!, "task-missing"]);
+      expect(found.length).toBe(total);
+      expect(new Set(Arr.map(found, (task) => task.id)).size).toBe(total);
+    }),
+  ));
+
+test("hot-path SQLite indexes exist after store initialization", () =>
+  onStore(
+    "collie-store-hot-indexes-",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'index'
+      `;
+      const names = new Set(Arr.map(rows, (row) => row.name));
+      expect(names.has("collie_run_facts_name")).toBe(true);
+      expect(names.has("collie_narratives_run_ordinal")).toBe(true);
     }),
   ));

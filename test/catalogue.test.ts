@@ -97,7 +97,12 @@ describe("what a Machine's catalogue holds", () => {
           Effect.succeed({ codex: ["gpt-reserve", "gpt-internal"] }),
         );
         const read = yield* catalogue.catalogues;
-        expect(Arr.map(read, (one) => one.harness)).toEqual(["claude", "codex", "pi"]);
+        expect(Arr.map(read, (one) => one.harness)).toEqual([
+          "claude",
+          "codex",
+          "pi",
+          "antigravity",
+        ]);
         const codex =
           Option.getOrUndefined(Arr.findFirst(read, (one) => one.harness === "codex"))?.entries ??
           [];
@@ -152,6 +157,7 @@ describe("collie models", () => {
           ["codex", null],
           ["pi", null],
           ["opencode", null],
+          ["antigravity", null],
         ]);
         expect(every.catalogues[0]?.entries[0]).toEqual({
           model: "opus",

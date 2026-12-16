@@ -668,10 +668,10 @@ the board as the sidebar does. On a narrow board the headline wraps and the filt
 below it. A window too narrow for the four columns scrolls them sideways, with **Back** and
 **More columns**.
 
-Every card reads the same way, top to bottom. A chip says how it stands: `Needs you · Parked`,
-`· Question`, `· Proposal`, `· Stalled` (an agent blocked in its pane) or `· Blocked` in
-amber, otherwise its state in grey (`Ready to ship` for work waiting to be released); beside
-it the Project's name, then the menu. Then the title, at most two lines. Then the question it
+Every card reads the same way, top to bottom. The amber chip says `Needs you · Parked`,
+`· Question`, `· Proposal`, `· Stalled` (an agent blocked in its pane), `· Blocked` or
+`· Ready to ship`. Other cards show their state in grey. The Project's name and menu
+sit beside the chip. Then the title, at most two lines. Then the question it
 shows with its options as buttons, the recommended one starred with its reason under them,
 and one press answers that question; with several open, **Answer N questions…** opens the
 form for the rest, and with one, **Answer…** in the menu opens it to hold or steer; a question
@@ -719,16 +719,24 @@ challenges and their resolutions, with the Run starts and amendments, in order a
 their authors, paged as it grows.
 
 **Ready to ship** holds work whose next shipping action has every gate satisfied at its
-current head, on forge answers read within two merge-watch rounds. A ready merge
-request's button is the offer that ships it, under its own title and invoked on the Run
-that owns it, chosen by what the offer declares: one that releases before one that only
-merges, so a finished implement Run reads **Release** — merge, tag and deploy — and
-**Merge**, which merges and stops, is in its menu. Either one says what it will do and
-asks before it starts, and its Run still asks its own Go. Otherwise the card names
-**Stage** or **Deploy**. A declared Go uses the existing answer buttons. The host checks
+current head, on forge answers read within two merge-watch rounds. These Tasks also
+carry the **Needs you** mark. Each counts once, even with several ready merge requests.
+The card stays in Review & test and the **Needs you only** filter keeps it visible.
+
+On a finished implement Run, **Release** merges, tags and deploys. **Merge** in the
+menu merges and stops. A merge into a Shared branch offers **Merge** alone.
+Taking either offer gives your first Go for the proved head. If the head moves or an
+approval is withdrawn, that Go no longer holds. **Release set…** lists ready requests
+whose offers support a set. Tick each head you approve, then choose **Release selected**.
+That gives the first Go for each selected head. You can also take one request's offer
+from the menu. A request that loses readiness loses its shipping actions.
+
+The handoff mark clears while the Release Run works. An open Go for **Merge**,
+**Stage** or **Deploy** needs you again and uses the existing answer buttons. The host checks
 Merge and Stage from an MR against Ready to release, and Deploy against its recorded
 stage proof for that head or tag. A stale answer, moved head or failed gate takes it out;
-a Go that no longer holds appears in Needs you and says why. A Stage Run asks no Go.
+a Go that no longer holds appears in Needs you and says why. Merging or closing the
+request removes its handoff. A Stage Run asks no Go.
 Entering Ready to ship raises no notification. Cards here show the most recent change first.
 
 **Needs you** is one card per Task that has stopped for you: an open decision you answer
@@ -751,7 +759,8 @@ core reports working, or whose check Collie is running, is never silent. Nor is 
 teammate's approval, review threads resolved, its turn in a Helle claim's queue, production
 carrying a deploy: it stays under Working and says what it waits for and on whom
 (`Waiting for CI and a teammate's approval on group/app!345.`), with no notification and
-nothing in News. Once such a wait outlasts its patience — 2 hours where nobody acts, 2 days
+nothing in News. An approval wait needs you only when the forge says you can approve.
+Once such a wait outlasts its patience — 2 hours where nobody acts, 2 days
 where a person does — it parks, and the card goes to Needs you. A parked card carries one
 more line naming its [**Park cause**](../CONTEXT.md) and what that cause lets Collie do —
 `Parked: ci-job-absent · Collie rechecks`,
@@ -984,9 +993,10 @@ count, so a GitHub checkout that also has an old GitLab remote is GitHub. A chec
 any other host has no forge; generated branch naming and the merge request step both
 refuse it and name the host.
 
-`collie board` and chat open with a header sentence that counts the whole Herd: `One task is
-waiting on you. 1 ready to release, 2 waiting on you. 4 working, 1 gone quiet.` — the
-middle counts being this week's endings. Desktop's board opens with its headline instead
+`collie board` and chat open with a header sentence that counts the whole Herd.
+In `3 tasks need you (1 ready to ship). 2 in Waiting on you. 4 working, 1 gone quiet.`
+the three include the ready Task. Only the separate **Waiting on you** count is limited
+to this week's endings. Desktop's board opens with its headline instead
 (see above), amber while anything needs you, and its toolbar gives each Subscription's
 busiest window in a few characters — `claude 31% · chatgpt 2%`, naming the model where a
 model's own window is the busiest (`claude Opus out`) — amber from 70%, red from 85% and `out` once
@@ -1530,6 +1540,84 @@ Connections; a Project with neither a Linear project nor a repository offers **R
 **Link Linear…**; and an archived Project's backlog offers no New Task. A Machine whose Collie host is
 too old to read backlogs says "Upgrade this Machine's Collie host to see its backlog".
 
+Each Linear issue whose Task this Machine holds also says whether its work is finished, and
+why not. It is finished when the Task has at least one merge request that is not closed
+unmerged, every such merge request is in production, and none of the Task's Runs is going.
+Production is asked of the forge each time the backlog is read, never on a clock: a merge
+request already recorded in production counts as it is, and a merged one is in production
+once the forge's production environment carries its merged commit. A repository with no
+production environment counts a release tag that contains the merge instead: GitHub's latest
+published release, or on GitLab any tag on the commit. A production environment that does not
+carry the merge always waits, whatever the tags say. With neither an environment nor a tag the
+issue is unjudged ("No production environment and no release tag"). A forge that cannot be read
+leaves it unjudged with the forge's reason, and an issue whose Task another Machine
+holds is not judged here ("Its Task is on <Machine>"). Nothing is moved in Linear by reading.
+
+When a read of the backlog's first page finds finished issues, the host suggests moving them:
+one Proposal for the Project, one `linear_complete` per issue, to the issue's team's completed
+state of lowest position, read from Linear and never assumed to be "Done". The backlog answer
+carries it as `suggestion`: its id, hash, the state's name, the issues and `states`, the state
+each issue moves to, which differs by issue when the Project's issues are in teams whose
+completed states differ. Only a human's yes
+moves them, and it never expires: Desktop, `collie confirm <id> --hash <hash>` at a terminal,
+or chat carrying your words. An agent's yes is refused, since it waits for the operator. On the
+yes each issue is read again: one Linear already completed or canceled, or that someone moved
+out of the state it was suggested from, is skipped and named; the rest are moved and read back.
+When the finished set changes, the host records a new suggestion and declines the old one
+itself; an issue the forge could not be read for this time does not change it, unless what was read
+says it waits. You may leave issues out of the yes (`--skip` on
+`collie confirm`, an unticked issue in Desktop): those stay as they are, and are suggested
+again only when another issue is finished. After a yes, an issue whose move failed, or that
+was skipped because it had moved, is suggested again on the next read. Declining it yourself
+is Not now: the backlog answers it with `putOff`, and nothing is suggested again until another
+issue is finished. Your later yes to the suggestion you put off still moves it, while it is the
+Project's latest; once another issue is finished it is replaced, and the yes is refused. An
+issue of a put-off suggestion that is no longer finished (its Task has a Run going again, or a
+merge request stopped counting, even while its forge cannot be read) is marked `stale` in it, and Desktop leaves it unticked; the
+suggestion and your Not now are kept, and the issue's return is not counted as another issue
+finished. A suggestion kept because the forge could not be read for one of its issues marks
+another that is known to wait `stale` the same way. A suggestion names each issue by its
+identifier in Linear now, so one that moved team shows its new one, while the Proposal, its hash
+and its indices stay as they were. Before any yes moves anything, the host reads the issues it would move from Linear again, in one
+read, and refuses the yes, moving nothing, if one has left the Project, cannot be read, or has a
+fact that says it waits: no merge request, one still open, one waiting for production, neither a
+production environment nor a release tag, or a Run of its Task going. A forge that cannot be read
+does not refuse it by itself, though the backlog shows that issue unjudged with the forge's reason. Once
+you have said yes, a repeated yes or Not now is refused as already confirmed, before anything
+is read again. Moving needs the Machine's Linear key to have
+write access; a key without it fails the move with Linear's message and "give this Machine's
+Linear key write access".
+
+A move can be undone. The backlog answer's `moved` names the issues of the newest yes, each with
+the state it was moved to, and
+Undo (`linear_move_back` with the issue, from Desktop, `collie act` at a terminal, or chat
+carrying your words) moves each back to the state it was suggested from. It is refused, and
+Linear is not written, when the issue is no longer in the state Collie set, since someone has
+changed it since, and the refusal names the state it is in now. An issue is moved back once:
+after that `moved` says it can no longer be, and Collie does not suggest it again, since you have
+said it is not done; you move it in Linear yourself when it is. Like the yes, only a human may undo: an agent's
+`linear_move_back` is refused with the reason.
+
+On Desktop's **Backlog** tab the suggestion is the Done row above the table: "3 issues look
+finished. Move them to Done in Linear?", naming the team's state, with each issue ticked, its
+title and its evidence ("Merge request merged", "In production" or "Released in <tag>", "No Run
+going"), and a line naming the merged issues still waiting for production. A suggestion kept
+while the forge cannot be read shows that issue's reason in place of the production evidence.
+Issues bound for different states are named with theirs: "Move PAY-1 to Done; OPS-2 to Shipped
+in Linear?", with **Move 1 to Done, 1 to Shipped**. Untick an issue to
+leave it as it is: the row counts what is left out ("1 left as it is") and **Move 2 to Done**
+moves only the ticked ones, and is disabled with none ticked. **Not now** declines it; the row
+then reads "3 issues look finished. You said not now." with **Show the suggestion**, which draws
+the issues again with their ticks and **Move**, sending nothing; that Move says yes to the
+suggestion you put off. A move Linear did not carry out, or an issue skipped
+because it had moved, is shown with its reason; an issue you left out is not. For a day after a
+move the tab shows a receipt, "Moved 2 issues to Done in Linear 3 hours ago: PAY-1, PAY-2", with
+**Undo**, which moves back each issue that still can be and names those that no longer can; each
+issue Linear refuses to move back is shown with its own reason, named by the issue. An archived Project shows the
+row and the receipt but offers no Move, Not now or Undo. Each judged row of the table
+says its why, such as "Merged, waits for production", where New Task would be, beside its Task
+link. A Machine whose Collie host does not judge finished issues draws none of this.
+
 `collie task intake-issue --issue '#12' --project <id>`, or `issue_intake` in chat, takes a
 repository's issue in as a Task of the Project, as `linear_intake` does for Linear. The same
 issue again opens its Task on this Machine unless `--distinct`; unlike Linear, Machines do not
@@ -1600,6 +1688,87 @@ that opens the artefact, and once the artefact is removed it is drawn as its wor
 "(no longer attached)". The Project Manager may attach one too, and its row says so; only you
 remove one. An archived Project's list is read-only. A host that does not keep
 a Project's artefacts shows no list.
+
+### A Project's Project Manager tab
+
+While a Project's host serves its Manager's face (see [Project Managers](#project-managers)),
+the Project's page has a **Project Manager** tab. A host that serves no face, or refuses the
+`manager` call, draws no tab, and the page stays as it was. When the face goes while the tab
+is open, the page goes back to the Project's board and the terminal is let go. Opening the tab sends
+`manager_open` and draws the Manager's core terminal, framed "Project Manager" with its
+status, harness · model · effort and Machine, as Go to pane draws a Run's agent.
+
+Above the state strip, choose the Manager's **harness**, **model** and **effort** from
+the same dropdowns as Flock chat. The options come from the Project's Machine. A disabled
+harness says why it is unavailable. You can also type a model ID. Effort is disabled when
+the model lists no levels. While a fallback runs, the dropdowns show the first choice in
+the Project's agent chain and the terminal frame shows what is running.
+
+Each change saves immediately for this Project through `manager_set`. The dropdowns wait
+for the host to report the saved choice before you can pick again. If that read fails,
+**Retry reading Manager** fetches the choice without repeating the save. Changing harness clears
+the model and effort overrides. Changing model clears the effort override if the new model
+doesn't list that level. Choose **Default** for effort to inherit the Flock's `manager.effort`.
+A live Manager rotates to the new settings. The header says "Your default" while the
+Project follows the Flock, or "Overridden for this Project" with **Back to default** to
+restore all three Flock settings, including fallbacks.
+
+Above the terminal a strip says its state (Asleep, Woken, Working or Waiting on you), what
+woke it and how long ago, or "Paused" while it is paused. A News wake names the newest urgent
+item it carried (the newest item when none was urgent), that item's Task and how many more it
+carried, such as "a pending Choice on Refunds and 1 more", where the `manager` call names
+them; a message, check-in, resume or rotation is named as that even when it carried News, a
+turn wake that carried only a rotation held through the turn (Rotate now or a size rotation) is
+named as that rotation, here and in News & wakes, and News left uncarried is not counted. In
+News & wakes, any other wake that rotated keeps its cause with the rotation beside it, such as
+"by its resume, rotated (asked)". The strip also says today's turns, its cache ("warm, cools in N min" for 5 minutes
+after its last turn ended, then cold) and its context. **Wake now** sends `manager_tell`, and
+**Pause** and **Resume** send `manager_set`; what the host says of an action, a refusal
+included, shows on the tab. While the Manager runs on a fallback, a notice says what it moved
+to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran out". The tab reads the
+`manager` call again after each of its actions and each change to the face, and a failed
+read is shown there and read again rather than hiding the tab. A rotation attaches the new
+terminal, even under the same name. Files pasted or dropped on its
+terminal are placed on the Project's Machine.
+
+Beside the terminal, three tabs:
+
+- **Handover**: what the Manager owes and waits on, as `collie_handover` reports it.
+- **News & wakes**: each recent wake with what it carried, what is held for the next one, the
+  wake policy as the host applies it (urgent News waits for a working Manager's turn to end,
+  routine News goes only while its cache is warm, or always waits under "Routine at the next
+  wake", and a paused Manager takes no wakes), quiet hours, and the routine and check-in choices, each saved with
+  `manager_set`.
+- **Agent** shows the agent chain. Only fallbacks are editable here. Edit the comma-separated
+  list and choose **Override** to save it for this Project. An empty list turns off fallbacks.
+  The list follows the host until you edit it. Usage, with the running agent's subscription window
+  as its Project's Machine last read it (Claude for Claude Code or an `anthropic/` model on pi
+  or OpenCode, ChatGPT for Codex or an `openai-codex/` model on them, none otherwise), the
+  rotations and **Rotate now** (`manager_rotate`) are below.
+
+On the Project's **Board** tab the Manager's rail stands where the Project chat would: its
+state, what woke it, **N waiting on you** while Tasks need you (it opens the tab), the start of
+its handover, **Open**, and **Ask or tell the Project Manager…**, which sends your words with
+`manager_tell`. The words stay in the box until the host takes them, unless you edited them after
+sending. **Send** waits for the host's answer before it sends again, and so does a **Try
+again** of a failed ask. While the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
+chat of its own. At 1440 points wide and up, the same harness, model and effort dropdowns and default
+controls appear under the rail's title. Both headers follow changes to the Project's override
+from other clients even while the Manager is paused. In a narrower window the rail folds to a strip above the
+board with only its state, what woke it and what waits on you. The sidebar draws the
+Manager's state glyph on its Project's row (Asleep, Woken, Working or Waiting on you, named
+"Project Manager: <state>"); a Project with no Manager has none.
+
+**Send to Project Manager**, on the bar that counts selected cards, sends their references to
+their Projects' Managers. Cards all of one Project's open its **Project Manager** tab and are
+typed into the Manager's terminal as one paste with a trailing space and no Enter, as
+**Send to…** types; cards of several Projects go to each Manager with `manager_tell`, and so do
+references whose Manager terminal cannot be drawn, or is left for another page before it
+draws. A card on one Machine goes to its Project's
+Manager on the Machine that keeps the Project.
+
+Settings › Agents lists `manager.agent`, `manager.effort` and `manager.fallbacks` under
+"Who does the work", beside the steps' own agent and fallbacks; an edit sets the Flock's value.
 
 ### A Project's Linear project
 
@@ -2049,6 +2218,71 @@ menu adds **Copy attach command**, which copies the command the host answered (`
 <task>-chat`), so the same session can be opened from a shell. A host too old to start a
 Task chat opens the chat Desktop draws itself beside the Task, as before, with no error.
 
+**New Task**, in the title bar on every page and as the "+" on the Planning column, starts a
+Task by planning it. Type the goal and press **Create and open its chat**: Desktop queues the
+Task (`create_task`) on the Machine of the Project in view, in that Project, or on this
+computer, then asks its host for the Task chat (`task_chat`) and opens the new Task's record on
+**Plan & chat** with that chat attached. The form stays open until the Task is made. The line
+under the goal says where it plans, "Plans at the Projects root on vm-mk." by default: a new
+Task's words are a goal, so no model call places them. **Change…** lists the Machine's
+checkouts under its Projects root (those with a GitHub or GitLab origin); choosing one plans
+in a planning checkout of it instead, sent by its path, and the line names it. The form asks
+for nothing else: the chat is Claude Code. A host that does not take `task_chat`'s
+`workspace` is asked again without it and opens its chat as before, with no error; one too old
+to queue a Task says so in the form. If the chat does not open, Plan & chat says why, with
+**Try again**, which asks for the same Task's chat again.
+
+On **Plan & chat** you plan with the Task chat, and the panel beside it shows what the chat
+writes. The chat writes the plan to the Task spec (`task_edit_spec`), and the panel draws its
+current revision as the board says it moved: the objective, then each ticket with its number,
+title, how many acceptance criteria it has and its repository. **Read and review** opens the
+plan reader on the spec beside the chat, with the spec and each ticket as its files (a ticket as
+Hand to Collie writes it), rendered or raw; **Back to the plan** returns to the panel. Before the chat has written one, the panel says "No spec yet". Below the
+spec, the host says whether the plan is ready to hand over: "Ready to hand over" with the
+revision's ticket and criterion counts, or, under "Before it can be handed over", each thing
+still missing in the host's words. Desktop never decides this from the spec itself. Once a Run
+was started from that revision, the panel names it instead. A host too old to say shows the
+spec with no readiness. A Task whose Run has a plan shows that plan, as below, under the spec
+when the Task also keeps one. The whole panel scrolls as one, so every question, ticket, **Read
+and review** (beside the revision) and the readiness under the Run's plan can be reached however
+long the spec is. In either reader the list of files scrolls on its own, so the last ticket of a
+long plan opens like the first. While the Task is in Planning, the spec reader holds
+**Approve: Hand to Collie…** under its bar, outside the spec's scroll so it stays in reach, which opens the same Hand to Collie form, and the
+Task's header hides its own Hand to Collie while the reader is open. Until the host says the
+plan is ready, it says what is still missing in the host's words instead, wrapped to the
+reader's width and scrolled with the spec, so a long list never pushes the spec out of reach; while the host's ready revision is newer than the one shown, it names that
+revision and waits for it to be read. There, on a Machine whose Collie takes comments for the
+Task chat, selecting text in the spec or a ticket opens the comment box, before any Run exists;
+those drafts are the Task's own, and go as plan comments do below. In either reader the drafts sit
+beside the file only where the reader is wide enough for its files, a readable file and the
+drafts; otherwise they sit under the file and share its height, the drafts, recipients and Send
+scrolling together, so they never cover its controls. Drafts already written stay listed and
+editable even when the Task chat has refused them; with no other recipient, Send says nobody can
+take them yet. Outside Planning the reader
+has no Approve and takes no comments.
+
+**Hand to Collie** in Desktop starts the Run from a ready plan with one click. It is on the
+panel under the readiness, as the Planning card's button and in the Task's header, and only
+while the host says the plan is ready; once a Run was started from it, the card and header
+say "Handed to Collie as <run>", in Planning and after it, beside the Task's other actions. It opens one sentence, such as "Build it with
+implement on vm-mk, in collie, from spec revision 3: 4 tickets, 11 criteria. When the merge
+request is open, ask me.", and **Start the Run**, which sends that revision once.
+**Change…** shows the Machine, which is the Task's own, and offers the Workflow (only those
+that build from a work source), its inputs at their defaults and the workspace, which starts
+as the checkout the Task chat planned in; emptied, it is the Projects root. A workspace you
+type is read with Enter, and Start waits until its Workflows are read. A refusal stays in the
+form in the host's words; a revision that moved since offers **Reload the summary**, which
+starts again only a newer revision that is ready. An answer that comes back after a Reload is
+named as that older revision's ("Revision 3 was refused: …", or the Run it started) and leaves
+the newer one startable. A Run started from the revision while the
+form is open, from anywhere, is named there and turns Start off. A host that takes no `task_start`
+shows no Hand to Collie.
+
+The Task's open Decisions show above the plan, under **Needs you**: each Run's question with the
+same form its card and Overview answer it with, and a Proposal, such as an agent's hand-over
+waiting for your yes, with **Review…**, which opens the card's proposal to read and confirm.
+An answer given here, on the card or in chat clears it everywhere with the next board update.
+
 **Send to…**, on a card's menu and on a Task's Overview, types the Task's reference, such as
 `vm-mk:task-fc021352`, into a terminal: one paste with a trailing space and no Enter, so you
 finish the sentence yourself. It lists the panes drawn now (a record's shown, split and Flow
@@ -2056,7 +2290,9 @@ Step panes, and every pop-out window), then each live Task chat that is not draw
 status. Choosing a pane types into it and focuses it, bringing a pop-out window forward;
 choosing a Task chat opens its Task's record on it, as **Chat about this Task** does, and types
 once its terminal draws. Leaving that record or its Terminal tab before then types nothing, nor
-does a host that does not open the chat. Dragging a card onto a pane is not offered yet.
+does a host that does not open the chat. While the Task's Project has a Project Manager, the list
+ends with it; choosing it opens the Project's **Project Manager** tab and types once its terminal
+draws. Dragging a card onto a pane is not offered yet.
 
 The quick switcher (**Ctrl K**) lists terminals too, under **Terminals**: each board Task's
 Task chat, live ones first with their status and the rest as "Not started", then the panes
@@ -2693,8 +2929,8 @@ a Run whose details are not on its Machine says so, and a Machine out of reach s
 banner. A card's record is its Task's page, which opens on **Overview** unless the board asked for a
 tab or a jump chose one, or the Task is in Planning: then **Plan & chat** leads the tabs, Overview
 second, and the page opens on it; a Run's record opened outside a Task opens on **Flow** where the host
-supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the plan with a
-button that opens the Task's chat; **Flow**; **Review & test**, the workspace that says whether the Task is ready to ship (below), with a
+supplies one. The page has six tabs, in order: **Overview**; **Plan & chat**, the Task chat beside
+the plan panel; **Flow**; **Review & test**, the workspace that says whether the Task is ready to ship (below), with a
 switch between the review and the diff where the Run has both; **Evidence**, with **Artefacts** and **Log** folded
 under it; and **Agents**, the live pane. A tab with nothing to show is left out: a queued Task
 has only Overview and Plan & chat, an ended Task with no live agent has no Agents, and a Run with no checks, files, artefacts
@@ -2747,7 +2983,7 @@ you leave, and one still being read then waits for Play. A jump to a finding lan
 target instead. Closing the record, or opening another Task's, forgets every place.
 Switching Runs in the same Task resets those tabs but keeps the Flow and its selection.
 
-The record's **Plan & chat** tab renders the spec, read whole from the host where it is longer than the
+Where the Task keeps no spec, the record's **Plan & chat** tab renders its Run's plan, read whole from the host where it is longer than the
 details carry, and lists the tickets, each expanding
 in place, read from the host when first opened. Where the spec has two headings or more, a
 contents list above it names those of levels 1 to 3, and pressing one scrolls its heading to
@@ -2868,7 +3104,12 @@ builder), a role the Run has a live agent in, or one of its live agents, labelle
 Agents tab labels them; a Run on a Machine whose Collie predates addressed deliveries
 (board protocol 3, or a saved board) offers only its live agents, with the planner first
 for plan comments and otherwise its live builder —
-and **Send**. Your explicit recipient choice takes precedence. Plan comments ask for revision
+and **Send**. While the Task is in Planning, **The Task chat** is listed first and chosen: Send
+gives it every draft as one message (`task_chat` with `text`), the same message a builder
+would get, and starts the chat if none is live. Only a Machine whose board says its Collie
+takes that text (`taskChatText`) lists the Task chat; an older one lists the other recipients
+only, and so does one that refused that text once, until its next board. While the Task chat is taking them, that Task's Send waits, and what it answered is said
+on that Task's record only. Your explicit recipient choice takes precedence. Plan comments ask for revision
 without answering the Run's next-choice menu. The line it leaves says whether the agent was
 seen to take it, or whether the message is queued durably until the agent is idle.
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits
@@ -2988,9 +3229,15 @@ with the Machine's name. A Machine whose Collie is too old to answer is named wi
 Collie on <machine>", and the others still answer.
 
 The Flock chat can ask Project Managers a question with `collie_ask_managers`, naming each
-Project as `<machine>:<project>`. The question is a turn in that Project's own chat, so the
+Project as `<machine>:<project>`. A Manager its Project's host runs is told the question
+with `manager_tell` and asked to answer with `manager_reply`; the tool says "asked; its answer
+will arrive here as News" at once, and the answer comes to the Flock chat as News. A
+`manager_tell` whose reply was lost is said as not confirmed, with its request id, rather than
+as not asked, since the Manager may have it already. For a
+Project whose host runs no Manager, or whose Manager is paused, the question is a turn in that
+Project's own chat, so the
 question and the Manager's work stay in the Manager's conversation. All the Managers are asked
-at once. A Manager that is busy answers when its turn ends. The Flock chat waits up to 10
+at once. A Manager that is busy answers when its turn ends. A Project chat that closes mid-question, because its host's Manager has started listening, is said as not answered; one that fails, such as when it cannot save its session, says why. Either way the other Managers' answers still come back. The Flock chat waits up to 10
 minutes for each one. A Manager that has not answered by then is listed as not answered yet,
 with its conversation, and keeps working: its reply appears in its Project chat. The Flock chat
 hears only the Manager's final reply, listed under its Project and conversation. The tools the Manager used,
@@ -2998,15 +3245,24 @@ what it read and its earlier messages stay in its own chat. A Manager answers an
 nothing. The Flock chat acts on the answers with its own tools. Only the Flock chat asks;
 a Project's or a Task's chat is refused.
 
-The Flock chat is your overseer: it answers, decides and routes, and does no work itself,
-so it is free to talk while the work runs. It reads files but has no tool that writes or
-edits one and no shell, on any harness. Asked for real work, it makes a Task with
-`create_task` and starts a Workflow on it, and the Task reports to the conversation that owns
-its News: its Project's chat, or the Flock chat for a Task in no Project. Asked about a
-Project, it asks that Project's Manager with `collie_ask_managers` and says the answer came
-from there. When it needs your choice, it asks with the option it recommends first, labelled
-"(Recommended)", and each option's evidence in its description. A Project's or a Task's chat
-keeps every tool below.
+The Flock chat acts for you with every tool a Project's chat has, on every harness. It
+prefers to turn long or multi-step work into a Task, so it stays free to talk while the work
+runs: it makes one with `create_task` and starts a Workflow on it, and the Task reports to the
+conversation that owns its News, its Project's chat or the Flock chat for a Task in no
+Project. Ask it to do the work itself and it does. Asked about a Project, it asks that
+Project's Manager with `collie_ask_managers` and says the answer came from there. When it
+needs your choice, it asks with the option it recommends first, labelled "(Recommended)", and
+each option's evidence in its description.
+
+On your words, any chat (the Flock chat, a Project's or the Home's) writes a Project's
+description with `project_describe`, accepts, rewords or declines a waiting description or
+guidance proposal with `confirm` or `decline`, and hands a ready spec to Collie with
+`task_start` at once, as you would on the board. An agent acting without your words, such as a
+Project's Manager in a turn Desktop or the Flock chat started, proposes instead: the
+description or guidance waits on About or Guidance for your answer, and its hand-over waits on
+the Task for your yes. A Project the Flock chat creates with no Machine named goes to this
+computer's Machine, as **New Project** does. With several Machines reachable and none of them
+this computer, it is refused with "Name the Machine", and nothing is created.
 
 A Project chat's Manager acts on its own only on the Tasks in its Project now. The Project
 chat names its Project with each request it sends a Machine. When the Manager acts without
@@ -3016,12 +3272,11 @@ Project, or never in this one, is refused with "not in this Project", and nothin
 you say in a Project chat carries your own authority, so the Manager can still act anywhere you
 ask it to.
 
-It reaches files as you could, and asks first for none of it. On this computer a Project's
-or a Task's chat has Claude Code's own Read, Glob, Grep, Write, Edit and Bash, and the Flock
-chat only Read, Glob and Grep, naming files by absolute path: its
+It reaches files as you could, and asks first for none of it. On this computer every chat
+has Claude Code's own Read, Glob, Grep, Write, Edit and Bash, naming files by absolute path: its
 working directory is Desktop's state directory, where Claude Code keeps the transcript. On
-every Machine a Project's or a Task's chat has `collie_read`, `collie_glob`, `collie_grep`,
-`collie_write` and `collie_edit`, and the Flock chat only the first three; they take the arguments Claude Code's tools of those names take, with a path
+every Machine every chat has `collie_read`, `collie_glob`, `collie_grep`,
+`collie_write` and `collie_edit`; they take the arguments Claude Code's tools of those names take, with a path
 written `vm-mk:/var/log/app.log`. That Machine's host answers each over the chat's channel,
 never ssh around it. A read gives numbered lines, from at most the first 8 MB and 2000
 characters of each line; an image as the image where it is at most 2000 px on its long
@@ -3112,7 +3367,7 @@ Desktop starts `pi --mode rpc` on its login PATH, with Collie's system prompt an
 Explicit system and append sources exclude your `SYSTEM.md` and `APPEND_SYSTEM.md` files.
 None of your Pi extensions, skills, prompt templates or context files loads. Its own
 `read`, `bash`, `edit`, `write`, `grep`, `find` and `ls` tools reach this computer without
-asking first; the Flock chat's Pi is given only `read`, `grep`, `find` and `ls`. Pi missing from PATH is said in the chat.
+asking first, in the Flock chat as in a Project's. Pi missing from PATH is said in the chat.
 
 On Pi the chat has your MCP servers too: those in Pi's own `~/.pi/agent/mcp.json`, and the
 user-scope servers Claude Code has in `~/.claude.json`, which Desktop gives Pi when each
@@ -3151,11 +3406,11 @@ for another reason is reported as `<server>: could not connect: <Codex's error>`
 it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
 Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
-other harnesses, and Collie's system prompt goes in as developer instructions. The Flock
-chat's thread instead runs in Codex's `read-only` sandbox with `features.shell_tool = false`:
-with no shell it still views a local image with Codex's own `view_image`, reads other files
-only on a Machine, through `collie_read`, `collie_glob` and `collie_grep`, and cannot read a
-PDF by the path Desktop lists. Collie's tools,
+other harnesses, and Collie's system prompt goes in as developer instructions. Under that
+`never` policy Codex approves an MCP tool call on its own only because the thread's
+permissions are unrestricted, and Desktop pre-approves the tools of its own `collie_desktop`
+server besides: the chat can act, and Collie's host still decides what each action may do.
+The Flock chat's thread runs exactly as a Project chat's, shell and all. Collie's tools,
 the Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
 as Pi's, under the private server name `collie_desktop`, given to each thread with the others, with the token in the child's
 environment and the 24-hour tool timeout. Unset, the model is Codex's own configured one, at
@@ -3169,9 +3424,8 @@ ends the session with what it printed. A question Codex's App Server asks the cl
 such as an elicitation, is refused, so the turn goes on.
 
 What Codex cannot take is said here rather than dropped: it has no PDF input, so a PDF goes by
-the path Desktop lists in the message, which a Project or Task chat's Codex reads with its
-shell and the Flock chat's cannot; claude.ai connectors do not reach it; and nothing stops a
-Project or Task chat's shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
+the path Desktop lists in the message, which Codex reads with its shell; claude.ai
+connectors do not reach it; and nothing stops its shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
 like), which Claude Code's and Pi's chats refuse. Codex could refuse them only with its
 sandbox, which needs user namespaces this computer may not give it.
 
@@ -3261,9 +3515,7 @@ directory's `attachments/`. The model is handed your words, then a block of Desk
 listing each file's name, type, size and the path of that copy, then each image as an image,
 each PDF up to 4 MB as a document on Claude, and each UTF-8 text up to 100 KB as text headed with its
 name; Pi receives PDFs by the listing alone. Anything else, or anything larger, is in the listing alone, so the model can read it
-there with its file tools or shell. The Flock chat's Codex cannot open an attachment by its bare
-path; it reads the lines of a text too large to inline with `collie_read` while Desktop's own
-Machine is connected. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
+there with its file tools or shell. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
 original is what a Run gets. The message shows its chips at once, and again when the
 conversation is read back after a restart; a copy Desktop no longer has shows its name alone. An image
 whose size Desktop cannot read, or that is still over 2000 px, goes by the listing alone.
@@ -3302,9 +3554,15 @@ table or a diagram scrolls, within itself. The record's markdown wraps the same 
 Each conversation hears its own News. A Project's chat hears its Project's items; the Flock
 chat hears every other item, and says why it came there: no Project owns it, its Project is
 archived, or its Project is not reachable from here (no board Desktop holds lists it). A
-Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat for
-every unarchived Project from the start, and its harness starts only with its first turn, so
-a Project's chat nobody has opened still hears and speaks first. News reaches a chat from
+Project whose host runs its [Project Manager](#project-managers) has no chat in Desktop: its
+Manager hears its News on the host, and no Desktop chat does: a chat Desktop opened for it
+before its Manager listened is closed once it does. While that Manager is paused,
+its Project's News comes to the Flock chat instead, saying "its Project's Manager is paused". A
+Task's chat hears none. Each item names its Machine, Run and Task. Desktop keeps a chat from
+the start for every unarchived Project whose host runs no Manager, and its harness starts
+only with its first turn, so a Project's chat nobody has opened still hears and speaks first.
+A Project whose Manager is paused gets a chat only when the Flock chat asks that Manager a
+question. News reaches a chat from
 every Herd on every Machine as one batch: what matters most first —
 decisions, then consequential outcomes, then what is worth trying, then the routine — and
 by time within each, a screen's worth, saying per Machine what it left out ("and 7 older
@@ -3394,9 +3652,8 @@ a Machine's host gives it to Desktop's door alone and refuses every other (a cha
 a Run's agent, the CLI) without a word of it. No chat has a tool that reads it, and a chat's
 file tools are refused those stores and `~/.claude/history.jsonl` and
 `~/.codex/history.jsonl`: `collie_read`, `collie_glob` and `collie_grep` on every Machine,
-and, on Claude Code and Pi, its own file tools on this computer and a Project or Task chat's
-shell, where a file's path leads into one, through `~`, `.` or a link, a grep starts above one,
-or a shell command names one; the Flock chat has no shell, and a Codex chat's shell is not
+and, on Claude Code and Pi, its own file tools and shell on this computer, where a file's path leads into one, through `~`, `.` or a link, a grep starts above one,
+or a shell command names one; a Codex chat's shell is not
 guarded at all, as the Codex paragraph above says. Other tools, such
 as `collie_direction`, may mention a store freely. A Claude Code or Pi shell command that reaches one without
 naming it, such as `grep -r` over your home, is not caught: only an OS sandbox around the
@@ -4217,6 +4474,7 @@ the claims ([`stage`](workflows.md#stage)).
   "quiet_ms": 600000,
   "idle_close_ms": 3600000,
   "memory_hold": 10,
+  "cpu_hold": 1.5,
   "check_concurrency": "auto",
   "board_quiet_ms": 300000,
   "run_model": true,
@@ -4325,6 +4583,10 @@ A message you type into a Claude agent restarts its idle time.
 
 `memory_hold` ("Hold new work below free memory") is the percent of this Machine's total
 memory under which it is [Short of memory](#short-of-memory). 10 by default; 0 means never.
+
+`cpu_hold` ("Hold Checks at high CPU load") sets the one-minute load per effective core
+at which [Checks wait for CPU](#waiting-for-a-check-slot). It takes a positive number
+(default `1.5`) or `off` on this Machine alone.
 
 `check_concurrency` ("Checks at once") is how many Checks this Machine runs at once:
 `auto`, the default, or a whole number of at least 1. It is this Machine's own and is not
@@ -4596,9 +4858,9 @@ and your own lists still apply. Collie never writes `soft_deny` or `hard_deny`, 
 
 1. **This session**: the agent, its Run, Workflow and Machine, started by your Collie.
 2. **Checkout**: its directory, `origin`'s URL, and its branch, which is one of:
-   "which this Run created"; "which this Run created, and which the forge reports protected
-   or could not say"; "which this Run was given and did not create"; or "detached at the
-   default branch" for a roaming checkout.
+   "which this Run's Task created"; "which this Run's Task created, and which the forge
+   reports protected or could not say"; "which this Run was given and did not create"; or
+   "detached at the default branch" for a roaming checkout.
 3. **Collie**: the `collie` CLI, the `collie_*` MCP tools and the state directory are your
    own installation acting on your own Runs, not a shared resource.
 4. **collie-delivery messages**: what a [Delivery](../CONTEXT.md)'s sender line means, and
@@ -4611,17 +4873,23 @@ and your own lists still apply. Collie never writes `soft_deny` or `hard_deny`, 
 
 `allow` adds:
 
-- **History on the Run's own branch**: `git commit --amend`, a rebase onto the default
-  branch, and `git push --force-with-lease` of that branch to `origin`, and nothing on any
-  other branch. Only where the Run created the branch, and the forge says, when the agent
-  is launched, that it is unprotected.
+- **History on the Run's Task's branch**: `git commit --amend`, a rebase of that branch,
+  and publishing the rewritten head with `collie run publish <run> --force-with-lease`,
+  which the host pushes with a lease at the head the Task last published there. That
+  publish is the only way rewritten history reaches `origin`: the allowance never names a
+  raw `git push --force-with-lease`, nor any other branch. Only where a Run of the same
+  Task, this one included, created the branch, the agent works in a checkout of the same
+  clone (any worktree of it, even once the creating Run's checkout is removed), and the
+  forge says, when the agent is launched, that it is unprotected.
 - **Your stated intent**: an action your starting words name directly and specifically, on
   this Run's repository. Only where entry 5 is there.
 
-**"The Run created the branch"** is recorded when its checkout is placed: the branch was
-neither a local branch nor on `origin` before. A checkout that already existed, a branch
-the Run was given, such as another person's merge request under review, a roaming
-checkout, and a Run recorded before this was kept never created one.
+**"The Run's Task created the branch"** is recorded when a Run's checkout is placed: the
+branch was neither a local branch nor on `origin` before. A follow-up Run placed on that
+branch has every record its Task holds for a branch of that name, and its launch takes the
+one on its own checkout's origin and clone. A checkout that already existed, a branch given outside the
+Task, such as another person's merge request under review, a roaming checkout, and a Run
+recorded before this was kept never created one.
 
 **"Unprotected"** is read from the forge at each Claude launch, since a branch the Run
 created can match a rule already (a new `release/*` branch, say). The branch is protected
@@ -5227,7 +5495,7 @@ of its total. Memory pressure (`full avg10` in `/proc/pressure/memory`, on Linux
 and said, but never holds work by itself
 ([ADR-draft-new-work-waits-while-its-machine-is-short-of-memory](adr/draft-new-work-waits-while-its-machine-is-short-of-memory.md)).
 `memory_hold` is **Hold new work below free memory** under Settings, in Runs: 10 percent by
-default, shared across the Flock like every setting. At 0 a Machine is never short. Each host reads its own Machine: Linux `MemAvailable` and
+default, shared across the Flock. At 0 a Machine is never short. Each host reads its own Machine: Linux `MemAvailable` and
 `MemTotal` from `/proc/meminfo`, and the pressure where the kernel has it; macOS
 `kern.memorystatus_level`, the percent available, and `hw.memsize`, with no pressure. A
 Machine whose memory cannot be read is not short.
@@ -5290,8 +5558,19 @@ A Check over the cap waits after memory and disk are read, as a memory wait does
 reads `Waiting for a Check slot on vm-mk: 8 running.`, as do the record, `collie run show`
 and `collie_run`; the Run's log says what waited and for how long; `collie verify` prints
 the line before it runs the command; and the waiting agent's Output budget does not run. It
-starts when a Check ends, or at the next read 15 seconds on. Only Checks wait: at the cap,
-Runs still start and agents still launch. Nothing waits for load or CPU pressure.
+checks for a free slot when a Check ends or after 15 seconds.
+
+Before taking a free slot, a Check waits for CPU while the one-minute load average is at
+least `cpu_hold` times the Machine's effective cores. With the default of `1.5` on 24 cores,
+load 36 already holds a Check. The card reads `Waiting for CPU on vm-mk: load 62 on 24 cores.`
+The Run's log and `collie verify` give the same reading. The Check leaves the slot free and
+reads the load and setting again every 15 seconds. It starts on the first read below the
+threshold with a slot free. The wait spends no agent's Output budget and never fails the Run.
+
+Use `collie settings set cpu_hold 2` to raise the threshold to 48 on that Machine, or
+`collie settings set cpu_hold off` to disable the CPU wait at the next read. A stop ends
+the wait. Only Checks wait for CPU or a slot. Runs still start, agents still launch and
+rising load never stops a running Check.
 
 Every Run agent and every Check starts with a **Thread budget**: `GOMAXPROCS`,
 `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to the same number.

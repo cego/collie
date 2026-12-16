@@ -207,6 +207,98 @@ fn planning(app: &mut App) {
     harness.settle(app);
 }
 
+fn planned(app: &mut App, hand_over: Value, decision: Value) {
+    use base64::Engine;
+    use collie_desktop_terminal::view::Tab;
+    const NOW: f64 = 1_789_560_000_000.0;
+    let questions = if decision["kind"] == "question" {
+        json!([decision])
+    } else {
+        json!([])
+    };
+    let task = json!({"id": "plan", "name": "Retry refunds the gateway dropped", "project": "collie",
+        "state": "quiet", "steps": [], "sentence": "Planning in its Task chat.", "age": "20m",
+        "drift": null, "held": null, "heldBy": null, "decision": decision, "questions": questions,
+        "agents": [], "children": [], "mr": null, "branch": null, "disposition": null,
+        "landed": false, "ended": null, "mrState": null, "planReady": false, "offer": null,
+        "run": "", "runs": [], "queued": true, "at": NOW - 20.0 * 60_000.0, "phase": "planning",
+        "contextSeq": 3.0, "handOver": hand_over,
+        "chat": {"terminal": "plan-chat", "harness": "claude", "model": "opus", "status": "idle"},
+        "projectId": {"installation": "inst-local", "id": "collie"}});
+    app.board.clock = Some(NOW);
+    for item in [
+        json!({"_tag": "Routed", "machine": {"profile": "local", "name": "Local"}}),
+        json!({"machine": {"installation": "inst-local", "profile": "local", "name": "Local"},
+            "message": {"_tag": "Snapshot", "installation": "inst-local", "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [{"id": "h1"}], "tasks": [task], "seq": 1,
+                "projects": [{"installation": "inst-local", "id": "collie", "name": "Collie",
+                    "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}]}}),
+    ] {
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.go_to = Some(Box::new(|_, machine, _| {
+        let mut tab = Tab::new(None, machine, 100, 30);
+        tab.shown(
+            serde_json::from_value(json!({"_tag": "Opened", "at": {
+            "session": null, "workspace": "Task chat", "tab": null, "pane": "plan-chat"}}))
+            .unwrap(),
+        );
+        let bytes = base64::engine::general_purpose::STANDARD.encode(
+            "> Plan retrying the refunds the gateway dropped.\r\n\r\n\u{25cf} I read the refund worker and the gateway client. I wrote spec revision 3\r\n  with three tickets to the Task spec.\r\n\r\n> ");
+        tab.shown(serde_json::from_value(json!({"_tag": "Frame", "bytes": bytes})).unwrap());
+        tab
+    }));
+    app.open_card("inst-local:plan");
+    let ticket = |id: &str, title: &str, repo: &str, criteria: Value| json!({"id": id, "title": title, "blockedBy": [], "repo": repo, "afterMerge": [], "text": format!("Repo: {repo}\n\n{}", criteria.as_array().into_iter().flatten().filter_map(Value::as_str).map(|c| format!("- [ ] {c}")).collect::<Vec<_>>().join("\n")), "criteria": criteria});
+    let spec = json!({"revision": 3.0, "at": "2026-09-16T09:00:00Z", "actor": "task-chat",
+        "rationale": null, "objective": "A refund the gateway dropped is retried once, then asked about.",
+        "done": null, "text": "# Retry refunds the gateway dropped\n\n## Objective\n\nA refund the gateway dropped is retried once, then asked about.\n",
+        "tickets": [
+            ticket("01", "Mark a refund the gateway dropped", "collie", json!(["A dropped refund is marked.", "It is marked once."])),
+            ticket("02", "Retry it once", "collie", if hand_over["missing"].as_array().is_some_and(|m| m.is_empty()) { json!(["It is retried once."]) } else { json!([]) }),
+            ticket("03", "Show the retry on the refund page", "payments-web", json!(["The retry is listed."])),
+        ], "source": null});
+    harness.fake.answer(
+        "taskContext",
+        Ok(
+            json!({"task": "plan", "label": "Retry refunds the gateway dropped",
+        "instruction": "Retry refunds the gateway dropped", "current": spec, "spec": spec,
+        "revisions": [spec], "comparison": null, "activity": {"posts": [], "older": 0.0},
+        "decisions": [], "unresolved": []}),
+        ),
+    );
+    harness.settle(app);
+}
+
+fn plan_not_ready(app: &mut App) {
+    planned(
+        app,
+        json!({"revision": 3.0, "tickets": 3.0, "criteria": 3.0,
+            "missing": ["Ticket 02 has no acceptance criteria."], "started": null}),
+        Value::Null,
+    );
+}
+
+fn plan_ready(app: &mut App) {
+    planned(
+        app,
+        json!({"revision": 3.0, "tickets": 3.0, "criteria": 4.0, "missing": [], "started": null}),
+        Value::Null,
+    );
+}
+
+fn plan_decision(app: &mut App) {
+    planned(
+        app,
+        json!({"revision": 3.0, "tickets": 3.0, "criteria": 4.0, "missing": [], "started": null}),
+        json!({"kind": "proposal", "id": "esc-7", "hash": "h-3",
+            "text": "Hand spec revision 3 of this Task to Collie.",
+            "actions": [{"text": "Start implement from spec revision 3", "allowed": false}]}),
+    );
+}
+
 /// A planning Task's plan after comments were sent: one ticket revised and one new since.
 fn plan_sent(app: &mut App) {
     cards(app);
@@ -1029,6 +1121,9 @@ const SCENES: &[Scene] = &[
     ("step", step),
     ("cards", cards),
     ("planning", planning),
+    ("plan-not-ready", plan_not_ready),
+    ("plan-ready", plan_ready),
+    ("plan-decision", plan_decision),
     ("plan-sent", plan_sent),
     ("review-test", review_test),
     ("review-test-release", review_test_release),
@@ -1061,6 +1156,9 @@ const SCENES: &[Scene] = &[
     ("project-backlog", project_backlog),
     ("project-backlog-linear", project_backlog_linear),
     ("project-backlog-unreadable", project_backlog_unreadable),
+    ("project-manager", project_manager),
+    ("project-manager-fallback", project_manager_fallback),
+    ("project-rail", project_rail),
     ("settings-board", settings_board),
     ("receipt", receipt),
     ("new-project", new_project),
@@ -1368,5 +1466,176 @@ fn project_backlog_unreadable(app: &mut App) {
             json!({"reason": "no LINEAR_API_KEY in ~/.config/collie/linear.env",
             "fix": "sign in to Linear in Settings, or set LINEAR_API_KEY in ~/.config/collie/linear.env"}),
         ),
+    );
+}
+
+fn manager_catalogues(app: &mut App) {
+    let machine = &app.machines[0].machine;
+    let entry = |model: &str, label: &str, efforts: &[&str]| {
+        json!({
+            "model": model, "label": label, "description": null, "efforts": efforts,
+            "defaultEffort": null, "hidden": false, "from": "harness"
+        })
+    };
+    let at = "2026-12-09T11:59:00.000Z";
+    app.pages.settings.catalogues = serde_json::from_value(json!([{
+        "profile": machine.profile, "name": machine.name, "problem": null,
+        "catalogues": [
+            {"harness": "claude", "at": at, "entries": [
+                entry("opus", "Opus", &["low", "medium", "high", "max"]),
+                entry("sonnet", "Sonnet", &["low", "medium", "high"]),
+                entry("haiku", "Haiku", &[])
+            ]},
+            {"harness": "codex", "at": at, "entries": [
+                entry("gpt-6.2-sol", "GPT-6.2 Sol", &["low", "medium", "high", "xhigh"])
+            ]}
+        ]
+    }]))
+    .unwrap();
+}
+
+/// Collie's Project Manager tab, its terminal connected and its host answering `manager`.
+fn manager_scene(
+    app: &mut App,
+    face: Value,
+    read: Value,
+    tab: collie_desktop_board::pages::manager::Tab,
+) {
+    use base64::Engine;
+    use collie_desktop_terminal::view::Tab;
+    project(app);
+    manager_catalogues(app);
+    app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");
+    app.machines[0].projects[0].manager = Some(serde_json::from_value(face).unwrap());
+    let window = |label: &str, used: f64| {
+        json!({"kind": if label == "weekly" { "weekly" } else { "session" }, "label": label,
+            "model": null, "usedPercent": used, "resetsAt": "2026-12-09T15:00:00.000Z",
+            "reached": used >= 100.0})
+    };
+    let reading = |subscription: &str, windows: Value| {
+        json!({"subscription": subscription, "account": null, "accountLabel": null, "plan": null,
+            "windows": windows, "at": "2026-12-09T11:59:00.000Z", "source": "claude-usage",
+            "problem": null})
+    };
+    app.pages.usage.machines = app
+        .machines
+        .iter()
+        .map(|shown| {
+            serde_json::from_value(json!({"profile": shown.machine.profile,
+                "name": shown.machine.name, "problem": null, "readings": [
+                    reading("claude", json!([window("5-hour", 100.0), window("weekly", 64.0)])),
+                    reading("chatgpt", json!([window("5-hour", 23.0), window("weekly", 41.0)]))]}))
+            .unwrap()
+        })
+        .collect();
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.go_to = Some(Box::new(|_, machine, _| {
+        let mut tab = Tab::new(None, machine, 100, 30);
+        tab.shown(
+            serde_json::from_value(json!({"_tag": "Opened", "at": {
+            "session": null, "workspace": "collie-manager-collie", "tab": null, "pane": "manager"}}))
+            .unwrap(),
+        );
+        let bytes = base64::engine::general_purpose::STANDARD.encode(
+            "\x1b[?2004h> Refunds ended and Ledger has a disputed review comment.\r\n\r\n\
+            I asked Ledger's reviewer to answer the dispute, and I'm waiting on you to\r\n\
+            choose whether Refunds ships this week.\r\n\r\n> ",
+        );
+        tab.shown(serde_json::from_value(json!({"_tag": "Frame", "bytes": bytes})).unwrap());
+        tab
+    }));
+    app.open_page(collie_desktop_board::shell::Page::Manager);
+    app.pages.manager.tab = tab;
+    harness.fake.answer("manager", Ok(read));
+    harness.fake.answer(
+        "projectHandover",
+        Ok(json!("2 open commitment(s).\n- review ticket 01 once its reviewer answers\n- tell mk when Ledger merges")),
+    );
+    harness.settle(app);
+}
+
+fn manager_read(wakes: Value, agent: Value, held: Value) -> Value {
+    json!({
+        "wakes": wakes,
+        "rotations": [{"at": "2026-12-08T09:00:00.000Z", "cause": "size",
+            "harness": "claude", "model": "opus", "effort": "high"}],
+        "agent": agent,
+        "usage": {"turns": 14, "tokens": 182000.0, "context": 41000.0, "perTurn": 1.4},
+        "held": held,
+        "policy": {"routine": "warm", "checkIn": "30m", "quiet": {"from": "22:00", "to": "07:00"}},
+    })
+}
+
+fn project_manager(app: &mut App) {
+    let wakes = json!([
+        {"at": "2026-12-09T11:20:00.000Z", "by": "check-in", "omitted": 0,
+            "delivery": "read", "items": []},
+        {"at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 0,
+            "delivery": "read", "items": [
+                {"key": "k1", "run": "r-1", "text": "Refunds: its Run ended",
+                    "at": "2026-12-09T11:55:00.000Z", "significance": "decision"},
+                {"key": "k2", "run": "r-2", "text": "Ledger: a review comment disputed",
+                    "at": "2026-12-09T11:55:30.000Z", "significance": "decision"}]}]);
+    let agent = json!([
+        {"harness": "claude", "model": "opus", "effort": "high", "running": true},
+        {"harness": "codex", "model": "gpt-6.2-sol", "effort": null, "running": false}]);
+    let held = json!([{"key": "k3", "run": "r-3", "text": "Ledger: a merge request opened",
+        "at": "2026-12-09T11:59:00.000Z", "significance": "routine"}]);
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "claude", "model": "opus",
+            "effort": "high", "state": "waiting", "overridden": false, "held": 1.0,
+            "paused": false, "lastTurnEnded": "2026-12-09T11:58:00.000Z",
+            "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"}}),
+        manager_read(wakes, agent, held),
+        collie_desktop_board::pages::manager::Tab::News,
+    );
+}
+
+fn project_rail(app: &mut App) {
+    project(app);
+    manager_catalogues(app);
+    app.board.clock = collie_desktop_board::pages::clock::epoch_ms("2026-12-09T12:00:00.000Z");
+    app.machines[0].projects[0].manager = Some(
+        serde_json::from_value(json!({"terminal": "collie-manager-collie", "harness": "claude",
+            "model": "opus", "effort": "high", "state": "waiting", "overridden": false,
+            "held": 1.0, "paused": false, "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"}}))
+        .unwrap(),
+    );
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.manager_came_or_went();
+    let wakes = json!([{"at": "2026-12-09T11:56:00.000Z", "by": "news", "omitted": 0,
+        "delivery": "read", "items": [{"key": "k1", "run": "r-1",
+            "text": "a pending Choice", "at": "2026-12-09T11:55:00.000Z",
+            "significance": "decision"}]}]);
+    let agent = json!([{"harness": "claude", "model": "opus", "effort": "high", "running": true}]);
+    harness
+        .fake
+        .answer("manager", Ok(manager_read(wakes, agent, json!([]))));
+    harness.fake.answer(
+        "projectHandover",
+        Ok(json!("2 open commitment(s).\n- review ticket 01 once its reviewer answers\n- tell mk when Ledger merges")),
+    );
+    harness.settle(app);
+}
+
+/// Collie's Manager moved to Codex when Claude's usage ran out, its chain saying so too.
+fn project_manager_fallback(app: &mut App) {
+    let wakes = json!([{"at": "2026-12-09T11:20:00.000Z", "by": "check-in", "omitted": 0,
+        "delivery": "read", "items": []}]);
+    let agent = json!([
+        {"harness": "claude", "model": "opus", "effort": "high", "running": false,
+            "why": "Claude usage ran out"},
+        {"harness": "codex", "model": "gpt-6.2-sol", "effort": null, "running": true}]);
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "codex", "model": "gpt-6.2-sol",
+            "effort": "high", "state": "asleep", "overridden": true, "held": 0.0,
+            "paused": false, "woke": {"at": "2026-12-09T11:20:00.000Z", "by": "check-in"},
+            "fallback": {"from": "claude/opus", "why": "Claude usage ran out"}}),
+        manager_read(wakes, agent, json!([])),
+        collie_desktop_board::pages::manager::Tab::Agent,
     );
 }

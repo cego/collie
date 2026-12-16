@@ -25,6 +25,8 @@ pub struct Shown {
     /// The board protocol its latest Snapshot spoke; none for a saved board.
     pub protocol: Option<i64>,
     pub files: bool,
+    /// Whether its host said its `task_chat` takes `text`.
+    pub task_chat_text: bool,
 }
 
 /// A route that is not live: the name it is known by, why, in which state.
@@ -204,6 +206,7 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                 development: saved.development.flatten(),
                 protocol: None,
                 files: false,
+                task_chat_text: false,
             });
         }
         FlockItem::Merged(merged) => flock.lost.remove(&merged.machine.profile),
@@ -242,6 +245,7 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                     ),
                     None => (Vec::new(), None, None, None, false, Vec::new()),
                 };
+            let mut task_chat_text = known.as_ref().is_some_and(|k| k.task_chat_text);
             match said.message {
                 Message::UnknownMessage(_) => return,
                 Message::Snapshot(snapshot) => {
@@ -251,6 +255,7 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                     development = snapshot.development;
                     protocol = Some(snapshot.protocol);
                     files = snapshot.files == Some(true);
+                    task_chat_text = snapshot.task_chat_text == Some(true);
                     projects = snapshot.projects.unwrap_or_default();
                     suggestions = snapshot.suggestions.unwrap_or_default();
                 }
@@ -278,6 +283,7 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                 development,
                 protocol,
                 files,
+                task_chat_text,
             };
             match at {
                 Some(at) => machines[at] = shown,

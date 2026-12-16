@@ -15,6 +15,7 @@ import {
   flow,
   Result,
 } from "effect";
+import type { Cause, PlatformError } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { Stream } from "effect";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's file info has no ctime.
@@ -404,7 +405,67 @@ export const movedBetween = Effect.fn("Verify.movedBetween")(
 const TOOLCHAIN_VARIABLES = ["PATH", "NODE_ENV", "NODE_OPTIONS"] as const;
 const TOOLCHAIN_RUNTIMES = ["node", "bun"] as const;
 
+export const VERIFY_CACHE_TTL_MS = 15_000;
+
+const INSTALLED_CONCURRENCY = 32;
+const INSTALLED_LOCKFILES = [
+  "bun.lock",
+  "bun.lockb",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "node_modules/.package-lock.json",
+] as const;
+
 const digests = new Map<string, string>();
+
+interface PackageRootsCacheEntry {
+  readonly indexStamp: string;
+  readonly roots: ReadonlyArray<string>;
+  readonly expiresAt: number;
+}
+
+interface InstalledCacheEntry {
+  readonly stamp: string;
+  readonly scopeDirs: ReadonlyArray<string>;
+  readonly value: string;
+  readonly expiresAt: number;
+}
+
+const packageRootsCache = new Map<string, PackageRootsCacheEntry>();
+const packageRootsInFlight = new Map<string, Deferred.Deferred<ReadonlyArray<string>>>();
+const installedCache = new Map<string, InstalledCacheEntry>();
+const installedInFlight = new Map<
+  string,
+  Deferred.Deferred<string, PlatformError.PlatformError | Cause.UnknownError>
+>();
+const environmentInFlight = new Map<string, Deferred.Deferred<string | null>>();
+
+export const clearVerifyCache = () => {
+  packageRootsCache.clear();
+  packageRootsInFlight.clear();
+  installedCache.clear();
+  installedInFlight.clear();
+  environmentInFlight.clear();
+};
+
+const lstatStamp = (at: string) =>
+  Effect.tryPromise(() => lstat(at)).pipe(
+    Effect.map((info) => `${info.ino}:${info.size}:${info.ctimeMs}:${info.mtimeMs}`),
+    Effect.orElseSucceed(() => "missing"),
+  );
+
+const installedStamp = (root: string, scopeDirs: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const targets = [
+      path.join(root, "node_modules"),
+      ...Arr.map(INSTALLED_LOCKFILES, (file) => path.join(root, file)),
+      ...Arr.map(scopeDirs, (scope) => path.join(root, "node_modules", scope)),
+    ];
+    const stamps = yield* Effect.forEach(targets, lstatStamp, { concurrency: 16 });
+    return Arr.join(stamps, "|");
+  });
 
 const identityOf = (executable: string) =>
   Effect.gen(function* () {
@@ -429,17 +490,52 @@ const identityOf = (executable: string) =>
 
 const packageRoots = Effect.fn("Verify.packageRoots")(function* (cwd: string) {
   const path = yield* Path.Path;
-  const top = yield* git(["rev-parse", "--show-toplevel"], cwd);
-  if (top.code !== 0) {
+  const place = yield* placeOf(cwd);
+  if (place === null) {
     return [cwd];
   }
-  const root = Str.trim(top.stdout);
-  const listed = yield* git(["ls-files", "-z", "--", ":(glob)**/package.json"], root);
-  if (listed.code !== 0) {
-    return [cwd];
+  const root = place.root;
+  const indexStamp = yield* lstatStamp(place.index);
+  const now = yield* Clock.currentTimeMillis;
+  const cached = packageRootsCache.get(root);
+  if (cached !== undefined && now < cached.expiresAt && cached.indexStamp === indexStamp) {
+    return cached.roots;
   }
-  const files = Arr.filter(Str.split(listed.stdout, "\0"), (file) => file !== "");
-  return Arr.map(files, (file) => path.join(root, path.dirname(file)));
+
+  const flightKey = `${root}\0${indexStamp}`;
+  const existing = packageRootsInFlight.get(flightKey);
+  if (existing !== undefined) {
+    return yield* Deferred.await(existing);
+  }
+
+  const deferred = yield* Deferred.make<ReadonlyArray<string>>();
+  packageRootsInFlight.set(flightKey, deferred);
+  return yield* Effect.gen(function* () {
+    const listed = yield* git(["ls-files", "-z", "--", ":(glob)**/package.json"], root);
+    if (listed.code !== 0) {
+      const fallback: ReadonlyArray<string> = [cwd];
+      return fallback;
+    }
+    const files = Arr.filter(Str.split(listed.stdout, "\0"), (file) => file !== "");
+    const roots: ReadonlyArray<string> = Arr.map(files, (file) =>
+      path.join(root, path.dirname(file)),
+    );
+    const doneAt = yield* Clock.currentTimeMillis;
+    packageRootsCache.set(root, {
+      indexStamp,
+      roots,
+      expiresAt: doneAt + VERIFY_CACHE_TTL_MS,
+    });
+    return roots;
+  }).pipe(
+    Effect.onExit((exit) =>
+      Effect.sync(() => {
+        if (packageRootsInFlight.get(flightKey) === deferred) {
+          packageRootsInFlight.delete(flightKey);
+        }
+      }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
+    ),
+  );
 });
 
 const identityLine = (name: string, at: string) =>
@@ -451,58 +547,143 @@ const identityLine = (name: string, at: string) =>
     }),
   );
 
+const scanInstalledAt = (root: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const modules = path.join(root, "node_modules");
+    const names = yield* fs.readDirectory(modules).pipe(
+      Effect.map((found) => found),
+      Effect.catchTag("PlatformError", (error) =>
+        error.reason._tag === "NotFound" ? Effect.succeed(null) : Effect.fail(error),
+      ),
+    );
+    if (names === null) {
+      const scopeDirs: ReadonlyArray<string> = [];
+      return { value: `${root}:absent`, scopeDirs };
+    }
+    const visible = Arr.filter(
+      Arr.sort(names, Order.String),
+      (name) => !pipe(name, Str.startsWith(".")) || name === ".bin",
+    );
+    const entries = yield* Effect.forEach(
+      visible,
+      (name) =>
+        Effect.gen(function* () {
+          const { line, scope } = yield* identityLine(name, path.join(modules, name));
+          if (!scope) {
+            const scopeDir: string | null = null;
+            return { lines: [line], scopeDir };
+          }
+          const innerNames = Arr.sort(
+            yield* fs.readDirectory(path.join(modules, name)),
+            Order.String,
+          );
+          const innerLines = yield* Effect.forEach(
+            innerNames,
+            (inner) =>
+              Effect.map(
+                identityLine(`${name}/${inner}`, path.join(modules, name, inner)),
+                (one) => one.line,
+              ),
+            { concurrency: INSTALLED_CONCURRENCY },
+          );
+          return { lines: [line, ...innerLines], scopeDir: name };
+        }),
+      { concurrency: INSTALLED_CONCURRENCY },
+    );
+    const lines = [root, ...Arr.flatMap(entries, (entry) => entry.lines)];
+    const scopeDirs = Arr.filter(
+      Arr.map(entries, (entry) => entry.scopeDir),
+      (dir): dir is string => dir !== null,
+    );
+    return { value: Arr.join(lines, "\n"), scopeDirs };
+  });
+
 // WARNING: a file rewritten in place inside a package goes unseen: only entry identity is read.
-const installedAt = Effect.fn("Verify.installedAt")(function* (root: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const modules = path.join(root, "node_modules");
-  const names = yield* fs.readDirectory(modules).pipe(
-    Effect.map((found) => found),
-    Effect.catchTag("PlatformError", (error) =>
-      error.reason._tag === "NotFound" ? Effect.succeed(null) : Effect.fail(error),
+export const installedAt = Effect.fn("Verify.installedAt")(function* (root: string) {
+  const now = yield* Clock.currentTimeMillis;
+  const cached = installedCache.get(root);
+  if (cached !== undefined && now < cached.expiresAt) {
+    const currentStamp = yield* installedStamp(root, cached.scopeDirs);
+    if (currentStamp === cached.stamp) {
+      return cached.value;
+    }
+  }
+
+  const existing = installedInFlight.get(root);
+  if (existing !== undefined) {
+    return yield* Deferred.await(existing);
+  }
+
+  const deferred = yield* Deferred.make<string, PlatformError.PlatformError | Cause.UnknownError>();
+  installedInFlight.set(root, deferred);
+  return yield* Effect.gen(function* () {
+    const scanned = yield* scanInstalledAt(root);
+    const stamp = yield* installedStamp(root, scanned.scopeDirs);
+    const doneAt = yield* Clock.currentTimeMillis;
+    installedCache.set(root, {
+      stamp,
+      scopeDirs: scanned.scopeDirs,
+      value: scanned.value,
+      expiresAt: doneAt + VERIFY_CACHE_TTL_MS,
+    });
+    return scanned.value;
+  }).pipe(
+    Effect.onExit((exit) =>
+      Effect.sync(() => {
+        if (installedInFlight.get(root) === deferred) {
+          installedInFlight.delete(root);
+        }
+      }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
     ),
   );
-  if (names === null) {
-    return `${root}:absent`;
-  }
-  const lines = [root];
-  for (const name of Arr.sort(names, Order.String)) {
-    if (pipe(name, Str.startsWith(".")) && name !== ".bin") {
-      continue;
-    }
-    const { line, scope } = yield* identityLine(name, path.join(modules, name));
-    lines.push(line);
-    if (!scope) {
-      continue;
-    }
-    for (const inner of Arr.sort(yield* fs.readDirectory(path.join(modules, name)), Order.String)) {
-      lines.push((yield* identityLine(`${name}/${inner}`, path.join(modules, name, inner))).line);
-    }
-  }
-  return Arr.join(lines, "\n");
 });
 
 // WARNING: null where any part cannot be read, and no record is reused under a null environment.
 export const environmentOf = Effect.fn("Verify.environmentOf")(
   function* (absolute: string, cwd: string, isolated?: Isolation) {
-    const parts = [yield* identityOf(absolute)];
-    for (const runtime of TOOLCHAIN_RUNTIMES) {
-      const found = Bun.which(runtime, { PATH: Bun.env.PATH ?? "" });
-      parts.push(`${runtime}=${found === null ? "" : yield* identityOf(found)}`);
+    const execIdentity = yield* identityOf(absolute);
+    const envVars = Arr.map(TOOLCHAIN_VARIABLES, (name) => `${name}=${Bun.env[name] ?? ""}`);
+    const isolatedPart =
+      isolated === undefined
+        ? null
+        : `isolated after ${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(isolated.prepare ?? null)}`;
+    const flightKey = Arr.join([execIdentity, cwd, isolatedPart ?? "", ...envVars], "\0");
+
+    const existing = environmentInFlight.get(flightKey);
+    if (existing !== undefined) {
+      return yield* Deferred.await(existing);
     }
-    for (const name of TOOLCHAIN_VARIABLES) {
-      parts.push(`${name}=${Bun.env[name] ?? ""}`);
-    }
-    if (isolated === undefined) {
-      for (const root of yield* packageRoots(cwd)) {
-        parts.push(yield* installedAt(root));
-      }
-    } else {
-      parts.push(
-        `isolated after ${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(isolated.prepare ?? null)}`,
+
+    const deferred = yield* Deferred.make<string | null>();
+    environmentInFlight.set(flightKey, deferred);
+    return yield* Effect.gen(function* () {
+      const runtimeParts = yield* Effect.forEach(
+        TOOLCHAIN_RUNTIMES,
+        (runtime) =>
+          Effect.gen(function* () {
+            const found = Bun.which(runtime, { PATH: Bun.env.PATH ?? "" });
+            return `${runtime}=${found === null ? "" : yield* identityOf(found)}`;
+          }),
+        { concurrency: 2 },
       );
-    }
-    return Bun.hash(Arr.join(parts, "\n")).toString(16);
+      const tailParts =
+        isolatedPart === null
+          ? yield* Effect.forEach(yield* packageRoots(cwd), installedAt, { concurrency: 8 })
+          : [isolatedPart];
+      const parts = [execIdentity, ...runtimeParts, ...envVars, ...tailParts];
+      return Bun.hash(Arr.join(parts, "\n")).toString(16);
+    }).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (environmentInFlight.get(flightKey) === deferred) {
+            environmentInFlight.delete(flightKey);
+          }
+        }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
+      ),
+    );
   },
   Effect.orElseSucceed(() => null),
 );

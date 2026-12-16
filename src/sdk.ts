@@ -640,6 +640,8 @@ export interface Declarations {
   readonly heals?: true;
   /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
+  /** The input that accepts a space-separated set of merge requests with separately reviewed heads. */
+  readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   /**
@@ -994,6 +996,8 @@ export interface HostApi {
     readonly skipCi?: boolean | undefined;
     /** Replace an open merge request's description with the file instead of posting it as a note. */
     readonly replaceDescription?: boolean | undefined;
+    /** Push with a lease at the head this Run's Task last published, for a rebased branch the Task created and the forge leaves unprotected. */
+    readonly forceWithLease?: boolean | undefined;
     /** The commit or ref to resolve before screening. Defaults to the checkout's HEAD. */
     readonly head?: string | undefined;
     /** The branch `head` was read on; a checkout since moved to another is refused. */
@@ -1432,6 +1436,17 @@ export interface HostApi {
     /** Locate a foreign repository's checkout under the Projects root for a child Run. */
     readonly checkout?: boolean;
   }) => Effect.Effect<MergeRequestRead>;
+  /** The default branch of the merge request's repository, as its forge reads it now. Take it inside an Activity. */
+  readonly readDefaultBranch: (options: {
+    readonly cwd: string;
+    readonly mr: string;
+  }) => Effect.Effect<string, WorkflowError>;
+  /** Retargets the merge request onto `onto` through its forge. Take it inside an Activity. */
+  readonly retargetMergeRequest: (options: {
+    readonly cwd: string;
+    readonly mr: string;
+    readonly onto: string;
+  }) => Effect.Effect<Posted>;
   /**
    * Whether the forge shows stage rolled back: the newest successful deployment of each of
    * `environments` carries none of `off` and carries what production's has. Where
@@ -2099,6 +2114,7 @@ export interface WorkflowMetadata {
   readonly closes?: "reported";
   readonly heals?: true;
   readonly slices?: true;
+  readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   readonly path?: ReadonlyArray<StepMeta>;
@@ -2245,6 +2261,7 @@ const DeclaredMetadata = Schema.Struct({
   closes: Schema.optionalKey(Schema.Literal("reported")),
   heals: Schema.optionalKey(Schema.Literal(true)),
   slices: Schema.optionalKey(Schema.Literal(true)),
+  releaseSet: Schema.optionalKey(Schema.NonEmptyString),
   outcome: Schema.optionalKey(
     Schema.Struct({
       fixed: Schema.optionalKey(Schema.String),
@@ -2333,6 +2350,9 @@ export function checkEntry(entry: WorkflowEntry) {
     problems.push(`checkout ${stringifyJson(checkout)} is not branch or roaming`);
   }
   problems.push(...offerProblems(entry.metadata, entry.id));
+  if (entry.metadata?.releaseSet !== undefined && !fields.has(entry.metadata.releaseSet)) {
+    problems.push(`releaseSet names "${entry.metadata.releaseSet}", which is not an input`);
+  }
   for (const id of repeatedIds(entry.metadata?.path ?? [])) {
     problems.push(`path lists the Step "${id}" more than once`);
   }

@@ -9,7 +9,7 @@ import type { PluginEnv } from "./env";
 import { forgeOf } from "./forge/forge";
 import { forgeHttpLayer } from "./forge/http";
 import { LinearIndex } from "./linear-index";
-import { linearBacklog, linearCredentials, linearIssueState } from "./linear";
+import { linearBacklog, linearCredentials, linearIssuesById, linearIssueState } from "./linear";
 import type { LinearIssue } from "./linear";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { readProject } from "./project";
@@ -18,6 +18,7 @@ import {
   append,
   atomically,
   doorIn,
+  effectiveAnswer,
   finishedMoves,
   isFinishedSuggestion,
   LEFT_AS_IT_IS,
@@ -47,6 +48,7 @@ export type Suggest = (
   link: LinearLink,
   finishing: ReadonlyArray<Finishing>,
   unjudged: ReadonlyArray<string>,
+  refs: ReadonlyMap<string, string>,
 ) => Effect.Effect<Suggested>;
 
 class NoProject extends Data.TaggedError("NoProject")<{ readonly message: string }> {}
@@ -107,17 +109,19 @@ export const readIssues = Effect.fn("Backlog.readIssues")(function* (
 const taskOf = Effect.fn("Backlog.taskOf")(function* (
   link: { readonly installation: string; readonly task: string } | undefined,
   label: string,
+  named: boolean,
 ) {
   if (link === undefined) {
     return {};
   }
-  const local = yield* readTask(link.task);
+  const local = named ? yield* readTask(link.task) : null;
   return { task: { installation: link.installation, id: link.task, name: local?.label ?? label } };
 });
 
 const linked = Effect.fn("Backlog.linked")(function* (
   workspace: string,
   items: ReadonlyArray<Item & { readonly key: string; readonly label: string }>,
+  named = true,
 ) {
   const rows = yield* LinearIndex.use((index) =>
     index.taken(
@@ -127,7 +131,7 @@ const linked = Effect.fn("Backlog.linked")(function* (
   );
   return yield* Effect.forEach(items, ({ key, label, ...item }) =>
     Effect.map(
-      taskOf(Option.getOrUndefined(Arr.findFirst(rows, (row) => row.issue === key)), label),
+      taskOf(Option.getOrUndefined(Arr.findFirst(rows, (row) => row.issue === key)), label, named),
       (task) => ({ ...item, ...task }),
     ),
   );
@@ -204,26 +208,30 @@ const judgedMr = Effect.fn("Backlog.judgedMr")(function* (
   return returned;
 });
 
+const UNTAGGED = "No production environment and no release tag";
+
+const waitsOn = (judged: ReadonlyArray<Judged>, going: boolean) =>
+  judged.length === 0
+    ? "No merge request yet"
+    : Arr.some(judged, (one) => one.mr.state === "open")
+      ? "Merge request still open"
+      : Arr.some(judged, (one) => one.listed === true)
+        ? "Merged, waits for production"
+        : Arr.some(judged, (one) => one.untagged === true)
+          ? UNTAGGED
+          : going
+            ? "A Run is still going"
+            : undefined;
+
 const verdictOf = (judged: ReadonlyArray<Judged>, going: boolean) => {
   const verdict = (said: Finished["verdict"], why: string) => ({ verdict: said, why });
   const unread = Arr.findFirst(judged, (one) => one.unread !== undefined);
   if (Option.isSome(unread)) {
     return verdict("unjudged", unread.value.unread ?? "");
   }
-  if (judged.length === 0) {
-    return verdict("waits", "No merge request yet");
-  }
-  if (Arr.some(judged, (one) => one.mr.state === "open")) {
-    return verdict("waits", "Merge request still open");
-  }
-  if (Arr.some(judged, (one) => one.listed === true)) {
-    return verdict("waits", "Merged, waits for production");
-  }
-  if (Arr.some(judged, (one) => one.untagged === true)) {
-    return verdict("unjudged", "No production environment and no release tag");
-  }
-  if (going) {
-    return verdict("waits", "A Run is still going");
+  const waits = waitsOn(judged, going);
+  if (waits !== undefined) {
+    return verdict(waits === UNTAGGED ? "unjudged" : "waits", waits);
   }
   const tags = Arr.flatMap(judged, (one) => (one.mr.tag === undefined ? [] : [one.mr.tag]));
   return verdict(
@@ -232,9 +240,14 @@ const verdictOf = (judged: ReadonlyArray<Judged>, going: boolean) => {
   );
 };
 
+interface Checked {
+  readonly item: Item;
+  readonly waits: string | undefined;
+}
+
 const going = (run: RunFacts) => run.state === "running" || run.state === "waiting";
 
-const judged = Effect.fn("Backlog.judged")(function* (
+const judgedWith = Effect.fn("Backlog.judged")(function* (
   env: PluginEnv,
   items: ReadonlyArray<Item>,
   taskRuns: TaskRuns,
@@ -272,7 +285,7 @@ const judged = Effect.fn("Backlog.judged")(function* (
               going: one.going,
               ...verdictOf(mrs, one.going),
             };
-            return [one.task, returned] as const;
+            return [one.task, { finished: returned, waits: waitsOn(mrs, one.going) }] as const;
           },
         ),
       { concurrency: 4 },
@@ -280,11 +293,13 @@ const judged = Effect.fn("Backlog.judged")(function* (
   );
   return Arr.map(items, (item) => {
     if (item.task === undefined) {
-      return item;
+      const returned: Checked = { item, waits: undefined };
+      return returned;
     }
     const kept = finished.get(item.task.id);
     if (item.task.installation === here && kept !== undefined) {
-      return { ...item, finished: kept };
+      const returned: Checked = { item: { ...item, finished: kept.finished }, waits: kept.waits };
+      return returned;
     }
     const machine = Option.getOrUndefined(
       Arr.findFirst(peers, (peer) => peer.installation === item.task?.installation),
@@ -298,7 +313,8 @@ const judged = Effect.fn("Backlog.judged")(function* (
         why: `Its Task is on ${machine?.name ?? item.task.installation}`,
       },
     };
-    return returned;
+    const checked: Checked = { item: returned, waits: undefined };
+    return checked;
   });
 });
 
@@ -338,7 +354,11 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
       return one.assignee === null ? item : { ...item, assignee: one.assignee.name };
     }),
   );
-  const read = taskRuns === undefined ? items : yield* judged(env, items, taskRuns);
+  const checked =
+    taskRuns === undefined
+      ? Arr.map(items, (item) => ({ item, waits: undefined }))
+      : yield* judgedWith(env, items, taskRuns);
+  const read = Arr.map(checked, (one) => one.item);
   const returned: ProjectBacklog = { source, items: read, next: page.success.next };
   // WARNING: suggested from the first page only, so an issue past it is not suggested until it reaches that page.
   if (suggest === undefined || after !== undefined) {
@@ -351,12 +371,22 @@ const linearSource = Effect.fn("Backlog.linear")(function* (
       : [];
   });
   const unjudged = Arr.flatMap(page.success.issues, (issue) => {
-    const item = Arr.findFirst(read, (one) => one.ref === issue.identifier);
-    return Option.isSome(item) && item.value.finished?.verdict === "unjudged" ? [issue.id] : [];
+    const one = Arr.findFirst(checked, (one) => one.item.ref === issue.identifier);
+    return Option.isSome(one) &&
+      one.value.item.finished?.verdict === "unjudged" &&
+      one.value.waits === undefined
+      ? [issue.id]
+      : [];
   });
   const suggested: ProjectBacklog = {
     ...returned,
-    ...(yield* suggest(project, link, finishing, unjudged)),
+    ...(yield* suggest(
+      project,
+      link,
+      finishing,
+      unjudged,
+      new Map(Arr.map(page.success.issues, (issue) => [issue.id, issue.identifier] as const)),
+    )),
   };
   return suggested;
 });
@@ -366,17 +396,26 @@ const heldBy = (line: ProposalRecord) =>
   Arr.flatMap(line.actions, (action) =>
     action.kind === "linear_complete" ? [action.issue] : Arr.empty<string>(),
   );
-const suggestionOf = (line: ProposalRecord, putOff: boolean) => {
+const suggestionOf = (
+  line: ProposalRecord,
+  putOff: boolean,
+  stale: ReadonlyArray<number> = [],
+  refs: ReadonlyMap<string, string> = new Map(),
+) => {
   const [first] = line.actions;
   const returned: Suggestion = {
     id: line.id,
     hash: line.content_hash,
     state: first?.kind === "linear_complete" ? first.state.name : "",
     issues: Arr.flatMap(line.actions, (action) =>
-      action.kind === "linear_complete" ? [action.identifier] : [],
+      action.kind === "linear_complete" ? [refs.get(action.issue) ?? action.identifier] : [],
+    ),
+    states: Arr.flatMap(line.actions, (action) =>
+      action.kind === "linear_complete" ? [action.state.name] : [],
     ),
   };
-  return putOff ? { ...returned, putOff: true as const } : returned;
+  const marked = stale.length === 0 ? returned : { ...returned, stale };
+  return putOff ? { ...marked, putOff: true as const } : marked;
 };
 
 const proposedMoves = Effect.fn("Backlog.proposedMoves")(function* (
@@ -419,6 +458,7 @@ const decide = (
   lines: ReadonlyArray<ProposalLine>,
   judged: ReadonlyArray<string>,
   unjudged: ReadonlyArray<string>,
+  refs: ReadonlyMap<string, string>,
 ) => {
   const movedBack = new Set(
     Arr.flatMap(finishedMoves(lines), (move) => (move.back ? [move.action.issue] : [])),
@@ -443,17 +483,19 @@ const decide = (
   }
   const held = heldBy(latest);
   const grows = Arr.some(finished, (id) => !held.includes(id));
-  const settled = Option.getOrUndefined(
-    Arr.findFirst(
-      lines,
-      (line): line is Extract<ProposalLine, { kind: "confirmed" | "declined" }> =>
-        (line.kind === "confirmed" || line.kind === "declined") && line.id === latest.id,
-    ),
+  const answers = Arr.filter(
+    lines,
+    (line): line is Extract<ProposalLine, { kind: "confirmed" | "declined" }> =>
+      (line.kind === "confirmed" || line.kind === "declined") && line.id === latest.id,
+  );
+  const settled = effectiveAnswer(answers);
+  const stale = Arr.flatMap(held, (id, index) =>
+    finished.includes(id) || unjudged.includes(id) ? [] : [index],
   );
   if (settled === undefined) {
     const kept =
       Arr.some(held, (id) => unjudged.includes(id)) || (!grows && finished.length === held.length);
-    return kept ? answer(suggestionOf(latest, false)) : record(finished, latest.id);
+    return kept ? answer(suggestionOf(latest, false, stale, refs)) : record(finished, latest.id);
   }
   if (doorIn(settled.by) === "host") {
     return record(finished);
@@ -461,7 +503,7 @@ const decide = (
   if (settled.kind === "declined") {
     return grows
       ? record(finished)
-      : answer(finished.length === 0 ? undefined : suggestionOf(latest, true));
+      : answer(finished.length === 0 ? undefined : suggestionOf(latest, true, stale, refs));
   }
   const steps = Arr.filter(
     lines,
@@ -497,7 +539,14 @@ const movedOf = (lines: ReadonlyArray<ProposalLine>) => {
     state: action.state.name,
     issues: Arr.flatMap(moves, (move) =>
       move.proposal === proposal
-        ? [{ id: move.action.issue, ref: move.action.identifier, canMoveBack: !move.back }]
+        ? [
+            {
+              id: move.action.issue,
+              ref: move.action.identifier,
+              canMoveBack: !move.back,
+              state: move.action.state.name,
+            },
+          ]
         : [],
     ),
   };
@@ -510,9 +559,10 @@ export const suggestFinished = Effect.fn("Backlog.suggestFinished")(function* (
   link: LinearLink,
   finishing: ReadonlyArray<Finishing>,
   unjudged: ReadonlyArray<string>,
+  refs: ReadonlyMap<string, string>,
 ) {
   const lines = yield* readJournal(`project:${project}`);
-  const suggestion = yield* suggestFrom(env, project, link, finishing, unjudged, lines);
+  const suggestion = yield* suggestFrom(env, project, link, finishing, unjudged, refs, lines);
   const moved = movedOf(lines);
   let returned: Suggested = {};
   if (suggestion !== undefined) {
@@ -532,11 +582,12 @@ const suggestFrom = Effect.fn("Backlog.suggestFrom")(
     link: LinearLink,
     finishing: ReadonlyArray<Finishing>,
     unjudged: ReadonlyArray<string>,
+    refs: ReadonlyMap<string, string>,
     lines: ReadonlyArray<ProposalLine>,
   ) {
     const journal = `project:${project}`;
     const finished = Arr.map(finishing, (one) => one.issue.id);
-    const first = decide(lines, finished, unjudged);
+    const first = decide(lines, finished, unjudged, refs);
     if (first.kind === "answer") {
       return first.suggestion;
     }
@@ -544,7 +595,7 @@ const suggestFrom = Effect.fn("Backlog.suggestFrom")(
     const actions = yield* proposedMoves(env, project, link, recorded);
     return yield* atomically(
       Effect.gen(function* () {
-        const now = decide(yield* readJournal(journal), finished, unjudged);
+        const now = decide(yield* readJournal(journal), finished, unjudged, refs);
         if (now.kind === "answer") {
           return now.suggestion;
         }
@@ -638,6 +689,70 @@ export const projectBacklog = Effect.fn("Backlog.project")(function* (
     },
   };
   return returned;
+});
+
+// WARNING: a suggestion is never replaced while Linear, the forge or the Task's Runs say nothing new, so a yes checks again here.
+export const notCurrent = Effect.fn("Backlog.notCurrent")(function* (
+  env: PluginEnv,
+  proposal: ProposalRecord,
+  skip: ReadonlyArray<number>,
+  taskRuns: TaskRuns | undefined,
+) {
+  const moving = Arr.flatMap(proposal.actions, (action, index) =>
+    action.kind === "linear_complete" && !skip.includes(index) ? [action] : [],
+  );
+  const [first] = moving;
+  if (first === undefined) {
+    return undefined;
+  }
+  if (taskRuns === undefined) {
+    return "only the host can check that the issues are still finished; nothing was moved";
+  }
+  const project = yield* readProject(first.project);
+  const link = project?.linear;
+  if (link === undefined) {
+    return "the Project has no Linear project to check the issues are still finished in; nothing was moved";
+  }
+  const checked = yield* linearCredentials(env).pipe(
+    Effect.flatMap((creds) =>
+      linearIssuesById(
+        creds,
+        link,
+        Arr.map(moving, (action) => action.issue),
+      ),
+    ),
+    Effect.flatMap((issues) => {
+      const kept = Arr.filter(issues, (issue) => issue.project?.id === link.id);
+      return linked(
+        link.workspace,
+        Arr.map(kept, (issue) => ({
+          key: issue.id,
+          label: `${issue.identifier} ${issue.title}`,
+          ref: issue.identifier,
+          title: issue.title,
+          state: "",
+          url: issue.url,
+        })),
+        false,
+      ).pipe(
+        Effect.flatMap((items) => judgedWith(env, items, taskRuns)),
+        Effect.map(Arr.zipWith(kept, (one, issue) => ({ id: issue.id, waits: one.waits }))),
+      );
+    }),
+    Effect.result,
+  );
+  if (Result.isFailure(checked)) {
+    return `the issues could not be read to check they are still finished: ${checked.failure.message}; nothing was moved`;
+  }
+  const gone = Arr.flatMap(moving, (action) => {
+    const found = Arr.findFirst(checked.success, (one) => one.id === action.issue);
+    return Option.isNone(found)
+      ? [`${action.identifier} is no longer in the Project`]
+      : found.value.waits === undefined
+        ? []
+        : [`${action.identifier} is no longer finished: ${found.value.waits}`];
+  });
+  return gone.length === 0 ? undefined : `${Arr.join(gone, "; ")}; nothing was moved`;
 });
 
 const MR_WORDS = {

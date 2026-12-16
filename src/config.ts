@@ -325,6 +325,11 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
     // WARNING: only an explicit false turns it off; keep the !== false test.
     runModel: raw.run_model !== false,
     memoryHold: isNumber(raw.memory_hold) ? raw.memory_hold : FALLBACK_DEFAULTS.memoryHold,
+    cpuHold:
+      raw.cpu_hold === "off" ||
+      (isNumber(raw.cpu_hold) && Number.isFinite(raw.cpu_hold) && raw.cpu_hold > 0)
+        ? raw.cpu_hold
+        : FALLBACK_DEFAULTS.cpuHold,
     checkConcurrency:
       isNumber(raw.check_concurrency) &&
       Number.isSafeInteger(raw.check_concurrency) &&

@@ -7,6 +7,7 @@ pub mod artefacts;
 pub mod diff;
 pub mod evidence;
 mod overview;
+pub(crate) mod plan;
 pub mod reports;
 pub mod review;
 pub mod runs;
@@ -146,6 +147,8 @@ pub struct Asked {
 }
 
 pub struct Record {
+    /// Why a New Task's chat did not open, and the workspace Try again asks for.
+    pub chat_refused: Option<(String, Option<String>)>,
     pub artefacts: artefacts::Collection,
     pub installation: String,
     pub run: String,
@@ -159,6 +162,8 @@ pub struct Record {
     pub items: HashMap<String, Item>,
     /// The plan file shown on Plan.
     pub plan_file: Option<String>,
+    /// The Task spec's file open in the plan reader; none shows the plan panel.
+    pub spec_file: Option<String>,
     /// Whether Plan shows its files' markdown source rather than rendered.
     pub raw: bool,
     /// A followed location the diff does not show, read-only.
@@ -201,6 +206,8 @@ pub struct Record {
     pub entry: Option<String>,
     /// The record's drawn width, which decides whether the drafts sit beside a tab or under it.
     pub width: f32,
+    /// The plan reader's drawn width, which decides whether its drafts sit beside it or under it.
+    pub reader_width: f32,
     pub flow_height: f32,
     /// The height Review & test's stacked parts scroll in, which a diff below its rail fills.
     pub review_height: f32,
@@ -253,6 +260,7 @@ impl Record {
             chosen: None,
             items: HashMap::new(),
             plan_file: None,
+            spec_file: None,
             raw: false,
             source: None,
             picked: None,
@@ -276,6 +284,7 @@ impl Record {
             opening: Vec::new(),
             entry: None,
             width: 0.0,
+            reader_width: 0.0,
             flow_height: 0.0,
             review_height: 0.0,
             at_active: false,
@@ -283,6 +292,7 @@ impl Record {
             folds: Vec::new(),
             card: None,
             card_asked: false,
+            chat_refused: None,
             task: None,
             context: None,
             sitting: None,
@@ -300,8 +310,12 @@ impl Record {
         self.kept.as_ref()?.detail.as_ref()
     }
 
+    /// A queued Task's record, which has no Run, keeps its drafts as its Task's.
     pub fn key(&self) -> (String, String) {
-        (self.installation.clone(), self.run.clone())
+        match (self.run.is_empty(), &self.task) {
+            (true, Some(task)) => (self.installation.clone(), format!("task:{task}")),
+            _ => (self.installation.clone(), self.run.clone()),
+        }
     }
 }
 
@@ -321,6 +335,8 @@ pub struct Records {
     pub posts: HashMap<(String, String), Vec<diff::Posting>>,
     pub notice: Option<Notice>,
     pub sending: bool,
+    /// The Tasks whose drafts the Task chat is still to take, by installation and Task.
+    pub chat_sending: std::collections::HashSet<(String, String)>,
     /// The records of the Task opened before this one, which Back returns to, newest last.
     pub trail: Vec<Trail>,
     /// The cols and rows the last terminal was laid out at, which the next one opens at.
@@ -341,6 +357,7 @@ impl Records {
             .iter()
             .filter(|(key, _)| {
                 **key != own
+                    && key.0 == own.0
                     && record
                         .task
                         .as_ref()
@@ -813,6 +830,7 @@ impl App {
 
     /// Closes the open record and leaves its terminal.
     fn close_record(&mut self) {
+        self.settle_manager_send();
         self.sending = None;
         self.give_back(Side::Beside);
         self.give_back(Side::Shown);
@@ -1165,7 +1183,10 @@ impl App {
                 self.read_task_changes();
                 self.ask_follow_up();
             }
-            "plan" => self.read_plan_file(),
+            "plan" => {
+                self.read_plan_file();
+                self.read_task_context();
+            }
             "evidence" => {
                 self.read_shots();
                 let loaded = self
@@ -1241,10 +1262,13 @@ impl App {
         })
     }
 
-    /// The agent whose pane the Flow draws in its Step's Terminal part, while that Step works.
+    /// The agent whose pane the Flow draws in its Step's Terminal part, while that Step works;
+    /// on Plan & chat, the Task chat.
     pub fn step_pane(&self) -> Option<String> {
-        if self.record_tab() != "flow" {
-            return None;
+        match self.record_tab().as_str() {
+            "plan" => return self.chat_tab().map(|chat| chat.name),
+            "flow" => {}
+            _ => return None,
         }
         let work = self.step_work()?;
         let drawn =
@@ -1252,7 +1276,7 @@ impl App {
         work.node.agent.flatten().filter(|_| drawn)
     }
 
-    /// Whether a pane is shown: on the Terminal tab, or in a Flow Step's Terminal part.
+    /// Whether a pane is shown: on the Terminal tab, in a Flow Step's Terminal part, or on Plan & chat.
     pub fn pane_shown(&self) -> bool {
         self.record.open.is_some()
             && (self.record_tab() == "terminal" || self.step_pane().is_some())
@@ -1353,6 +1377,7 @@ impl App {
         match side {
             Side::Shown => self.reconnect(),
             Side::Beside | Side::Step | Side::Popped(_) => self.attach_pane(side),
+            Side::Manager => self.attach_manager(),
         }
     }
 
@@ -1387,7 +1412,7 @@ impl App {
                 Some(agent) => Some(agent),
                 None => return,
             },
-            Side::Popped(_) => return,
+            Side::Popped(_) | Side::Manager => return,
         };
         let tabs = self.terminal_tabs();
         let popped = |name: &str| self.popped_at(&record.installation, name).is_some();
@@ -1572,7 +1597,7 @@ impl App {
         let other = match side {
             Side::Shown => Side::Beside,
             Side::Beside => Side::Shown,
-            Side::Step | Side::Popped(_) => return,
+            Side::Step | Side::Popped(_) | Side::Manager => return,
         };
         if let Some(record) = &mut self.record.open {
             record.focus = side;
@@ -1606,7 +1631,9 @@ impl App {
         };
         match side {
             Side::Beside => record.split = Some(agent),
-            Side::Shown | Side::Step | Side::Popped(_) => record.picked = Some(agent),
+            Side::Shown | Side::Step | Side::Popped(_) | Side::Manager => {
+                record.picked = Some(agent)
+            }
         }
         self.attach_pane(side);
     }
@@ -1616,6 +1643,8 @@ impl App {
             if let Some(out) = &mut self.pop_outs[n] {
                 out.menu = !out.menu;
             }
+        } else if side == Side::Manager {
+            self.pages.manager.menu = !self.pages.manager.menu;
         } else if let Some(record) = &mut self.record.open {
             record.pane_menu = (record.pane_menu != Some(side)).then_some(side);
         }
@@ -1628,6 +1657,7 @@ impl App {
         for out in self.pop_outs.iter_mut().flatten() {
             out.menu = false;
         }
+        self.pages.manager.menu = false;
     }
 
     /// The pop-out window drawing `agent` of `installation`, if one does.
@@ -1647,7 +1677,7 @@ impl App {
         let picked = match side {
             Side::Shown => record.picked.as_deref(),
             Side::Beside => record.split.as_deref(),
-            Side::Step | Side::Popped(_) => None,
+            Side::Step | Side::Popped(_) | Side::Manager => None,
         };
         self.pane(side)
             .is_none()

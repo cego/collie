@@ -2091,6 +2091,14 @@ export default defineWorkflow({
   `merge` only merges, `release` also tags and deploys — and a ready card's primary takes
   the offer that releases before one that only merges. `confirm` says what taking it does,
   in your words: a front door shows it and asks before it invokes the offer.
+  The host marks a shipping offer `pinsHead` when its target accepts `head`.
+  A target that accepts `head` can declare `releaseSet: "mr"` to take several space-separated requests
+  in that input. The board groups ready Release follow-ups to that workflow when
+  they bind that input to `merge-request`, need no other arguments and bind at
+  most `ship: "release"`. The human selects each reviewed head. Merge children read
+  the parent's `authority.started.reviewed` and `authority.started.approvers` by
+  request URL. A missing approver list means the host could not establish who
+  approved that head, so the child asks again. An ordinary start carries no such Go.
   An optional `entry(facts)` names its entry in the offer's title. `facts.recovery` holds
   implementation and review facts where the module declares that entry and hints a work
   source. A filled work source remains the destination of a text follow-up's new words;

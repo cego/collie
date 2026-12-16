@@ -19,7 +19,6 @@ import {
   Schedule,
   Schema,
   Scope,
-  Semaphore,
   Stream,
   SubscriptionRef,
   flow,
@@ -69,12 +68,14 @@ import { scopeKey } from "../shared/chat-view";
 import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
 import { claudeDriver } from "./claude-driver";
+import { antigravityDriver, readAntigravityModels } from "./antigravity-driver";
+import { opencodeDriver, readOpencodeModels } from "./opencode-driver";
 import { loopbackTools } from "./chat-endpoint";
 import { piDriver } from "./pi-driver";
 import { codexDriver, readCodexModels } from "./codex-driver";
 import { readUserMcpServers } from "./session";
 import { CHILD_CWD, childEnv, localShell, takeLoginEnv, which } from "./login-env";
-import { chatDoor } from "./flock-tools";
+import { chatDoor, heldChats, projectChatsHeard } from "./flock-tools";
 import type { ChatMachine } from "./flock-tools";
 import { carryIntoFlock, heldSettings } from "./settings";
 import type { Offers } from "./settings";
@@ -110,6 +111,8 @@ import {
   doorTo,
   focusOn,
   taskChatOver,
+  taskStartOver,
+  createTaskOver,
   offersOn,
   cardDetailOn,
   usageOn,
@@ -142,8 +145,11 @@ import {
   taskChangesOn,
   finishedTasksOn,
   projectAboutOn,
+  checkoutsOn,
   projectSourcesOn,
   projectRepositoriesOn,
+  managerOn,
+  projectHandoverOn,
   projectBacklogOn,
   sharedBranchesOn,
   capabilitiesOn,
@@ -345,6 +351,14 @@ const main = Effect.gen(function* () {
     pi: fromMachine(
       "pi",
       Effect.suspend(() => readPiModels(SubscriptionRef.getUnsafe(flockSettings), own)),
+    ),
+    antigravity: fromMachine(
+      "antigravity",
+      Effect.suspend(() => readAntigravityModels(own)),
+    ),
+    opencode: fromMachine(
+      "opencode",
+      Effect.suspend(() => readOpencodeModels(own)),
     ),
   });
   // WARNING: before Desktop's own settings are held, so a save does not write back what was carried.
@@ -870,6 +884,8 @@ const main = Effect.gen(function* () {
           claude: claudeDriver(claudeCode, context),
           codex: codexDriver(context, endpoint, readUserMcpServers),
           pi: piDriver(context, endpoint, readUserMcpServers),
+          antigravity: antigravityDriver(context, endpoint),
+          opencode: opencodeDriver(context, endpoint),
         })),
       ),
     dir: own,
@@ -991,56 +1007,45 @@ const main = Effect.gen(function* () {
     Effect.map(Effect.result),
   );
   const drafts = yield* openDrafts(own);
-  const projectChats = new Map<string, typeof chat>();
   const projectChanged = yield* PubSub.unbounded<string>();
-  const chatsOpening = yield* Semaphore.make(1);
-  // WARNING: a Project's or Task's chat opens on its first use and lives as long as Desktop, like the Flock's.
+  // WARNING: a Project's or Task's chat opens on its first use; only a Project's is closed, once its host's Manager listens.
+  const projectChats = yield* heldChats(scope, (asked, held) =>
+    openFlockChat({
+      ...chatOptions,
+      scope: asked,
+      ...(asked.kind === "task" && {
+        focus: taskFocus((task) =>
+          doorTo(doors, asked.installation).pipe(
+            Effect.flatMap((door) => taskContextOn(door, task)),
+          ),
+        ),
+        workdir: taskWorkdir((task) =>
+          doorTo(doors, asked.installation).pipe(
+            Effect.flatMap((door) => taskRunsOn(door, task, undefined)),
+          ),
+        ),
+      }),
+      projectName: () =>
+        Option.getOrUndefined(
+          Arr.findFirst(
+            shown.machines.get(asked.installation)?.projects ?? [],
+            (project) => project.id === asked.id,
+          ),
+        )?.name,
+    }).pipe(
+      Effect.tap((opened) =>
+        opened.changed.pipe(
+          Stream.runForEach(() => PubSub.publish(projectChanged, scopeKey(asked))),
+          Effect.forkScoped,
+        ),
+      ),
+      Scope.provide(held),
+      untilStarted,
+      Effect.map(Effect.result),
+    ),
+  );
   const chatIn = (asked: ChatScope | undefined) =>
-    asked === undefined
-      ? Effect.succeed(chat)
-      : chatsOpening.withPermits(1)(
-          Effect.suspend(() => {
-            const key = scopeKey(asked);
-            const held = projectChats.get(key);
-            if (held !== undefined) {
-              return Effect.succeed(held);
-            }
-            return openFlockChat({
-              ...chatOptions,
-              scope: asked,
-              ...(asked.kind === "task" && {
-                focus: taskFocus((task) =>
-                  doorTo(doors, asked.installation).pipe(
-                    Effect.flatMap((door) => taskContextOn(door, task)),
-                  ),
-                ),
-                workdir: taskWorkdir((task) =>
-                  doorTo(doors, asked.installation).pipe(
-                    Effect.flatMap((door) => taskRunsOn(door, task, undefined)),
-                  ),
-                ),
-              }),
-              projectName: () =>
-                Option.getOrUndefined(
-                  Arr.findFirst(
-                    shown.machines.get(asked.installation)?.projects ?? [],
-                    (project) => project.id === asked.id,
-                  ),
-                )?.name,
-            }).pipe(
-              Effect.tap((opened) =>
-                opened.changed.pipe(
-                  Stream.runForEach(() => PubSub.publish(projectChanged, key)),
-                  Effect.forkIn(scope),
-                ),
-              ),
-              Scope.provide(scope),
-              untilStarted,
-              Effect.map(Effect.result),
-              Effect.tap((made) => Effect.sync(() => projectChats.set(key, made))),
-            );
-          }),
-        );
+    asked === undefined ? Effect.succeed(chat) : projectChats.chatIn(asked);
   const withChat = <A>(
     use: (opened: FlockConversation) => Effect.Effect<A>,
     unstarted: A,
@@ -1199,12 +1204,17 @@ const main = Effect.gen(function* () {
         // WARNING: nudging a Project's chat opens it, so every unarchived Project listens from the start.
         Stream.tap(() =>
           Effect.forEach(
+            [...shown.machines.values()],
+            ({ projects }) => projectChats.retire(projects),
+            { discard: true },
+          ),
+        ),
+        Stream.tap(() =>
+          Effect.forEach(
             [
               undefined,
               ...Arr.flatMap([...shown.machines.values()], ({ projects }) =>
-                Arr.filterMap(projects, ({ installation, id, archived }) =>
-                  archived ? Result.failVoid : Result.succeed({ installation, id }),
-                ),
+                projectChatsHeard(projects),
               ),
             ],
             (asked) => withChat((opened) => opened.nudge, undefined, asked),
@@ -1440,6 +1450,8 @@ const main = Effect.gen(function* () {
         return yield* actOn(doors, installation, request, action, logged, unsent);
       }),
     taskChat: taskChatOver(doors, uuid),
+    createTask: createTaskOver(doors, uuid),
+    taskStart: taskStartOver(doors, uuid),
     goToPane: ({ installation, runId }) =>
       Effect.gen(function* () {
         const door = yield* doorTo(doors, installation);
@@ -1485,10 +1497,15 @@ const main = Effect.gen(function* () {
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
+    checkouts: ({ installation }) => doorTo(doors, installation).pipe(Effect.flatMap(checkoutsOn)),
     projectAbout: ({ installation, project }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
     projectDescriptionSources: ({ installation, ...about }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, about))),
+    manager: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => managerOn(door, project))),
+    projectHandover: ({ installation, project }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => projectHandoverOn(door, project))),
     projectRepositories: ({ installation }) =>
       doorTo(doors, installation).pipe(Effect.flatMap(projectRepositoriesOn)),
     projectBacklog: ({ installation, project, after }) =>

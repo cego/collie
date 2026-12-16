@@ -325,15 +325,14 @@ const piTools = (scope: ChatScope | "flock") =>
     scope,
   );
 
-test("the Flock chat's Pi has no bash, edit or write tool, and a Project chat's Pi has all three", () =>
+test("the Flock chat's Pi has a Project chat's tools, bash, edit and write included", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const flock = yield* Effect.promise(() => piTools("flock"));
       const project = yield* Effect.promise(() => piTools(PAYMENTS));
-      expect(flock).toContain("read");
+      expect(flock).toEqual(project);
       for (const name of ["bash", "edit", "write"]) {
-        expect(flock).not.toContain(name);
-        expect(project).toContain(name);
+        expect(flock).toContain(name);
       }
     }),
   ));

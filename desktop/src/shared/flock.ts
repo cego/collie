@@ -35,7 +35,7 @@ import { MachineUsage } from "./usage";
 import { MachineCatalogue } from "./settings-agents";
 import { MachineConnections } from "./connections";
 import { SlackChannel } from "../../../src/slack";
-import { ProjectRef } from "../../../src/project";
+import { CHECK_INS, ProjectRef, QuietHours } from "../../../src/project";
 import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
@@ -50,15 +50,16 @@ import {
   Herd,
   OfferView,
   PaneAt,
+  ProjectRepository,
   RunDetail,
   RunFile,
   RunRevision,
   Startable,
-  ProjectRepository,
   ProjectBacklog,
   sortBoard,
   TaskChatOpened,
   TaskView,
+  ManagerReport,
 } from "../../../src/board-model";
 import type { ProjectSuggestion, ProjectView } from "../../../src/board-model";
 import { DescriptionSources, ProjectAbout, SharedBranches } from "../../../src/project-model";
@@ -294,6 +295,7 @@ export const DesktopAction = Schema.Union([
     hash: Schema.String,
     // WARNING: guidance or a project_description only: the operator's own wording, accepted instead of the proposed one.
     text: Schema.optionalKey(Schema.String),
+    skip: Schema.optionalKey(Schema.Array(Schema.Int)),
   }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
   Schema.TaggedStruct("Guidance", { project: Schema.String, text: Schema.String }),
@@ -320,6 +322,7 @@ export const DesktopAction = Schema.Union([
     offer: Schema.String,
     input: Schema.Record(Schema.String, Schema.Json),
     head: Schema.optionalKey(Schema.String),
+    reviewed: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   }),
   // WARNING: a Project is named on the Machine the action reaches, which owns it.
   Schema.TaggedStruct("ProjectCreate", {
@@ -333,6 +336,7 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ProjectSuggestionDismiss", { key: Schema.String }),
   Schema.TaggedStruct("LinearIntake", { issue: Schema.String, project: Schema.String }),
   Schema.TaggedStruct("IssueIntake", { issue: Schema.String, project: Schema.String }),
+  Schema.TaggedStruct("LinearMoveBack", { issue: Schema.String }),
   Schema.TaggedStruct("ProjectStar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),
@@ -382,6 +386,27 @@ export const DesktopAction = Schema.Union([
     criterion: Schema.String,
     ticked: Schema.Boolean,
   }),
+  Schema.TaggedStruct("ManagerOpen", { project: Schema.String }),
+  Schema.TaggedStruct("ManagerTell", {
+    project: Schema.String,
+    words: Schema.optionalKey(Schema.String),
+  }),
+  Schema.TaggedStruct("ManagerSet", {
+    project: Schema.String,
+    agent: Schema.optionalKey(Schema.String),
+    effort: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
+    default: Schema.optionalKey(Schema.Boolean),
+    wake: Schema.optionalKey(
+      Schema.Struct({
+        routine: Schema.optionalKey(Schema.Literals(["warm", "next"])),
+        quiet: Schema.optionalKey(Schema.NullOr(QuietHours)),
+        checkIn: Schema.optionalKey(Schema.Literals(CHECK_INS)),
+      }).annotate({ identifier: "ManagerWakeSet" }),
+    ),
+    paused: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.TaggedStruct("ManagerRotate", { project: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
 
@@ -525,6 +550,13 @@ export const TaskChatAnswer = Schema.Union([
 ]);
 export type TaskChatAnswer = typeof TaskChatAnswer.Type;
 
+// WARNING: a host older than task_start refuses it as an unknown kind, and Desktop then offers no Hand to Collie.
+export const TaskStartAnswer = Schema.Union([
+  Schema.TaggedStruct("Started", { run: Schema.String }),
+  Schema.TaggedStruct("NotOffered", {}),
+]);
+export type TaskStartAnswer = typeof TaskStartAnswer.Type;
+
 export const DesktopRpcs = RpcGroup.make(
   Rpc.make("flock", { success: FlockItem, stream: true }),
   Rpc.make("act", {
@@ -548,8 +580,34 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("taskChat", {
-    payload: { installation: Schema.String, task: Schema.String },
+    payload: {
+      installation: Schema.String,
+      task: Schema.String,
+      workspace: Schema.optionalKey(Schema.String),
+      text: Schema.optionalKey(Schema.String),
+    },
     success: TaskChatAnswer,
+    error: ActionFailed,
+  }),
+  Rpc.make("taskStart", {
+    payload: {
+      installation: Schema.String,
+      task: Schema.String,
+      revision: Schema.Int,
+      workflow: Schema.optionalKey(Schema.String),
+      inputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+      workspace: Schema.optionalKey(Schema.String),
+    },
+    success: TaskStartAnswer,
+    error: ActionFailed,
+  }),
+  Rpc.make("createTask", {
+    payload: {
+      installation: Schema.String,
+      instruction: Schema.String,
+      project: Schema.optionalKey(Schema.String),
+    },
+    success: Schema.Struct({ task: Schema.String }),
     error: ActionFailed,
   }),
   Rpc.make("goToPane", {
@@ -710,6 +768,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("capabilities", {
     payload: { installation: Schema.String },
     success: Capabilities,
+    error: ActionFailed,
+  }),
+  Rpc.make("checkouts", {
+    payload: { installation: Schema.String },
+    success: Schema.Array(ProjectRepository),
     error: ActionFailed,
   }),
   Rpc.make("projectAbout", {
@@ -1008,6 +1071,16 @@ export const DesktopRpcs = RpcGroup.make(
       before: Schema.optional(Schema.String),
     },
     success: FinishedTasksRead,
+    error: ActionFailed,
+  }),
+  Rpc.make("manager", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: ManagerReport,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectHandover", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: Schema.String,
     error: ActionFailed,
   }),
 );

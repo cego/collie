@@ -24,7 +24,7 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { ProjectOrigin, ProjectRef } from "./project";
+import { ManagerOverride, ProjectOrigin, ProjectRef } from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
@@ -499,6 +499,8 @@ export const HandOver = Schema.Struct({
   // WARNING: ready means empty; Desktop decides nothing from the spec's own text.
   missing: Schema.Array(Schema.String),
   started: Schema.NullOr(Schema.String),
+  // WARNING: the checkout its Task chat planned in; none planned at the Projects root.
+  workspace: Schema.optionalKey(Schema.String),
 });
 export type HandOver = typeof HandOver.Type;
 
@@ -536,6 +538,18 @@ export const TaskApproval = Schema.Struct({
 }).annotate({ identifier: "TaskApproval" });
 export type TaskApproval = typeof TaskApproval.Type;
 
+const ReleaseSet = Schema.Struct({
+  workflow: Schema.String,
+  members: Schema.Array(
+    Schema.Struct({
+      run: Schema.String,
+      offer: Schema.String,
+      mr: Schema.String,
+      head: Schema.String,
+    }),
+  ),
+});
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -571,6 +585,7 @@ export const TaskView = Schema.Struct({
   ready: Schema.optionalKey(Schema.Boolean),
   shipping: Schema.optionalKey(Schema.NullOr(ShippingAction)),
   shippingMr: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  releaseSet: Schema.optionalKey(ReleaseSet),
   readiness: Schema.optionalKey(ReadyToRelease),
   check: Schema.optionalKey(Schema.NullOr(RunningCheck)),
   reopened: Schema.optionalKey(Schema.NullOr(Reopened)),
@@ -678,6 +693,9 @@ export const ProjectView = Schema.Struct({
         identifier: "ManagerState",
       }),
       overridden: Schema.Boolean,
+      agentOverride: Schema.optionalKey(
+        ManagerOverride.annotate({ identifier: "ManagerOverride" }),
+      ),
       woke: Schema.optionalKey(
         Schema.Struct({
           at: Schema.String,
@@ -757,37 +775,46 @@ export const ProjectBacklog = Schema.Struct({
               url: Schema.String,
               state: Schema.Literals(["open", "merged", "in-prod", "tagged"]),
               tag: Schema.optionalKey(Schema.String),
-            }),
+            }).annotate({ identifier: "BacklogMergeRequest" }),
           ),
           going: Schema.Boolean,
           verdict: Schema.Literals(["finished", "waits", "unjudged"]),
           why: Schema.String,
-        }),
+        }).annotate({ identifier: "BacklogFinished" }),
       ),
     }).annotate({ identifier: "BacklogItem" }),
   ),
   next: Schema.NullOr(Schema.String),
-  unreadable: Schema.optionalKey(
-    Schema.Struct({ reason: Schema.String, fix: Schema.String }).annotate({
-      identifier: "BacklogUnreadable",
-    }),
-  ),
   suggestion: Schema.optionalKey(
     Schema.Struct({
       id: Schema.String,
       hash: Schema.String,
       state: Schema.String,
       issues: Schema.Array(Schema.String),
+      // WARNING: each issue's own team's completed state, in issues' order; state is only the first's.
+      states: Schema.optionalKey(Schema.Array(Schema.String)),
       putOff: Schema.optionalKey(Schema.Boolean),
-    }),
+      // WARNING: action indices of a put-off suggestion's issues no longer finished; a yes leaves them out.
+      stale: Schema.optionalKey(Schema.Array(Schema.Int)),
+    }).annotate({ identifier: "BacklogSuggestion" }),
   ),
   moved: Schema.optionalKey(
     Schema.Struct({
       at: Schema.String,
       state: Schema.String,
       issues: Schema.Array(
-        Schema.Struct({ id: Schema.String, ref: Schema.String, canMoveBack: Schema.Boolean }),
+        Schema.Struct({
+          id: Schema.String,
+          ref: Schema.String,
+          canMoveBack: Schema.Boolean,
+          state: Schema.optionalKey(Schema.String),
+        }).annotate({ identifier: "BacklogMovedIssue" }),
       ),
+    }).annotate({ identifier: "BacklogMoved" }),
+  ),
+  unreadable: Schema.optionalKey(
+    Schema.Struct({ reason: Schema.String, fix: Schema.String }).annotate({
+      identifier: "BacklogUnreadable",
     }),
   ),
 });
@@ -1363,6 +1390,8 @@ export const RecordUnchanged = Schema.TaggedStruct("Unchanged", { revision: RunR
 export type RecordUnchanged = typeof RecordUnchanged.Type;
 
 export const OfferView = Schema.Struct({
+  pinsHead: Schema.optionalKey(Schema.Boolean),
+  releaseSet: Schema.optionalKey(Schema.Boolean),
   textField: Schema.optionalKey(Schema.String),
   id: Schema.String,
   title: Schema.String,
@@ -1388,6 +1417,7 @@ export const Startable = Schema.Struct({
       name: Schema.String,
       required: Schema.Boolean,
       schema: Schema.NullOr(Schema.Json),
+      strategy: Schema.optionalKey(Schema.String),
     }),
   ),
 });
@@ -1447,6 +1477,7 @@ export const BoardSnapshot = Schema.TaggedStruct("Snapshot", {
   protocol: Schema.Int,
   files: Schema.optionalKey(Schema.Boolean),
   artefacts: Schema.optionalKey(Schema.Boolean),
+  taskChatText: Schema.optionalKey(Schema.Boolean),
   herds: Schema.Array(Herd),
   projects: Schema.optionalKey(Schema.Array(ProjectView)),
   suggestions: Schema.optionalKey(Schema.Array(ProjectSuggestion)),
@@ -1812,7 +1843,7 @@ export const ManagerReport = Schema.Struct({
       harness: Schema.String,
       model: Schema.String,
       effort: Schema.String,
-    }).annotate({ identifier: "ManagerRotation" }),
+    }).annotate({ identifier: "ManagerRotationEntry" }),
   ),
   agent: Schema.Array(
     Schema.Struct({
@@ -2070,6 +2101,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       pushOnly: Schema.optional(Schema.Boolean),
       skipCi: Schema.optional(Schema.Boolean),
       replaceDescription: Schema.optional(Schema.Boolean),
+      forceWithLease: Schema.optional(Schema.Boolean),
       head: Schema.optional(Schema.String),
       branch: Schema.optional(Schema.String),
       request: Schema.String,
@@ -2363,7 +2395,10 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("projectBacklog", {
-    payload: { project: Schema.String, after: Schema.optional(Schema.String) },
+    payload: {
+      project: Schema.String,
+      after: Schema.optional(Schema.String),
+    },
     success: ProjectBacklog,
     error: HostRefused,
   }),
@@ -2465,6 +2500,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       request: Schema.String,
       attachments: Schema.optional(Attachments),
       head: Schema.optional(Schema.String),
+      reviewed: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     },
     success: Started,
     error: Schema.Union([HostRefused, RequestConflict]),
@@ -3250,6 +3286,7 @@ export type CardAction =
   | { readonly kind: "attach" }
   | { readonly kind: "open-mr"; readonly mr: MrRef; readonly named?: string }
   | { readonly kind: "offer"; readonly offer: BoardOffer }
+  | ({ readonly kind: "release-set" } & typeof ReleaseSet.Type)
   | { readonly kind: "check-output" }
   | { readonly kind: "offers" }
   | { readonly kind: "resume" }
@@ -3327,6 +3364,9 @@ export function cardActions(view: TaskView) {
   } else if (mr !== null) {
     actions.push({ kind: "open-mr", mr });
   }
+  if (view.releaseSet !== undefined) {
+    actions.push({ kind: "release-set", ...view.releaseSet });
+  }
   for (const offer of view.offers ?? (view.offer === null ? [] : [view.offer])) {
     actions.push({ kind: "offer", offer });
   }
@@ -3365,6 +3405,10 @@ export function primaryAction(view: TaskView) {
   }
   if (view.landed) {
     const returned: CardAction | null = null;
+    return returned;
+  }
+  if (view.releaseSet !== undefined) {
+    const returned: CardAction = { kind: "release-set", ...view.releaseSet };
     return returned;
   }
   if (view.shipping === "merge" && view.offer !== null) {
@@ -3509,11 +3553,16 @@ export function phaseOf(
   return phase;
 }
 
+const needsYou = (view: TaskView) => {
+  const section = sectionOf(view);
+  return section === "needs-you" || section === "ready-to-ship";
+};
+
 export const phased = (view: TaskView, outcome: string) => {
   const returned: TaskView = {
     ...view,
     phase: phaseOf(view, outcome),
-    ...(sectionOf(view) === "needs-you" && { needs: true }),
+    ...(needsYou(view) && { needs: true }),
   };
   return returned;
 };
@@ -3553,7 +3602,7 @@ export function projectViews(options: {
     }
     const counted = tally.get(view.projectId.id) ?? { tasks: 0, needs: 0 };
     counted.tasks += 1;
-    counted.needs += sectionOf(view) === "needs-you" ? 1 : 0;
+    counted.needs += needsYou(view) ? 1 : 0;
     tally.set(view.projectId.id, counted);
   }
   return Arr.map(options.projects, (project) => {
@@ -3659,23 +3708,25 @@ export function sectionsOf(views: ReadonlyArray<TaskView>, query: string) {
 
 // WARNING: counted over every Task, so a decision the search hides is still counted.
 export function headerSentence(views: ReadonlyArray<TaskView>, now?: number) {
-  const needs = Arr.filter(views, (view) => sectionOf(view) === "needs-you").length;
+  const needs = Arr.filter(views, needsYou).length;
   const working = Arr.filter(views, (view) => sectionOf(view) === "working");
   const quiet = Arr.filter(working, (view) => view.state === "quiet").length;
   const opening =
     needs === 0
-      ? "Nothing needs you."
-      : `${needs === 1 ? "One task is" : `${needs} tasks are`} waiting on you.`;
+      ? "Nothing needs you"
+      : needs === 1
+        ? "One task needs you"
+        : `${needs} tasks need you`;
   const gone = quiet === 0 ? "" : `, ${quiet} gone quiet`;
   const waitingAll = Arr.filter(views, (view) => sectionOf(view) === "waiting");
   const waiting = now === undefined ? waitingAll : foldWaiting(waitingAll, now).recent;
   const ready = Arr.filter(views, (view) => sectionOf(view) === "ready-to-ship").length;
-  const held = [
-    ...(ready === 0 ? [] : [`${ready} ready to ship`]),
-    ...(waiting.length === 0 ? [] : [`${waiting.length} waiting on you`]),
-  ];
-  const inHand = held.length === 0 ? "" : ` ${Arr.join(held, ", ")}.`;
-  return { text: `${opening}${inHand} ${working.length} working${gone}.`, urgent: needs > 0 };
+  const shipping = ready === 0 ? "" : ` (${ready} ready to ship)`;
+  const held = waiting.length === 0 ? "" : ` ${waiting.length} in Waiting on you.`;
+  return {
+    text: `${opening}${shipping}.${held} ${working.length} working${gone}.`,
+    urgent: needs > 0,
+  };
 }
 
 export function mrLabel(mr: string) {

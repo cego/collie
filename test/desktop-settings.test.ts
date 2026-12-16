@@ -873,7 +873,15 @@ test("the Flock chat's model is checked as a Run's is, with the Flock's extra mo
   });
   expect(changeSettings(before, NO_FLOCK_SETTINGS, { chatModel: "" })).toEqual({ proactive: true });
   expect(changeSettings(before, NO_FLOCK_SETTINGS, { chatHarness: "opencode" })).toEqual({
-    refused: expect.stringContaining('"opencode"'),
+    proactive: true,
+    chatHarness: "opencode",
+  });
+  expect(changeSettings(before, NO_FLOCK_SETTINGS, { chatHarness: "antigravity" })).toEqual({
+    proactive: true,
+    chatHarness: "antigravity",
+  });
+  expect(changeSettings(before, NO_FLOCK_SETTINGS, { chatHarness: "gemini" })).toEqual({
+    refused: expect.stringContaining('"gemini"'),
   });
   expect(changeSettings({ chatModel: "gone" }, NO_FLOCK_SETTINGS, { zoom: 1.25 })).toEqual({
     zoom: 1.25,

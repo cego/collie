@@ -187,6 +187,8 @@ pub enum CardAction {
     GoToTab,
     /// A queued Task's own view, where it is read and its first Run is started.
     OpenTask,
+    /// A ready plan's summary, confirmed once to start its Run.
+    HandToCollie,
     /// The Task's own chat, a fresh agent seeded from its Task context.
     ChatAboutTask,
     Steer,
@@ -196,6 +198,7 @@ pub enum CardAction {
         named: Option<String>,
     },
     Offer(Offer),
+    ReleaseSet,
     CheckOutput,
     Offers,
     Resume,
@@ -305,6 +308,9 @@ pub fn card_actions(task: &Task) -> Vec<CardAction> {
     } else if let Some(mr) = mr_ref_of(task) {
         actions.push(CardAction::OpenMr { mr, named: None });
     }
+    if task.release_set.is_some() {
+        actions.push(CardAction::ReleaseSet);
+    }
     actions.extend(
         task.offers
             .as_deref()
@@ -370,11 +376,15 @@ impl MenuGroup {
     pub fn of(action: &CardAction) -> MenuGroup {
         match action {
             CardAction::OpenTask
+            | CardAction::HandToCollie
             | CardAction::GoToTab
             | CardAction::ChatAboutTask
             | CardAction::OpenMr { .. } => MenuGroup::Open,
             CardAction::Steer | CardAction::Attach | CardAction::CheckOutput => MenuGroup::Guide,
-            CardAction::Offer(_) | CardAction::Offers | CardAction::FollowUp => MenuGroup::Offers,
+            CardAction::Offer(_)
+            | CardAction::ReleaseSet
+            | CardAction::Offers
+            | CardAction::FollowUp => MenuGroup::Offers,
             CardAction::Resume
             | CardAction::Hold { .. }
             | CardAction::Stop
@@ -460,6 +470,9 @@ pub fn ships_by_merge(task: &Task) -> bool {
 
 /// The one action that ends a card's wait, drawn first on it.
 pub fn primary_action(task: &Task) -> Option<CardAction> {
+    if super::hand_over::ready(task) {
+        return Some(CardAction::HandToCollie);
+    }
     if task.queued == Some(true) {
         return None;
     }
@@ -477,6 +490,9 @@ pub fn primary_action(task: &Task) -> Option<CardAction> {
     }
     if task.landed {
         return None;
+    }
+    if task.release_set.is_some() {
+        return Some(CardAction::ReleaseSet);
     }
     if ships_by_merge(task) && task.offer.is_some() {
         return task.offer.clone().map(CardAction::Offer);
@@ -565,6 +581,9 @@ pub fn mr_foot(task: &Task) -> Option<String> {
 
 /// Why a Task needs the human, in a word for its card's chip.
 pub fn needs_why(task: &Task) -> &'static str {
+    if Status::of_task(task) == Status::Ready {
+        return Status::Ready.label();
+    }
     if matches!(task.park, Some(Some(_))) {
         return "Parked";
     }

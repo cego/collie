@@ -4,7 +4,7 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Result, Schema, Stream, SubscriptionRef } from "effect";
+import { Effect, Fiber, FileSystem, Result, Schema, Stream, SubscriptionRef } from "effect";
 import { readAudit } from "../src/audit";
 import type { TaskView } from "../src/board-model";
 import { connect, frontDoor, socketOf } from "../src/host";
@@ -432,6 +432,52 @@ test("task_chat with a checkout's name plans in one detached worktree of it, cut
         expect(yield* planningSource(world.state, task)).toBe(app);
         expect(yield* planningSource(world.state, fromLinked)).toBe(linked);
         expect(yield* planningSource(world.state, unpushed)).toBeNull();
+
+        const door = yield* frontDoor(socketOf(world.state));
+        const handOverOf = (
+          owner: string,
+          wanted: (
+            read: { readonly revision: number; readonly workspace?: string } | undefined,
+          ) => boolean = (read) => read?.revision === 1,
+        ) =>
+          until(
+            () =>
+              door.boardFresh().pipe(
+                Effect.map((board) =>
+                  board._tag === "Snapshot"
+                    ? Arr.findFirst(board.tasks, (one) => one.id === owner).pipe(
+                        Option.flatMapNullishOr((one) => one.handOver),
+                        Option.getOrUndefined,
+                      )
+                    : undefined,
+                ),
+                Effect.orDie,
+              ),
+            wanted,
+          );
+        for (const owner of [task, unpushed]) {
+          yield* door.act({
+            actions: [
+              { kind: "task_edit_spec" as const, task: owner, text: "# Plan\n", base_revision: 0 },
+            ],
+            request: `spec-${owner}`,
+          });
+        }
+        expect((yield* handOverOf(task))?.workspace).toBe(app);
+        expect(yield* handOverOf(unpushed)).not.toHaveProperty("workspace");
+
+        const late = yield* created(world, "Plan before its checkout");
+        yield* door.act({
+          actions: [
+            { kind: "task_edit_spec" as const, task: late, text: "# Plan\n", base_revision: 0 },
+          ],
+          request: `spec-${late}`,
+        });
+        expect(yield* handOverOf(late)).not.toHaveProperty("workspace");
+        yield* chatOf(world, late, "chat-7", "app");
+        expect((yield* handOverOf(late, (read) => read?.workspace !== undefined))?.workspace).toBe(
+          app,
+        );
       }),
     [],
   ));
@@ -628,6 +674,67 @@ test("a stalled fetch for one Task's planning checkout does not hold up another 
         );
         const opened = yield* chatOf(world, other, "chat-other", "projects-root");
         expect(opened?.terminal).toBe(`${other}-chat`);
+      }),
+    [],
+  ));
+
+test("a planning checkout that fails after the board read its workspace leaves the ready Task without it", () =>
+  proves(
+    "collie-task-chat-rollback-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const hostEnv = { ...hostEnvOf(world, core), GITTE_CWD: world.home };
+        const app = `${world.home}/app`;
+        const stall = `${world.project}/../stall`;
+        const reached = `${world.project}/../stall-reached`;
+        const release = `${world.project}/../stall-release`;
+        yield* fs.writeFileString(
+          stall,
+          `#!/bin/sh\ntouch '${reached}'\nwhile [ ! -e '${release}' ]; do sleep 0.05; done\nexit 1\n`,
+        );
+        yield* fs.chmod(stall, 0o755);
+        yield* fs.makeDirectory(app, { recursive: true });
+        yield* git(app, "init", "--quiet", "-b", "master");
+        yield* git(app, "commit", "--quiet", "--allow-empty", "-m", "first");
+        yield* git(app, "remote", "add", "origin", "ssh://nowhere.invalid/app.git");
+        yield* git(app, "config", "core.sshCommand", stall);
+
+        yield* connect(world.state, { hostEnv });
+        const task = yield* created(world, "Plan behind a failing remote");
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.act({
+          actions: [{ kind: "task_edit_spec" as const, task, text: "# Plan\n", base_revision: 0 }],
+          request: `spec-${task}`,
+        });
+        const workspaceWhen = (wanted: (workspace: string | undefined) => boolean) =>
+          until(
+            () =>
+              door.boardFresh().pipe(
+                Effect.map((board) =>
+                  board._tag === "Snapshot"
+                    ? Arr.findFirst(board.tasks, (one) => one.id === task).pipe(
+                        Option.flatMapNullishOr((one) => one.handOver),
+                        Option.getOrUndefined,
+                      )
+                    : undefined,
+                ),
+                Effect.orDie,
+              ),
+            (read) => read?.revision === 1 && wanted(read.workspace),
+          );
+        const chat = yield* Effect.forkChild(chatOf(world, task, "chat-failing", "app"));
+        yield* until(
+          () => fs.exists(reached),
+          (seen) => seen,
+        );
+        yield* workspaceWhen((workspace) => workspace === app);
+        yield* fs.writeFileString(release, "");
+        expect(yield* Fiber.join(chat)).toBeUndefined();
+        expect(yield* planningSource(world.state, task)).toBeNull();
+        expect(
+          (yield* workspaceWhen((workspace) => workspace === undefined))?.workspace,
+        ).toBeUndefined();
       }),
     [],
   ));

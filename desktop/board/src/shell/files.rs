@@ -76,6 +76,9 @@ impl App {
     }
 
     fn shown_side(&self) -> Option<Side> {
+        if self.nav.page == crate::shell::Page::Manager {
+            return self.manager.is_some().then_some(Side::Manager);
+        }
         let side = if self.record_tab() == "terminal" {
             self.focused_side()
         } else {
@@ -148,6 +151,7 @@ impl App {
             Side::Popped(n) => self.pop_outs[n]
                 .as_ref()
                 .map(|out| (out.installation.clone(), out.machine.clone())),
+            Side::Manager => self.manager_machine(),
             _ => self
                 .record
                 .open
@@ -259,6 +263,11 @@ impl App {
     fn type_paths(&mut self, to: &For, paths: &[String]) {
         let words: Vec<String> = paths.iter().map(|p| shell_quoted(p)).collect();
         let shown = self.pane_shown()
+            || (self.nav.page == crate::shell::Page::Manager
+                && self
+                    .manager
+                    .as_ref()
+                    .is_some_and(|held| held.id == to.opened))
             || self
                 .popped
                 .iter()

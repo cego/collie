@@ -1184,6 +1184,7 @@ export const publishRun = (
     readonly pushOnly?: boolean | undefined;
     readonly skipCi?: boolean | undefined;
     readonly replaceDescription?: boolean | undefined;
+    readonly forceWithLease?: boolean | undefined;
     readonly head: string;
     readonly branch: string;
     readonly request: string;
@@ -1201,6 +1202,7 @@ export const publishRun = (
         pushOnly: options.pushOnly,
         skipCi: options.skipCi,
         replaceDescription: options.replaceDescription,
+        forceWithLease: options.forceWithLease,
         head: options.head,
         branch: options.branch,
         request: options.request,
@@ -1640,6 +1642,7 @@ export const invokeOffer: (
     readonly door: Door;
     readonly runId: string;
     readonly offer: string;
+    readonly reviewed?: Readonly<Record<string, string>> | undefined;
     readonly input: Readonly<Record<string, Schema.Json>>;
     readonly request: string;
     readonly attachments?: ReadonlyArray<string> | undefined;
@@ -1652,6 +1655,7 @@ export const invokeOffer: (
       client.invoke({
         runId: options.runId,
         offer: options.offer,
+        reviewed: options.reviewed,
         input: options.input,
         request: options.request,
         attachments: options.attachments,

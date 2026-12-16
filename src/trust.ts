@@ -167,3 +167,115 @@ export function claudeTrust(home: string, backupDir: string) {
 
   return { state, grant };
 }
+
+const isStringArray = Schema.is(Schema.Array(Schema.String));
+
+function agyTrustedWorkspaces(config: YamlMap) {
+  return isStringArray(config.trustedWorkspaces) ? Arr.copy(config.trustedWorkspaces) : [];
+}
+
+function agyTrustedIn(config: YamlMap, cwds: ReadonlyArray<string>) {
+  const workspaces = agyTrustedWorkspaces(config);
+  return Arr.some(cwds, (path) => Arr.contains(workspaces, path));
+}
+
+export function agyTrust(home: string, backupDir: string) {
+  const configPath = `${home}/.gemini/antigravity-cli/settings.json`;
+
+  const readRaw = Effect.fn("Trust.agyReadRaw")(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    if (!(yield* fs.exists(configPath))) {
+      return null;
+    }
+    return yield* fs.readFileString(configPath).pipe(Effect.orElseSucceed(() => null));
+  });
+
+  const readConfig = Effect.fn("Trust.agyReadConfig")(function* () {
+    const raw = yield* readRaw();
+    const config =
+      raw === null
+        ? null
+        : yield* Schema.decodeEffect(ClaudeConfigJson)(raw).pipe(Effect.orElseSucceed(() => null));
+    return { raw, config };
+  });
+
+  const state = Effect.fn("Trust.agyState")(function* (cwd: string) {
+    const { config } = yield* readConfig();
+    if (config === null) {
+      return "unknown" as const;
+    }
+    return agyTrustedIn(config, yield* paths(cwd)) ? ("trusted" as const) : ("untrusted" as const);
+  });
+
+  const grant = Effect.fn("Trust.agyGrant")(function* (cwd: string) {
+    const lock = `${configPath}.herdr-lock`;
+    return yield* withLock(
+      lock,
+      Effect.succeed({ ok: false, message: `${lock} is held by another collie; nothing written` }),
+      writeGrant(cwd),
+    );
+  });
+
+  const writeGrant = Effect.fn("Trust.agyWriteGrant")(function* (cwd: string) {
+    for (let attempt = 0; attempt < GRANT_ATTEMPTS; attempt++) {
+      const result = yield* tryGrant(cwd);
+      if (result !== CHANGED) {
+        return result;
+      }
+    }
+    return { ok: false, message: `${configPath} kept changing under the grant; nothing written` };
+  });
+
+  const tryGrant = Effect.fn("Trust.agyTryGrant")(function* (cwd: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
+    const { raw, config } = yield* readConfig();
+    if (raw === null || config === null) {
+      return {
+        ok: false,
+        message:
+          raw === null
+            ? "antigravity has not run on this machine yet, so it will ask you the first time"
+            : `${configPath} is not readable JSON; left alone`,
+      };
+    }
+    const cwds = yield* paths(cwd);
+    if (agyTrustedIn(config, cwds)) {
+      return { ok: true, message: `${cwd} is already trusted` };
+    }
+    const workspaces = agyTrustedWorkspaces(config);
+    for (const projectPath of cwds) {
+      if (!Arr.contains(workspaces, projectPath)) {
+        workspaces.push(projectPath);
+      }
+    }
+    config.trustedWorkspaces = workspaces;
+
+    const info = yield* fs.stat(configPath);
+    const backup = pathService.join(backupDir, "agy-settings.json.bak");
+    yield* fs.writeFileString(backup, raw);
+    yield* fs.chmod(backup, info.mode & 0o777);
+    const tmp = `${configPath}.herdr-${yield* currentPid}`;
+    yield* fs.writeFileString(
+      tmp,
+      `${yield* Schema.encodeEffect(ClaudeConfigJson)(config).pipe(Effect.orDie)}\n`,
+    );
+    yield* fs.chmod(tmp, info.mode & 0o777);
+    if ((yield* readRaw()) !== raw) {
+      yield* fs.remove(tmp, { force: true });
+      return CHANGED;
+    }
+    yield* fs.rename(tmp, configPath);
+
+    if ((yield* state(cwd)) !== "trusted") {
+      yield* fs.copyFile(backup, configPath);
+      return { ok: false, message: `could not record trust for ${cwd}; ${configPath} restored` };
+    }
+    return {
+      ok: true,
+      message: `trusted ${cwd} for antigravity (previous config saved to ${backup})`,
+    };
+  });
+
+  return { state, grant };
+}

@@ -181,8 +181,8 @@ To see what the host spends its CPU on, ask it: `collie host profile` samples th
 through the runtime's own inspector Profiler for a window, 60 s unless `--for` says otherwise and
 at most 10 minutes, and answers its functions ranked by self time, with the process's and the main
 thread's CPU over the window. It needs no environment variable, no restart and no collector, so it
-still answers when motel has stopped ingesting from a loaded host or a restart has lost the OTLP
-environment; use OTLP for latency and span trees, and the profile for where the CPU goes. One
+still answers when an OTLP collector is unreachable or unconfigured; use OTLP for metrics,
+latency and span trees, and the profile for where the CPU goes. One
 profile runs at a time: a second asked for while one runs is refused with `invalid_state` and the
 first runs on. The sampler waits out the window outside the front door's hold, so background passes
 run while it samples. The host keeps each profile at
@@ -192,26 +192,41 @@ sampling intervals (1 ms each): Bun records no idle samples, so a longer gap is 
 thread spent outside JavaScript and is charged to no function. The profile sees only the main
 thread's JavaScript: the door's thread and native work show only in the process's CPU.
 
-A host makes no spans unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, since making them was most
-of what an idle host allocated. When it is set, the host sends its spans and logs as OTLP/JSON
-to that base URL, under the service `collie-host`. It sends only spans that took at least
-`COLLIE_TRACE_MIN_MS` (5 ms by default). A busy host makes thousands of sub-millisecond file
-reads a second, and that many spans stalled the exporter within a minute. A span's parent
-always lasts at least as long as the span, so every span sent arrives with its parents. Every `Effect.fn` name becomes a span, for
-example `Board.build`, `Engine.viewOf` and each RPC, so a trace shows where a slow board build
-or a slow answer spends its time, on the live host and without a benchmark.
-[motel](https://github.com/kitlangton/motel) is a local OTLP store that serves this. Run it from
-a clone with `bun install && bun src/motel.ts daemon`, which listens on `127.0.0.1:27686`. Then
-restart the host with the variable set:
+A host makes no spans unless telemetry is configured — either in machine-local
+`~/.collie/user/telemetry.json` (mode `0600`, not Flock-synced, surviving restarts and upgrades)
+or via `OTEL_EXPORTER_OTLP_ENDPOINT`, since making spans was most of what an idle host allocated.
+Setting `OTEL_EXPORTER_OTLP_ENDPOINT=""` explicitly disables export even when `telemetry.json` is
+present (for example in benchmarks). When configured, the host exports OTLP metrics (`/v1/metrics`,
+delta temporality), spans (`/v1/traces`), and `Info`+ logs (`/v1/logs`) as gzip-compressed
+OTLP/HTTP protobuf by default (or `protocol: "json"` / `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`),
+under service `collie-host`, with optional `headers` / `OTEL_EXPORTER_OTLP_HEADERS` for auth.
+Host metrics (`src/host-metrics.ts`) cover process RSS/heap, CPU %, event-loop lag, live Runs,
+tasks, alive agents, active streams, board builds, unary RPCs, stream first-value latency, and
+background passes (`git_sync`, `tend_questions`, `reconcile_artefacts`). It sends only spans that
+took at least `COLLIE_TRACE_MIN_MS` (`traceMinMs`, 5 ms by default). A busy host makes thousands
+of sub-millisecond file reads a second, and that many spans stalled the exporter within a minute.
+A span's parent always lasts at least as long as the span, so every span sent arrives with its
+parents. Every `Effect.fn` name becomes a span, for example `Board.build`, `Engine.viewOf` and
+each RPC, so a trace shows where a slow board build or a slow answer spends its time, on the live
+host and without a benchmark.
 
-```sh
-OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:27686 collie host restart
+Configure a persistent collector (for example Elastic APM) in `~/.collie/user/telemetry.json`
+(mode `0600`):
+
+```json
+{
+  "endpoint": "https://apm-server.example.com",
+  "headers": { "Authorization": "ApiKey <key>" },
+  "protocol": "protobuf",
+  "exportIntervalMs": 15000,
+  "traceMinMs": 5,
+  "logLevel": "Info",
+  "environment": "dev"
+}
 ```
 
-Read the spans with `bun src/motel.ts trace-stats operation count collie-host`, or with
-`search-traces` or the TUI. A host started any other way, such as by a client or by
-`collie upgrade`, starts without the variable and so stops tracing. Spans cost time of their
-own, so compare durations within one trace rather than against an untraced host.
+Then restart the host with `collie host restart`. Spans cost time of their own, so compare
+durations within one trace rather than against an untraced host.
 
 A workflow is a TypeScript module, and the host runs it on Effect's own engine
 ([ADR-0014](adr/0014-native-workflows-run-on-effects-own-engine.md)): a
@@ -404,7 +419,21 @@ The chats' agents start elsewhere, and never wait.
 A Check pass and `collie verify` also pass `checkSlot`, the scope that holds a slot under
 the Check cap (`src/cores.ts`) until the Check ends. Once memory and disk are free, the wait
 counts the running-Checks registry's rows and each slot this host holds whose Check has no
-row yet, and takes a slot in the same step, so Checks admitted together never pass the cap.
+row yet. It tests the CPU threshold and takes a free slot in the same step, so Checks
+admitted together never pass the cap.
+
+Only Checks wait for CPU. At a one-minute load average of at least `cpu_hold` times
+the effective cores from `machineShare`, the slot stays free. When a cgroup limits the
+Machine, the host compares `load × period` with `cpu_hold × quota` in decimal so rounding
+a fractional core count cannot admit a Check at equality. The Machine setting defaults
+to `1.5` and accepts `off` to disable this wait. The host uses `loadavg()[0]` on Linux
+and macOS. Tests supply the first field of `loadavg` under `COLLIE_PROC`. The same
+`memory-wait` control carries `cpu: true` and the reading for the card,
+`Waiting for CPU on vm-mk: load 62 on 24 cores.` The host reads again every 15 seconds,
+including the setting, and reports a change of wait reason in the Run's log and to
+`collie verify`. A stop ends the wait, a dead host's row expires as above and rising
+load never interrupts a running Check or holds an agent launch.
+
 `CurrentCheckSlot` (`src/check-slot.ts`) links a slot to the row its Check writes, so the
 two are counted once. A gate replayed after a handover waits for nothing before
 `CheckProcesses.run`: claiming the Check it was handed, whose row already holds a slot, needs
@@ -415,7 +444,7 @@ has its `running-check` row replaced by a `finished-check` row in `host.db` when
 an ended Check holds no slot and only `running-check` rows are counted, so a further handover
 still hands it on and the next host's replay claims its result instead of running it again.
 A claim removes both rows. A slot's
-release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
+release wakes those waiting for a slot at once. Otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the agents' Thread budget, which `launch` in `src/agents.ts` puts in every Run
 agent's environment. Agents are uncapped and can outlive the Checks running at their launch.
@@ -1280,8 +1309,9 @@ allows, and `null` where the forge cannot say. Both forges are read over HTTP wi
 CLI's login. GitLab reads the project's default branch and every page of its protected
 branches, matching their wildcards; GitHub reads the default branch, the rules active for
 the name (`rules/branches/<name>`), and the classic protection rules' patterns through
-GraphQL. A Claude agent's launch reads it for the branch its Run created,
-and only `false` gives the agent the history allowance
+GraphQL. A Claude agent's launch reads it for the branch its Run's Task created, and only
+`false` gives the agent the history allowance, whose one way to push rewritten history is
+`collie run publish --force-with-lease`; that publish reads it again before pushing
 ([What a Claude agent's auto mode is told](using.md#what-a-claude-agents-auto-mode-is-told)).
 
 Three operations carry a merge request through its review and merge. Collie decides on
@@ -1981,10 +2011,12 @@ workers as the Machine has cores free (see [Keeping the suite and a start
 fast](#keeping-the-suite-and-a-start-fast)). The lock also covers
 builds so a queued suite cannot replace the executables an active suite runs. Tests within
 each file stay sequential: fixtures
-change environment variables and prototypes, so `--concurrent` is not safe here. A test's
-default timeout is 30 seconds rather than Bun's five: a test that starts processes is
-slower on a busy machine, and that is not a hang. The `test/support/hosts.ts` preload sets it,
-so every `bun test` gets it, the gate's and an agent's alike. For debugging, `bun test
+change environment variables and prototypes, so `--concurrent` is not safe here. The
+`test/support/hosts.ts` preload gives each test 30 seconds because process startup
+slows down on a busy Machine. In a plain multi-file `bun test`, Bun 1.4.5 resets that
+timeout to five seconds after the first file. The Codex chat tests set the same 30 seconds
+in their own file because reopening and reading a thread starts several App Servers.
+Use `--isolate` to run the preload for each file. For debugging, `bun test
 ./test/engine.test.ts` runs one file against the sources, without workers.
 
 One whole suite runs at a time on a Machine, per user. `bun run test` takes a lock,
