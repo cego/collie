@@ -13,7 +13,16 @@ export default defineWorkflow({
   input: Schema.Struct({
     mr: Schema.String,
     mode: Schema.optionalKey(
-      Schema.Literals(["merge", "stage", "deploy", "unclaimed", "fail", "stale-target"]),
+      Schema.Literals([
+        "merge",
+        "stage",
+        "deploy",
+        "unclaimed",
+        "fail",
+        "stale-target",
+        "flip-before-merge",
+        "tag-check",
+      ]),
     ),
   }),
   hints: { mr: "diff-target" },
@@ -83,7 +92,11 @@ export default defineWorkflow({
                 ? "fail"
                 : source === "feat/stale-target"
                   ? "stale-target"
-                  : "merge");
+                  : source === "feat/flip-before-merge"
+                    ? "flip-before-merge"
+                    : source === "feat/tag-check"
+                      ? "tag-check"
+                      : "merge");
       if (effectiveMode === "fail") {
         return yield* new WorkflowError({ reason: `release failed for ${mr}` });
       }
@@ -124,6 +137,13 @@ export default defineWorkflow({
       if (answer === "Finish") {
         return `${mr} left open`;
       }
+      if (effectiveMode === "flip-before-merge") {
+        yield* ask({
+          name: "before-merge",
+          prompt: "Hold before merge",
+          options: [{ id: "Continue", recommended: true }],
+        });
+      }
       const outcome = yield* host.merge({ runId, cwd, head, target });
       if (outcome._tag === "TargetMoved") {
         return yield* new WorkflowError({
@@ -132,6 +152,16 @@ export default defineWorkflow({
       }
       if (outcome._tag !== "Merged") {
         return yield* new WorkflowError({ reason: `merge did not land: ${outcome._tag}` });
+      }
+      if (effectiveMode === "tag-check") {
+        yield* host.readTag({
+          runId,
+          cwd,
+          tag: "v1.0.0",
+          merged: outcome.sha,
+          pipeline: null,
+          proves: "finished",
+        });
       }
       if (effectiveMode === "deploy") {
         const picked = yield* ask({

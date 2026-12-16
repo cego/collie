@@ -957,12 +957,13 @@ test("Tasks filed back together are read and written in one statement each, and 
 test("collie_release_claims lookups use indexed plans without table scans", () =>
   runEffect(
     Effect.gen(function* () {
-      const layer = storeLayer(":memory:").pipe(
+      const layer = storeLayer().pipe(
         Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
         Layer.provide(Reactivity.layer),
       );
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
+        const store = yield* Store;
         assertIndexed(
           "Store.releaseClaims",
           yield* explain(
@@ -979,6 +980,49 @@ test("collie_release_claims lookups use indexed plans without table scans", () =
             ["run-1"],
           ),
         );
+        assertIndexed(
+          "Store.pendingReleaseClaims",
+          yield* explain(
+            sql,
+            `SELECT mr, project, task, request, run_id, policy, created_at FROM collie_release_claims WHERE run_id IS NULL`,
+            [],
+          ),
+        );
+        yield* store.claimRelease([
+          {
+            mr: "gitlab.example.com/mk/app!1",
+            project: "project-1",
+            task: "task-1",
+            request: "auto-release:task-1:gitlab.example.com/mk/app!1",
+            run_id: null,
+            policy: "automatic",
+            created_at: "2026-12-16T00:00:00Z",
+          },
+          {
+            mr: "gitlab.example.com/mk/app!2",
+            project: "project-1",
+            task: "task-1",
+            request: "auto-release:task-1:gitlab.example.com/mk/app!1",
+            run_id: null,
+            policy: "automatic",
+            created_at: "2026-12-16T00:00:00Z",
+          },
+        ]);
+        const pendingCount = yield* issued(store.pendingReleaseClaims);
+        expect(pendingCount.value.length).toBe(2);
+        expect(pendingCount.statements).toBe(1);
+        const batchCount = yield* issued(
+          store.releaseClaims(["gitlab.example.com/mk/app!1", "gitlab.example.com/mk/app!2"]),
+        );
+        expect(batchCount.value.length).toBe(2);
+        expect(batchCount.statements).toBe(1);
+        const bindCount = yield* issued(
+          store.bindReleaseClaim("auto-release:task-1:gitlab.example.com/mk/app!1", "run-1"),
+        );
+        expect(bindCount.statements).toBe(1);
+        const byRunCount = yield* issued(store.releaseClaimsByRun("run-1"));
+        expect(byRunCount.value.length).toBe(2);
+        expect(byRunCount.statements).toBe(1);
         assertIndexed(
           "Store.bindReleaseClaim",
           yield* explain(

@@ -324,6 +324,7 @@ import type {
   Admission,
   DecisionRow,
   HistoryScope,
+  ReleaseClaimRow,
   RunRow,
   StillArchived,
   StoreApi,
@@ -6170,7 +6171,7 @@ export const hostLayer: (options: {
                 (one) => one.decision === question.name && one.answer !== null,
               ),
             );
-            if (existing?.answer != null && existing.answerer?.origin === "host") {
+            if (existing?.answer != null) {
               return existing.answer;
             }
             const shipping = question.shipping;
@@ -6250,13 +6251,25 @@ export const hostLayer: (options: {
                   const chosen = Predicate.isString(firstOption) ? firstOption : firstOption.id;
                   const request = `auto-go:${runId}:${question.name}`;
                   const actor = { origin: "host" as const, requestId: request };
-                  yield* store.settle({
+                  const settled = yield* store.settle({
                     run: runId,
                     decision: question.name,
                     value: chosen,
                     request,
                     answerer: actor,
                   });
+                  if (settled._tag === "repeat") {
+                    return settled.row.answer;
+                  }
+                  if (settled._tag === "refused") {
+                    const currentDecision = Option.getOrUndefined(
+                      Arr.findFirst(
+                        yield* store.asked(runId),
+                        (one) => one.decision === question.name,
+                      ),
+                    );
+                    return currentDecision?.answer ?? null;
+                  }
                   yield* recordAudit(runDir(dir, runId), {
                     operation: "answer",
                     request,
@@ -7083,14 +7096,171 @@ export const hostLayer: (options: {
           ).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.orDie),
         merge: (asked) =>
           Effect.gen(function* () {
-            return yield* land({
+            const mr = yield* mergeRequestOf(asked.runId);
+            const id = mr === null ? "" : (mrId(mr) ?? mr);
+            const autoCtx = yield* under(
+              Effect.gen(function* () {
+                const current = yield* store.run(asked.runId);
+                if (current === null) {
+                  return null;
+                }
+                const root =
+                  current.parent === null
+                    ? current
+                    : ((yield* store.run(current.parent)) ?? current);
+                const claims = yield* store.releaseClaimsByRun(root.run);
+                if (claims.length === 0 || !Arr.some(claims, (one) => one.policy === "automatic")) {
+                  return null;
+                }
+                const taskId = current.task ?? root.task;
+                const task =
+                  taskId == null
+                    ? null
+                    : yield* readTask(taskId).pipe(Effect.orElseSucceed(() => null));
+                const projectId = claims[0]?.project || task?.project?.id || null;
+                if (projectId === null) {
+                  return null;
+                }
+                const project = yield* readProject(projectId).pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                return {
+                  projectId,
+                  policy: releasePolicyOf(project),
+                  taskId,
+                  mrs: Arr.map(claims, (one) => one.mr),
+                };
+              }),
+            ).pipe(Effect.orElseSucceed(() => null));
+            if (autoCtx !== null && autoCtx.policy !== "automatic") {
+              const decisions = yield* store.asked(asked.runId);
+              const latestMergeGo = Option.getOrUndefined(
+                Arr.findLast(
+                  decisions,
+                  (one) => one.answer !== null && one.shipping?.action === "merge",
+                ),
+              );
+              if (latestMergeGo?.answerer?.origin === "host") {
+                const reason = "Project Release policy changed to manual before merge";
+                const now = yield* nowIso;
+                const request = `auto-merge:${asked.runId}:${asked.head}:policy-manual`;
+                yield* under(
+                  logPut(autoCtx.projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_merge",
+                      policy: "manual",
+                      outcome: "Refused",
+                      mr: id,
+                      head: asked.head,
+                      ...(asked.target !== undefined && { target: asked.target }),
+                      mrs: autoCtx.mrs,
+                      stack: autoCtx.mrs,
+                    },
+                    ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    run: asked.runId,
+                    why: reason,
+                    evidence: [`mr:${id}@${asked.head}`, "policy:manual"],
+                    receipt: {
+                      request,
+                      state: "refused",
+                      note: reason,
+                      run: asked.runId,
+                      ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    },
+                  }),
+                ).pipe(Effect.ignore({ log: "Unhandled" }));
+                return { _tag: "Refused" as const, reason };
+              }
+            }
+            const outcome = yield* land({
               target: asked.target,
               runDir: runDir(dir, asked.runId),
-              mr: yield* mergeRequestOf(asked.runId),
+              mr,
               head: asked.head,
               cwd: asked.cwd,
               run: runShell,
             });
+            if (autoCtx !== null && outcome._tag !== "Transient") {
+              const now = yield* nowIso;
+              if (outcome._tag === "Merged") {
+                const request = `auto-merge:${asked.runId}:${asked.head}`;
+                yield* under(
+                  logPut(autoCtx.projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_merge",
+                      policy: "automatic",
+                      outcome: "merged",
+                      mr: id,
+                      head: asked.head,
+                      sha: outcome.sha,
+                      ...(asked.target !== undefined && { target: asked.target }),
+                      mrs: autoCtx.mrs,
+                      stack: autoCtx.mrs,
+                    },
+                    ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    run: asked.runId,
+                    why: "Automatic Release merged the merge request; there is no undo for a merge already made",
+                    evidence: [
+                      `mr:${id}@${asked.head}`,
+                      `sha:${outcome.sha}`,
+                      ...(asked.target !== undefined ? [`target:${asked.target}`] : []),
+                    ],
+                    receipt: {
+                      request,
+                      state: "applied",
+                      note: `merged ${id} at ${outcome.sha}; no undo for a merge already made`,
+                      run: asked.runId,
+                      ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    },
+                  }),
+                ).pipe(Effect.ignore({ log: "Unhandled" }));
+              } else {
+                const detail =
+                  outcome._tag === "Refused"
+                    ? outcome.reason
+                    : outcome._tag === "HeadMoved"
+                      ? `head moved to ${outcome.head}`
+                      : outcome._tag === "TargetMoved"
+                        ? `target moved to ${outcome.target}`
+                        : `merged outside this Run by ${outcome.by}`;
+                const request = `auto-merge:${asked.runId}:${asked.head}:${outcome._tag}`;
+                yield* under(
+                  logPut(autoCtx.projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_merge",
+                      policy: "automatic",
+                      outcome: outcome._tag,
+                      mr: id,
+                      head: asked.head,
+                      ...(asked.target !== undefined && { target: asked.target }),
+                      mrs: autoCtx.mrs,
+                      stack: autoCtx.mrs,
+                    },
+                    ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    run: asked.runId,
+                    why: `Automatic Release merge did not land: ${detail}`,
+                    evidence: [`mr:${id}@${asked.head}`, `outcome:${outcome._tag}`],
+                    receipt: {
+                      request,
+                      state: "refused",
+                      note: detail,
+                      run: asked.runId,
+                      ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    },
+                  }),
+                ).pipe(Effect.ignore({ log: "Unhandled" }));
+              }
+            }
+            return outcome;
           }).pipe(
             Effect.catchTag("PlatformError", (cause) => Effect.die(cause)),
             Effect.provideContext(services),
@@ -7501,6 +7671,96 @@ export const hostLayer: (options: {
                 }),
               );
             }
+            yield* under(
+              Effect.gen(function* () {
+                const current = yield* store.run(asked.runId);
+                if (current === null) {
+                  return;
+                }
+                const root =
+                  current.parent === null
+                    ? current
+                    : ((yield* store.run(current.parent)) ?? current);
+                const claims = yield* store.releaseClaimsByRun(root.run);
+                if (claims.length === 0 || !Arr.some(claims, (one) => one.policy === "automatic")) {
+                  return;
+                }
+                const taskId = current.task ?? root.task;
+                const task =
+                  taskId == null
+                    ? null
+                    : yield* readTask(taskId).pipe(Effect.orElseSucceed(() => null));
+                const projectId = claims[0]?.project || task?.project?.id || null;
+                if (projectId === null) {
+                  return;
+                }
+                const mrs = Arr.map(claims, (one) => one.mr);
+                const now = yield* nowIso;
+                if (read._tag === "Proved" || read._tag === "InProduction") {
+                  const request = `auto-tag:${asked.runId}:${asked.tag}:${asked.merged}`;
+                  yield* logPut(projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_tag",
+                      policy: "automatic",
+                      outcome: read._tag === "InProduction" ? "in_production" : "proved",
+                      tag: asked.tag,
+                      merged: asked.merged,
+                      mrs,
+                      stack: mrs,
+                    },
+                    ...(taskId !== null && { task: taskId }),
+                    run: asked.runId,
+                    why: `Automatic Release proved tag ${asked.tag} for ${Str.slice(0, 8)(asked.merged)}; there is no undo for a tag already published`,
+                    evidence: [
+                      `tag:${asked.tag}`,
+                      `merged:${asked.merged}`,
+                      `outcome:${read._tag}`,
+                    ],
+                    receipt: {
+                      request,
+                      state: "applied",
+                      note: `tagged ${asked.tag} at ${Str.slice(0, 8)(asked.merged)}; no undo`,
+                      run: asked.runId,
+                      ...(taskId !== null && { task: taskId }),
+                    },
+                  });
+                } else {
+                  const request = `auto-tag:${asked.runId}:${asked.tag}:${asked.merged}:${read._tag}`;
+                  yield* logPut(projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_tag",
+                      policy: "automatic",
+                      outcome: read._tag === "StageFailed" ? "stage_failed" : "unproved",
+                      tag: asked.tag,
+                      merged: asked.merged,
+                      mrs,
+                      stack: mrs,
+                    },
+                    ...(taskId !== null && { task: taskId }),
+                    run: asked.runId,
+                    why: `Automatic Release tag ${asked.tag} did not prove (${read._tag}): ${read.why}`,
+                    evidence: [
+                      `tag:${asked.tag}`,
+                      `merged:${asked.merged}`,
+                      `outcome:${read._tag}`,
+                    ],
+                    receipt: {
+                      request,
+                      state: "refused",
+                      note: `tag ${asked.tag} ${read._tag}: ${read.why}`,
+                      run: asked.runId,
+                      ...(taskId !== null && { task: taskId }),
+                    },
+                  });
+                }
+              }),
+            ).pipe(Effect.ignore({ log: "Unhandled" }));
             return read;
           }),
         readMergeRequest: (asked) => {
@@ -7666,10 +7926,13 @@ export const hostLayer: (options: {
           under(
             Effect.gen(function* () {
               const row = yield* store.run(runId);
+              const taskId =
+                row?.task ??
+                (row?.parent == null ? null : ((yield* store.run(row.parent))?.task ?? null));
               const task =
-                row?.task == null
+                taskId == null
                   ? null
-                  : yield* readTask(row.task).pipe(Effect.orElseSucceed(() => null));
+                  : yield* readTask(taskId).pipe(Effect.orElseSucceed(() => null));
               const project =
                 task?.project == null
                   ? null
@@ -12745,8 +13008,97 @@ const makeRegistry: (
         followed: following.mr,
       };
     }
+    const requestKey = following?.request ?? options.request;
+    const releaseMrs =
+      generation.shipsOnStart === "release" &&
+      options.parent === undefined &&
+      Predicate.isString(settled.input.mr) &&
+      settled.input.mr !== ""
+        ? Arr.dedupe(
+            Arr.flatMap(Arr.map(Str.split(settled.input.mr, /[\s,]+/), Str.trim), (one) => {
+              const id = one === "" ? null : mrId(one);
+              return id === null ? [] : [id];
+            }),
+          )
+        : [];
+    let claimedReleaseLocally = false;
+    if (releaseMrs.length > 0) {
+      const existingClaims = yield* store.releaseClaims(releaseMrs);
+      const existingByMr = new Map(Arr.map(existingClaims, (row) => [row.mr, row] as const));
+      const replaceable: Array<ReleaseClaimRow> = [];
+      for (const row of existingClaims) {
+        if (row.request === requestKey) {
+          continue;
+        }
+        if (row.run_id === null) {
+          return yield* new HostRefused({
+            reason: `${row.mr} already has a Release start in progress (${row.request})`,
+          });
+        }
+        if (!(yield* hasEnded(row.run_id))) {
+          return yield* new HostRefused({
+            reason: `${row.mr} is already owned by Release Run ${row.run_id}`,
+          });
+        }
+        replaceable.push(row);
+      }
+      const now = yield* nowIso;
+      const taskRow =
+        options.task == null
+          ? null
+          : yield* readTask(options.task).pipe(
+              Effect.provideContext(bun),
+              Effect.orElseSucceed(() => null),
+            );
+      const projectId = taskRow?.project?.id ?? "";
+      const freshMrs = Arr.filter(releaseMrs, (mr) => !existingByMr.has(mr));
+      if (freshMrs.length > 0) {
+        const newlyClaimed = yield* store.claimRelease(
+          Arr.map(freshMrs, (mr) => ({
+            mr,
+            project: projectId,
+            task: options.task ?? runId,
+            request: requestKey,
+            run_id: null,
+            policy: "manual",
+            created_at: now,
+          })),
+        );
+        if (newlyClaimed.length < freshMrs.length) {
+          yield* store.deletePendingReleaseClaim(requestKey);
+          const taken =
+            Arr.findFirst(freshMrs, (mr) => !newlyClaimed.includes(mr)).pipe(
+              Option.getOrUndefined,
+            ) ?? freshMrs[0]!;
+          return yield* new HostRefused({
+            reason: `${taken} is already claimed by another Release`,
+          });
+        }
+        claimedReleaseLocally = true;
+      }
+      for (const row of replaceable) {
+        const replaced = yield* store.replaceReleaseClaim(row.request, {
+          mr: row.mr,
+          project: projectId || row.project,
+          task: options.task ?? row.task,
+          request: requestKey,
+          run_id: null,
+          policy: "manual",
+          created_at: now,
+        });
+        if (!replaced) {
+          if (claimedReleaseLocally) {
+            yield* store.deletePendingReleaseClaim(requestKey);
+          }
+          return yield* new HostRefused({
+            reason: `${row.mr} was claimed by another Release`,
+          });
+        }
+        claimedReleaseLocally = true;
+      }
+    }
     const claimed = yield* claimAndPlace({
-      request: following?.request ?? options.request,
+      request: requestKey,
       run: runId,
       workflow: generation.id,
       project: options.project,
@@ -12769,38 +13121,13 @@ const makeRegistry: (
       task: options.task ?? null,
       parent: options.parent ?? null,
       attachments: options.attachments,
-    });
-    if (
-      generation.shipsOnStart === "release" &&
-      Predicate.isString(settled.input.mr) &&
-      settled.input.mr !== ""
-    ) {
+    }).pipe(
+      Effect.onError(() =>
+        claimedReleaseLocally ? store.deletePendingReleaseClaim(requestKey) : Effect.void,
+      ),
+    );
+    if (releaseMrs.length > 0) {
       yield* store.bindReleaseClaim(claimed.row.request, claimed.row.run);
-      const mrs = Arr.flatMap(Arr.map(Str.split(settled.input.mr, /[\s,]+/), Str.trim), (one) => {
-        const id = one === "" ? null : mrId(one);
-        return id === null ? [] : [id];
-      });
-      if (mrs.length > 0) {
-        const now = yield* nowIso;
-        const taskRow =
-          claimed.row.task === null
-            ? null
-            : yield* readTask(claimed.row.task).pipe(
-                Effect.provideContext(bun),
-                Effect.orElseSucceed(() => null),
-              );
-        yield* store.reconcileReleaseClaim(
-          Arr.map(mrs, (mr) => ({
-            mr,
-            project: taskRow?.project?.id ?? "",
-            task: claimed.row.task ?? claimed.row.run,
-            request: claimed.row.request,
-            run_id: claimed.row.run,
-            policy: "manual",
-            created_at: now,
-          })),
-        );
-      }
     }
     yield* freezeApproved({
       dir,

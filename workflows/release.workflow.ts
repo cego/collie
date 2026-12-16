@@ -1876,6 +1876,28 @@ const runRelease =
             );
             continue;
           }
+          const policyHeld = yield* Activity.make({
+            name: `go-${gos}.policy`,
+            success: Schema.Boolean,
+            execute: Effect.gen(function* () {
+              const questions = yield* host.asked(runId);
+              const goQuestion = Option.getOrUndefined(
+                Arr.findFirst(questions, (one) => one.name === `go-${gos}`),
+              );
+              if (goQuestion?.by?.origin !== "host") {
+                return true;
+              }
+              return (yield* host.releasePolicy(runId)) === "automatic";
+            }),
+          });
+          if (!policyHeld) {
+            yield* giveBack;
+            yield* host.record(
+              runId,
+              `go ${gos} no longer holds for ${short(head)}: the Project's Release policy is now manual`,
+            );
+            continue;
+          }
           let production: ProductionGo | null = null;
           const mrStage = staging({
             runId,
@@ -2071,6 +2093,30 @@ const runRelease =
             yield* host.record(
               runId,
               `go ${gos} no longer holds${outcome._tag === "HeadMoved" ? "" : ` for ${short(head)}`}: ${why}`,
+            );
+            continue;
+          }
+          const policyChanged = yield* Activity.make({
+            name: `merge.${gos}.policy`,
+            success: Schema.Boolean,
+            execute: Effect.gen(function* () {
+              if (outcome._tag !== "Refused") {
+                return false;
+              }
+              const questions = yield* host.asked(runId);
+              const goQuestion = Option.getOrUndefined(
+                Arr.findFirst(questions, (one) => one.name === `go-${gos}`),
+              );
+              return (
+                goQuestion?.by?.origin === "host" &&
+                (yield* host.releasePolicy(runId)) !== "automatic"
+              );
+            }),
+          });
+          if (policyChanged) {
+            yield* host.record(
+              runId,
+              `go ${gos} no longer holds for ${short(head)}: the Project's Release policy is now manual`,
             );
             continue;
           }

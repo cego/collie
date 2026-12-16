@@ -346,6 +346,11 @@ export interface StoreApi {
     rows: ReadonlyArray<ReleaseClaimRow>,
   ) => Effect.Effect<ReadonlyArray<string>>;
   readonly bindReleaseClaim: (request: string, runId: string) => Effect.Effect<void>;
+  readonly deletePendingReleaseClaim: (request: string) => Effect.Effect<void>;
+  readonly replaceReleaseClaim: (
+    previousRequest: string,
+    row: ReleaseClaimRow,
+  ) => Effect.Effect<boolean>;
   readonly reconcileReleaseClaim: (rows: ReadonlyArray<ReleaseClaimRow>) => Effect.Effect<void>;
 }
 
@@ -954,6 +959,10 @@ export const migrations = (imports: {
     `;
     yield* sql`
       CREATE INDEX IF NOT EXISTS collie_release_claims_request ON collie_release_claims (request)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_release_claims_pending ON collie_release_claims (request)
+      WHERE run_id IS NULL
     `;
   }),
   "65_manager_pending": Effect.gen(function* () {
@@ -3001,18 +3010,28 @@ function makeStore(stateDir: string | undefined) {
           : sql
               .withTransaction(
                 Effect.gen(function* () {
+                  const existing = new Set(
+                    Arr.map(
+                      yield* sql<{ readonly mr: string }>`
+                        SELECT mr FROM collie_release_claims
+                        WHERE mr IN ${sql.in(Arr.dedupe(Arr.map(rows, (row) => row.mr)))}
+                      `,
+                      (row) => row.mr,
+                    ),
+                  );
                   const claimed: Array<string> = [];
                   for (const row of rows) {
-                    const inserted = yield* sql<{ readonly mr: string }>`
+                    if (existing.has(row.mr)) {
+                      continue;
+                    }
+                    yield* sql`
                       INSERT OR IGNORE INTO collie_release_claims
                         (mr, project, task, request, run_id, policy, created_at)
                       VALUES
                         (${row.mr}, ${row.project}, ${row.task}, ${row.request}, ${row.run_id}, ${row.policy}, ${row.created_at})
-                      RETURNING mr
                     `;
-                    if (inserted.length > 0) {
-                      claimed.push(row.mr);
-                    }
+                    existing.add(row.mr);
+                    claimed.push(row.mr);
                   }
                   return claimed;
                 }),
@@ -3024,6 +3043,26 @@ function makeStore(stateDir: string | undefined) {
           SET run_id = ${runId}
           WHERE request = ${request} AND run_id IS NULL
         `.pipe(Effect.asVoid, Effect.orDie),
+      deletePendingReleaseClaim: (request) =>
+        sql`
+          DELETE FROM collie_release_claims
+          WHERE request = ${request} AND run_id IS NULL
+        `.pipe(Effect.asVoid, Effect.orDie),
+      replaceReleaseClaim: (previousRequest, row) =>
+        sql<{ readonly mr: string }>`
+          UPDATE collie_release_claims
+          SET project = ${row.project},
+            task = ${row.task},
+            request = ${row.request},
+            run_id = ${row.run_id},
+            policy = ${row.policy},
+            created_at = ${row.created_at}
+          WHERE mr = ${row.mr} AND request = ${previousRequest}
+          RETURNING mr
+        `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.orDie,
+        ),
       reconcileReleaseClaim: (rows) =>
         rows.length === 0
           ? Effect.void

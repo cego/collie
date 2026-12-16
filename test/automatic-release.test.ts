@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
@@ -192,6 +193,7 @@ test("automatic Project starts one Release Run for two stacked MRs, merges in st
           Arr.findFirst(entries, (one) => one.act?.kind === "release_start"),
         );
         const goEntries = Arr.filter(entries, (one) => one.act?.kind === "release_go");
+        const mergeEntries = Arr.filter(entries, (one) => one.act?.kind === "release_merge");
         expect(startEntry).toBeDefined();
         expect(startEntry?.by).toBe("host");
         expect(startEntry?.why).toContain("automatic");
@@ -201,6 +203,13 @@ test("automatic Project starts one Release Run for two stacked MRs, merges in st
           expect(entry.by).toBe("host");
           expect(entry.why).toContain("automatic");
           expect(entry.evidence.length).toBeGreaterThan(0);
+        }
+        expect(mergeEntries.length).toBe(2);
+        for (const entry of mergeEntries) {
+          expect(entry.by).toBe("host");
+          expect(entry.undo).toBeUndefined();
+          expect(entry.why).toContain("no undo");
+          expect(entry.receipt?.note).toContain("no undo");
         }
       }),
     ["records-mr.workflow.ts", "release.workflow.ts"],
@@ -519,6 +528,11 @@ test("filters exclude drafts, autoMerge, Shared branch targets and external bloc
               sourceBranch: "feat/fail",
               targetBranch: "main",
             }),
+            readyMr("55", {
+              head: "5555555555555555555555555555555555555555",
+              sourceBranch: "feat/into-shared",
+              targetBranch: "feature/shared-work",
+            }),
           ],
         });
         const human = yield* doorAs(world, { frontDoor: "desktop" });
@@ -526,6 +540,21 @@ test("filters exclude drafts, autoMerge, Shared branch targets and external bloc
         const project =
           (yield* actAs(human, { kind: "project_create", name: "FilterApp" }, "p-1"))?.project ??
           "";
+        yield* actAs(
+          human,
+          { kind: "project_set_repository", project, repository: PROJECT_PATH },
+          "p-repo",
+        );
+        yield* actAs(
+          human,
+          {
+            kind: "project_shared_branch",
+            project,
+            name: "Shared work",
+            branch: "feature/shared-work",
+          },
+          "p-shared",
+        );
         yield* actAs(human, { kind: "manager_set", project, release: "automatic" }, "p-auto");
         const task =
           (yield* actAs(human, { kind: "create_task", instruction: "Filters", project }, "t-1"))
@@ -538,7 +567,17 @@ test("filters exclude drafts, autoMerge, Shared branch targets and external bloc
           input: { mr: mrUrl("53") },
           task,
         });
-        for (const iid of ["50", "51", "52", "53"]) {
+        const duplicateManual = yield* Effect.exit(
+          human.start({
+            project: world.project,
+            id: "release",
+            request: "manual-53-second",
+            input: { mr: mrUrl("53") },
+            task,
+          }),
+        );
+        expect(duplicateManual._tag).toBe("Failure");
+        for (const iid of ["50", "51", "52", "53", "55"]) {
           const id = (yield* human.start({
             project: world.project,
             id: "records-mr",
@@ -605,6 +644,232 @@ test("filters exclude drafts, autoMerge, Shared branch targets and external bloc
           (one) => one.act?.kind === "release_start",
         );
         expect(startLogs.length).toBe(1);
+      }),
+    ["records-mr.workflow.ts", "release.workflow.ts"],
+  ));
+
+test("pending automatic release claim with no admitted Run is recovered after restart, and tag outcome is logged", () =>
+  proves(
+    "collie-auto-pending-recovery-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { client, hostEnv } = yield* withForge(world, core, {
+          installed: true,
+          loggedIn: ["gitlab.example.com"],
+          login: "mk",
+          mrs: [
+            readyMr("60", {
+              head: "6060606060606060606060606060606060606060",
+              sourceBranch: "feat/tag-check",
+              targetBranch: "main",
+            }),
+          ],
+        });
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "RecoverApp" }, "p-1"))?.project ??
+          "";
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Recover pending", project },
+            "t-1",
+          ))?.task ?? "";
+        const prod = (yield* human.start({
+          project: world.project,
+          id: "records-mr",
+          request: "prod-60",
+          input: { mr: mrUrl("60") },
+          task,
+        })).runId;
+        yield* until(
+          () => client.run({ runId: prod }),
+          (one) => one?.status.status === "complete",
+        );
+        yield* actAs(human, { kind: "manager_set", project, release: "automatic" }, "p-auto");
+        yield* stopHost(world.state);
+
+        const mrKey = `${PROJECT_PATH}!60`;
+        const pendingRequest = `auto-release:${task}:${mrKey}`;
+        const db = new Database(`${world.state}/host.db`);
+        db.run(`DELETE FROM collie_release_claims WHERE mr = ?`, [mrKey]);
+        db.run(
+          `INSERT INTO collie_release_claims (mr, project, task, request, run_id, policy, created_at)
+           VALUES (?, ?, ?, ?, NULL, 'automatic', ?)`,
+          [mrKey, project, task, pendingRequest, "2026-12-16T00:00:00Z"],
+        );
+        db.close();
+
+        const restarted = yield* connect(world.state, { hostEnv });
+        const recovered = yield* until(
+          () => restarted.runs({}),
+          (all) => Arr.some(all, (one) => one.workflow === "release"),
+        );
+        const releaseRun = Arr.findFirst(recovered, (one) => one.workflow === "release").pipe(
+          Option.getOrThrow,
+        );
+        yield* until(
+          () => restarted.run({ runId: releaseRun.runId }),
+          (one) => one?.status.status === "complete" || one?.status.status === "failed",
+        );
+
+        const checkDb = new Database(`${world.state}/host.db`, { readonly: true });
+        const bound = checkDb
+          .query<{ readonly run_id: string | null; readonly request: string }, [string]>(
+            `SELECT run_id, request FROM collie_release_claims WHERE mr = ?`,
+          )
+          .get(mrKey);
+        checkDb.close();
+        expect(bound?.request).toBe(pendingRequest);
+        expect(bound?.run_id).toBe(releaseRun.runId);
+
+        const afterDoor = yield* doorAs(world, { frontDoor: "desktop" });
+        const report = yield* afterDoor.manager({ project });
+        const entries = report.log?.entries ?? [];
+        expect(Arr.some(entries, (one) => one.act?.kind === "release_start")).toBe(true);
+        expect(Arr.some(entries, (one) => one.act?.kind === "release_merge")).toBe(true);
+        expect(Arr.some(entries, (one) => one.act?.kind === "release_tag")).toBe(true);
+      }),
+    ["records-mr.workflow.ts", "release.workflow.ts"],
+  ));
+
+test("switching policy to manual after automatic Go and before merge refuses the merge", () =>
+  proves(
+    "collie-auto-flip-before-merge-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { client, gitlab } = yield* withForge(world, core, {
+          installed: true,
+          loggedIn: ["gitlab.example.com"],
+          login: "mk",
+          mrs: [
+            readyMr("70", {
+              head: "7070707070707070707070707070707070707070",
+              sourceBranch: "feat/flip-before-merge",
+              targetBranch: "main",
+            }),
+          ],
+        });
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "FlipApp" }, "p-1"))?.project ?? "";
+        yield* actAs(human, { kind: "manager_set", project, release: "automatic" }, "p-auto");
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Flip before merge", project },
+            "t-1",
+          ))?.task ?? "";
+        const prod = (yield* human.start({
+          project: world.project,
+          id: "records-mr",
+          request: "prod-70",
+          input: { mr: mrUrl("70") },
+          task,
+        })).runId;
+        yield* until(
+          () => client.run({ runId: prod }),
+          (one) => one?.status.status === "complete",
+        );
+        const started = yield* until(
+          () => client.runs({}),
+          (all) => Arr.some(all, (one) => one.workflow === "release"),
+        );
+        const releaseRun = Arr.findFirst(started, (one) => one.workflow === "release").pipe(
+          Option.getOrThrow,
+        );
+        yield* until(
+          () => client.run({ runId: releaseRun.runId }),
+          (one) =>
+            Arr.some(one?.waiting ?? [], (w) => w.name === "before-merge" && w.answer === null),
+        );
+        yield* actAs(human, { kind: "manager_set", project, release: "manual" }, "p-manual");
+        yield* actAs(
+          human,
+          {
+            kind: "answer",
+            run: releaseRun.runId,
+            choiceId: "before-merge",
+            answer: "Continue",
+          },
+          "ans-continue",
+        );
+        const finished = yield* until(
+          () => client.run({ runId: releaseRun.runId }),
+          (one) => one?.status.status === "complete" || one?.status.status === "failed",
+        );
+        expect(finished?.status.status).toBe("failed");
+        expect((yield* gitlab.model()).merges ?? []).toEqual([]);
+
+        const report = yield* human.manager({ project });
+        const mergeEntry = Option.getOrUndefined(
+          Arr.findFirst(report.log?.entries ?? [], (one) => one.act?.kind === "release_merge"),
+        );
+        expect(mergeEntry?.receipt?.state).toBe("refused");
+        expect(mergeEntry?.why).toContain("manual");
+      }),
+    ["records-mr.workflow.ts", "release.workflow.ts"],
+  ));
+
+test("automatic Go respects an already-recorded human Finish answer and merges nothing", () =>
+  proves(
+    "collie-auto-respects-human-finish-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { client, gitlab } = yield* withForge(world, core, {
+          installed: true,
+          loggedIn: ["gitlab.example.com"],
+          login: "mk",
+          mrs: [
+            readyMr("80", {
+              head: "8080808080808080808080808080808080808080",
+              sourceBranch: "feat/human-finish",
+              targetBranch: "main",
+            }),
+          ],
+        });
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "FinishApp" }, "p-1"))?.project ??
+          "";
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Human finish", project },
+            "t-1",
+          ))?.task ?? "";
+        const releaseRun = yield* human.start({
+          project: world.project,
+          id: "release",
+          request: "manual-80",
+          input: { mr: mrUrl("80") },
+          task,
+        });
+        yield* until(
+          () => client.run({ runId: releaseRun.runId }),
+          (one) => Arr.some(one?.waiting ?? [], (w) => w.name === "go-1" && w.answer === null),
+        );
+        yield* actAs(human, { kind: "manager_set", project, release: "automatic" }, "p-auto");
+        yield* actAs(
+          human,
+          {
+            kind: "answer",
+            run: releaseRun.runId,
+            choiceId: "go-1",
+            answer: "Finish",
+          },
+          "human-finish-80",
+        );
+        const finished = yield* until(
+          () => client.run({ runId: releaseRun.runId }),
+          (one) => one?.status.status === "complete" || one?.status.status === "failed",
+        );
+        expect(finished?.status).toMatchObject({ status: "complete" });
+        expect((yield* gitlab.model()).merges ?? []).toEqual([]);
+        const report = yield* human.manager({ project });
+        expect(
+          Arr.filter(report.log?.entries ?? [], (one) => one.act?.kind === "release_go"),
+        ).toEqual([]);
       }),
     ["records-mr.workflow.ts", "release.workflow.ts"],
   ));

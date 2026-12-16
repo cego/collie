@@ -36,7 +36,7 @@ import { append as appendNews, newsPath, read as readNews, retired, supersede } 
 import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember } from "./proactive";
 import { MANAGER_REPLY, managerTurns, managersHear } from "./manager-wake";
 import { forwardHeard } from "./manager-forward";
-import { hostInstallation } from "./project";
+import { hostInstallation, readProject, releasePolicyOf } from "./project";
 import type { ProjectRef } from "./project";
 import { latest, readDispositions } from "./disposition";
 import { readSeen } from "./seen";
@@ -471,6 +471,98 @@ export const autoReleaseOver = (
           const existing = yield* store.requested(request);
           if (existing !== null) {
             yield* store.bindReleaseClaim(request, existing.run);
+            continue;
+          }
+          if (first.policy !== "automatic") {
+            yield* store.deletePendingReleaseClaim(request);
+            continue;
+          }
+          const project = yield* readProject(first.project).pipe(Effect.orElseSucceed(() => null));
+          if (project === null || releasePolicyOf(project) !== "automatic") {
+            yield* store.deletePendingReleaseClaim(request);
+            continue;
+          }
+          const fromCandidate = Option.getOrUndefined(
+            Arr.findFirst(candidates, (one) => one.taskId === first.task),
+          );
+          const taskRuns = fromCandidate !== undefined ? [] : yield* store.inTask(first.task);
+          const projectPath = fromCandidate?.owner.project ?? taskRuns[0]?.project ?? null;
+          if (projectPath === null) {
+            yield* store.deletePendingReleaseClaim(request);
+            continue;
+          }
+          const releaseWorkflows = yield* releaseWorkflowsFor(projectPath);
+          const workflowId = releaseWorkflows[0] ?? null;
+          if (workflowId === null) {
+            continue;
+          }
+          const prefix = `auto-release:${first.task}:`;
+          const orderedIds = Str.startsWith(prefix)(request)
+            ? Arr.filter(Str.split(Str.slice(prefix.length)(request), ","), (id) =>
+                Arr.some(rows, (row) => row.mr === id),
+              )
+            : Arr.map(rows, (row) => row.mr);
+          const mrs = orderedIds.length > 0 ? orderedIds : Arr.map(rows, (row) => row.mr);
+          const recovered = yield* Effect.gen(function* () {
+            const generation = yield* registry.resolve({
+              project: projectPath,
+              id: workflowId,
+            });
+            return yield* registry.start({
+              generation,
+              request,
+              project: projectPath,
+              task: first.task,
+              input: {
+                mr: Arr.join(
+                  Arr.map(mrs, (id) => `mr:${id}`),
+                  "\n",
+                ),
+              },
+            });
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("could not recover pending automatic release", cause).pipe(
+                Effect.as(null),
+              ),
+            ),
+          );
+          if (recovered !== null) {
+            yield* store.bindReleaseClaim(request, recovered.runId);
+            if (recovered.fresh) {
+              const now = yield* nowIso;
+              yield* recordAudit(runDir(env.stateDir, recovered.runId), {
+                operation: "start",
+                request,
+                origin: "host",
+                reason: `Project Release policy is automatic for ${Arr.join(mrs, ", ")} (recovered pending claim)`,
+                result: Started,
+                value: recovered,
+              });
+              yield* logPut(first.project, request, {
+                at: now,
+                kind: "acted",
+                by: "host",
+                act: {
+                  kind: "release_start",
+                  policy: "automatic",
+                  mrs,
+                  stack: mrs,
+                  run: recovered.runId,
+                },
+                task: first.task,
+                run: recovered.runId,
+                why: "Project Release policy is automatic; recovered pending Release Run for finished merge requests in stack order",
+                evidence: Arr.map(mrs, (id) => `mr:${id}`),
+                receipt: {
+                  request,
+                  state: "applied",
+                  note: `started ${recovered.runId}`,
+                  run: recovered.runId,
+                  task: first.task,
+                },
+              });
+            }
           }
         }
       }
