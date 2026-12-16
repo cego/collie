@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Option, Schema, Stream } from "effect";
+import { Effect, FileSystem, Option, Schema } from "effect";
 import { sectionOf } from "../src/board-model";
 import { connect } from "../src/host";
 import { Registry, runDir } from "../src/engine";
@@ -37,24 +37,26 @@ const reviewOf = (findings: ReadonlyArray<Schema.Json>) => ({
   fixed: [],
 });
 
-const mrOf = (head: string, over: Partial<FakeMr> = {}): FakeMr => ({
-  project: PROJECT,
-  iid: "7",
-  state: "open",
-  head,
-  author: "mk",
-  sourceBranch: "feature",
-  checks: [{ name: "test", state: "passed" }],
-  ...over,
-});
+const mrOf = (head: string, over: Partial<FakeMr> = {}) =>
+  ({
+    project: PROJECT,
+    iid: "7",
+    state: "open",
+    head,
+    author: "mk",
+    sourceBranch: "feature",
+    checks: [{ name: "test", state: "passed" }],
+    ...over,
+  }) satisfies FakeMr;
 
-const modelOf = (head: string, over: Partial<ForgeModel> = {}): ForgeModel => ({
-  installed: true,
-  loggedIn: ["gitlab.cego.dk"],
-  login: "mk",
-  mrs: [mrOf(head)],
-  ...over,
-});
+const modelOf = (head: string, over: Partial<ForgeModel> = {}) =>
+  ({
+    installed: true,
+    loggedIn: ["gitlab.cego.dk"],
+    login: "mk",
+    mrs: [mrOf(head)],
+    ...over,
+  }) satisfies ForgeModel;
 
 const git = (args: ReadonlyArray<string>, cwd: string) =>
   exec(["git", "-c", "user.name=mk", "-c", "user.email=mk@example.com", ...args], { cwd }).pipe(
@@ -92,7 +94,7 @@ const cardFor = (client: Effect.Success<ReturnType<typeof connect>>, run: string
       ? Option.getOrUndefined(
           Arr.findFirst(
             first.tasks,
-            (card) => card.run === run || card.children.some((one) => one.run === run),
+            (card) => card.run === run || Arr.some(card.children, (one) => one.run === run),
           ),
         )
       : undefined,
@@ -100,356 +102,378 @@ const cardFor = (client: Effect.Success<ReturnType<typeof connect>>, run: string
 
 const decodeRunId = Schema.decodeUnknownEffect(Schema.Struct({ run: Schema.String }));
 
-test(
-  "selected Improve via CLI fixes only the chosen findings, preserves the third in the ledger, and holds the card until dismissed",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        resetExecutors();
-        const rig = yield* Rig.scoped();
-        yield* rig.startCore();
-        yield* installFakeSkills(rig.root);
-        const first = yield* setupRepo(rig);
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs.writeFileString(
-          `${rig.userDir}/config.json`,
-          '{"review":{"follow_through":false}}\n',
-        );
-        const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/forge-bin`), (one) =>
-          one.restore(),
-        );
-        const forge = yield* forgeOnPath(bin, "gitlab", modelOf(first));
-        const api = yield* serveForges(forge);
-        yield* rig.queueOutputs([
-          reviewOf([F1, F2, F3]),
-          { writes: [], output: null, owed: true },
-          reviewOf([
-            { ...F1, status: "fixed" },
-            { ...F2, status: "fixed" },
-            { severity: "major", file: "src/c.ts", title: "Validate token" },
-          ]),
-        ]);
-        const hostCommand = yield* Schema.encodeEffect(
-          Schema.fromJsonString(Schema.Array(Schema.String)),
-        )([process.execPath, `${root}src/main.ts`]);
-        const baseEnv = {
-          ...rig.env(),
-          PATH: `${bin.dir}:${rig.env().PATH}`,
-          COLLIE_ROOT: root,
-          COLLIE_STATE_DIR: rig.stateDir,
-          COLLIE_USER_DIR: rig.userDir,
-          COLLIE_CWD: rig.projectDir,
-          COLLIE_HOST: hostCommand,
-          COLLIE_FORGE_API: api,
-          COLLIE_HOST_MERGES_EVERY: "100 millis",
-        };
-        const hostHandle = yield* openHost(rig.stateDir, { env: baseEnv });
-        yield* Effect.addFinalizer(() =>
-          hostHandle.child
-            .kill({ killSignal: "SIGKILL" })
-            .pipe(
-              Effect.ignore,
-              Effect.andThen(hostHandle.child.exitCode.pipe(Effect.ignore)),
-              Effect.andThen(stopHost(rig.stateDir).pipe(Effect.ignore)),
-            ),
-        );
-        const world: World = {
-          install: root,
-          user: rig.userDir,
-          state: rig.stateDir,
-          config: rig.userDir,
-          home: rig.root,
-          project: rig.projectDir,
-        };
-        const client = yield* connect(rig.stateDir);
-        yield* client.declare({ frontDoor: "board" });
-        const started = yield* client.start({
-          project: rig.projectDir,
-          id: "review",
-          request: "review-1",
-          input: { target: TARGET },
-        });
-        const parent = started.runId;
-        const menu = yield* until(
-          () => client.run({ runId: parent }),
-          (view) => (view?.waiting.length ?? 0) > 0,
-        );
-        yield* client.answer({
-          runId: parent,
-          decision: menu!.waiting[0]!.name,
-          value: "Post",
-          request: "post-1",
-        });
-        yield* until(
-          () => client.run({ runId: parent }),
-          (view) => view?.status.status === "complete",
-        );
-        const originalFindings = yield* client.runFindings({ runId: parent });
-        const originalF3 = Arr.findFirst(originalFindings, (one) => one.id === "F3").pipe(
-          Option.getOrThrow,
-        );
-        expect(originalF3.note).toBeTruthy();
+test("selected Improve via CLI fixes only the chosen findings, preserves the third in the ledger, and holds the card until dismissed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      resetExecutors();
+      const rig = yield* Rig.scoped();
+      yield* rig.startCore();
+      yield* installFakeSkills(rig.root);
+      const first = yield* setupRepo(rig);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        '{"review":{"follow_through":false}}\n',
+      );
+      const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/forge-bin`), (one) =>
+        one.restore(),
+      );
+      const forge = yield* forgeOnPath(bin, "gitlab", modelOf(first));
+      const api = yield* serveForges(forge);
+      yield* rig.queueOutputs([
+        reviewOf([F1, F2, F3]),
+        { writes: [], output: null, owed: true },
+        reviewOf([
+          { ...F1, status: "fixed" },
+          { ...F2, status: "fixed" },
+          { severity: "major", file: "src/c.ts", title: "Validate token" },
+        ]),
+      ]);
+      const hostCommand = yield* Schema.encodeEffect(
+        Schema.fromJsonString(Schema.Array(Schema.String)),
+      )([process.execPath, `${root}src/main.ts`]);
+      const baseEnv = {
+        ...rig.env(),
+        PATH: `${bin.dir}:${rig.env().PATH}`,
+        COLLIE_ROOT: root,
+        COLLIE_STATE_DIR: rig.stateDir,
+        COLLIE_USER_DIR: rig.userDir,
+        COLLIE_CWD: rig.projectDir,
+        COLLIE_HOST: hostCommand,
+        COLLIE_FORGE_API: api,
+        COLLIE_HOST_MERGES_EVERY: "100 millis",
+      };
+      const hostHandle = yield* openHost(rig.stateDir, { env: baseEnv });
+      yield* Effect.addFinalizer(() =>
+        hostHandle.child
+          .kill({ killSignal: "SIGKILL" })
+          .pipe(
+            Effect.ignore,
+            Effect.andThen(hostHandle.child.exitCode.pipe(Effect.ignore)),
+            Effect.andThen(stopHost(rig.stateDir).pipe(Effect.ignore)),
+          ),
+      );
+      const world: World = {
+        install: root,
+        user: rig.userDir,
+        state: rig.stateDir,
+        config: rig.userDir,
+        home: rig.root,
+        project: rig.projectDir,
+      };
+      const client = yield* connect(rig.stateDir);
+      yield* client.declare({ frontDoor: "board" });
+      const started = yield* client.start({
+        project: rig.projectDir,
+        id: "review",
+        request: "review-1",
+        input: { target: TARGET },
+      });
+      const parent = started.runId;
+      const menu = yield* until(
+        () => client.run({ runId: parent }),
+        (view) => (view?.waiting.length ?? 0) > 0,
+      );
+      yield* client.answer({
+        runId: parent,
+        decision: menu!.waiting[0]!.name,
+        value: "Post",
+        request: "post-1",
+      });
+      yield* until(
+        () => client.run({ runId: parent }),
+        (view) => view?.status.status === "complete",
+      );
+      const originalFindings = yield* client.runFindings({ runId: parent });
+      const originalF3 = Arr.findFirst(originalFindings, (one) => one.id === "F3").pipe(
+        Option.getOrThrow,
+      );
+      expect(originalF3.note).toBeTruthy();
 
-        const acted = yield* collie(
-          world,
-          ["run", "action", parent, "improve", "--input", 'findings=["F1","F2"]'],
-          baseEnv,
-        );
-        expect(acted.envelope.ok).toBe(true);
-        const { run: child } = yield* decodeRunId(acted.envelope.data);
+      const acted = yield* collie(
+        world,
+        ["run", "action", parent, "improve", "--input", 'findings=["F1","F2"]'],
+        baseEnv,
+      );
+      expect(acted.envelope.ok).toBe(true);
+      const { run: child } = yield* decodeRunId(acted.envelope.data);
 
-        const parentAfter = yield* client.runFindings({ runId: parent });
-        expect(parentAfter).toMatchObject([
-          { id: "F1", status: "taken", disposition: { offer: "improve", run: child } },
-          { id: "F2", status: "taken", disposition: { offer: "improve", run: child } },
-          { id: "F3", status: "open" },
-        ]);
+      const parentAfter = yield* client.runFindings({ runId: parent });
+      expect(parentAfter).toMatchObject([
+        { id: "F1", status: "taken", disposition: { offer: "improve", run: child } },
+        { id: "F2", status: "taken", disposition: { offer: "improve", run: child } },
+        { id: "F3", status: "open" },
+      ]);
 
-        const promptFile = `${rig.stateDir}/agents/${child}/fix.prompt.md`;
-        yield* until(
-          () => fs.exists(promptFile),
-          (exists) => exists,
-        );
-        const prompt = yield* fs.readFileString(promptFile);
-        expect(prompt).toContain("Guard input");
-        expect(prompt).toContain("Close handle");
-        expect(prompt).not.toContain("Validate token");
+      const promptFile = `${rig.stateDir}/agents/${child}/fix.prompt.md`;
+      yield* until(
+        () => fs.exists(promptFile),
+        (exists) => exists,
+      );
+      const prompt = yield* fs.readFileString(promptFile);
+      expect(prompt).toContain("Guard input");
+      expect(prompt).toContain("Close handle");
+      expect(prompt).not.toContain("Validate token");
 
-        const childView = yield* client.run({ runId: child });
-        const checkout = childView!.cwd;
-        yield* git(["commit", "-q", "--allow-empty", "-m", "fix F1 and F2"], checkout);
-        yield* git(["push", "-q", "origin", "HEAD:refs/heads/feature", `HEAD:${MR_REF}`], checkout);
-        const second = Str.trim((yield* git(["rev-parse", "HEAD"], checkout)).stdout);
-        yield* forge.set(modelOf(second, { ancestry: { [second]: [first] } }));
-        yield* fs.writeFileString(
-          `${rig.stateDir}/agents/${child}/fix.json`,
-          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-            verdict: "clean",
-            fixed: [F1, F2],
-            disputed: [],
-            checks: [],
-          }),
-        );
+      const childView = yield* client.run({ runId: child });
+      const checkout = childView!.cwd;
+      yield* git(["commit", "-q", "--allow-empty", "-m", "fix F1 and F2"], checkout);
+      yield* git(["push", "-q", "origin", "HEAD:refs/heads/feature", `HEAD:${MR_REF}`], checkout);
+      const second = Str.trim((yield* git(["rev-parse", "HEAD"], checkout)).stdout);
+      yield* forge.set(modelOf(second, { ancestry: { [second]: [first] } }));
+      yield* fs.writeFileString(
+        `${rig.stateDir}/agents/${child}/fix.json`,
+        yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+          verdict: "clean",
+          fixed: [F1, F2],
+          disputed: [],
+          checks: [],
+        }),
+      );
 
-        const settled = yield* until(
-          () => client.run({ runId: child }),
-          (view) => view?.status.status === "complete" || view?.status.status === "failed",
-        );
-        expect(settled?.status.status).toBe("complete");
+      const settled = yield* until(
+        () => client.run({ runId: child }),
+        (view) => view?.status.status === "complete" || view?.status.status === "failed",
+      );
+      expect(settled?.status.status).toBe("complete");
 
-        const ledger = yield* client.runFindings({ runId: child });
-        expect(ledger).toHaveLength(3);
-        expect(ledger).toMatchObject([
-          { id: "F1", judgement: "fixed", status: "fixed", head: second },
-          { id: "F2", judgement: "fixed", status: "fixed", head: second },
-          { id: "F3", judgement: "open", status: "open", head: first, note: originalF3.note },
-        ]);
+      const ledger = yield* client.runFindings({ runId: child });
+      expect(ledger).toHaveLength(3);
+      expect(ledger).toMatchObject([
+        { id: "F1", judgement: "fixed", status: "fixed", head: second },
+        { id: "F2", judgement: "fixed", status: "fixed", head: second },
+        { id: "F3", judgement: "open", status: "open", head: first, note: originalF3.note },
+      ]);
 
-        const refreshed = yield* until(
-          () => cardFor(client, child),
-          (card) =>
-            card?.state === "done" &&
-            (card.offers ?? []).some(
-              (one) => one.id === "improve" && one.run === child && one.unavailable === undefined,
-            ),
-        );
-        expect(sectionOf(refreshed!)).toBe("waiting");
+      const refreshed = yield* until(
+        () => cardFor(client, child),
+        (card) =>
+          card?.state === "done" &&
+          Arr.some(
+            card.offers ?? [],
+            (one) => one.id === "improve" && one.run === child && one.unavailable === undefined,
+          ),
+      );
+      expect(sectionOf(refreshed!)).toBe("waiting");
 
-        yield* client.dispose({
-          runId: child,
-          kind: "abandoned",
-          ref: TARGET,
-          note: "Test MR standing separately",
-          request: "dispose-mr-1",
-        });
-        const held = yield* until(
-          () => cardFor(client, child),
-          (card) =>
-            card?.state === "done" &&
-            (card.offers ?? []).some(
-              (one) => one.id === "improve" && one.run === child && one.unavailable === undefined,
-            ),
-        );
-        expect(sectionOf(held!)).toBe("waiting");
-        expect(held?.landed).toBe(false);
+      yield* client.dispose({
+        runId: child,
+        kind: "abandoned",
+        ref: TARGET,
+        note: "Test MR standing separately",
+        request: "dispose-mr-1",
+      });
+      const held = yield* until(
+        () => cardFor(client, child),
+        (card) =>
+          card?.state === "done" &&
+          Arr.some(
+            card.offers ?? [],
+            (one) => one.id === "improve" && one.run === child && one.unavailable === undefined,
+          ),
+      );
+      expect(sectionOf(held!)).toBe("waiting");
+      expect(held?.landed).toBe(false);
 
-        const dismissed = yield* collie(
-          world,
-          ["run", "finding", child, "F3", "--dismiss", "Handle in a separate PR"],
-          baseEnv,
-        );
-        expect(dismissed.envelope.ok).toBe(true);
-        yield* until(
-          () => cardFor(client, child),
-          (card) => card?.landed === true,
-        );
-      }).pipe(Effect.scoped, Effect.orDie),
-    ),
-  60_000,
-);
+      const dismissed = yield* collie(
+        world,
+        ["run", "finding", child, "F3", "--dismiss", "Handle in a separate PR"],
+        baseEnv,
+      );
+      expect(dismissed.envelope.ok).toBe(true);
+      yield* until(
+        () => cardFor(client, child),
+        (card) => card?.landed === true,
+      );
+    }).pipe(Effect.scoped, Effect.orDie),
+  ));
 
-test(
-  "an open MR keeps a Task in its normal standing even after all findings are dismissed",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        resetExecutors();
-        const rig = yield* Rig.scoped();
-        yield* rig.startCore();
-        yield* installFakeSkills(rig.root);
-        const first = yield* setupRepo(rig);
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs.writeFileString(
-          `${rig.userDir}/config.json`,
-          '{"review":{"follow_through":false}}\n',
-        );
-        const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/forge-bin`), (one) =>
-          one.restore(),
-        );
-        const forge = yield* forgeOnPath(bin, "gitlab", modelOf(first));
-        const api = yield* serveForges(forge);
-        yield* rig.queueOutputs([reviewOf([F1])]);
-        const baseEnv = {
-          ...rig.env(),
-          PATH: `${bin.dir}:${rig.env().PATH}`,
-          COLLIE_ROOT: root,
-          COLLIE_STATE_DIR: rig.stateDir,
-          COLLIE_USER_DIR: rig.userDir,
-          COLLIE_CWD: rig.projectDir,
-          COLLIE_FORGE_API: api,
-          COLLIE_HOST_MERGES_EVERY: "100 millis",
-        };
-        const hostHandle = yield* openHost(rig.stateDir, { env: baseEnv });
-        yield* Effect.addFinalizer(() =>
-          hostHandle.child
-            .kill({ killSignal: "SIGKILL" })
-            .pipe(
-              Effect.ignore,
-              Effect.andThen(hostHandle.child.exitCode.pipe(Effect.ignore)),
-              Effect.andThen(stopHost(rig.stateDir).pipe(Effect.ignore)),
-            ),
-        );
-        const client = yield* connect(rig.stateDir);
-        yield* client.declare({ frontDoor: "board" });
-        const owned = (yield* client.start({
-          project: rig.projectDir,
-          id: "review",
-          request: "review-with-mr",
-          input: { target: TARGET },
-          task: "task-mr-owned",
-        })).runId;
-        const ownedMenu = yield* until(
-          () => client.run({ runId: owned }),
-          (view) => (view?.waiting.length ?? 0) > 0,
-        );
-        yield* client.answer({
-          runId: owned,
-          decision: ownedMenu!.waiting[0]!.name,
-          value: "Don't post",
-          request: "dont-post-owned",
-        });
-        yield* until(
-          () => client.run({ runId: owned }),
-          (view) => view?.status.status === "complete",
-        );
-        yield* fs.writeFileString(`${runDir(rig.stateDir, owned)}/merge-request`, `${TARGET}\n`);
-        yield* client.setFinding({
-          runId: owned,
-          id: "F1",
-          status: "dismissed",
-          reason: "Cleared findings only",
-          request: "dismiss-owned-f1",
-        });
-        const mrCard = yield* until(
-          () => cardFor(client, owned),
-          (card) => card?.state === "done" && card.mr !== null,
-        );
-        expect(mrCard?.landed).toBe(false);
-      }).pipe(Effect.scoped, Effect.orDie),
-    ),
-  60_000,
-);
+test("an open MR keeps a Task in its normal standing even after all findings are dismissed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      resetExecutors();
+      const rig = yield* Rig.scoped();
+      yield* rig.startCore();
+      yield* installFakeSkills(rig.root);
+      const first = yield* setupRepo(rig);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        '{"review":{"follow_through":false}}\n',
+      );
+      const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/forge-bin`), (one) =>
+        one.restore(),
+      );
+      const forge = yield* forgeOnPath(bin, "gitlab", modelOf(first));
+      const api = yield* serveForges(forge);
+      yield* rig.queueOutputs([reviewOf([F1])]);
+      const baseEnv = {
+        ...rig.env(),
+        PATH: `${bin.dir}:${rig.env().PATH}`,
+        COLLIE_ROOT: root,
+        COLLIE_STATE_DIR: rig.stateDir,
+        COLLIE_USER_DIR: rig.userDir,
+        COLLIE_CWD: rig.projectDir,
+        COLLIE_FORGE_API: api,
+        COLLIE_HOST_MERGES_EVERY: "100 millis",
+      };
+      const hostHandle = yield* openHost(rig.stateDir, { env: baseEnv });
+      yield* Effect.addFinalizer(() =>
+        hostHandle.child
+          .kill({ killSignal: "SIGKILL" })
+          .pipe(
+            Effect.ignore,
+            Effect.andThen(hostHandle.child.exitCode.pipe(Effect.ignore)),
+            Effect.andThen(stopHost(rig.stateDir).pipe(Effect.ignore)),
+          ),
+      );
+      const client = yield* connect(rig.stateDir);
+      yield* client.declare({ frontDoor: "board" });
+      const owned = (yield* client.start({
+        project: rig.projectDir,
+        id: "review",
+        request: "review-with-mr",
+        input: { target: TARGET },
+        task: "task-mr-owned",
+      })).runId;
+      const ownedMenu = yield* until(
+        () => client.run({ runId: owned }),
+        (view) => (view?.waiting.length ?? 0) > 0,
+      );
+      yield* client.answer({
+        runId: owned,
+        decision: ownedMenu!.waiting[0]!.name,
+        value: "Don't post",
+        request: "dont-post-owned",
+      });
+      yield* until(
+        () => client.run({ runId: owned }),
+        (view) => view?.status.status === "complete",
+      );
+      yield* fs.writeFileString(`${runDir(rig.stateDir, owned)}/merge-request`, `${TARGET}\n`);
+      yield* client.setFinding({
+        runId: owned,
+        id: "F1",
+        status: "dismissed",
+        reason: "Cleared findings only",
+        request: "dismiss-owned-f1",
+      });
+      const mrCard = yield* until(
+        () => cardFor(client, owned),
+        (card) => card?.state === "done" && card.mr !== null,
+      );
+      expect(mrCard?.landed).toBe(false);
+    }).pipe(Effect.scoped, Effect.orDie),
+  ));
 
-test(
-  "Improve validates ownership, head, sibling and dispositions across chat, board and direct starts",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        resetExecutors();
-        const rig = yield* Rig.scoped();
-        yield* rig.startCore();
-        yield* installFakeSkills(rig.root);
-        const first = yield* setupRepo(rig);
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs.writeFileString(
-          `${rig.userDir}/config.json`,
-          '{"review":{"follow_through":false}}\n',
-        );
-        const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/forge-bin`), (one) =>
-          one.restore(),
-        );
-        const forge = yield* forgeOnPath(
-          bin,
-          "gitlab",
-          modelOf(first, { mrs: [mrOf(first, { author: "ann" })] }),
-        );
-        const api = yield* serveForges(forge);
-        yield* rig.queueOutputs([
-          reviewOf([F1, F2, F3]),
-          { writes: [], output: null, owed: true },
-          reviewOf([{ ...F2, status: "fixed" }]),
-          { writes: [], output: null, owed: true },
-        ]);
-        const hostCommand = yield* Schema.encodeEffect(
-          Schema.fromJsonString(Schema.Array(Schema.String)),
-        )([process.execPath, `${root}src/main.ts`]);
-        const baseEnv = {
-          ...rig.env(),
-          PATH: `${bin.dir}:${rig.env().PATH}`,
-          COLLIE_ROOT: root,
-          COLLIE_STATE_DIR: rig.stateDir,
-          COLLIE_USER_DIR: rig.userDir,
-          COLLIE_CWD: rig.projectDir,
-          COLLIE_HOST: hostCommand,
-          COLLIE_FORGE_API: api,
-          COLLIE_HOST_MERGES_EVERY: "100 millis",
-        };
-        const hostHandle = yield* openHost(rig.stateDir, { env: baseEnv });
-        yield* Effect.addFinalizer(() =>
-          hostHandle.child
-            .kill({ killSignal: "SIGKILL" })
-            .pipe(
-              Effect.ignore,
-              Effect.andThen(hostHandle.child.exitCode.pipe(Effect.ignore)),
-              Effect.andThen(stopHost(rig.stateDir).pipe(Effect.ignore)),
-            ),
-        );
-        const env = readEnv(baseEnv);
-        const client = yield* connect(rig.stateDir);
-        yield* client.declare({ frontDoor: "board" });
-        const parent = (yield* client.start({
-          project: rig.projectDir,
-          id: "review",
-          request: "review-val",
-          input: { target: TARGET },
-        })).runId;
-        const menu = yield* until(
-          () => client.run({ runId: parent }),
-          (view) => (view?.waiting.length ?? 0) > 0,
-        );
-        yield* client.answer({
-          runId: parent,
-          decision: menu!.waiting[0]!.name,
-          value: "Don't post",
-          request: "dont-post",
-        });
-        yield* until(
-          () => client.run({ runId: parent }),
-          (view) => view?.status.status === "complete",
-        );
+test("Improve validates ownership, head, sibling and dispositions across chat, board and direct starts", () =>
+  runEffect(
+    Effect.gen(function* () {
+      resetExecutors();
+      const rig = yield* Rig.scoped();
+      yield* rig.startCore();
+      yield* installFakeSkills(rig.root);
+      const first = yield* setupRepo(rig);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        '{"review":{"follow_through":false}}\n',
+      );
+      const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/forge-bin`), (one) =>
+        one.restore(),
+      );
+      const forge = yield* forgeOnPath(
+        bin,
+        "gitlab",
+        modelOf(first, { mrs: [mrOf(first, { author: "ann" })] }),
+      );
+      const api = yield* serveForges(forge);
+      yield* rig.queueOutputs([
+        reviewOf([F1, F2, F3]),
+        { writes: [], output: null, owed: true },
+        reviewOf([{ ...F2, status: "fixed" }]),
+        { writes: [], output: null, owed: true },
+      ]);
+      const hostCommand = yield* Schema.encodeEffect(
+        Schema.fromJsonString(Schema.Array(Schema.String)),
+      )([process.execPath, `${root}src/main.ts`]);
+      const baseEnv = {
+        ...rig.env(),
+        PATH: `${bin.dir}:${rig.env().PATH}`,
+        COLLIE_ROOT: root,
+        COLLIE_STATE_DIR: rig.stateDir,
+        COLLIE_USER_DIR: rig.userDir,
+        COLLIE_CWD: rig.projectDir,
+        COLLIE_HOST: hostCommand,
+        COLLIE_FORGE_API: api,
+        COLLIE_HOST_MERGES_EVERY: "100 millis",
+      };
+      const hostHandle = yield* openHost(rig.stateDir, { env: baseEnv });
+      yield* Effect.addFinalizer(() =>
+        hostHandle.child
+          .kill({ killSignal: "SIGKILL" })
+          .pipe(
+            Effect.ignore,
+            Effect.andThen(hostHandle.child.exitCode.pipe(Effect.ignore)),
+            Effect.andThen(stopHost(rig.stateDir).pipe(Effect.ignore)),
+          ),
+      );
+      const env = readEnv(baseEnv);
+      const client = yield* connect(rig.stateDir);
+      yield* client.declare({ frontDoor: "board" });
+      const parent = (yield* client.start({
+        project: rig.projectDir,
+        id: "review",
+        request: "review-val",
+        input: { target: TARGET },
+      })).runId;
+      const menu = yield* until(
+        () => client.run({ runId: parent }),
+        (view) => (view?.waiting.length ?? 0) > 0,
+      );
+      yield* client.answer({
+        runId: parent,
+        decision: menu!.waiting[0]!.name,
+        value: "Don't post",
+        request: "dont-post",
+      });
+      yield* until(
+        () => client.run({ runId: parent }),
+        (view) => view?.status.status === "complete",
+      );
 
-        expect(
-          yield* toolNamed("collie_do")!.call(env, {
+      expect(
+        yield* toolNamed("collie_do")!.call(env, {
+          actions: [
+            {
+              kind: "take_offer",
+              run: parent,
+              offer: "improve",
+              inputs: { findings: '["F1"]' },
+            },
+          ],
+        }),
+      ).toContain("someone else's branch");
+      expect(
+        yield* client
+          .start({
+            project: rig.projectDir,
+            id: "review-improve",
+            request: "direct-foreign",
+            input: { target: TARGET },
+            options: { previous: parent },
+          })
+          .pipe(Effect.flip),
+      ).toMatchObject({ _tag: "HostRefused" });
+
+      yield* forge.set(
+        modelOf("stale-head-different", {
+          mrs: [mrOf("stale-head-different", { author: "mk" })],
+        }),
+      );
+      expect(
+        yield* client
+          .act({
             actions: [
               {
                 kind: "take_offer",
@@ -458,137 +482,105 @@ test(
                 inputs: { findings: '["F1"]' },
               },
             ],
-          }),
-        ).toContain("someone else's branch");
-        expect(
-          yield* client
-            .start({
-              project: rig.projectDir,
-              id: "review-improve",
-              request: "direct-foreign",
-              input: { target: TARGET },
-              options: { previous: parent },
-            })
-            .pipe(Effect.flip),
-        ).toMatchObject({ _tag: "HostRefused" });
+            request: "board-stale-head",
+          })
+          .pipe(Effect.map((reply) => reply[0]?.state)),
+      ).toBe("failed");
+      expect(
+        yield* client
+          .start({
+            project: rig.projectDir,
+            id: "review-improve",
+            request: "direct-stale-head",
+            input: { target: TARGET },
+            options: { previous: parent },
+          })
+          .pipe(Effect.flip),
+      ).toMatchObject({ _tag: "HostRefused" });
 
-        yield* forge.set(
-          modelOf("stale-head-different", {
-            mrs: [mrOf("stale-head-different", { author: "mk" })],
-          }),
-        );
-        expect(
-          yield* client
-            .act({
-              actions: [
-                {
-                  kind: "take_offer",
-                  run: parent,
-                  offer: "improve",
-                  inputs: { findings: '["F1"]' },
-                },
-              ],
-              request: "board-stale-head",
-            })
-            .pipe(Effect.map((reply) => reply[0]?.state)),
-        ).toBe("failed");
-        expect(
-          yield* client
-            .start({
-              project: rig.projectDir,
-              id: "review-improve",
-              request: "direct-stale-head",
-              input: { target: TARGET },
-              options: { previous: parent },
-            })
-            .pipe(Effect.flip),
-        ).toMatchObject({ _tag: "HostRefused" });
+      yield* forge.set(modelOf(first, { mrs: [mrOf(first, { author: "mk" })] }));
+      yield* client.setFinding({
+        runId: parent,
+        id: "F1",
+        status: "dismissed",
+        reason: "Not needed",
+        request: "dismiss-f1",
+      });
+      expect(
+        yield* toolNamed("collie_do")!.call(env, {
+          actions: [
+            {
+              kind: "take_offer",
+              run: parent,
+              offer: "improve",
+              inputs: { findings: '["F1"]' },
+            },
+          ],
+        }),
+      ).toContain("actionable");
 
-        yield* forge.set(modelOf(first, { mrs: [mrOf(first, { author: "mk" })] }));
-        yield* client.setFinding({
-          runId: parent,
-          id: "F1",
-          status: "dismissed",
-          reason: "Not needed",
-          request: "dismiss-f1",
-        });
-        expect(
-          yield* toolNamed("collie_do")!.call(env, {
-            actions: [
-              {
-                kind: "take_offer",
-                run: parent,
-                offer: "improve",
-                inputs: { findings: '["F1"]' },
-              },
-            ],
-          }),
-        ).toContain("actionable");
+      const live = yield* client.invoke({
+        runId: parent,
+        offer: "improve",
+        input: { findings: ["F2"] },
+        request: "live-improve",
+      });
+      yield* until(
+        () => fs.exists(`${rig.stateDir}/agents/${live.runId}/fix.prompt.md`),
+        (exists) => exists,
+      );
+      expect(
+        yield* client
+          .start({
+            project: rig.projectDir,
+            id: "review-improve",
+            request: "direct-while-live",
+            input: { target: TARGET },
+            options: { previous: parent },
+          })
+          .pipe(Effect.flip),
+      ).toMatchObject({ _tag: "HostRefused" });
 
-        const live = yield* client.invoke({
-          runId: parent,
-          offer: "improve",
-          input: { findings: ["F2"] },
-          request: "live-improve",
-        });
-        yield* until(
-          () => fs.exists(`${rig.stateDir}/agents/${live.runId}/fix.prompt.md`),
-          (exists) => exists,
-        );
-        expect(
-          yield* client
-            .start({
-              project: rig.projectDir,
-              id: "review-improve",
-              request: "direct-while-live",
-              input: { target: TARGET },
-              options: { previous: parent },
-            })
-            .pipe(Effect.flip),
-        ).toMatchObject({ _tag: "HostRefused" });
+      yield* client.setFinding({
+        runId: parent,
+        id: "F1",
+        status: "open",
+        reason: null,
+        request: "reopen-f1",
+      });
+      yield* client.setFinding({
+        runId: parent,
+        id: "F1",
+        status: "dismissed",
+        reason: "Still out",
+        request: "redismiss-f1",
+      });
+      yield* fs.writeFileString(
+        `${rig.stateDir}/agents/${live.runId}/fix.json`,
+        yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+          verdict: "clean",
+          fixed: [],
+          disputed: [F2],
+          checks: [],
+        }),
+      );
+      yield* until(
+        () => client.run({ runId: live.runId }),
+        (view) => view?.status.status === "complete" || view?.status.status === "failed",
+      );
 
-        yield* client.setFinding({
-          runId: parent,
-          id: "F1",
-          status: "open",
-          reason: null,
-          request: "reopen-f1",
-        });
-        yield* client.setFinding({
-          runId: parent,
-          id: "F1",
-          status: "dismissed",
-          reason: "Still out",
-          request: "redismiss-f1",
-        });
-        yield* fs.writeFileString(
-          `${rig.stateDir}/agents/${live.runId}/fix.json`,
-          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-            verdict: "clean",
-            fixed: [],
-            disputed: [F2],
-            checks: [],
-          }),
-        );
-        yield* until(
-          () => client.run({ runId: live.runId }),
-          (view) => view?.status.status === "complete" || view?.status.status === "failed",
-        );
-
-        const direct = yield* client.start({
-          project: rig.projectDir,
-          id: "review-improve",
-          request: "direct-remaining",
-          input: { target: TARGET },
-          options: { previous: parent },
-        });
-        expect((yield* client.run({ runId: direct.runId }))?.input).toMatchObject({
-          findings: ["F3"],
-        });
-      }).pipe(Effect.scoped, Effect.orDie),
-    ),
-  60_000,
-);
+      const direct = yield* client.start({
+        project: rig.projectDir,
+        id: "review-improve",
+        request: "direct-remaining",
+        input: { target: TARGET },
+        options: { previous: parent },
+      });
+      expect((yield* client.run({ runId: direct.runId }))?.input).toMatchObject({
+        findings: ["F3"],
+      });
+    }).pipe(Effect.scoped, Effect.orDie),
+  ));
 
 test("follow-through reconciliation requires one-to-one matching and rejects a known ID carrying another entry's title", () =>
   runEffect(

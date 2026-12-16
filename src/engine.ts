@@ -13306,9 +13306,13 @@ const makeRegistry: (
         });
       }
       // WARNING: the caller's own values win over an offer's fill-ins, but a change it names is written as the Run's own.
+      const base = inputsFor(offer, { runId: row.run, runDir: where, facts, input });
+      const merged =
+        offer.selects === "one"
+          ? base
+          : { ...base, ...(offer.selects === "many" ? inputGiven : options.input) };
       const offered = {
-        ...inputsFor(offer, { runId: row.run, runDir: where, facts, input }),
-        ...(offer.selects === "one" ? {} : offer.selects === "many" ? inputGiven : options.input),
+        ...merged,
         ...Rec.map(
           Rec.filter(
             offer.inputs,

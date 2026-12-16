@@ -248,10 +248,10 @@ export const reviewPass = (ask: ReviewAsk) =>
             return yield* new WorkflowError({ reason: `duplicate finding id ${finding.id}` });
           }
           seenIds.add(finding.id);
-          const at = before.findIndex((one) => one.id === finding.id);
-          if (at !== -1) {
-            matched.set(index, at);
-            claimed.add(at);
+          const at = Arr.findFirstIndex(before, (one) => one.id === finding.id);
+          if (Option.isSome(at)) {
+            matched.set(index, at.value);
+            claimed.add(at.value);
           }
         }
         for (const [index, finding] of report.findings.entries()) {
@@ -259,10 +259,13 @@ export const reviewPass = (ask: ReviewAsk) =>
             continue;
           }
           const key = findingKey(finding);
-          const at = before.findIndex((one, pos) => !claimed.has(pos) && findingKey(one) === key);
-          if (at !== -1) {
-            matched.set(index, at);
-            claimed.add(at);
+          const at = Arr.findFirstIndex(
+            before,
+            (one, pos) => !claimed.has(pos) && findingKey(one) === key,
+          );
+          if (Option.isSome(at)) {
+            matched.set(index, at.value);
+            claimed.add(at.value);
           }
         }
         let next = 1;
@@ -302,11 +305,12 @@ export const reviewPass = (ask: ReviewAsk) =>
             continue;
           }
           const key = findingKey(earlier);
-          const fixedAt = report.fixed.findIndex(
+          const fixedAt = Arr.findFirstIndex(
+            report.fixed,
             (one, idx) => !usedFixed.has(idx) && findingKey(one) === key,
           );
-          if (fixedAt !== -1) {
-            usedFixed.add(fixedAt);
+          if (Option.isSome(fixedAt)) {
+            usedFixed.add(fixedAt.value);
             active.push({
               ...earlier,
               status: "fixed",
