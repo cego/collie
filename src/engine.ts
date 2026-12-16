@@ -1060,6 +1060,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** What the host lends a workflow. Hold and stop are read fresh on every replay. */
   export interface HostApi {
+    readonly findings: (runId: string) => Effect.Effect<ReadonlyArray<{ readonly id?: string; readonly judgement?: string; readonly status?: string; readonly disposition?: { readonly status: "open" | "dismissed" | "taken"; readonly run?: string } }>>;
     readonly reviewFix: (runId: string, target: string) => Effect.Effect<{ readonly owned: boolean; readonly head: string; readonly reviewed: string; readonly lineage: ReadonlyArray<string>; readonly following: boolean }>;
     readonly reviewScope: (runId: string, source: string, outcome: string, risks: string) => Effect.Effect<ReviewScope | null>;
     readonly recordReview: (runId: string, scope: ReviewScope | null, base: string, review: SynthesisReport) => Effect.Effect<void>;
@@ -5669,6 +5670,8 @@ export const hostLayer: (options: {
           })),
         );
       const host = Host.of({
+        findings: (runId) =>
+          under(findingsWithStatus(runDir(dir, runId)).pipe(Effect.provideContext(bun))),
         reviewFix: (runId, target) =>
           under(
             reviewFacts(store, dir, runId, target, (ref, cwd) =>
@@ -7073,6 +7076,30 @@ export const hostLayer: (options: {
               return yield* new WorkflowError({
                 reason: `could not read ${mrLabel(asked.target)}: ${panel.reason}`,
               });
+            }
+            const id = mrId(asked.target);
+            if (id !== null && panel.head !== null) {
+              const requests = yield* MergeRequests;
+              const existing = (yield* requests.entries).get(id);
+              if (existing !== undefined && existing.head !== panel.head) {
+                const now = yield* nowIso;
+                yield* requests.merge(
+                  new Map([
+                    [
+                      id,
+                      {
+                        ...existing,
+                        head: panel.head,
+                        author: panel.author,
+                        source: panel.sourceBranch,
+                        draft: panel.state === "draft",
+                        read: now,
+                        asked: now,
+                      },
+                    ],
+                  ]),
+                );
+              }
             }
             const read = readingOf(panel);
             const discussion = asked.replies
@@ -12317,12 +12344,17 @@ const makeRegistry: (
         Rec.toEntries(offer.inputs),
         ([, source]) => source === "merge-request",
       );
+      const targetFields = Arr.filter(
+        Rec.toEntries(offer.inputs),
+        ([, source]) => source === "diff-target",
+      );
       const withMr = mr !== null && fields.length > 0;
+      const withTarget = facts.diffTarget !== null && targetFields.length > 0;
       if (withMr && (merged === "merged" || merged === "on-stage" || merged === "in-prod")) {
         refused.set(offer.id, `${mr} is merged`);
       }
       const workflow = offer.workflow === SELF ? generation.id : offer.workflow;
-      if (offer.selects === "many" && !withMr) {
+      if (offer.selects !== undefined && !withMr && !withTarget) {
         continue;
       }
       for (const candidate of runs) {
@@ -12330,7 +12362,7 @@ const makeRegistry: (
           continue;
         }
         if (candidate.parent !== runId) {
-          if (!withMr) {
+          if (!withMr && !withTarget) {
             continue;
           }
           const given = yield* decodeInput(candidate.input).pipe(
@@ -12339,7 +12371,11 @@ const makeRegistry: (
               return none;
             }),
           );
-          if (!Arr.some(fields, ([name]) => given[name] === mr)) {
+          const sameMr = withMr && Arr.some(fields, ([name]) => given[name] === mr);
+          const sameTarget =
+            withTarget &&
+            Arr.some(targetFields, ([name]) => sameChange(given[name], facts.diffTarget));
+          if (!sameMr && !sameTarget) {
             continue;
           }
         }
@@ -12351,7 +12387,7 @@ const makeRegistry: (
         }
         refused.set(
           offer.id,
-          `a ${offer.title}${withMr ? ` of ${mr}` : ""} is still going: ${candidate.run}`,
+          `a ${offer.title}${withMr ? ` of ${mr}` : withTarget ? ` of ${facts.diffTarget}` : ""} is still going: ${candidate.run}`,
         );
         break;
       }
@@ -12609,16 +12645,57 @@ const makeRegistry: (
       const path = isText(plan) ? Str.trim(plan) : "";
       const canonicalPath =
         path === "" ? "" : yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => ""));
-      const source = selecting ? options.parent : runOfDir(canonicalPath);
+      const previousId = isText(launch.previous) ? Str.trim(launch.previous) : "";
+      const source = selecting
+        ? options.parent
+        : canonicalPath !== ""
+          ? runOfDir(canonicalPath)
+          : previousId !== ""
+            ? previousId
+            : undefined;
+      const sourcePath = source ? runDir(dir, source) : "";
       const managed =
-        source &&
-        canonicalPath === runDir(dir, source) &&
-        (yield* store.run(source)) !== null &&
-        (yield* fs
-          .exists(`${canonicalPath}/findings.json`)
-          .pipe(Effect.orElseSucceed(() => false)));
+        Boolean(source) &&
+        (canonicalPath === "" || canonicalPath === sourcePath) &&
+        (yield* store.run(source!)) !== null &&
+        (yield* fs.exists(`${sourcePath}/findings.json`).pipe(Effect.orElseSucceed(() => false)));
+      const targetField = fieldWith(generation.hints, "diff-target");
+      const targetValue = targetField === undefined ? undefined : settled.input[targetField];
+      if (!selecting && targetField !== undefined && isText(targetValue)) {
+        for (const candidate of yield* store.runs) {
+          if (candidate.workflow !== generation.id || candidate.request === options.request) {
+            continue;
+          }
+          const given = yield* decodeInput(candidate.input).pipe(
+            Effect.orElseSucceed(() => {
+              const none: Record<string, Schema.Json> = {};
+              return none;
+            }),
+          );
+          const sameSource = source !== undefined && candidate.parent === source;
+          const sameTarget = sameChange(given[targetField], targetValue);
+          if ((sameSource || sameTarget) && !(yield* hasEnded(candidate.run))) {
+            return yield* new HostRefused({
+              reason: `a ${generation.id} of ${targetValue} is still going: ${candidate.run}`,
+            });
+          }
+        }
+        if (source && managed && readMrRef(targetValue) !== null) {
+          const review = yield* Context.get(hostServices, Host).reviewFix(source, targetValue);
+          if (!review.owned) {
+            return yield* new HostRefused({
+              reason: "Collie never pushes to someone else's branch",
+            });
+          }
+          if (review.head === "" || review.head !== review.reviewed) {
+            return yield* new HostRefused({
+              reason: "no finding is open at the current head",
+            });
+          }
+        }
+      }
       if (source && (selecting || managed)) {
-        const ids = yield* chooseFindings(runDir(dir, source), settled.input.findings, selecting);
+        const ids = yield* chooseFindings(sourcePath, settled.input.findings, selecting);
         settled.input.findings = ids;
         selection = {
           source,
@@ -12627,7 +12704,7 @@ const makeRegistry: (
           by: options.by ?? options.request,
         };
         if (field !== undefined) {
-          settled.input[field] = runDir(dir, source);
+          settled.input[field] = sourcePath;
         }
       }
     }

@@ -767,6 +767,17 @@ const SingleClaim = Schema.NullOr(Schema.Struct({ slug: Schema.String })).pipe(
 export const ClaimedSchema = Schema.Union([Holding, SingleClaim]);
 
 export interface HostApi {
+  readonly findings: (runId: string) => Effect.Effect<
+    ReadonlyArray<{
+      readonly id?: string;
+      readonly judgement?: string;
+      readonly status?: string;
+      readonly disposition?: {
+        readonly status: "open" | "dismissed" | "taken";
+        readonly run?: string;
+      };
+    }>
+  >;
   readonly reviewFix: (
     runId: string,
     target: string,

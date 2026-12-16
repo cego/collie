@@ -123,6 +123,7 @@ interface ReviewAsk {
   readonly ledger?: ReadonlyArray<Finding>;
   // WARNING: a new finding never takes an id this Run already gave outside `ledger`.
   readonly taken?: ReadonlyArray<string>;
+  readonly preserved?: ReadonlyArray<Finding>;
   readonly head?: string;
   readonly stamped?: string;
   readonly changes?: string;
@@ -225,21 +226,55 @@ export const reviewPass = (ask: ReviewAsk) =>
           return report;
         }
         const before = ask.ledger;
-        const findings: Array<Finding> = [];
+        const preserved = ask.preserved ?? [];
+        const preservedIds = new Set(
+          Arr.flatMap(preserved, (one) => (one.id === undefined ? [] : [one.id])),
+        );
+        const preservedKeys = new Set(Arr.map(preserved, findingKey));
+        const active: Array<Finding> = [];
         const ids = new Set<string>();
         const reserved = new Set([
-          ...Arr.map([...before, ...report.findings], (one) => one.id),
+          ...Arr.map([...before, ...preserved, ...report.findings], (one) => one.id),
           ...(ask.taken ?? []),
         ]);
+        const matched = new Map<number, number>();
+        const claimed = new Set<number>();
+        const seenIds = new Set<string>();
+        for (const [index, finding] of report.findings.entries()) {
+          if (finding.id === undefined || preservedIds.has(finding.id)) {
+            continue;
+          }
+          if (seenIds.has(finding.id)) {
+            return yield* new WorkflowError({ reason: `duplicate finding id ${finding.id}` });
+          }
+          seenIds.add(finding.id);
+          const at = before.findIndex((one) => one.id === finding.id);
+          if (at !== -1) {
+            matched.set(index, at);
+            claimed.add(at);
+          }
+        }
+        for (const [index, finding] of report.findings.entries()) {
+          if (finding.id !== undefined) {
+            continue;
+          }
+          const key = findingKey(finding);
+          const at = before.findIndex((one, pos) => !claimed.has(pos) && findingKey(one) === key);
+          if (at !== -1) {
+            matched.set(index, at);
+            claimed.add(at);
+          }
+        }
         let next = 1;
-        for (const finding of report.findings) {
-          const earlier = Option.getOrUndefined(
-            Arr.findFirst(before, (one) =>
-              finding.id === undefined
-                ? findingKey(one) === findingKey(finding)
-                : one.id === finding.id,
-            ),
-          );
+        for (const [index, finding] of report.findings.entries()) {
+          if (finding.id !== undefined && preservedIds.has(finding.id)) {
+            continue;
+          }
+          const matchedAt = matched.get(index);
+          const earlier = matchedAt === undefined ? undefined : before[matchedAt];
+          if (earlier === undefined && preservedKeys.has(findingKey(finding))) {
+            continue;
+          }
           let identity = finding.id ?? earlier?.id;
           if (identity === undefined) {
             while (reserved.has(`${id}-F${next}`)) {
@@ -253,7 +288,7 @@ export const reviewPass = (ask: ReviewAsk) =>
           ids.add(identity);
           reserved.add(identity);
           const status = finding.status ?? "open";
-          findings.push({
+          active.push({
             ...finding,
             id: identity,
             status,
@@ -261,12 +296,18 @@ export const reviewPass = (ask: ReviewAsk) =>
             note: status === earlier?.status ? (earlier.note ?? "") : "",
           });
         }
-        for (const earlier of before) {
-          if (Arr.some(findings, (one) => one.id === earlier.id)) {
+        const usedFixed = new Set<number>();
+        for (const [pos, earlier] of before.entries()) {
+          if (claimed.has(pos)) {
             continue;
           }
-          if (Arr.some(report.fixed, (one) => findingKey(one) === findingKey(earlier))) {
-            findings.push({
+          const key = findingKey(earlier);
+          const fixedAt = report.fixed.findIndex(
+            (one, idx) => !usedFixed.has(idx) && findingKey(one) === key,
+          );
+          if (fixedAt !== -1) {
+            usedFixed.add(fixedAt);
+            active.push({
               ...earlier,
               status: "fixed",
               head: ask.head ?? ask.stamped ?? "",
@@ -278,20 +319,28 @@ export const reviewPass = (ask: ReviewAsk) =>
             });
           }
         }
-        const recorded: SynthesisReport = {
+        const written = [...active, ...preserved];
+        const persisted: SynthesisReport = {
           ...report,
-          findings,
-          verdict: Arr.some(findings, (one) => one.status === "open" || one.status === "disputed")
+          findings: written,
+          verdict: Arr.some(written, (one) => one.status === "open" || one.status === "disputed")
             ? "findings"
             : "clean",
         };
-        yield* leaveReview(dir, recorded);
+        const recorded: SynthesisReport = {
+          ...report,
+          findings: active,
+          verdict: Arr.some(active, (one) => one.status === "open" || one.status === "disputed")
+            ? "findings"
+            : "clean",
+        };
+        yield* leaveReview(dir, persisted);
         yield* (yield* FileSystem.FileSystem)
           .writeFileString(`${dir}/review-head`, ask.head ?? "")
           .pipe(Effect.orDie);
         yield* completed;
         yield* confirmHead;
-        yield* recordReview(recorded);
+        yield* recordReview(persisted);
         return recorded;
       });
     // WARNING: a check left to CI is read from the forge where the Run has a merge request, never run.

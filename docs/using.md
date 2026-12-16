@@ -4286,12 +4286,20 @@ The correlated message gets your `:eyes:` when review starts, `:memo:` when find
 and `:white_check_mark:` once the forge confirms your approval. Replay adds only missing reactions.
 A broken or under-scoped Slack sign-in leaves the review running. While it waits on the author, the card names the missing reactions and says to sign in again; the next round retries.
 
-**Improve** fixes open findings at the current head on an MR you authored or a branch of one of your Tasks.
-It runs a first fix even when only minor findings remain; subsequent rounds stop when nothing blocking remains.
-It hands them to the Task's live implementer, or runs the Fix rally in the reviewed checkout and pushes there.
-The Follow-through reviews the new head independently. Without one, Improve runs an independent review after the push.
-Only one Improve runs at a time; another invocation names the one still going.
-On another person's branch it is unavailable: **Collie never pushes to someone else's branch**.
+**Improve** is a selecting offer over open or disputed findings at the current head on an MR
+you authored or a branch of one of your Tasks. Pass explicit finding IDs through the CLI
+(`collie run action <run> improve --input 'findings=["F1","F2"]'`), chat (`take_offer`), or
+the Desktop Findings pane; a direct legacy `review-improve` start without IDs uses only the
+remaining actionable findings at that head. It runs a first fix even when only minor
+findings are selected, fixes only the selected entries, and preserves every unselected
+finding's ID, judgement, head and note in the resulting ledger so it stays available for a
+later Improve or Dismissal. Subsequent rounds stop when nothing blocking in the selection
+remains. It hands work to the Task's live implementer, or runs the Fix rally in the reviewed
+checkout and pushes there. The Follow-through reviews the new head independently. Without
+one, Improve runs an independent review after the push, and any unselected findings still
+open hold the card until taken or dismissed. Only one Improve runs at a time on a change;
+another invocation or direct start names the one still going. On another person's branch it
+is unavailable: **Collie never pushes to someone else's branch**.
 
 Each round reviews the merge request's head in a detached checkout Collie keeps for the
 Run and resets to that head each round. A stopped Run keeps its checkout so an interrupted

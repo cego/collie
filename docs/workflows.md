@@ -546,6 +546,14 @@ Its Flow forecasts Review and What next, with Synthesis between them when a fork
 multiple reviewers. Fix findings is drawn off the path; each review and menu round keeps
 its own run. Implement starts a separate row in the same Task.
 
+**Actions:** **Improve** (`review-improve`) is a selecting (`many`) offer over open or
+disputed findings at the current head of an MR you authored or a branch owned by one of your
+Tasks. Invoking it requires explicit finding IDs; a direct legacy `review-improve` start
+without IDs takes only the remaining actionable findings at that head. Only the selected
+findings go to the fixer and the re-review's fix obligations; unselected findings keep their
+ID, judgement, head and note in the ledger and remain actionable on the resulting Run. One
+Improve runs at a time per change.
+
 Module: [`workflows/review.workflow.ts`](../workflows/review.workflow.ts), with its prompts
 in [`workflows/review.md`](../workflows/review.md).
 
