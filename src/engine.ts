@@ -7270,13 +7270,14 @@ export const hostLayer: (options: {
           Effect.gen(function* () {
             const at = yield* watched(runId);
             // WARNING: bounded, or a hung approved command holds the Run's ending forever.
-            for (const name of yield* under(grantedToRun(at))) {
-              const outcome = yield* check({ runId, name, cwd: at.cwd }, { pass: "finish" }).pipe(
+            const boundedCheck = (name: string) =>
+              check({ runId, name, cwd: at.cwd }, { pass: "finish" }).pipe(
                 Effect.map((one) => `${one.result} (exit ${one.exit})`),
                 Effect.catch((cause) => Effect.succeed(`refused — ${cause.reason}`)),
-                // oxlint-disable-next-line collie/no-host-clock -- bounds each granted check once; the list is finite
                 Effect.timeoutOption(Duration.minutes(10)),
               );
+            for (const name of yield* under(grantedToRun(at))) {
+              const outcome = yield* boundedCheck(name);
               yield* under(
                 said(
                   at,
