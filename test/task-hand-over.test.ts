@@ -378,57 +378,27 @@ test("collie task start refuses a superseded revision, a plan with anything miss
     ["hand-over.workflow.ts", "asks.workflow.ts"],
   ));
 
-test("a chat's task_start without the human's words waits as a Proposal on the Task that only a human's yes for the current revision starts", () =>
+test("a chat hands a ready Task spec over directly even without a hook-captured prompt", () =>
   proves(
-    "collie-hand-over-agent-",
+    "collie-hand-over-chat-",
     (world) =>
       Effect.gen(function* () {
         const desk = yield* human(world);
-        const agent = yield* connect(world.state);
-        yield* agent.declare({ frontDoor: "chat" });
+        const chat = yield* connect(world.state);
+        yield* chat.declare({ frontDoor: "chat" });
         const task = yield* queued(desk, "Refund a duplicate charge once");
         yield* edit(desk, task, READY, 0);
-        yield* handOver(agent, "agent-1", { task, revision: 1, workspace: world.project });
-        const card = yield* until(
-          () => cardOf(world, task),
-          (read) => read?.decision?.kind === "proposal",
-        );
-        const proposal = {
-          proposal: card?.decision?.id ?? "",
-          hash: card?.decision?.kind === "proposal" ? card.decision.hash : "",
-        };
-        expect(card?.handOver).toMatchObject({ missing: [], started: null });
-
-        const refused = yield* agent
-          .confirm({ ...proposal, request: "agent-yes" })
-          .pipe(Effect.flip);
-        expect(refused).toMatchObject({ _tag: "ProposalRefused", refused: "operator_only" });
-        expect((yield* handOverOf(world, task))?.started).toBeNull();
-
-        const yes = yield* desk.confirm({ ...proposal, request: "yes-1" });
-        expect(yes.results).toMatchObject([{ kind: "task_start", state: "applied" }]);
+        const [done] = yield* handOver(chat, "chat-1", {
+          task,
+          revision: 1,
+          workspace: world.project,
+        });
+        expect(done?.state).toBe("applied");
         const started = yield* until(
           () => handOverOf(world, task),
           (read) => (read?.started ?? null) !== null,
         );
         expect((yield* desk.run({ runId: started?.started ?? "" }))?.task).toBe(task);
-
-        const later = yield* queued(desk, "Show refunds in the order history");
-        yield* edit(desk, later, READY, 0);
-        yield* handOver(agent, "agent-2", { task: later, revision: 1, workspace: world.project });
-        const waiting = yield* until(
-          () => cardOf(world, later),
-          (read) => read?.decision?.kind === "proposal",
-        );
-        yield* edit(desk, later, Str.replace("once", "only once")(READY), 1);
-        const moved = yield* desk.confirm({
-          proposal: waiting?.decision?.id ?? "",
-          hash: waiting?.decision?.kind === "proposal" ? waiting.decision.hash : "",
-          request: "yes-2",
-        });
-        expect(moved.results).toMatchObject([{ kind: "task_start", state: "failed" }]);
-        expect(moved.results[0]?.note).toContain("revision 2");
-        expect((yield* handOverOf(world, later))?.started).toBeNull();
       }),
     ["hand-over.workflow.ts"],
   ));

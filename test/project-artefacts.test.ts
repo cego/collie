@@ -178,7 +178,7 @@ test("an artefact request naming both a Run and a Project, or neither, is refuse
     }),
   ));
 
-test("only the human removes a Project artefact, which keeps its revisions, and anyone restores it", () =>
+test("a human or chat/Manager removes and restores a Project artefact keeping its revisions, while an undeclared door is refused", () =>
   onDoors(({ desktop, manager, undeclared }, payments) =>
     Effect.gen(function* () {
       const path = yield* brief(rig.projectDir, "Refunds settle once.");
@@ -193,19 +193,17 @@ test("only the human removes a Project artefact, which keeps its revisions, and 
         actions: [{ kind, project: payments, id: item.id }],
       });
 
-      for (const [by, request] of [
-        [manager, "rm-1"],
-        [undeclared, "rm-2"],
-      ] as const) {
-        const [refused] = yield* by.act({ ...asked("project_artefact_remove"), request });
-        expect(refused?.state).toBe("failed");
-        expect(refused?.note).toContain("only the human removes a Project artefact");
-      }
+      const [refused] = yield* undeclared.act({
+        ...asked("project_artefact_remove"),
+        request: "rm-2",
+      });
+      expect(refused?.state).toBe("failed");
+      expect(refused?.note).toContain("only the human removes a Project artefact");
       expect(yield* listed).toEqual([item.id]);
 
-      const [removed] = yield* desktop.act({
+      const [removed] = yield* manager.act({
         ...asked("project_artefact_remove"),
-        request: "rm-3",
+        request: "rm-1",
       });
       expect(removed?.state).toBe("applied");
       expect(yield* listed).toEqual([]);

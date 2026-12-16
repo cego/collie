@@ -18,6 +18,7 @@ import {
   whyUnavailable,
 } from "../chat";
 import type { PluginEnv } from "../env";
+import { harnessBinary } from "../harness";
 import { actAsked, asks, boardSnapshot } from "../lifecycle";
 import { listRuns } from "../runs";
 import { ownCheckout, taskContext } from "../task-chat";
@@ -52,7 +53,7 @@ const status = Command.make("status", {}, () =>
       const chosen = yield* chatHarnessOf(env.userDir);
       const key = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
       const record = key === null ? null : yield* readChat(yield* chatPath(env.stateDir, key));
-      const unavailable = whyUnavailable(chosen, Bun.which(chosen));
+      const unavailable = whyUnavailable(chosen, Bun.which(harnessBinary(chosen)));
       const delivery = pushable(chosen);
       const lines = key === null ? [] : yield* readNews(yield* newsPath(env.stateDir, key));
       const batch = pendingNews(lines);
@@ -343,8 +344,10 @@ const taskTurn = Command.make(
 
 // WARNING: a fresh agent each time, seeded from the Task context, as Desktop's Task chat is.
 const openTaskChat = Effect.fn("Chat.openTask")(function* (env: PluginEnv, task: string) {
-  if (Bun.which("claude", { PATH: Bun.env.PATH ?? "" }) === null) {
-    return err("invalid_state", "claude is not installed or not on PATH on this computer");
+  const chosen = yield* chatHarnessOf(env.userDir);
+  const binary = harnessBinary(chosen);
+  if (Bun.which(binary, { PATH: Bun.env.PATH ?? "" }) === null) {
+    return err("invalid_state", `${chosen} is not installed or not on PATH on this computer`);
   }
   const seeded = yield* taskChatContext(env, task, undefined);
   if (!seeded.found) {
@@ -352,7 +355,13 @@ const openTaskChat = Effect.fn("Chat.openTask")(function* (env: PluginEnv, task:
   }
   const runs = yield* listRuns(env, { _tag: "task", task });
   // WARNING: a Project is never a directory; only the Task's own checkout counts.
-  const { cwd, serverEnv, session, args } = yield* taskChatLaunch({
+  const {
+    binary: launchBin,
+    cwd,
+    serverEnv,
+    session,
+    args,
+  } = yield* taskChatLaunch({
     env,
     task,
     context: seeded.text,
@@ -362,7 +371,7 @@ const openTaskChat = Effect.fn("Chat.openTask")(function* (env: PluginEnv, task:
   const exit = yield* Effect.scoped(
     Effect.flatMap(
       spawner.spawn(
-        ChildProcess.make("claude", args, {
+        ChildProcess.make(launchBin, args, {
           cwd,
           env: serverEnv,
           extendEnv: true,

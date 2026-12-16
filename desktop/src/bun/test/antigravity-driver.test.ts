@@ -232,4 +232,98 @@ test("mcpBridgeScript uses resolved JS runtime with process.stdin and falls back
   expect(Str.startsWith("#!/bin/sh\n")(sh)).toBe(true);
   expect(sh).toContain("curl -sS -X POST 'http://127.0.0.1:9999/mcp'");
   expect(sh).toContain("'Authorization: Bearer secret'");
+  expect(js).toContain("replyError");
+  expect(js).toContain("void send(line)");
 });
+
+test("antigravityDriver forwards AskUserQuestion, sends standing direction on every turn, and reports MCP connections", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-ask-" });
+      const promptsFile = `${dir}/prompts.json`;
+      const fakeAgy = `${dir}/fake-agy-ask.js`;
+      yield* fs.writeFileString(
+        fakeAgy,
+        `#!${process.execPath}
+const fs = require("node:fs");
+const prompts = [];
+console.log(JSON.stringify({ event: "init", conversation_id: "conv-ask" }));
+let buf = "";
+const dec = new TextDecoder();
+for await (const chunk of Bun.stdin.stream()) {
+  buf += dec.decode(chunk, { stream: true });
+  let nl;
+  while ((nl = buf.indexOf("\\n")) !== -1) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.event === "user") {
+      prompts.push(msg.message.content);
+      fs.writeFileSync(${stringifyJson(promptsFile)}, JSON.stringify(prompts));
+      console.log(JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 1,
+          state: "RUNNING",
+          step_type: "tool",
+          tool_name: "mcp__collie__AskUserQuestion",
+          tool_info: { parameters: { questions: [{ question: "Which?", header: "Pick", options: [{ label: "A", description: "A" }], multiSelect: false }] } },
+        },
+      }));
+      console.log(JSON.stringify({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "agent_response", text_delta: "ok" } }));
+      console.log(JSON.stringify({ event: "result", result: { conversation_id: "conv-ask", status: "SUCCESS", duration_seconds: 0.1 } }));
+    }
+  }
+}
+`,
+        { mode: 0o755 },
+      );
+      const questions: Array<{ readonly id: string; readonly input: unknown }> = [];
+      const endpoint: ChatEndpoint = {
+        start: Effect.succeed({ url: "http://127.0.0.1:1/mcp", token: "tok" }),
+        begin: Effect.void,
+        finish: Effect.void,
+        question: (id, input) =>
+          Effect.sync(() => {
+            questions.push({ id, input });
+          }),
+      };
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
+      const context: AntigravityDriverContext = {
+        dir,
+        cwd: () => dir,
+        flock: {
+          scope: undefined,
+          standingDirection: () => ({ text: "Keep replies concise.", at: "2026-12-16" }),
+        },
+        run: Effect.runPromiseWith(services),
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      };
+      const driver = antigravityDriver(context, endpoint, [fakeAgy], () =>
+        Promise.resolve({ claudeOnlyServer: { type: "http", url: "https://example.test/mcp" } }),
+      );
+      const session = yield* driver.open("chat-ask", "default", null);
+      yield* session.offer("turn 1");
+      yield* session.events.pipe(
+        Stream.takeUntil((ev) => ev.type === "RUN_FINISHED"),
+        Stream.runDrain,
+      );
+      yield* session.offer("turn 2");
+      yield* session.events.pipe(
+        Stream.takeUntil((ev) => ev.type === "RUN_FINISHED"),
+        Stream.runDrain,
+      );
+      expect(questions).toHaveLength(2);
+      expect(questions[0]?.id).toContain("tool-1");
+      const raw = yield* fs.readFileString(promptsFile);
+      expect(raw).toContain("Keep replies concise.");
+      expect(raw).toContain("claudeOnlyServer");
+      expect(Str.split(raw, "Keep replies concise.").length - 1).toBe(2);
+      yield* session.close;
+    }).pipe(Effect.scoped),
+  ));

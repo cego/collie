@@ -26,13 +26,13 @@ counting from 1, when it was last changed, by whom (the Actor's name), and an op
 source. Only the latest text is kept: who changed it before is in the audit, which records
 every write under its Actor (ADR-0039). An empty text clears it.
 
-**D2. Only a human writes it directly.** In Desktop, with `collie project describe`, or
-through a chat carrying the human's words: the existing rule that an Actor speaks for the
-human (`speaksForHuman`: a human front door, or `chat` with `said`). Every front door
-reaches one `project_describe` executor (Invariant 2). An agent, or a chat acting without
-the human's words, is refused, and the refusal names the route it may take: D3.
+**D2. Humans, chats, and Project Managers write it directly.** In Desktop, with
+`collie project describe`, through any chat (`origin: "chat"` across all harnesses), or by a
+Project Manager (`origin: "agent"`, `project` set, not a Run worker): every front door
+reaches one `project_describe` executor (Invariant 2). Workflow Run workers and undeclared
+doors are refused, and the refusal names the proposal route: D3.
 
-**D3. An agent's edit is a Proposal.** It is made with `collie_propose` and one
+**D3. A Run worker's edit (or an optional Manager draft) is a Proposal.** It is made with `collie_propose` and one
 `project_description` action holding the whole new text and the revision it was written
 against, with a rationale. It waits for the operator and never expires, as **Guidance**
 does. Only an Actor that speaks for the human accepts it, as proposed or in their own edited
