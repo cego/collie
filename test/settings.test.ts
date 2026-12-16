@@ -156,6 +156,34 @@ describe("Collie's settings", () => {
     expect(parseSetting("claude_subagents", '{"enabeld":false}')).toHaveProperty("refused");
     expect(parseSetting("claude_subagents", "[]")).toHaveProperty("refused");
   });
+
+  test("validate routing, models pool, and role_models settings", () => {
+    expect(settingOf("routing")).toMatchObject({ kind: "choice", fallback: "auto" });
+    expect(settingOf("models")).toMatchObject({ kind: "list", fallback: "" });
+    expect(settingOf("role_models")).toMatchObject({ kind: "json", fallback: "" });
+    expect(parseSetting("routing", "auto")).toEqual({ value: "auto" });
+    expect(parseSetting("routing", "default")).toEqual({ value: "default" });
+    expect(parseSetting("routing", "smart")).toHaveProperty("refused");
+    expect(parseSetting("models", "claude/opus, codex, antigravity/gemini-4-neon")).toEqual({
+      value: ["claude/opus", "codex", "antigravity/gemini-4-neon"],
+    });
+    expect(parseSetting("models", "bogus/model")).toHaveProperty("refused");
+    expect(parseSetting("models", "claude/")).toHaveProperty("refused");
+    expect(
+      parseSetting(
+        "role_models",
+        '{"reviewer":["codex","claude/opus"],"implementer:frontend":["claude/opus"]}',
+      ),
+    ).toEqual({
+      value: '{"reviewer":["codex","claude/opus"],"implementer:frontend":["claude/opus"]}',
+    });
+    expect(parseSetting("role_models", '{"implementer:unknown":["claude/opus"]}')).toHaveProperty(
+      "refused",
+    );
+    expect(parseSetting("role_models", '{"reviewer":[]}')).toHaveProperty("refused");
+    expect(parseSetting("role_models", '{"reviewer":["nope/x"]}')).toHaveProperty("refused");
+    expect(parseSetting("role_models", "not-json")).toHaveProperty("refused");
+  });
 });
 
 describe("Claude Code's auto-compact window", () => {
@@ -195,6 +223,9 @@ describe("Each setting explains itself", () => {
       "harness",
       "model",
       "effort",
+      "routing",
+      "models",
+      "role_models",
       ...Arr.map(harnessNames(), (harness) => `models.${harness}`),
       "fallbacks",
       "manager.agent",

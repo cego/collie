@@ -105,6 +105,8 @@ export { repoArgs } from "./forge/gitlab";
 export { COLLIE_REPOSITORY, mrForgeFacts } from "./forge/forge";
 /** How much of a Subscription is used, as the host reads it (ADR-0049). */
 export { subscriptionOf, usedFor, type UsageReading } from "./usage-model";
+/** Work domains used by dynamic model routing. */
+export { WORK_DOMAINS, isWorkDomain, providerOf, type WorkDomain } from "./routing";
 export {
   forgeOfRef,
   mrLabel,

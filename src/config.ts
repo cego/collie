@@ -11,7 +11,14 @@ import { permissionsAsWritten } from "./harness";
 import { byKey, latestEdits } from "./flock-settings";
 import { ensureLockDir, withLock } from "./lock";
 import { isNumber, isString } from "./schema";
-import { FALLBACK_DEFAULTS, parseShared, SETTINGS, WORKTREES_DIRECTORY } from "./settings";
+import {
+  FALLBACK_DEFAULTS,
+  parseRoleModels,
+  parseShared,
+  roleModelsProblem,
+  SETTINGS,
+  WORKTREES_DIRECTORY,
+} from "./settings";
 import type { Defaults, SettingValue } from "./settings";
 import type { SharedSetting, SharedSettings } from "./board-model";
 import { isReachKey, REACH_SETTING, reachKey } from "./reach";
@@ -23,7 +30,9 @@ export { type Defaults, FALLBACK_DEFAULTS } from "./settings";
 
 const ConfigJson = Schema.fromJsonString(YamlMapSchema);
 const Models = Schema.Record(Schema.String, Schema.Array(Schema.String));
+const StringList = Schema.Array(Schema.String);
 const Notifications = Schema.Record(Schema.String, Schema.Boolean);
+const MODEL_POOL_KEY = "model_pool";
 
 export const readConfig = Effect.fn("Config.readConfig")(function* (userDir: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -39,6 +48,9 @@ export const readConfig = Effect.fn("Config.readConfig")(function* (userDir: str
 });
 
 export function configValue(raw: YamlMap, dotted: string) {
+  if (dotted === "models") {
+    return raw[MODEL_POOL_KEY] ?? (Arr.isArray(raw.models) ? raw.models : undefined);
+  }
   let node: YamlValue = raw;
   for (const key of Str.split(dotted, ".")) {
     if (!isYamlMap(node)) {
@@ -62,7 +74,8 @@ export const writeConfigValue = Effect.fn("Config.writeConfigValue")(function* (
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
   const raw = yield* readConfig(userDir);
-  const keys = Str.split(dotted, ".");
+  const storageKey = dotted === "models" ? MODEL_POOL_KEY : dotted;
+  const keys = Str.split(storageKey, ".");
   let node = raw;
   for (const key of keys.slice(0, -1)) {
     const next = node[key];
@@ -305,6 +318,22 @@ export function autoCompactWindowAsWritten(value: YamlValue | undefined) {
 const doneDaysOf = (value: YamlValue | undefined) =>
   isNumber(value) && Number.isSafeInteger(value) && value >= 1 ? value : FALLBACK_DEFAULTS.doneDays;
 
+const roleModelsOf = (value: YamlValue | undefined) => {
+  if (isString(value) && Str.trim(value) !== "") {
+    const parsed = parseRoleModels(value);
+    const returned: Readonly<Record<string, ReadonlyArray<string>>> =
+      "refused" in parsed ? {} : parsed.roleModels;
+    return returned;
+  }
+  const decoded = Schema.decodeUnknownOption(Models)(value);
+  if (Option.isSome(decoded) && roleModelsProblem(decoded.value) === null) {
+    const returned: Readonly<Record<string, ReadonlyArray<string>>> = decoded.value;
+    return returned;
+  }
+  const returned: Readonly<Record<string, ReadonlyArray<string>>> = {};
+  return returned;
+};
+
 export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir: string) {
   const raw = yield* readConfig(userDir);
   const defaults: Defaults = {
@@ -341,10 +370,16 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
       : FALLBACK_DEFAULTS.compactAtTokens,
     claudeAutoCompactWindow: autoCompactWindowAsWritten(raw.claude_auto_compact_window),
     models: Option.getOrElse(Schema.decodeUnknownOption(Models)(raw.models), () => ({})),
-    fallbacks: Option.getOrElse(
-      Schema.decodeUnknownOption(Schema.Array(Schema.String))(raw.fallbacks),
+    routing:
+      raw.routing === "auto" || raw.routing === "default" ? raw.routing : FALLBACK_DEFAULTS.routing,
+    modelPool: Option.getOrElse(
+      Schema.decodeUnknownOption(StringList)(
+        raw[MODEL_POOL_KEY] ?? (Arr.isArray(raw.models) ? raw.models : undefined),
+      ),
       () => [],
     ),
+    roleModels: roleModelsOf(raw.role_models),
+    fallbacks: Option.getOrElse(Schema.decodeUnknownOption(StringList)(raw.fallbacks), () => []),
     trust: raw.trust === "auto" || raw.trust === "never" ? raw.trust : FALLBACK_DEFAULTS.trust,
     // WARNING: kept as written, not coerced, since readers would otherwise hide it; validation names it.
     permissions: permissionsAsWritten(raw.permissions) ?? FALLBACK_DEFAULTS.permissions,
