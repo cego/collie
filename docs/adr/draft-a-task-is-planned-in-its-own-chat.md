@@ -39,8 +39,12 @@ name under the Projects root, or `projects-root`.
 - **`projects-root`** runs the chat at the Projects root, as a `plan` Run started from the
   Home is rooted (ADR-0033).
 - **Without `workspace`**, `task_chat` does what slice 8 built.
-- **New Task in Desktop** places a Task's words as a goal: at the Projects root, with no
-  model call. "Change…" names a checkout.
+- **New Task in Desktop** takes the human’s goal and opens the Task’s chat for planning.
+  It defaults to the live Project in view and its Machine, or to the live local Machine,
+  then another reachable Machine, with the Task in Unsorted. A selected Project’s
+  repository defaults to its one matching checkout on that Machine when there is exactly
+  one. The Projects root is the default in the other cases and can always be chosen.
+  The human can change the Machine, Project and checkout before creating the Task.
 
 **D2. The Task chat writes its plan to the Task spec.** Its prompt tells it to keep the plan
 with `task_edit_spec`, in the form the Task spec's ticket reader takes:
@@ -152,7 +156,7 @@ and the Project Manager does so in slice 11.
   Decisions.
 - **Place New Task's checkout with the routing model call.** The words of a new Task are a
   goal, and ADR-0033 roots a goal at the Projects root. A wrong guess would cost more than
-  one "Change…".
+  choosing a checkout by hand.
 - **Forbid agents `task_start` outright.** That would be ceremony. A Proposal keeps the
   Manager's preparation and the human's one click.
 

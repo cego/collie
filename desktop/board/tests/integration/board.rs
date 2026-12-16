@@ -7932,6 +7932,509 @@ fn shows_the_task_and_back_returns_to_the_tab(runtime: &mut Runtime<App>) {
     );
 }
 
+fn task_key(runtime: &mut Runtime<App>, key: Key, mods: Mods) {
+    runtime.key(KeyEvent { key, mods });
+    runtime.frame(1.0);
+}
+
+fn create_chord(runtime: &mut Runtime<App>) {
+    task_key(
+        runtime,
+        Key::Enter,
+        Mods {
+            cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Mods::default()
+        },
+    );
+}
+
+#[test]
+fn new_task_takes_multiline_input_immediately_and_submits_once_from_either_opener() {
+    for opener in ["new-task", "planning-new-task"] {
+        let harness = Harness::new();
+        let mut runtime = runtime_of(
+            &harness,
+            vec![snapshot_with(
+                &pc(),
+                vec![],
+                vec![project("atlas", "Atlas", false, false)],
+            )],
+        );
+        press(&mut runtime, opener);
+        assert!(
+            focus_within(&runtime, "new-task-goal"),
+            "{opener}: {:?}",
+            focused(&runtime)
+        );
+        task_key(&mut runtime, Key::Escape, Mods::default());
+        assert_eq!(focused(&runtime).as_deref(), Some(opener));
+        press(&mut runtime, opener);
+        press(&mut runtime, "new-task-project");
+        press(&mut runtime, "new-task-project:atlas");
+        press(&mut runtime, "new-task-checkout");
+        assert!(harness.fake.answer(
+            "checkouts",
+            Ok(json!([
+                atlas_checkout("/work/atlas"),
+                atlas_checkout("/work/maps")
+            ]))
+        ));
+        settle(&harness, &mut runtime);
+        press(&mut runtime, "new-task-checkout:/work/maps");
+        press(&mut runtime, "new-task-goal");
+        task_key(&mut runtime, Key::Text("  ".into()), Mods::default());
+        create_chord(&mut runtime);
+        assert!(harness.fake.asked_of("createTask").is_empty());
+        task_key(&mut runtime, Key::Text("One".into()), Mods::default());
+        task_key(&mut runtime, Key::Enter, Mods::default());
+        task_key(&mut runtime, Key::Text("  two ".into()), Mods::default());
+        create_chord(&mut runtime);
+        create_chord(&mut runtime);
+        let placed = json!({"installation":"inst-pc","project":"atlas","instruction":"One\n  two"});
+        assert_eq!(
+            harness.fake.asked_of("createTask"),
+            std::slice::from_ref(&placed)
+        );
+        harness.fake.refuse("createTask", "Disk full");
+        settle(&harness, &mut runtime);
+        assert_eq!(node(&runtime, "new-task-why").unwrap()["name"], "Disk full");
+        create_chord(&mut runtime);
+        assert_eq!(
+            harness.fake.asked_of("createTask"),
+            [placed.clone(), placed]
+        );
+        harness
+            .fake
+            .answer("createTask", Ok(json!({"task":"t-new"})));
+        settle(&harness, &mut runtime);
+        assert_eq!(
+            harness.fake.asked_of("taskChat"),
+            [json!({
+                "installation": "inst-pc",
+                "task": "t-new",
+                "workspace": "/work/maps"
+            })]
+        );
+    }
+}
+
+fn task_project(harness: &Harness<App>) -> App {
+    let mut remote = vm();
+    remote["target"] = json!("studio.example.org");
+    let mut atlas = project("atlas", "Atlas", false, false);
+    atlas["installation"] = json!("inst-vm");
+    atlas["repository"] = json!("github.com/example/atlas");
+    atlas["forge"] = json!("github");
+    let mut app = app(
+        harness,
+        vec![
+            snapshot_with(&remote, vec![], vec![atlas]),
+            snapshot_with(
+                &pc(),
+                vec![],
+                vec![
+                    project("atlas", "Local", false, false),
+                    project("old", "Old", false, true),
+                ],
+            ),
+        ],
+    );
+    app.nav.scope = Some(model::Scope {
+        installation: "inst-vm".into(),
+        id: "atlas".into(),
+    });
+    app
+}
+
+fn atlas_checkout(path: &str) -> Value {
+    json!({"path": path, "repository": "github.com/example/atlas", "forge": "github"})
+}
+
+#[test]
+fn new_task_resolves_only_one_exact_match_for_the_project_in_view() {
+    let other =
+        json!({"path": "/else/atlas", "repository": "github.com/else/atlas", "forge": "github"});
+    for (list, expected) in [
+        (json!([other, atlas_checkout("/work/maps")]), "/work/maps"),
+        (json!([other]), "projects-root"),
+        (
+            json!([atlas_checkout("/one/atlas"), atlas_checkout("/two/atlas")]),
+            "projects-root",
+        ),
+    ] {
+        let harness = Harness::new();
+        let mut runtime = runtime(task_project(&harness));
+        press(&mut runtime, "planning-new-task");
+        assert_eq!(
+            harness.fake.asked_of("checkouts"),
+            [json!({"installation":"inst-vm"})]
+        );
+        task_key(&mut runtime, Key::Text("Trails".into()), Mods::default());
+        create_chord(&mut runtime);
+        assert!(harness.fake.asked_of("createTask").is_empty());
+        harness.fake.answer("checkouts", Ok(list));
+        settle(&harness, &mut runtime);
+        create_chord(&mut runtime);
+        assert_eq!(
+            harness.fake.asked_of("createTask"),
+            [json!({"installation":"inst-vm","project":"atlas","instruction":"Trails"})]
+        );
+        harness
+            .fake
+            .answer("createTask", Ok(json!({"task":"t-new"})));
+        settle(&harness, &mut runtime);
+        assert_eq!(
+            harness.fake.asked_of("taskChat"),
+            [json!({"installation":"inst-vm","workspace":expected,"task":"t-new"})]
+        );
+    }
+}
+
+fn task_press(runtime: &mut Runtime<App>, key: Key) {
+    task_key(runtime, key, Mods::default());
+}
+
+#[test]
+fn new_task_tabs_within_the_form_and_restores_focus_after_keyboard_selection_and_escape() {
+    let harness = Harness::new();
+    let mut runtime = runtime(task_project(&harness));
+    press(&mut runtime, "new-task");
+    assert_eq!(
+        node(&runtime, "new-task-machine").unwrap()["name"],
+        "Machine: vm-mk"
+    );
+    assert_eq!(
+        node(&runtime, "new-task-project").unwrap()["name"],
+        "Project: Atlas"
+    );
+    task_press(&mut runtime, Key::Text("Trails".into()));
+    for key in [
+        "new-task-machine",
+        "new-task-project",
+        "new-task-checkout",
+        "new-task-cancel",
+        "new-task-goal",
+    ] {
+        task_press(&mut runtime, Key::Tab);
+        assert!(
+            focus_within(&runtime, key),
+            "expected {key}, got {:?}",
+            focused(&runtime)
+        );
+    }
+    task_key(
+        &mut runtime,
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(focused(&runtime).as_deref(), Some("new-task-cancel"));
+    task_press(&mut runtime, Key::Tab);
+    task_press(&mut runtime, Key::Tab);
+    task_press(&mut runtime, Key::Enter);
+    assert!(focus_within(&runtime, "new-task-machine-menu"));
+    task_press(&mut runtime, Key::Down);
+    task_press(&mut runtime, Key::Enter);
+    assert_eq!(focused(&runtime).as_deref(), Some("new-task-machine"));
+    assert_eq!(
+        node(&runtime, "new-task-machine").unwrap()["name"],
+        "Machine: mk-pc"
+    );
+    assert_eq!(
+        node(&runtime, "new-task-project").unwrap()["name"],
+        "Project: Unsorted"
+    );
+    task_press(&mut runtime, Key::Tab);
+    task_press(&mut runtime, Key::Text(" ".into()));
+    assert!(focus_within(&runtime, "new-task-project-menu"));
+    assert!(node(&runtime, "new-task-project:old").is_none());
+    task_press(&mut runtime, Key::Escape);
+    assert_eq!(focused(&runtime).as_deref(), Some("new-task-project"));
+    task_press(&mut runtime, Key::Tab);
+    task_press(&mut runtime, Key::Tab);
+    assert_eq!(focused(&runtime).as_deref(), Some("new-task-create"));
+    create_chord(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("createTask"),
+        [json!({"installation":"inst-pc","instruction":"Trails"})]
+    );
+    harness.fake.refuse("createTask", "Disk full");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "new-task-checkout");
+    task_press(&mut runtime, Key::Escape);
+    assert_eq!(focused(&runtime).as_deref(), Some("new-task-checkout"));
+    task_press(&mut runtime, Key::Escape);
+    assert_eq!(focused(&runtime).as_deref(), Some("new-task"));
+}
+
+#[test]
+fn new_task_ignores_stale_reads_and_keeps_the_root_through_retry() {
+    let harness = Harness::new();
+    let mut runtime = runtime(task_project(&harness));
+    press(&mut runtime, "new-task");
+    task_press(&mut runtime, Key::Escape);
+    press(&mut runtime, "new-task");
+    task_press(&mut runtime, Key::Text("Trails".into()));
+    press(&mut runtime, "new-task-project");
+    press(&mut runtime, "new-task-project:");
+    assert_eq!(
+        node(&runtime, "new-task-checkout").unwrap()["name"],
+        "Checkout: Projects root"
+    );
+    press(&mut runtime, "new-task-project");
+    press(&mut runtime, "new-task-project:atlas");
+    for _ in 0..2 {
+        press(&mut runtime, "new-task-checkout");
+        task_press(&mut runtime, Key::Escape);
+    }
+    assert_eq!(harness.fake.asked_of("checkouts").len(), 3);
+    for _ in 0..2 {
+        assert!(
+            harness
+                .fake
+                .answer("checkouts", Ok(json!([atlas_checkout("/wrong")])))
+        );
+        settle(&harness, &mut runtime);
+        assert!(node(&runtime, "new-task-checkouts-reading").is_some());
+        create_chord(&mut runtime);
+        assert!(harness.fake.asked_of("createTask").is_empty());
+    }
+    harness.fake.refuse("checkouts", "Permission denied");
+    settle(&harness, &mut runtime);
+    create_chord(&mut runtime);
+    assert!(harness.fake.asked_of("createTask").is_empty());
+    press(&mut runtime, "new-task-retry");
+    press(&mut runtime, "new-task-checkout");
+    press(&mut runtime, "new-task-checkout:projects-root");
+    assert!(!has_state(
+        &node(&runtime, "new-task-create").unwrap(),
+        "disabled"
+    ));
+    assert!(
+        harness
+            .fake
+            .answer("checkouts", Ok(json!([atlas_checkout("/work/atlas")])))
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "new-task-checkout");
+    assert!(node(&runtime, "new-task-checkout:/work/atlas").is_some());
+    task_press(&mut runtime, Key::Escape);
+    assert_eq!(harness.fake.asked_of("checkouts").len(), 4);
+    create_chord(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("createTask"),
+        [json!({"installation":"inst-vm","project":"atlas","instruction":"Trails"})]
+    );
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task":"t-new"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChat")[0]["workspace"],
+        "projects-root"
+    );
+}
+
+#[test]
+fn new_task_drops_an_explicit_checkout_when_the_machine_or_project_changes() {
+    for switch_machine in [false, true] {
+        let harness = Harness::new();
+        let mut runtime = runtime(task_project(&harness));
+        press(&mut runtime, "new-task");
+        type_key(&mut runtime, "new-task-goal", "Trails");
+        press(&mut runtime, "new-task-checkout");
+        assert!(harness.fake.answer(
+            "checkouts",
+            Ok(json!([
+                atlas_checkout("/work/atlas"),
+                atlas_checkout("/work/maps")
+            ]))
+        ));
+        settle(&harness, &mut runtime);
+        press(&mut runtime, "new-task-checkout:/work/maps");
+        assert_eq!(named(&runtime, "new-task-checkout"), "Checkout: maps");
+        if switch_machine {
+            press(&mut runtime, "new-task-machine");
+            press(&mut runtime, "new-task-machine:inst-pc");
+            assert_eq!(named(&runtime, "new-task-project"), "Project: Unsorted");
+        } else {
+            press(&mut runtime, "new-task-project");
+            press(&mut runtime, "new-task-project:");
+        }
+        assert_eq!(
+            named(&runtime, "new-task-checkout"),
+            "Checkout: Projects root"
+        );
+        press(&mut runtime, "new-task-create");
+        let installation = if switch_machine { "inst-pc" } else { "inst-vm" };
+        assert_eq!(
+            harness.fake.asked_of("createTask"),
+            [json!({"installation": installation, "instruction": "Trails"})]
+        );
+        harness
+            .fake
+            .answer("createTask", Ok(json!({"task": "t-new"})));
+        settle(&harness, &mut runtime);
+        assert_eq!(
+            harness.fake.asked_of("taskChat"),
+            [json!({
+                "installation": installation,
+                "task": "t-new",
+                "workspace": "projects-root"
+            })]
+        );
+    }
+}
+
+#[test]
+fn new_task_ignores_a_previous_scope_and_recovers_when_placement_becomes_unavailable() {
+    let harness = Harness::new();
+    let mut runtime = runtime(task_project(&harness));
+    press(&mut runtime, "nav-settings");
+    press(&mut runtime, "new-task");
+    assert_eq!(
+        node(&runtime, "new-task-machine").unwrap()["name"],
+        "Machine: mk-pc"
+    );
+    assert_eq!(
+        node(&runtime, "new-task-project").unwrap()["name"],
+        "Project: Unsorted"
+    );
+    task_press(&mut runtime, Key::Text("Trails".into()));
+    press(&mut runtime, "new-task-project");
+    press(&mut runtime, "new-task-project:atlas");
+    assert!(harness.fake.asked_of("checkouts").is_empty());
+    runtime
+        .state
+        .apply(serde_json::from_value(snapshot(&pc(), vec![])).unwrap());
+    redraw(&mut runtime);
+    create_chord(&mut runtime);
+    assert!(harness.fake.asked_of("createTask").is_empty());
+    assert!(says(&runtime, &["Choose another Project"]));
+    press(&mut runtime, "new-task-project");
+    press(&mut runtime, "new-task-project:");
+    runtime
+        .state
+        .machines
+        .iter_mut()
+        .find(|m| m.machine.installation == "inst-pc")
+        .unwrap()
+        .as_of = Some(NOW);
+    redraw(&mut runtime);
+    create_chord(&mut runtime);
+    assert!(harness.fake.asked_of("createTask").is_empty());
+    assert!(says(&runtime, &["Choose another Machine"]));
+    press(&mut runtime, "new-task-machine");
+    press(&mut runtime, "new-task-machine:inst-vm");
+    create_chord(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("createTask"),
+        [json!({"installation":"inst-vm","instruction":"Trails"})]
+    );
+}
+
+fn task_bounds(runtime: &Runtime<App>, key: &str) -> [f32; 4] {
+    runtime
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no {key}"))
+        .rect
+}
+
+#[test]
+fn new_task_fits_long_values_and_scrolls_the_checkout_menu_at_960() {
+    let harness = Harness::new();
+    let mut app = task_project(&harness);
+    let remote = app
+        .machines
+        .iter_mut()
+        .find(|m| m.machine.installation == "inst-vm")
+        .unwrap();
+    remote.machine.name = "Long Machine ".repeat(20);
+    remote.projects[0].name = "Long Project ".repeat(30);
+    let mut runtime = runtime(app);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    settle_layout(&mut runtime);
+    let window = [0.0, 0.0, 960.0, 720.0];
+    let opener = task_bounds(&runtime, "new-task");
+    assert!(inside(opener, window) && opener[2] >= 20.0, "{opener:?}");
+    assert!(!overlap(opener, task_bounds(&runtime, "crumb-project")));
+    press(&mut runtime, "new-task");
+    let mut paths = vec![atlas_checkout(&format!("/work/{}", "trails".repeat(40)))];
+    paths.extend((0..40).map(|i| json!({"repository":"github.com/example/maps", "forge":"github", "path": format!("/work/{i}/maps")})));
+    assert!(harness.fake.answer("checkouts", Ok(json!(paths))));
+    settle(&harness, &mut runtime);
+    task_press(
+        &mut runtime,
+        Key::Text("Describe the trails.\n".repeat(100)),
+    );
+    press(&mut runtime, "new-task-create");
+    assert!(
+        harness
+            .fake
+            .refuse("createTask", &"Disk full. ".repeat(350))
+    );
+    settle(&harness, &mut runtime);
+    settle_layout(&mut runtime);
+    let dialog = task_bounds(&runtime, "new-task-dialog");
+    assert!(inside(dialog, window));
+    let title = runtime
+        .elements()
+        .iter()
+        .find(|e| e.text.as_deref() == Some("New Task") && e.path.contains("new-task-dialog"))
+        .unwrap()
+        .rect;
+    for key in [
+        "new-task-goal-prompt",
+        "new-task-goal",
+        "new-task-machine-label",
+        "new-task-project-label",
+        "new-task-checkout-label",
+        "new-task-why",
+        "new-task-create",
+    ] {
+        let rect = task_bounds(&runtime, key);
+        assert!(
+            inside(rect, dialog) && (rect[0] - title[0]).abs() < 0.5 && rect[3] > 0.0,
+            "{key}: {rect:?} in {dialog:?}"
+        );
+    }
+    for key in ["new-task-machine", "new-task-project", "new-task-checkout"] {
+        let rect = task_bounds(&runtime, key);
+        assert!(inside(rect, dialog) && rect[2] > 100.0, "{key}: {rect:?}");
+    }
+    assert!(task_bounds(&runtime, "new-task-goal")[2] >= dialog[2] - 40.0);
+    press(&mut runtime, "new-task-checkout");
+    settle_layout(&mut runtime);
+    let menu = task_bounds(&runtime, "new-task-checkout-menu");
+    assert!(inside(menu, dialog), "{menu:?} in {dialog:?}");
+    let last = "new-task-checkout:/work/39/maps";
+    assert!(!inside(task_bounds(&runtime, last), menu));
+    runtime.wheel(menu[0] + 20.0, menu[1] + 20.0, -8000.0);
+    settle_layout(&mut runtime);
+    assert!(
+        inside(task_bounds(&runtime, last), menu),
+        "{:?} in {menu:?}",
+        task_bounds(&runtime, last)
+    );
+    press(&mut runtime, last);
+    assert!(named(&runtime, "new-task-checkout").contains("/work/39/maps"));
+    press(&mut runtime, "new-task-create");
+    assert_eq!(harness.fake.asked_of("createTask").len(), 2);
+    harness
+        .fake
+        .answer("createTask", Ok(json!({"task":"t-new"})));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChat")[0]["workspace"],
+        "/work/39/maps"
+    );
+}
+
 #[test]
 fn new_task_from_the_title_bar_creates_the_task_then_opens_its_chat_at_the_projects_root() {
     let harness = Harness::new();
@@ -7940,8 +8443,8 @@ fn new_task_from_the_title_bar_creates_the_task_then_opens_its_chat_at_the_proje
     let mut runtime = runtime(app);
     press(&mut runtime, "new-task");
     assert_eq!(
-        node(&runtime, "new-task-summary").expect("the summary")["name"],
-        "Plans at the Projects root on mk-pc."
+        node(&runtime, "new-task-checkout").unwrap()["name"],
+        "Checkout: Projects root"
     );
     assert_eq!(
         node(&runtime, "new-task-goal-prompt").expect("the goal's question drawn")["name"],
@@ -7980,23 +8483,23 @@ fn new_task_from_the_title_bar_creates_the_task_then_opens_its_chat_at_the_proje
 }
 
 #[test]
-fn new_task_from_the_planning_column_plans_in_the_checkout_chosen_under_change() {
+fn new_task_from_the_planning_column_plans_in_the_chosen_checkout() {
     let harness = Harness::new();
     let mut app = app(&harness, vec![snapshot(&pc(), vec![])]);
     let asked = record_terminals(&mut app);
     let mut runtime = runtime(app);
     press(&mut runtime, "planning-new-task");
     assert!(
-        node(&runtime, "new-task-checkouts").is_none(),
-        "collapsed until Change…"
+        node(&runtime, "new-task-checkout-menu").is_none(),
+        "closed until requested"
     );
     assert!(harness.fake.asked_of("checkouts").is_empty());
-    press(&mut runtime, "new-task-change");
+    press(&mut runtime, "new-task-checkout");
     assert_eq!(
         harness.fake.asked_of("checkouts"),
         [json!({"installation": "inst-pc"})]
     );
-    assert!(node(&runtime, "new-task-checkouts-reading").is_some());
+    assert!(says(&runtime, &["Reading checkouts…"]));
     harness.fake.answer(
         "checkouts",
         Ok(json!([
@@ -8007,8 +8510,8 @@ fn new_task_from_the_planning_column_plans_in_the_checkout_chosen_under_change()
     settle(&harness, &mut runtime);
     press(&mut runtime, "new-task-checkout:/home/mk/work/cego/refunds");
     assert_eq!(
-        node(&runtime, "new-task-summary").expect("the summary")["name"],
-        "Plans in refunds on mk-pc."
+        node(&runtime, "new-task-checkout").unwrap()["name"],
+        "Checkout: refunds"
     );
     type_key(&mut runtime, "new-task-goal", "Plan the refunds rework");
     press(&mut runtime, "new-task-create");

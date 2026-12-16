@@ -68,7 +68,10 @@ impl App {
 
     /// Opens the switcher on Ctrl K unless a focused control, such as a pane's grid, took it.
     pub fn switcher_key(&mut self, key: &KeyEvent) -> bool {
-        if !is_switcher_key(key) || self.nav.switcher.is_some() {
+        if !is_switcher_key(key)
+            || self.nav.switcher.is_some()
+            || matches!(self.board.dialog, Some(crate::board::Dialog::NewTask(_)))
+        {
             return false;
         }
         self.open_switcher();
