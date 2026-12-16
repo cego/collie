@@ -2222,15 +2222,18 @@ export const projectSourcesOn = (
   door: Reached,
   about: { readonly project?: string; readonly repository?: string },
 ) => over(door, door.desktop.projectDescriptionSources(about));
-export const managerOn = (door: Reached, project: string, before?: string, limit?: number) =>
-  over(
-    door,
-    door.desktop.manager({
-      project,
-      ...(before !== undefined ? { before } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-    }),
-  );
+export const managerOn = (door: Reached, project: string, before?: string, limit?: number) => {
+  if (before !== undefined && limit !== undefined) {
+    return over(door, door.desktop.manager({ project, before, limit }));
+  }
+  if (before !== undefined) {
+    return over(door, door.desktop.manager({ project, before }));
+  }
+  if (limit !== undefined) {
+    return over(door, door.desktop.manager({ project, limit }));
+  }
+  return over(door, door.desktop.manager({ project }));
+};
 export const projectHandoverOn = (door: Reached, project: string) =>
   over(door, door.desktop.read({ tool: "collie_handover", input: { project } }));
 export const projectRepositoriesOn = (door: Reached) =>
