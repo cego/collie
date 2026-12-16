@@ -15,11 +15,11 @@ import type { JsonObject } from "./schema";
 
 const AGY_HOOK_COMMAND = String.raw`if [ -n "$COLLIE_AGY_HOOK" ]; then exec "$COLLIE_AGY_HOOK"; else printf '{}\n'; fi`;
 
+// WARNING: Never register PreToolUse globally; agy < 1.5.32 denies every tool call on "{}" and PreInvocation/PostToolUse already emit "working".
 export const COLLIE_AGY_HOOKS = {
   SessionStart: [{ type: "command", command: AGY_HOOK_COMMAND }],
   PreInvocation: [{ type: "command", command: AGY_HOOK_COMMAND }],
   PostInvocation: [{ type: "command", command: AGY_HOOK_COMMAND }],
-  PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: AGY_HOOK_COMMAND }] }],
   PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: AGY_HOOK_COMMAND }] }],
   Stop: [{ type: "command", command: AGY_HOOK_COMMAND }],
 };
@@ -341,7 +341,12 @@ export const recordAgyEvent = Effect.fn("Antigravity.recordAgyEvent")(function* 
     return "{}";
   }
 
-  if (event === "PreToolUse" || event === "PostToolUse") {
+  if (event === "PreToolUse") {
+    yield* reportOsc(tty, "working");
+    return '{"decision":"allow"}';
+  }
+
+  if (event === "PostToolUse") {
     yield* reportOsc(tty, "working");
     return "{}";
   }
