@@ -105,7 +105,7 @@ harness syncer because those sources cannot tell the host what changed.
 **D14. Every host clock is accounted for.** A landmine rule, `collie/no-host-clock`, fails lint on
 `Schedule.spaced`, `Schedule.fixed`, `Stream.tick`, `setInterval`, `Effect.repeat` with a
 schedule, a retry or repeat driven by a delayed Schedule, a sleep in a loop or in an
-`Effect.whileLoop`'s body, or a fixed `timeoutOption` in an open loop, in host code. A syncer module may keep one: a module under
+`Effect.whileLoop`'s body, or a `timeoutOption` in a loop whose duration does not count down, in host code. A syncer module may keep one: a module under
 `src/syncers/`, named for the outside world it reads, or `peers.ts`, `ci-job.ts`, `helle.ts` or
 `src/forge/`. So may a CLI command, which runs in its caller. A wait on something the host is told
 of, such as a control, a Run's write or an agent's state, waits on that event instead.
