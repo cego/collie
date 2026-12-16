@@ -25,7 +25,13 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { ManagerGrants, ManagerOverride, ProjectOrigin, ProjectRef } from "./project";
+import {
+  ManagerGrants,
+  ManagerOverride,
+  ProjectOrigin,
+  ProjectRef,
+  ReleasePolicy,
+} from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
@@ -37,7 +43,8 @@ import {
 } from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
-export { ReviewFinding } from "./task-context-model";
+import { FindingDisposition } from "./task-context-model";
+export { FindingDisposition, ReviewFinding } from "./task-context-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
 import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
@@ -279,6 +286,7 @@ export const BoardChild = Schema.Struct({
 export type BoardChild = typeof BoardChild.Type;
 
 export const BoardOffer = Schema.Struct({
+  selects: Schema.optionalKey(Schema.Literals(["many", "one"])),
   id: Schema.String,
   title: Schema.String,
   run: Schema.optionalKey(Schema.String),
@@ -754,6 +762,7 @@ export const ManagerLogEntry = Schema.Struct({
   at: Schema.String,
   kind: Schema.Literals(["acted", "escalated"]),
   title: Schema.optionalKey(Schema.String),
+  by: Schema.optionalKey(Schema.String),
   escalation: Schema.optionalKey(Escalation),
   act: Schema.optionalKey(LoggedAction),
   grant: Schema.optionalKey(Schema.String),
@@ -849,6 +858,7 @@ export const ProjectView = Schema.Struct({
   ),
   // WARNING: also beside manager, so a Protocol 5 reader of a Project with no live Manager still decodes it.
   grants: Schema.optionalKey(ManagerGrants),
+  release: Schema.optionalKey(ReleasePolicy),
   // WARNING: its Manager's first choice has no room and past_usage is ask, so nothing is woken until usage returns.
   outOfUsage: Schema.optionalKey(ManagerOutOfUsage),
   log: Schema.optionalKey(ManagerLogMarker),
@@ -1527,6 +1537,8 @@ export const RecordUnchanged = Schema.TaggedStruct("Unchanged", { revision: RunR
 export type RecordUnchanged = typeof RecordUnchanged.Type;
 
 export const OfferView = Schema.Struct({
+  selects: Schema.optionalKey(Schema.Literals(["many", "one"])),
+  unread: Schema.optionalKey(Schema.Boolean),
   pinsHead: Schema.optionalKey(Schema.Boolean),
   releaseSet: Schema.optionalKey(Schema.Boolean),
   textField: Schema.optionalKey(Schema.String),
@@ -1826,6 +1838,7 @@ export const ASKED_KINDS = [
   "deliver",
   "followup",
   "take_offer",
+  "set_finding",
   "start",
 ] as const;
 
@@ -2460,6 +2473,22 @@ export const FrontDoorRpcs = RpcGroup.make(
     payload: { proposal: Schema.String, hash: Schema.String, request: Schema.String },
     success: Schema.Struct({ proposal: Schema.String }),
     error: Schema.Union([HostRefused, ProposalRefused, RequestConflict]),
+  }),
+  Rpc.make("runFindings", {
+    payload: { runId: Schema.String },
+    success: Schema.Array(ReviewFinding),
+    error: HostRefused,
+  }),
+  Rpc.make("setFinding", {
+    payload: {
+      runId: Schema.String,
+      id: Schema.String,
+      status: Schema.Literals(["dismissed", "open"]),
+      reason: Schema.NullOr(Schema.String),
+      request: Schema.String,
+    },
+    success: FindingDisposition,
+    error: Schema.Union([HostRefused, RequestConflict]),
   }),
   Rpc.make("dispose", {
     payload: {
@@ -3744,6 +3773,7 @@ export interface ProjectFacts {
   readonly described_at?: string | undefined;
   readonly manager?: ProjectView["manager"];
   readonly grants?: ProjectView["grants"];
+  readonly release?: ReleasePolicy;
   readonly outOfUsage?: ProjectView["outOfUsage"];
   readonly log?: ProjectView["log"];
 }
@@ -3795,13 +3825,15 @@ export function projectViews(options: {
         : { ...linked, described_at: project.described_at };
     const state = {
       ...(project.grants !== undefined && { grants: project.grants }),
+      release: project.release ?? "manual",
       ...(project.outOfUsage !== undefined && { outOfUsage: project.outOfUsage }),
       ...(project.log !== undefined && { log: project.log }),
     };
     const managed: ProjectView = { ...described, ...state };
+    const { release: _release, ...managerState } = state;
     return project.manager === undefined
       ? managed
-      : { ...managed, manager: { ...project.manager, ...state } };
+      : { ...managed, manager: { ...project.manager, ...managerState } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

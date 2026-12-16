@@ -11,6 +11,13 @@ import { checkoutsUnder, projectsRoot } from "../projects";
 
 const HOST = "github.com";
 
+export const GITHUB_CLI = {
+  cli: "gh",
+  label: "GitHub",
+  installFix: "install gh — https://cli.github.com",
+  loginFix: `gh auth login --hostname ${HOST}`,
+} as const;
+
 export const githubChecks = Effect.fn("Doctor.githubChecks")(function* (
   env: PluginEnv,
   search: string,

@@ -25,6 +25,7 @@ import { CONTROL_DIR, readControl } from "./compaction";
 import { rateLimitsReader } from "./compactors";
 import { currentEnv } from "./env";
 import type { PluginEnv } from "./env";
+import { recordHostHarnessLoginNews } from "./environment-news";
 import { sha256Hex } from "./attachments";
 import { reason } from "./naming";
 import { epochMs } from "./time";
@@ -169,7 +170,10 @@ function withSample(reading: UsageReading, sample: StatusSample | null) {
   return returned;
 }
 
-export const makeUsage = Effect.fn("Usage.make")(function* (sources: UsageSources) {
+export const makeUsage = Effect.fn("Usage.make")(function* (
+  sources: UsageSources,
+  after?: (readings: ReadonlyArray<UsageReading>) => Effect.Effect<void>,
+) {
   const claude = yield* paced("claude", sources.claude);
   const chatgpt = yield* paced("chatgpt", sources.chatgpt);
   const antigravity =
@@ -184,6 +188,7 @@ export const makeUsage = Effect.fn("Usage.make")(function* (sources: UsageSource
           ? [withSample(claude, sample), chatgpt]
           : [withSample(claude, sample), chatgpt, agy],
       ),
+      Effect.tap((readings) => (after === undefined ? Effect.void : after(readings))),
     ),
   });
 });
@@ -619,9 +624,12 @@ export const liveSources = (env: PluginEnv) =>
 export const usageLayer = (stateDir: string) =>
   Layer.effect(
     Usage,
-    currentEnv.pipe(
-      Effect.orDie,
-      Effect.flatMap((env) => liveSources({ ...env, stateDir })),
-      Effect.flatMap(makeUsage),
-    ),
+    Effect.gen(function* () {
+      const env = { ...(yield* currentEnv.pipe(Effect.orDie)), stateDir };
+      const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+      const sources = yield* liveSources(env);
+      return yield* makeUsage(sources, (readings) =>
+        recordHostHarnessLoginNews(env, readings).pipe(Effect.provideContext(services)),
+      );
+    }),
   );

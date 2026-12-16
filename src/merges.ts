@@ -29,7 +29,7 @@ import type { Runner } from "./mr";
 import { runDir } from "./engine";
 import { conflictsWithTarget } from "./review-wait";
 import { sharedNamed } from "./project-model";
-import { listProjects } from "./project";
+import { listProjects, releasePolicyOf } from "./project";
 import type { RunFacts } from "./runs";
 import { diffTargetOf } from "./strategies";
 import { epochMs } from "./time";
@@ -137,12 +137,27 @@ const stateOf: (state: string) => MrState = (state) => {
 
 export type Repair = (owner: RunFacts, mr: string, head: string) => Effect.Effect<void>;
 
+export interface AutoReleaseCandidate {
+  readonly id: string;
+  readonly url: string;
+  readonly projectId: string;
+  readonly taskId: string;
+  readonly owner: RunFacts;
+  readonly cwd: string;
+  readonly head: string;
+  readonly sourceBranch: string;
+  readonly targetBranch: string;
+}
+
+export type AutoRelease = (candidates: ReadonlyArray<AutoReleaseCandidate>) => Effect.Effect<void>;
+
 export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   stateDir: string;
   cwd: string;
   run: Runner<R>;
   views: ReadonlyArray<TaskView>;
   repair?: Repair | undefined;
+  autoRelease?: AutoRelease | undefined;
   runs: ReadonlyArray<RunFacts>;
   record: (runId: string, url: string) => Effect.Effect<void>;
   stop: (runId: string, reason: string) => Effect.Effect<void>;
@@ -603,6 +618,80 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         yield* opts.repair(producer, `mr:${id}`, panel.head);
       }
     }
+  }
+  if (opts.autoRelease !== undefined) {
+    const allProjects = yield* listProjects;
+    const autoProjects = new Set(
+      Arr.flatMap(allProjects, (one) => (releasePolicyOf(one) === "automatic" ? [one.id] : [])),
+    );
+    const owedForRelease = Arr.filter(resolved, ({ settles, abandoned, id, view }) => {
+      return (
+        settles &&
+        !abandoned &&
+        opts.states.get(id) === "open" &&
+        !Arr.some(view?.mrs ?? [], (one) => one.id === id && one.settled != null)
+      );
+    });
+    const candidates: Array<AutoReleaseCandidate> = [];
+    const seen = new Set<string>();
+    for (const { id, owner, at, mr, view } of owedForRelease) {
+      if (seen.has(id) || view === undefined || view.held) {
+        continue;
+      }
+      const projectId = view.projectId?.id;
+      if (projectId === undefined || !autoProjects.has(projectId)) {
+        continue;
+      }
+      const panel = opts.panels.get(id)?.panel;
+      if (
+        panel?._tag !== "Details" ||
+        stateOf(panel.state) !== "open" ||
+        Str.toLowerCase(panel.state) === "draft" ||
+        panel.fork ||
+        panel.autoMerge ||
+        !panel.head ||
+        !panel.sourceBranch ||
+        !panel.targetBranch
+      ) {
+        continue;
+      }
+      if (sharedNamed(allProjects, mrIdProject(id), panel.targetBranch)) {
+        continue;
+      }
+      const producer = Arr.findFirst(opts.runs, (one) => one.id === owner).pipe(
+        Option.getOrUndefined,
+      );
+      if (!producer || producer.state !== "succeeded") {
+        continue;
+      }
+      const owners = yield* workingOn(id, owner, panel.sourceBranch, opts);
+      if (
+        Arr.some(
+          opts.runs,
+          (one) =>
+            owners.includes(one.id) &&
+            (one.held ||
+              one.state === "running" ||
+              one.state === "waiting" ||
+              one.state === "stopped"),
+        )
+      ) {
+        continue;
+      }
+      seen.add(id);
+      candidates.push({
+        id,
+        url: mr,
+        projectId,
+        taskId: view.id,
+        owner: producer,
+        cwd: at,
+        head: panel.head,
+        sourceBranch: panel.sourceBranch,
+        targetBranch: panel.targetBranch,
+      });
+    }
+    yield* opts.autoRelease(candidates);
   }
   // WARNING: a nudge expires after a visible card's own sync, bounding how long an unmatched publish wakes rounds on unrelated card writes.
   for (const [url, since] of opts.nudged ?? []) {

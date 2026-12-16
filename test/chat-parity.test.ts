@@ -177,6 +177,8 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ],
   ["run deliveries", { route: "read", tool: "collie_receipts", input: { run: RUN } }],
   ["run disposition", { route: "write", tool: "collie_do" }],
+  ["run findings", { route: "read", tool: "collie_run", input: { run: RUN } }],
+  ["run finding", { route: "write", tool: "collie_do" }],
   ["run seen", { route: "write", tool: "collie_do" }],
   ["run metrics", { route: "read", tool: "collie_run", input: { run: RUN } }],
   ["run checks", { route: "read", tool: "collie_run", input: { run: RUN } }],

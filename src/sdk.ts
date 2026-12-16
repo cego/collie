@@ -253,11 +253,12 @@ export {
   FINDINGS_FILE,
   REVIEW_FILE,
   findingsIn,
-  leaveOutstanding,
-  leaveReview,
+  identified,
   openFindingsIn,
   riskLine,
 } from "./output";
+
+export { leaveOutstanding, leaveReview } from "./finding-status";
 
 export type { FailedTest, Snapshot, Verification } from "./verify";
 export type { VerifySpec } from "./verify-spec";
@@ -776,6 +777,17 @@ const SingleClaim = Schema.NullOr(Schema.Struct({ slug: Schema.String })).pipe(
 export const ClaimedSchema = Schema.Union([Holding, SingleClaim]);
 
 export interface HostApi {
+  readonly findings: (runId: string) => Effect.Effect<
+    ReadonlyArray<{
+      readonly id?: string;
+      readonly judgement?: string;
+      readonly status?: string;
+      readonly disposition?: {
+        readonly status: "open" | "dismissed" | "taken";
+        readonly run?: string;
+      };
+    }>
+  >;
   readonly reviewFix: (
     runId: string,
     target: string,
@@ -922,7 +934,11 @@ export interface HostApi {
    * Records the question this run is waiting on, so the host can say what may answer it.
    * `asker` is the operation whose agent asked it, which the workflow is not woken for.
    */
-  readonly asking: (runId: string, question: DecisionSpec, asker?: string) => Effect.Effect<void>;
+  readonly asking: (
+    runId: string,
+    question: DecisionSpec,
+    asker?: string,
+  ) => Effect.Effect<string | null>;
   /** Every question this run has been asked, oldest first, with its answer once it has one. */
   readonly asked: (runId: string) => Effect.Effect<ReadonlyArray<AskedQuestion>>;
   /** Answers an open question with `value` as Collie, waking nothing that waits on it. */
@@ -1148,6 +1164,8 @@ export interface HostApi {
     mr: string,
     cwd: string,
   ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
+  /** The Project's Release policy for this Run's Task ("manual" when unset or in no Project). */
+  readonly releasePolicy: (runId: string) => Effect.Effect<"manual" | "automatic">;
   /** The merge request this Run recorded, or null where it recorded none. */
   readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
   /** The child Run this Run started as `invocation`, or null where it started none. */
@@ -1740,11 +1758,15 @@ const recommendationShortfall = (solutions: ReadonlyArray<Solution>) => {
  * a second answer from the first.
  */
 export const ask = (question: Question) =>
-  opened(question).pipe(
-    Effect.andThen(
-      DurableDeferred.await(DurableDeferred.make(question.name, { success: Schema.String })),
-    ),
-  );
+  Effect.gen(function* () {
+    const answered = yield* opened(question);
+    if (answered !== null) {
+      return answered;
+    }
+    return yield* DurableDeferred.await(
+      DurableDeferred.make(question.name, { success: Schema.String }),
+    );
+  });
 
 interface Question {
   /** Its identity: the same name is the same question, however often the work replays. */
@@ -1786,7 +1808,7 @@ const opened = (question: Question) =>
         execute: host.record(runId, `"${question.name}": ${shortfall}`),
       });
     }
-    yield* host.asking(runId, {
+    return yield* host.asking(runId, {
       name: question.name,
       prompt: question.prompt ?? question.name,
       options: shortfall === null ? solutions : Arr.map(solutions, Struct.omit(["recommended"])),
@@ -2189,6 +2211,7 @@ export interface FollowUp {
   readonly when: "succeeded" | "failed" | "always";
   /** What Collie fills in from the Run itself; the rest is the caller's to give. */
   readonly inputs?: Readonly<Record<string, Source>>;
+  readonly selects?: "many" | "one";
   /** A further condition on the facts, where how it ended is not the whole of it. */
   readonly eligible?: (facts: ActionFacts) => boolean;
   readonly given?: OfferGiven;
@@ -2240,6 +2263,7 @@ export interface ActionProvider {
   readonly eligible: (facts: ActionFacts) => boolean;
   /** What Collie fills in from the Run itself; the rest is the caller's to give. */
   readonly inputs?: Readonly<Record<string, Source>>;
+  readonly selects?: "many" | "one";
   readonly given?: OfferGiven;
   readonly ships?: Ships;
   /** What taking it does, which a front door shows and asks about before taking it. */

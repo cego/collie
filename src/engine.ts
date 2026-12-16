@@ -2,7 +2,14 @@ import { syncerClock } from "./costs";
 import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
-import { grantOf, hostInstallation, isArchived, readProject } from "./project";
+import {
+  grantOf,
+  hostInstallation,
+  isArchived,
+  listProjects,
+  readProject,
+  releasePolicyOf,
+} from "./project";
 import { logPut } from "./manager-log";
 import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
@@ -232,14 +239,7 @@ import {
   recoveryLine,
 } from "./park-cause";
 import { healOn, healRequest, healerFor, passedOver } from "./heal";
-import type {
-  Metrics,
-  Solution,
-  Answered,
-  Controlled,
-  MrRef,
-  RequestConflict,
-} from "./board-model";
+import type { Metrics, Solution, Answered, Controlled, MrRef } from "./board-model";
 import {
   forgeOfRef,
   mrId,
@@ -304,7 +304,19 @@ import {
 } from "./intent";
 import type { IntentSeed } from "./intent";
 import { latest, readDispositions } from "./disposition";
-import { openFindingsIn } from "./output";
+import { canonical } from "./canonical";
+import { isRecord } from "./schema";
+import {
+  changingFindings,
+  Selection,
+  chooseFindings,
+  findingGoal,
+  finishSelection,
+  findingsWithStatus,
+  OPEN_FINDINGS,
+  materializeFindings,
+  projectFindings,
+} from "./finding-status";
 import {
   changeKey,
   changeOfKey,
@@ -336,11 +348,19 @@ import type {
   Admission,
   DecisionRow,
   HistoryScope,
+  ReleaseClaimRow,
   RunRow,
   StillArchived,
   StoreApi,
 } from "./store";
-import { HostRefused, RequestedBy, RunReport, namedOption } from "./board-model";
+import {
+  HostRefused,
+  RequestConflict,
+  RequestedBy,
+  RunReport,
+  mrIdProject,
+  namedOption,
+} from "./board-model";
 import { lastPushOf, recordPush } from "./pushes";
 import type { Disposition, TaskApproval } from "./board-model";
 import {
@@ -359,6 +379,7 @@ import { Herdr } from "./herdr";
 
 import type { PluginEnv } from "./env";
 import { connectionOnMachine } from "./connections";
+import { recordHostConnectionNews } from "./environment-news";
 import { ConnectionRows } from "./connection-rows";
 import { Branches } from "./branches";
 import { isDirectMessage, slackApi, slackText } from "./slack";
@@ -388,7 +409,6 @@ import {
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
 import type { TaskRecord } from "./task";
-import { listProjects } from "./project";
 import { sharingProjectOf } from "./shared-branches";
 import { sharedNamed } from "./project-model";
 import { peersOf } from "./peers";
@@ -1081,6 +1101,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** What the host lends a workflow. Hold and stop are read fresh on every replay. */
   export interface HostApi {
+    readonly findings: (runId: string) => Effect.Effect<ReadonlyArray<{ readonly id?: string; readonly judgement?: string; readonly status?: string; readonly disposition?: { readonly status: "open" | "dismissed" | "taken"; readonly run?: string } }>>;
     readonly reviewFix: (runId: string, target: string) => Effect.Effect<{ readonly owned: boolean; readonly head: string; readonly reviewed: string; readonly lineage: ReadonlyArray<string>; readonly following: boolean }>;
     readonly reviewScope: (runId: string, source: string, outcome: string, risks: string) => Effect.Effect<ReviewScope | null>;
     readonly recordReview: (runId: string, scope: ReviewScope | null, base: string, review: SynthesisReport) => Effect.Effect<void>;
@@ -1132,7 +1153,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       cause?: ParkCause,
       eligible?: Effect.Effect<boolean>,
     ) => Effect.Effect<void>;
-    readonly asking: (runId: string, question: DecisionSpec, asker?: string) => Effect.Effect<void>;
+    readonly asking: (
+      runId: string,
+      question: DecisionSpec,
+      asker?: string,
+    ) => Effect.Effect<string | null>;
     /** Every question this run has been asked, oldest first, with its answer once it has one. */
     readonly asked: (
       runId: string,
@@ -1306,6 +1331,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       mr: string,
       cwd: string,
     ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
+    /** The Project's Release policy for this Run's Task ("manual" when unset or in no Project). */
+    readonly releasePolicy: (runId: string) => Effect.Effect<"manual" | "automatic">;
     /** The merge request this Run recorded, or null where it recorded none. */
     readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
     /** The child Run this Run started as \`invocation\`, or null where it started none. */
@@ -1826,7 +1853,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** A question as the host records it: its identity, what it asks, what it takes. */
   export type ShippingGo =
-    | { readonly action: "merge" | "stage" | "deploy"; readonly head: string }
+    | {
+        readonly action: "merge" | "stage" | "deploy";
+        readonly head: string;
+        readonly target?: string;
+      }
     | { readonly action: "deploy"; readonly tag: string };
 
   /** The human's grants a declaration falls under: merging into the default branch, releasing, staging. */
@@ -2221,6 +2252,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly findings?: ReadonlyArray<Finding>;
     /** The head the findings were reviewed at. */
     readonly reviewed?: string;
+    readonly selection?: string;
     /** The outgoing agent's last Output. */
     readonly said?: Outgoing;
     /** One line per accepted Slice. */
@@ -2295,6 +2327,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | "diff-target"
     | "branch"
     | "merge-request"
+    | "finding"
     | "started-with";
 
   export interface FollowUp {
@@ -2307,6 +2340,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly when: "succeeded" | "failed" | "always";
     /** What Collie fills in from the Run itself; the rest is the caller's to give. */
     readonly inputs?: Readonly<Record<string, Source>>;
+    readonly selects?: "many" | "one";
     /** A further condition on the facts, where how it ended is not the whole of it. */
     readonly eligible?: (facts: ActionFacts) => boolean;
     readonly given?: OfferGiven;
@@ -2351,6 +2385,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly eligible: (facts: ActionFacts) => boolean;
     /** What Collie fills in from the Run itself; the rest is the caller's to give. */
     readonly inputs?: Readonly<Record<string, Source>>;
+    readonly selects?: "many" | "one";
     readonly given?: OfferGiven;
     readonly ships?: Ships;
     /** What taking it does, which a front door shows and asks about before taking it. */
@@ -2371,6 +2406,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     severity: string;
     title: string;
     detail?: string;
+    evidence?: string;
+    basis?: string;
+    suggested?: string;
+    report?: string;
     internal?: boolean;
     forge?: boolean;
     /** A reviewer's answer to the implementer's reason for disputing this finding. */
@@ -2565,7 +2604,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     outstanding: ReadonlyArray<Finding>,
   ): Effect.Effect<void, never, FileSystem.FileSystem>;
 
-  /** The findings of the review the Run that owns this directory left, or none. */
+  export function identified(dir: string, findings: ReadonlyArray<Finding>): ReadonlyArray<Finding & { id: string }>;
+  /** The findings this Run left, or none. */
   export function findingsIn(
     dir: string,
   ): Effect.Effect<ReadonlyArray<Finding>, never, FileSystem.FileSystem>;
@@ -3024,7 +3064,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** Where the work to be done was described. */
   export interface WorkSource {
-    readonly kind: "plan-dir" | "linear" | "text" | "review" | "followup" | "mr" | "branch" | "worktree";
+    readonly kind: "plan-dir" | "linear" | "text" | "review" | "findings" | "followup" | "mr" | "branch" | "worktree";
     readonly value: string;
     readonly source: string;
     readonly label?: string;
@@ -3062,6 +3102,7 @@ export function declaredByModule(metadata: WorkflowMetadata | undefined) {
     arguments: jsonSchemaFor(Schema.Struct(action.arguments)).document,
     kind: "action" as const,
     inputs: action.inputs ?? {},
+    selects: action.selects,
     given: action.given,
     ships: action.ships,
     confirm: action.confirm,
@@ -3076,6 +3117,7 @@ export function declaredByModule(metadata: WorkflowMetadata | undefined) {
     kind: "follow-up" as const,
     entry: offer.entry,
     inputs: offer.inputs ?? {},
+    selects: offer.selects,
     given: offer.given,
     ships: offer.ships,
     confirm: offer.confirm,
@@ -3358,6 +3400,13 @@ const ended = (runId: string, status: typeof RunStatus.Type) =>
       const records = yield* Effect.serviceOption(RunRecords);
       if (Option.isNone(records)) {
         return yield* Effect.die(`${runId} ended with no records to keep it`);
+      }
+      const host = yield* Effect.serviceOption(Host);
+      if (Option.isSome(host)) {
+        yield* findingsWithStatus(runDir(host.value.dir, runId)).pipe(
+          Effect.flatMap((findings) => projectFindings(runId, findings)),
+          Effect.provideService(RunRecords, records.value),
+        );
       }
       yield* records.value.put(runId, TERMINAL, asJsonText(status));
       // WARNING: requests its agents made after their last delivery are read nowhere else.
@@ -5217,6 +5266,7 @@ export const hostLayer: (options: {
         if (on === "collie") {
           const { env } = yield* placing;
           const reading = yield* connectionOnMachine({ ...env, cwd: env.home }, "github");
+          yield* recordHostConnectionNews(env, "github", reading);
           if (reading.state !== "ok") {
             return yield* new WorkflowError({
               reason: `${reading.detail}. Fix: ${reading.fix}`,
@@ -5256,6 +5306,7 @@ export const hostLayer: (options: {
           return yield* new WorkflowError({ reason: here.reason });
         }
         const reading = yield* connectionOnMachine({ ...env, cwd }, here.forge.name);
+        yield* recordHostConnectionNews(env, here.forge.name, reading);
         if (reading.state !== "ok") {
           return yield* new WorkflowError({
             reason: `${reading.detail}. Fix: ${reading.fix}`,
@@ -5667,6 +5718,7 @@ export const hostLayer: (options: {
             ref?.project != null ? forgeOfRef(ref) : here.ok ? here.forge.name : null;
           if (provider !== null) {
             const reading = yield* connectionOnMachine({ ...env, cwd: asked.cwd }, provider);
+            yield* recordHostConnectionNews(env, provider, reading);
             if (reading.state !== "ok") {
               const refused: Sdk.MrReady = {
                 ok: false,
@@ -5710,6 +5762,8 @@ export const hostLayer: (options: {
           })),
         );
       const host = Host.of({
+        findings: (runId) =>
+          under(findingsWithStatus(runDir(dir, runId)).pipe(Effect.provideContext(bun))),
         reviewFix: (runId, target) =>
           under(
             reviewFacts(store, dir, runId, target, (ref, cwd) =>
@@ -6183,8 +6237,8 @@ export const hostLayer: (options: {
           ).pipe(Effect.withSpan("Engine.parked"));
         },
         asking: (runId, question, asker) =>
-          store
-            .asking({
+          Effect.gen(function* () {
+            yield* store.asking({
               run: runId,
               decision: question.name,
               prompt: question.prompt,
@@ -6193,14 +6247,175 @@ export const hostLayer: (options: {
               shortfall: question.shortfall,
               shipping: question.shipping,
               humansSay: question.humansSay,
-            })
-            .pipe(
-              Effect.andThen(
-                notify(runId, "needs-you", `${question.name}: ${question.prompt}`, {
-                  key: `ask:${question.name}`,
-                }),
+            });
+            const existing = Option.getOrUndefined(
+              Arr.findFirst(
+                yield* store.asked(runId),
+                (one) => one.decision === question.name && one.answer !== null,
               ),
-            ),
+            );
+            if (existing?.answer != null) {
+              return existing.answer;
+            }
+            const shipping = question.shipping;
+            if (
+              shipping !== undefined &&
+              shipping.action === "merge" &&
+              "head" in shipping &&
+              question.options.length > 0
+            ) {
+              const autoAnswered = yield* under(
+                Effect.gen(function* () {
+                  const current = yield* store.run(runId);
+                  if (current === null) {
+                    return null;
+                  }
+                  const root =
+                    current.parent === null
+                      ? current
+                      : ((yield* store.run(current.parent)) ?? current);
+                  const claims = yield* store.releaseClaimsByRun(root.run);
+                  if (
+                    claims.length === 0 ||
+                    !Arr.some(claims, (one) => one.policy === "automatic")
+                  ) {
+                    return null;
+                  }
+                  const taskId = current.task ?? root.task;
+                  const task =
+                    taskId == null
+                      ? null
+                      : yield* readTask(taskId).pipe(Effect.orElseSucceed(() => null));
+                  const project =
+                    task?.project == null
+                      ? null
+                      : yield* readProject(task.project.id).pipe(Effect.orElseSucceed(() => null));
+                  if (project === null || releasePolicyOf(project) !== "automatic") {
+                    return null;
+                  }
+                  const mr = yield* mergeRequestOf(runId);
+                  const ref = mr === null ? null : readMrRef(mr);
+                  const id = mr === null ? null : mrId(mr);
+                  if (mr === null || ref === null || id === null) {
+                    return null;
+                  }
+                  const { cwd } = yield* checkoutOf(current);
+                  const panel = yield* forgeOf(ref).details(ref, cwd, runShell);
+                  const panelState = panel._tag === "Details" ? Str.toLowerCase(panel.state) : "";
+                  if (
+                    panel._tag !== "Details" ||
+                    (panelState !== "open" && panelState !== "opened") ||
+                    panel.fork ||
+                    panel.autoMerge ||
+                    panel.head !== shipping.head ||
+                    !panel.targetBranch
+                  ) {
+                    return null;
+                  }
+                  if (shipping.target !== undefined && panel.targetBranch !== shipping.target) {
+                    return null;
+                  }
+                  const allProjects = yield* listProjects;
+                  if (sharedNamed(allProjects, mrIdProject(id), panel.targetBranch)) {
+                    return null;
+                  }
+                  const checked = yield* reviewRead({
+                    runId,
+                    cwd,
+                    proved: shipping.head,
+                    seen: [],
+                    returnConflicts: true,
+                    returnFailedCi: true,
+                  }).pipe(Effect.orElseSucceed(() => null));
+                  if (checked === null || checked.standing._tag !== "Ready") {
+                    return null;
+                  }
+                  const firstOption = question.options[0]!;
+                  const chosen = Predicate.isString(firstOption) ? firstOption : firstOption.id;
+                  const request = `auto-go:${runId}:${question.name}`;
+                  const actor = { origin: "host" as const, requestId: request };
+                  const settled = yield* store.settle({
+                    run: runId,
+                    decision: question.name,
+                    value: chosen,
+                    request,
+                    answerer: actor,
+                  });
+                  if (settled._tag === "repeat") {
+                    return settled.row.answer;
+                  }
+                  if (settled._tag === "refused") {
+                    const currentDecision = Option.getOrUndefined(
+                      Arr.findFirst(
+                        yield* store.asked(runId),
+                        (one) => one.decision === question.name,
+                      ),
+                    );
+                    return currentDecision?.answer ?? null;
+                  }
+                  yield* recordAudit(runDir(dir, runId), {
+                    operation: "answer",
+                    request,
+                    origin: "host",
+                    reason: "given by the Project's Release policy (automatic)",
+                    result: Schema.Struct({
+                      runId: Schema.String,
+                      decision: Schema.String,
+                      value: Schema.String,
+                    }),
+                    value: { runId, decision: question.name, value: chosen },
+                  });
+                  yield* appendLog(
+                    runDir(dir, runId),
+                    `go ${question.name} (${chosen}): given by the Project's Release policy (automatic) at ${Str.slice(0, 8)(shipping.head)} into ${panel.targetBranch}`,
+                  );
+                  const now = yield* nowIso;
+                  const mrs = Arr.map(claims, (one) => one.mr);
+                  const approvers = Arr.join(checked.standing.approvers, ",") || "none";
+                  yield* logPut(project.id, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_go",
+                      policy: "automatic",
+                      mr: id,
+                      head: shipping.head,
+                      target: panel.targetBranch,
+                      option: chosen,
+                      mrs,
+                      stack: mrs,
+                    },
+                    ...(task !== null && { task: task.id }),
+                    run: runId,
+                    why: "Project Release policy is automatic; merge Go given with current head, target, approvals and review proof",
+                    evidence: [
+                      `mr:${id}@${shipping.head}`,
+                      `target:${panel.targetBranch}`,
+                      `approvers:${approvers}`,
+                      "mergeable:yes",
+                      "review:ready",
+                    ],
+                    receipt: {
+                      request,
+                      state: "applied",
+                      note: `gave ${chosen} for ${id}`,
+                      run: runId,
+                      ...(task !== null && { task: task.id }),
+                    },
+                  });
+                  return chosen;
+                }),
+              ).pipe(Effect.orElseSucceed(() => null));
+              if (autoAnswered !== null) {
+                return autoAnswered;
+              }
+            }
+            yield* notify(runId, "needs-you", `${question.name}: ${question.prompt}`, {
+              key: `ask:${question.name}`,
+            });
+            return null;
+          }),
         asked: (runId) =>
           Effect.gen(function* () {
             const rows = yield* store.asked(runId);
@@ -6284,7 +6499,11 @@ export const hostLayer: (options: {
             const { env } = yield* placing;
             const run = yield* Effect.serviceOption(Run);
             const cwd = Option.isSome(run) ? (yield* host.place(run.value.id)).cwd : env.cwd;
-            return yield* under(connectionOnMachine({ ...env, cwd }, id, options.slack));
+            return yield* under(
+              connectionOnMachine({ ...env, cwd }, id, options.slack).pipe(
+                Effect.tap((reading) => recordHostConnectionNews(env, id, reading)),
+              ),
+            );
           }),
         shareForApproval: (asked) =>
           under(
@@ -6965,6 +7184,84 @@ export const hostLayer: (options: {
         merge: (asked) =>
           Effect.gen(function* () {
             const mr = yield* mergeRequestOf(asked.runId);
+            const id = mr === null ? "" : (mrId(mr) ?? mr);
+            const autoCtx = yield* under(
+              Effect.gen(function* () {
+                const current = yield* store.run(asked.runId);
+                if (current === null) {
+                  return null;
+                }
+                const root =
+                  current.parent === null
+                    ? current
+                    : ((yield* store.run(current.parent)) ?? current);
+                const claims = yield* store.releaseClaimsByRun(root.run);
+                if (claims.length === 0 || !Arr.some(claims, (one) => one.policy === "automatic")) {
+                  return null;
+                }
+                const taskId = current.task ?? root.task;
+                const task =
+                  taskId == null
+                    ? null
+                    : yield* readTask(taskId).pipe(Effect.orElseSucceed(() => null));
+                const projectId = claims[0]?.project || task?.project?.id || null;
+                if (projectId === null) {
+                  return null;
+                }
+                const project = yield* readProject(projectId).pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                return {
+                  projectId,
+                  policy: releasePolicyOf(project),
+                  taskId,
+                  mrs: Arr.map(claims, (one) => one.mr),
+                };
+              }),
+            ).pipe(Effect.orElseSucceed(() => null));
+            if (autoCtx !== null && autoCtx.policy !== "automatic") {
+              const decisions = yield* store.asked(asked.runId);
+              const latestMergeGo = Option.getOrUndefined(
+                Arr.findLast(
+                  decisions,
+                  (one) => one.answer !== null && one.shipping?.action === "merge",
+                ),
+              );
+              if (latestMergeGo?.answerer?.origin === "host") {
+                const reason = "Project Release policy changed to manual before merge";
+                const now = yield* nowIso;
+                const request = `auto-merge:${asked.runId}:${asked.head}:policy-manual`;
+                yield* under(
+                  logPut(autoCtx.projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_merge",
+                      policy: "manual",
+                      outcome: "Refused",
+                      mr: id,
+                      head: asked.head,
+                      ...(asked.target !== undefined && { target: asked.target }),
+                      mrs: autoCtx.mrs,
+                      stack: autoCtx.mrs,
+                    },
+                    ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    run: asked.runId,
+                    why: reason,
+                    evidence: [`mr:${id}@${asked.head}`, "policy:manual"],
+                    receipt: {
+                      request,
+                      state: "refused",
+                      note: reason,
+                      run: asked.runId,
+                      ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    },
+                  }),
+                ).pipe(Effect.ignore({ log: "Unhandled" }));
+                return { _tag: "Refused" as const, reason };
+              }
+            }
             const outcome = yield* land({
               target: asked.target,
               runDir: runDir(dir, asked.runId),
@@ -7042,6 +7339,83 @@ export const hostLayer: (options: {
                     manager: { entry: written.id, at: written.at },
                   });
                 }
+              }
+            }
+            if (autoCtx !== null && outcome._tag !== "Transient") {
+              const now = yield* nowIso;
+              if (outcome._tag === "Merged") {
+                const request = `auto-merge:${asked.runId}:${asked.head}`;
+                yield* under(
+                  logPut(autoCtx.projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_merge",
+                      policy: "automatic",
+                      outcome: "merged",
+                      mr: id,
+                      head: asked.head,
+                      sha: outcome.sha,
+                      ...(asked.target !== undefined && { target: asked.target }),
+                      mrs: autoCtx.mrs,
+                      stack: autoCtx.mrs,
+                    },
+                    ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    run: asked.runId,
+                    why: "Automatic Release merged the merge request; there is no undo for a merge already made",
+                    evidence: [
+                      `mr:${id}@${asked.head}`,
+                      `sha:${outcome.sha}`,
+                      ...(asked.target !== undefined ? [`target:${asked.target}`] : []),
+                    ],
+                    receipt: {
+                      request,
+                      state: "applied",
+                      note: `merged ${id} at ${outcome.sha}; no undo for a merge already made`,
+                      run: asked.runId,
+                      ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    },
+                  }),
+                ).pipe(Effect.ignore({ log: "Unhandled" }));
+              } else {
+                const detail =
+                  outcome._tag === "Refused"
+                    ? outcome.reason
+                    : outcome._tag === "HeadMoved"
+                      ? `head moved to ${outcome.head}`
+                      : outcome._tag === "TargetMoved"
+                        ? `target moved to ${outcome.target}`
+                        : `merged outside this Run by ${outcome.by}`;
+                const request = `auto-merge:${asked.runId}:${asked.head}:${outcome._tag}`;
+                yield* under(
+                  logPut(autoCtx.projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_merge",
+                      policy: "automatic",
+                      outcome: outcome._tag,
+                      mr: id,
+                      head: asked.head,
+                      ...(asked.target !== undefined && { target: asked.target }),
+                      mrs: autoCtx.mrs,
+                      stack: autoCtx.mrs,
+                    },
+                    ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    run: asked.runId,
+                    why: `Automatic Release merge did not land: ${detail}`,
+                    evidence: [`mr:${id}@${asked.head}`, `outcome:${outcome._tag}`],
+                    receipt: {
+                      request,
+                      state: "refused",
+                      note: detail,
+                      run: asked.runId,
+                      ...(autoCtx.taskId !== null && { task: autoCtx.taskId }),
+                    },
+                  }),
+                ).pipe(Effect.ignore({ log: "Unhandled" }));
               }
             }
             return outcome;
@@ -7308,6 +7682,32 @@ export const hostLayer: (options: {
               return yield* new WorkflowError({
                 reason: `could not read ${mrLabel(asked.target)}: ${panel.reason}`,
               });
+            }
+            const id = mrId(asked.target);
+            if (id !== null && panel.head !== null) {
+              yield* Effect.gen(function* () {
+                const requests = yield* MergeRequests;
+                const existing = (yield* requests.entries).get(id);
+                if (existing !== undefined && existing.head !== panel.head) {
+                  const now = yield* nowIso;
+                  yield* requests.merge(
+                    new Map([
+                      [
+                        id,
+                        {
+                          ...existing,
+                          head: panel.head,
+                          author: panel.author,
+                          source: panel.sourceBranch,
+                          draft: panel.state === "draft",
+                          read: now,
+                          asked: now,
+                        },
+                      ],
+                    ]),
+                  );
+                }
+              }).pipe(Effect.provideContext(bun));
             }
             const read = readingOf(panel);
             const discussion = asked.replies
@@ -7583,6 +7983,96 @@ export const hostLayer: (options: {
                 }),
               );
             }
+            yield* under(
+              Effect.gen(function* () {
+                const current = yield* store.run(asked.runId);
+                if (current === null) {
+                  return;
+                }
+                const root =
+                  current.parent === null
+                    ? current
+                    : ((yield* store.run(current.parent)) ?? current);
+                const claims = yield* store.releaseClaimsByRun(root.run);
+                if (claims.length === 0 || !Arr.some(claims, (one) => one.policy === "automatic")) {
+                  return;
+                }
+                const taskId = current.task ?? root.task;
+                const task =
+                  taskId == null
+                    ? null
+                    : yield* readTask(taskId).pipe(Effect.orElseSucceed(() => null));
+                const projectId = claims[0]?.project || task?.project?.id || null;
+                if (projectId === null) {
+                  return;
+                }
+                const mrs = Arr.map(claims, (one) => one.mr);
+                const now = yield* nowIso;
+                if (read._tag === "Proved" || read._tag === "InProduction") {
+                  const request = `auto-tag:${asked.runId}:${asked.tag}:${asked.merged}`;
+                  yield* logPut(projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_tag",
+                      policy: "automatic",
+                      outcome: read._tag === "InProduction" ? "in_production" : "proved",
+                      tag: asked.tag,
+                      merged: asked.merged,
+                      mrs,
+                      stack: mrs,
+                    },
+                    ...(taskId !== null && { task: taskId }),
+                    run: asked.runId,
+                    why: `Automatic Release proved tag ${asked.tag} for ${Str.slice(0, 8)(asked.merged)}; there is no undo for a tag already published`,
+                    evidence: [
+                      `tag:${asked.tag}`,
+                      `merged:${asked.merged}`,
+                      `outcome:${read._tag}`,
+                    ],
+                    receipt: {
+                      request,
+                      state: "applied",
+                      note: `tagged ${asked.tag} at ${Str.slice(0, 8)(asked.merged)}; no undo`,
+                      run: asked.runId,
+                      ...(taskId !== null && { task: taskId }),
+                    },
+                  });
+                } else {
+                  const request = `auto-tag:${asked.runId}:${asked.tag}:${asked.merged}:${read._tag}`;
+                  yield* logPut(projectId, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_tag",
+                      policy: "automatic",
+                      outcome: read._tag === "StageFailed" ? "stage_failed" : "unproved",
+                      tag: asked.tag,
+                      merged: asked.merged,
+                      mrs,
+                      stack: mrs,
+                    },
+                    ...(taskId !== null && { task: taskId }),
+                    run: asked.runId,
+                    why: `Automatic Release tag ${asked.tag} did not prove (${read._tag}): ${read.why}`,
+                    evidence: [
+                      `tag:${asked.tag}`,
+                      `merged:${asked.merged}`,
+                      `outcome:${read._tag}`,
+                    ],
+                    receipt: {
+                      request,
+                      state: "refused",
+                      note: `tag ${asked.tag} ${read._tag}: ${read.why}`,
+                      run: asked.runId,
+                      ...(taskId !== null && { task: taskId }),
+                    },
+                  });
+                }
+              }),
+            ).pipe(Effect.ignore({ log: "Unhandled" }));
             return read;
           }),
         readMergeRequest: (asked) => {
@@ -7744,6 +8234,24 @@ export const hostLayer: (options: {
               );
             }).pipe(Effect.provideService(RunRecords, runRecords)),
           ).pipe(Effect.orDie),
+        releasePolicy: (runId) =>
+          under(
+            Effect.gen(function* () {
+              const row = yield* store.run(runId);
+              const taskId =
+                row?.task ??
+                (row?.parent == null ? null : ((yield* store.run(row.parent))?.task ?? null));
+              const task =
+                taskId == null
+                  ? null
+                  : yield* readTask(taskId).pipe(Effect.orElseSucceed(() => null));
+              const project =
+                task?.project == null
+                  ? null
+                  : yield* readProject(task.project.id).pipe(Effect.orElseSucceed(() => null));
+              return releasePolicyOf(project);
+            }),
+          ).pipe(Effect.orElseSucceed(() => "manual" as const)),
         startedChild: (runId, invocation) =>
           store
             .run(`${runId}.${invocation}`)
@@ -8697,6 +9205,9 @@ const Cut = Schema.Struct({
 type Cut = typeof Cut.Type;
 
 const Placing = Schema.Struct({
+  invoked: Schema.optionalKey(Schema.String),
+  direct: Schema.optionalKey(Schema.String),
+  selection: Schema.optionalKey(Selection),
   requestedBy: Schema.optional(RequestedBy),
   heals: Schema.optionalKey(Schema.String),
   started: Schema.optional(StartedSchema),
@@ -9184,6 +9695,7 @@ export interface Generation {
   readonly fixedOutcome: string | null;
   readonly checkout: CheckoutKind;
   readonly closes?: "reported";
+  readonly shipsOnStart?: "merge_default" | "release" | "stage";
   readonly follows?: string;
   readonly slices?: true;
   readonly releaseSet?: string;
@@ -9232,6 +9744,7 @@ export interface RegistryApi {
   readonly start: (
     options: StartOptions,
   ) => Effect.Effect<Admitted, HostRefused | RequestConflict, HostServices>;
+  readonly releaseStartInFlight: (request: string) => boolean;
   readonly check: (options: StartOptions) => Effect.Effect<void, HostRefused, HostServices>;
   readonly result: (runId: string) => Effect.Effect<unknown, WorkflowError>;
   readonly status: (
@@ -9337,6 +9850,8 @@ export interface RegistryApi {
     readonly attachments?: ReadonlyArray<string> | undefined;
     readonly started?: Started | undefined;
     readonly head?: string | undefined;
+    readonly by?: string;
+    readonly caller?: string;
     readonly reviewed?: Readonly<Record<string, string>> | undefined;
   }) => Effect.Effect<Admitted, HostRefused | RequestConflict, HostServices>;
   readonly routed: (
@@ -9345,6 +9860,15 @@ export interface RegistryApi {
 }
 
 export interface StartOptions {
+  readonly by?: string | undefined;
+  readonly caller?: string | undefined;
+  readonly invoked?: string;
+  readonly taking?: {
+    readonly offer: string;
+    readonly mode: "many" | "one";
+    readonly given?: Schema.Json | undefined;
+    readonly field?: string | undefined;
+  };
   readonly requestedBy?: RequestedBy;
   readonly heals?: string;
   readonly started?: Started;
@@ -9783,6 +10307,7 @@ const makeRegistry: (
       hints,
       fixedOutcome: entry.metadata?.outcome?.fixed ?? null,
       closes: entry.metadata?.closes,
+      shipsOnStart: entry.metadata?.shipsOnStart,
       follows: entry.metadata?.follows,
       slices: entry.metadata?.slices,
       releaseSet: entry.metadata?.releaseSet,
@@ -10475,9 +11000,19 @@ const makeRegistry: (
         });
   };
 
+  const finishTaken = (row: RunRow) => {
+    const selection = decodedRowFieldsOf(row).placing?.selection;
+    return selection === undefined
+      ? Effect.void
+      : finishSelection(runDir(dir, selection.source), selection, row.run, row.admitted).pipe(
+          Effect.provideContext(bun),
+        );
+  };
+
   const placeAdmission = Effect.fn("Engine.placeAdmission")(function* (admission: Admission) {
     const claimed = yield* store.admit(admission);
     const row = yield* placeClaimed(claimed.row, claimed.fresh);
+    yield* finishTaken(row);
     if (claimed.fresh || liveExecutions.has(row.execution)) {
       remember(row);
     }
@@ -10814,7 +11349,7 @@ const makeRegistry: (
         Effect.flatMap((now) =>
           now === null || now.accepted !== null
             ? Effect.succeed(false)
-            : placeClaimed(now, false).pipe(Effect.flatMap(handOver)),
+            : placeClaimed(now, false).pipe(Effect.tap(finishTaken), Effect.flatMap(handOver)),
         ),
         Effect.catchTag("HostRefused", (failure) =>
           Effect.logWarning(`${row.run} was not started: ${failure.reason}`).pipe(Effect.as(false)),
@@ -10892,7 +11427,11 @@ const makeRegistry: (
     );
 
   // WARNING: only a Live Run's engine status is kept; a History Run's is read and dropped.
-  const liveExecutions = new Set(Arr.map(yield* store.runs, (row) => row.execution));
+  const initialRuns = yield* store.runs;
+  const liveExecutions = new Set(Arr.map(initialRuns, (row) => row.execution));
+  const initialIds = Arr.map(initialRuns, (row) => row.run);
+  yield* materializeFindings(dir, initialIds).pipe(Effect.provideContext(bun));
+  yield* Effect.forEach(yield* store.pending, finishTaken, { discard: true });
   const finished = new Map<string, typeof RunStatus.Type>();
   const shared: KeptViews | undefined =
     options?.keep === undefined ? undefined : { revision: options.keep.revision, views: new Map() };
@@ -12291,7 +12830,10 @@ const makeRegistry: (
           offer.arguments,
           new Set([
             ...Rec.keys(offer.given ?? {}),
-            ...Rec.keys(Rec.filter(target?.hints ?? {}, (hint) => hint === "internal")),
+            ...Arr.filter(
+              Rec.keys(Rec.filter(target?.hints ?? {}, (hint) => hint === "internal")),
+              (name) => !(offer.selects !== undefined && name === "findings"),
+            ),
           ]),
         ),
       })),
@@ -12368,7 +12910,7 @@ const makeRegistry: (
       nothingToLand: (yield* runRecords.fact(runId, NOTHING_TO_LAND)) !== null,
       planIssues: yield* planIssuesIn(where),
       disposed: disposition !== null,
-      openFindings: yield* openFindingsIn(where),
+      openFindings: Number(yield* runRecords.fact(runId, OPEN_FINDINGS)),
       diffTarget: pointedAt(generation, input),
       claim: yield* claimOf(runId),
     };
@@ -12426,8 +12968,10 @@ const makeRegistry: (
       }
     }
     const refused = new Map<string, string>();
+    const pending = new Set<string>();
     if (unread !== null) {
       for (const offer of generation.offers) {
+        pending.add(offer.id);
         refused.set(offer.id, `${unread} is still being read from its forge; offered once it is`);
       }
     }
@@ -12452,11 +12996,13 @@ const makeRegistry: (
                     Context.get(bun, ConnectionRows).put({ id, cwd }, read, at),
                   ),
                 ),
+                Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
                 Effect.provideContext(bun),
               )
             : yield* Context.get(bun, ConnectionRows).of({ id, cwd }));
         if (reading === null) {
           if (!refused.has(offer.id)) {
+            pending.add(offer.id);
             refused.set(offer.id, `${id} is still being read; offered once it is`);
           }
           continue;
@@ -12541,17 +13087,25 @@ const makeRegistry: (
         Rec.toEntries(offer.inputs),
         ([, source]) => source === "merge-request",
       );
+      const targetFields = Arr.filter(
+        Rec.toEntries(offer.inputs),
+        ([, source]) => source === "diff-target",
+      );
       const withMr = mr !== null && fields.length > 0;
+      const withTarget = facts.diffTarget !== null && targetFields.length > 0;
       if (withMr && (merged === "merged" || merged === "on-stage" || merged === "in-prod")) {
         refused.set(offer.id, `${mr} is merged`);
       }
       const workflow = offer.workflow === SELF ? generation.id : offer.workflow;
+      if (offer.selects !== undefined && !withMr && !withTarget) {
+        continue;
+      }
       for (const candidate of runs) {
         if (candidate.workflow !== workflow || candidate.request === request) {
           continue;
         }
         if (candidate.parent !== runId) {
-          if (!withMr) {
+          if (!withMr && !withTarget) {
             continue;
           }
           const given = yield* decodeInput(candidate.input).pipe(
@@ -12560,21 +13114,28 @@ const makeRegistry: (
               return none;
             }),
           );
-          if (!Arr.some(fields, ([name]) => given[name] === mr)) {
+          const sameMr = withMr && Arr.some(fields, ([name]) => given[name] === mr);
+          const sameTarget =
+            withTarget &&
+            Arr.some(targetFields, ([name]) => sameChange(given[name], facts.diffTarget));
+          if (!sameMr && !sameTarget) {
             continue;
           }
         }
         if (yield* hasEnded(candidate.run)) {
           continue;
         }
+        if (!refused.has(offer.id)) {
+          pending.add(offer.id);
+        }
         refused.set(
           offer.id,
-          `a ${offer.title}${withMr ? ` of ${mr}` : ""} is still going: ${candidate.run}`,
+          `a ${offer.title}${withMr ? ` of ${mr}` : withTarget ? ` of ${facts.diffTarget}` : ""} is still going: ${candidate.run}`,
         );
         break;
       }
     }
-    return { row, generation, facts, where, refused, input };
+    return { row, generation, facts, where, refused, pending, input };
   });
 
   const connectionIds = Effect.fn("Engine.Registry.connectionIds")(function* (
@@ -12724,6 +13285,7 @@ const makeRegistry: (
       );
       for (const id of needed) {
         const reading = yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
+          Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
           Effect.provideContext(bun),
         );
         if (reading.state !== "ok") {
@@ -12770,13 +13332,176 @@ const makeRegistry: (
     return { request, launch, settled, provenance, payload, approved };
   });
 
+  const inFlightReleaseStarts = new Map<string, number>();
+
+  const conflict = (request: string, row: RunRow) =>
+    new RequestConflict({
+      request,
+      reason: `request "${request}" is already ${row.run}, started with other arguments`,
+    });
+  const replay = Effect.fn("Engine.replay")(function* (row: RunRow) {
+    if (row.accepted === null) {
+      yield* recoverAdmission(row);
+    } else {
+      yield* finishTaken(row);
+    }
+    return { runId: row.run, registration: row.generation, execution: row.execution, fresh: false };
+  });
+
   const startWork = Effect.fn("Engine.Registry.start")(function* (options: StartOptions) {
     const generation = options.generation;
     const runId = options.runId ?? `run-${pipe(yield* random.uuidV4(), Str.slice(0, 8))}`;
+    const previousClaim = yield* store.requested(options.request);
+    const previous = previousClaim === null ? undefined : decodedRowFieldsOf(previousClaim).placing;
+    if (
+      previousClaim !== null &&
+      previous?.invoked !== undefined &&
+      previous.invoked !== options.invoked
+    ) {
+      return yield* conflict(options.request, previousClaim);
+    }
+    let selection: Selection | undefined;
+    let effective = options;
+    if (options.taking?.mode === "one") {
+      if (previousClaim !== null && previous?.selection !== undefined) {
+        return yield* replay(previousClaim);
+      }
+      const source = options.parent;
+      const goalField = options.taking.field;
+      if (source === undefined || source === null || goalField === undefined) {
+        return yield* new HostRefused({ reason: "Single-finding offer is missing its source" });
+      }
+      const sourcePath = runDir(dir, source);
+      const [id] = yield* chooseFindings(sourcePath, options.taking.given, "one");
+      const found = Arr.findFirst(
+        yield* findingsWithStatus(sourcePath).pipe(Effect.provideContext(bun)),
+        (one) => one.id === id,
+      );
+      if (Option.isNone(found)) {
+        return yield* new HostRefused({
+          reason: "Choose exactly one actionable finding ID on this Run",
+        });
+      }
+      const goal = yield* findingGoal(source, sourcePath, found.value).pipe(
+        Effect.provideContext(bun),
+      );
+      effective = { ...options, input: { ...options.input, [goalField]: goal } };
+      selection = {
+        source,
+        ids: [id!],
+        offer: options.taking.offer,
+        by: options.by ?? options.request,
+      };
+    }
     const { request, launch, settled, provenance, payload, approved } = yield* settleStart(
-      options,
+      effective,
       runId,
     );
+    const field = fieldWith(generation.hints, "work-source");
+    const plan = field === undefined ? undefined : settled.input[field];
+    const direct =
+      "findings" in generation.fields && options.invoked === undefined
+        ? canonical({
+            workflow: generation.id,
+            project: options.project,
+            input: settled.input,
+            options: launch,
+            task: options.task,
+            parent: options.parent,
+            attachments: options.attachments ?? [],
+            caller: options.caller,
+          })
+        : "";
+    if (previousClaim !== null && previous?.selection !== undefined) {
+      if (previous.direct !== direct) {
+        return yield* conflict(options.request, previousClaim);
+      }
+      return yield* replay(previousClaim);
+    }
+    if (selection === undefined && "findings" in generation.fields) {
+      const selecting = options.taking !== undefined;
+      const path = isText(plan) ? Str.trim(plan) : "";
+      const canonicalPath =
+        path === "" ? "" : yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => ""));
+      const previousId = isText(launch.previous) ? Str.trim(launch.previous) : "";
+      const source = selecting
+        ? options.parent
+        : canonicalPath !== ""
+          ? runOfDir(canonicalPath)
+          : previousId !== ""
+            ? previousId
+            : undefined;
+      const sourcePath = source ? runDir(dir, source) : "";
+      const managed =
+        Boolean(source) &&
+        (canonicalPath === "" || canonicalPath === sourcePath) &&
+        (yield* store.run(source!)) !== null &&
+        (yield* fs.exists(`${sourcePath}/findings.json`).pipe(Effect.orElseSucceed(() => false)));
+      const targetField = fieldWith(generation.hints, "diff-target");
+      const targetValue = targetField === undefined ? undefined : settled.input[targetField];
+      if (!selecting && targetField !== undefined && isText(targetValue)) {
+        for (const candidate of yield* store.runs) {
+          if (candidate.workflow !== generation.id || candidate.request === options.request) {
+            continue;
+          }
+          const given = yield* decodeInput(candidate.input).pipe(
+            Effect.orElseSucceed(() => {
+              const none: Record<string, Schema.Json> = {};
+              return none;
+            }),
+          );
+          const sameSource = source !== undefined && candidate.parent === source;
+          const sameTarget = sameChange(given[targetField], targetValue);
+          if ((sameSource || sameTarget) && !(yield* hasEnded(candidate.run))) {
+            return yield* new HostRefused({
+              reason: `a ${generation.id} of ${targetValue} is still going: ${candidate.run}`,
+            });
+          }
+        }
+        if (source && managed && readMrRef(targetValue) !== null) {
+          const review = yield* Context.get(hostServices, Host).reviewFix(source, targetValue);
+          if (!review.owned) {
+            return yield* new HostRefused({
+              reason: "Collie never pushes to someone else's branch",
+            });
+          }
+          if (review.head === "" || review.head !== review.reviewed) {
+            return yield* new HostRefused({
+              reason: "no finding is open at the current head",
+            });
+          }
+        }
+      }
+      const reviewedHead =
+        source &&
+        targetField !== undefined &&
+        isText(targetValue) &&
+        readMrRef(targetValue) !== null
+          ? Str.trim(
+              yield* fs
+                .readFileString(`${sourcePath}/review-head`)
+                .pipe(Effect.orElseSucceed(() => "")),
+            )
+          : undefined;
+      if (source && (selecting || managed)) {
+        const ids = yield* chooseFindings(
+          sourcePath,
+          settled.input.findings,
+          selecting ? "many" : "direct",
+          reviewedHead,
+        );
+        settled.input.findings = ids;
+        selection = {
+          source,
+          ids,
+          offer: options.taking?.offer ?? generation.id,
+          by: options.by ?? options.request,
+        };
+        if (field !== undefined) {
+          settled.input[field] = sourcePath;
+        }
+      }
+    }
     const following = yield* followRequest({
       workflow: generation.id,
       setting: generation.follows,
@@ -12810,31 +13535,154 @@ const makeRegistry: (
         followed: following.mr,
       };
     }
-    const claimed = yield* claimAndPlace({
-      request: following?.request ?? options.request,
-      run: runId,
-      workflow: generation.id,
-      project: options.project,
-      input: settled.input,
-      provenance,
-      options: launch,
-      placing: encodePlacing({
-        requestedBy: options.requestedBy,
-        ...(options.heals !== undefined && { heals: options.heals }),
-        started: options.started,
-        branchBase: options.branchBase,
-        closes: generation.closes,
-        from: request.kind === "existing" ? request.path : options.project,
-        taskLabel: options.taskLabel ?? null,
-        root: options.root ?? null,
-        ...(options.continues !== undefined && { continues: options.continues }),
-      }),
-      generation: generation.name,
-      execution: yield* generation.registration.workflow.executionId(payload),
-      task: options.task ?? null,
-      parent: options.parent ?? null,
-      attachments: options.attachments,
-    });
+    const requestKey = following?.request ?? options.request;
+    const releaseMrs =
+      generation.shipsOnStart === "release" &&
+      options.parent === undefined &&
+      Predicate.isString(settled.input.mr) &&
+      settled.input.mr !== ""
+        ? Arr.dedupe(
+            Arr.flatMap(Arr.map(Str.split(settled.input.mr, /[\s,]+/), Str.trim), (one) => {
+              const id = one === "" ? null : mrId(one);
+              return id === null ? [] : [id];
+            }),
+          )
+        : [];
+    let claimedReleaseLocally = false;
+    const enterReleaseStart = () => {
+      if (releaseMrs.length > 0) {
+        inFlightReleaseStarts.set(requestKey, (inFlightReleaseStarts.get(requestKey) ?? 0) + 1);
+      }
+    };
+    const leaveReleaseStart = () => {
+      if (releaseMrs.length > 0) {
+        const count = (inFlightReleaseStarts.get(requestKey) ?? 1) - 1;
+        if (count <= 0) {
+          inFlightReleaseStarts.delete(requestKey);
+        } else {
+          inFlightReleaseStarts.set(requestKey, count);
+        }
+      }
+    };
+    const claimed = yield* Effect.gen(function* () {
+      enterReleaseStart();
+      if (releaseMrs.length > 0) {
+        const existingClaims = yield* store.releaseClaims(releaseMrs);
+        const existingByMr = new Map(Arr.map(existingClaims, (row) => [row.mr, row] as const));
+        const replaceable: Array<ReleaseClaimRow> = [];
+        for (const row of existingClaims) {
+          if (row.request === requestKey) {
+            continue;
+          }
+          if (row.run_id === null) {
+            return yield* new HostRefused({
+              reason: `${row.mr} already has a Release start in progress (${row.request})`,
+            });
+          }
+          if (!(yield* hasEnded(row.run_id))) {
+            return yield* new HostRefused({
+              reason: `${row.mr} is already owned by Release Run ${row.run_id}`,
+            });
+          }
+          replaceable.push(row);
+        }
+        const now = yield* nowIso;
+        const taskRow =
+          options.task == null
+            ? null
+            : yield* readTask(options.task).pipe(
+                Effect.provideContext(bun),
+                Effect.orElseSucceed(() => null),
+              );
+        const projectId = taskRow?.project?.id ?? "";
+        const freshMrs = Arr.filter(releaseMrs, (mr) => !existingByMr.has(mr));
+        if (freshMrs.length > 0) {
+          const newlyClaimed = yield* store.claimRelease(
+            Arr.map(freshMrs, (mr) => ({
+              mr,
+              project: projectId,
+              task: options.task ?? runId,
+              request: requestKey,
+              run_id: null,
+              policy: "manual",
+              created_at: now,
+            })),
+          );
+          if (newlyClaimed.length < freshMrs.length) {
+            yield* store.deletePendingReleaseClaim(requestKey);
+            const taken =
+              Arr.findFirst(freshMrs, (mr) => !newlyClaimed.includes(mr)).pipe(
+                Option.getOrUndefined,
+              ) ?? freshMrs[0]!;
+            return yield* new HostRefused({
+              reason: `${taken} is already claimed by another Release`,
+            });
+          }
+          claimedReleaseLocally = true;
+        }
+        for (const row of replaceable) {
+          const replaced = yield* store.replaceReleaseClaim(row.request, {
+            mr: row.mr,
+            project: projectId || row.project,
+            task: options.task ?? row.task,
+            request: requestKey,
+            run_id: null,
+            policy: "manual",
+            created_at: now,
+          });
+          if (!replaced) {
+            if (claimedReleaseLocally) {
+              yield* store.deletePendingReleaseClaim(requestKey);
+            }
+            return yield* new HostRefused({
+              reason: `${row.mr} was claimed by another Release`,
+            });
+          }
+          claimedReleaseLocally = true;
+        }
+      }
+      const admission = claimAndPlace({
+        request: requestKey,
+        run: runId,
+        workflow: generation.id,
+        project: options.project,
+        input: settled.input,
+        provenance,
+        options: launch,
+        placing: encodePlacing({
+          ...(options.invoked === undefined
+            ? { direct: selection ? direct : "" }
+            : { invoked: options.invoked }),
+          ...(selection && { selection }),
+          requestedBy: options.requestedBy,
+          ...(options.heals !== undefined && { heals: options.heals }),
+          started: options.started,
+          branchBase: options.branchBase,
+          closes: generation.closes,
+          from: request.kind === "existing" ? request.path : options.project,
+          taskLabel: options.taskLabel ?? null,
+          root: options.root ?? null,
+          ...(options.continues !== undefined && { continues: options.continues }),
+        }),
+        generation: generation.name,
+        execution: yield* generation.registration.workflow.executionId(
+          selection === undefined ? payload : { runId, input: settled.input },
+        ),
+        task: options.task ?? null,
+        parent: options.parent ?? null,
+        attachments: options.attachments,
+      });
+      const placed = yield* selection ? Effect.uninterruptible(admission) : admission;
+      if (releaseMrs.length > 0) {
+        yield* store.bindReleaseClaim(placed.row.request, placed.row.run);
+      }
+      return placed;
+    }).pipe(
+      Effect.onError(() =>
+        claimedReleaseLocally ? store.deletePendingReleaseClaim(requestKey) : Effect.void,
+      ),
+      Effect.ensuring(Effect.sync(leaveReleaseStart)),
+    );
     yield* freezeApproved({
       dir,
       runId: claimed.row.run,
@@ -13024,6 +13872,7 @@ const makeRegistry: (
 
     use: useEntry,
     resolve,
+    releaseStartInFlight: (request: string) => inFlightReleaseStarts.has(request),
 
     registrations: held,
 
@@ -13162,11 +14011,12 @@ const makeRegistry: (
     // WARNING: a listing reads each module's kept revision; taking an offer computes it afresh.
     offers: (runId: string) =>
       offeredBy(runId).pipe(
-        Effect.flatMap(({ row, generation, facts, where, refused, input }) =>
+        Effect.flatMap(({ row, generation, facts, where, refused, pending, input }) =>
           Effect.forEach(
             offersFrom(generation.offers, facts, {
               self: generation.id,
               keepUnavailable: true,
+              unread: pending,
               refused,
             }),
             (offer) =>
@@ -13190,8 +14040,68 @@ const makeRegistry: (
       readonly attachments?: ReadonlyArray<string> | undefined;
       readonly started?: Started | undefined;
       readonly head?: string | undefined;
+      readonly by?: string;
+      readonly caller?: string;
       readonly reviewed?: Readonly<Record<string, string>> | undefined;
     }) {
+      const raw = options.input.findings;
+      const parsed = isText(raw) ? asParsedJson(raw) : undefined;
+      const inputGiven =
+        parsed?._tag === "Success" ? { ...options.input, findings: parsed.success } : options.input;
+      const invoked = canonical({
+        caller: options.caller,
+        parent: options.runId,
+        offer: options.offer,
+        input: inputGiven,
+        head: options.head,
+        reviewed: options.reviewed,
+        attachments: options.attachments ?? [],
+      });
+      const claimed = yield* store.requested(options.request);
+      if (claimed !== null) {
+        const receipt = decodedRowFieldsOf(claimed).placing;
+        if (receipt?.invoked === invoked) {
+          return yield* changingFindings(replay(claimed));
+        }
+        if (
+          receipt?.invoked !== undefined ||
+          receipt?.direct !== undefined ||
+          claimed.parent !== options.runId ||
+          !Arr.some(
+            yield* readAudit(runDir(dir, options.runId)).pipe(Effect.orElseSucceed(() => [])),
+            (line) =>
+              line.operation === "invoke" &&
+              line.request === options.request &&
+              canonical({ origin: line.actor.origin, from: line.actor.from }) === options.caller &&
+              isRecord(line.result) &&
+              line.result.runId === claimed.run,
+          )
+        ) {
+          return yield* conflict(options.request, claimed);
+        }
+        const original = decodedRowFieldsOf(claimed).input;
+        if (original.findings !== undefined) {
+          const asked = Option.getOrUndefined(decodeInputOption(claimed.asked ?? ""));
+          const source = runDir(dir, options.runId);
+          const owned = Arr.filter(
+            yield* findingsWithStatus(source).pipe(Effect.provideContext(bun)),
+            (one) =>
+              one.disposition?.run === claimed.run && one.disposition.offer === options.offer,
+          );
+          if (
+            original.plan !== source ||
+            canonical({ findings: original.findings }) !== canonical(inputGiven) ||
+            original[HEAD] !== options.head ||
+            canonical(asked?.attachments ?? []) !== canonical(options.attachments ?? []) ||
+            !Arr.isArray(original.findings) ||
+            !owned.length ||
+            !Arr.every(original.findings, (id) => Arr.some(owned, (one) => one.id === id))
+          ) {
+            return yield* conflict(options.request, claimed);
+          }
+          return yield* replay(claimed);
+        }
+      }
       const { row, generation, facts, where, refused, input } = yield* offeredBy(
         options.runId,
         options.request,
@@ -13214,9 +14124,30 @@ const makeRegistry: (
         });
       }
       const starting = yield* resolve({ project: row.project, id: offer.workflow });
+      const findingField = Option.getOrUndefined(
+        Arr.findFirst(Rec.toEntries(offer.inputs), ([, source]) => source === "finding"),
+      )?.[0];
+      if (
+        offer.selects === "many" &&
+        (!("findings" in starting.fields) ||
+          Arr.some(Rec.keys(options.input), (name) => name !== "findings"))
+      ) {
+        return yield* refusedInput("Give only the selected finding IDs");
+      }
+      if (
+        offer.selects === "one" &&
+        (findingField === undefined ||
+          !(findingField in starting.fields) ||
+          Arr.some(Rec.keys(options.input), (name) => name !== "findings"))
+      ) {
+        return yield* refusedInput("Give only the selected finding IDs");
+      }
       const bound = Arr.findFirst(
         Rec.keys(options.input),
-        (name) => name in (offer.given ?? {}) || starting.hints[name] === "internal",
+        (name) =>
+          name in (offer.given ?? {}) ||
+          (starting.hints[name] === "internal" &&
+            !(offer.selects !== undefined && name === "findings")),
       );
       if (Option.isSome(bound)) {
         return yield* new HostRefused({
@@ -13239,9 +14170,13 @@ const makeRegistry: (
         });
       }
       // WARNING: the caller's own values win over an offer's fill-ins, but a change it names is written as the Run's own.
+      const base = inputsFor(offer, { runId: row.run, runDir: where, facts, input });
+      const merged =
+        offer.selects === "one"
+          ? base
+          : { ...base, ...(offer.selects === "many" ? inputGiven : options.input) };
       const offered = {
-        ...inputsFor(offer, { runId: row.run, runDir: where, facts, input }),
-        ...options.input,
+        ...merged,
         ...Rec.map(
           Rec.filter(
             offer.inputs,
@@ -13303,7 +14238,20 @@ const makeRegistry: (
             ? filled[name] === startedWith[name]
             : stringifyJson(filled[name]) === stringifyJson(startedWith[name]),
         );
-      return yield* startWork({
+      const startingWork = startWork({
+        invoked,
+        by: options.by,
+        caller: options.caller,
+        ...(offer.selects !== undefined && {
+          taking: {
+            offer: offer.id,
+            mode: offer.selects,
+            ...(offer.selects === "one" && {
+              given: inputGiven.findings,
+              field: findingField,
+            }),
+          },
+        }),
         continues: sameWork ? yield* consumedCard(row.run, where) : undefined,
         generation: starting,
         request: options.request,
@@ -13316,9 +14264,15 @@ const makeRegistry: (
         started: options.started,
         options: launch,
       });
+      return yield* offer.selects !== undefined || "findings" in starting.fields
+        ? changingFindings(startingWork)
+        : startingWork;
     }, invoking.withPermits(1)),
 
-    start: startWork,
+    start: (options) =>
+      options.taking !== undefined || "findings" in options.generation.fields
+        ? changingFindings(startWork(options))
+        : startWork(options),
     check: (options) => settleStart(options, "run-check").pipe(Effect.asVoid),
     result: (runId) =>
       lending(

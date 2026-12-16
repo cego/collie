@@ -365,6 +365,7 @@ test("the board says when a description changed, and its reads and the CLI say w
           archived: false,
           tasks: 0,
           needs: 0,
+          release: "manual",
           described_at: at,
           grants: {
             start: "own",

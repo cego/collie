@@ -1850,7 +1850,11 @@ const runRelease =
                   }
                   return yield* ask({
                     name: `go-${gos}`,
-                    shipping: { action: goes[0] === GO.test ? "stage" : "merge", head },
+                    shipping: {
+                      action: goes[0] === GO.test ? "stage" : "merge",
+                      head,
+                      target: ready.target,
+                    },
                     prompt: `${mergeAlone ? GO.merge : GO.release} ${mr} at ${short(head)} into ${ready.target}, approved by ${approvers}? ${offered} Finish leaves it open.`,
                     options: Arr.map([...goes, GO.finish], (id, at) => ({
                       id,
@@ -1893,6 +1897,28 @@ const runRelease =
             yield* host.record(
               runId,
               `go ${gos} no longer holds for ${short(head)}: ${notReady(still)}`,
+            );
+            continue;
+          }
+          const policyHeld = yield* Activity.make({
+            name: `go-${gos}.policy`,
+            success: Schema.Boolean,
+            execute: Effect.gen(function* () {
+              const questions = yield* host.asked(runId);
+              const goQuestion = Option.getOrUndefined(
+                Arr.findFirst(questions, (one) => one.name === `go-${gos}`),
+              );
+              if (goQuestion?.by?.origin !== "host") {
+                return true;
+              }
+              return (yield* host.releasePolicy(runId)) === "automatic";
+            }),
+          });
+          if (!policyHeld) {
+            yield* giveBack;
+            yield* host.record(
+              runId,
+              `go ${gos} no longer holds for ${short(head)}: the Project's Release policy is now manual`,
             );
             continue;
           }
@@ -2091,6 +2117,30 @@ const runRelease =
             yield* host.record(
               runId,
               `go ${gos} no longer holds${outcome._tag === "HeadMoved" ? "" : ` for ${short(head)}`}: ${why}`,
+            );
+            continue;
+          }
+          const policyChanged = yield* Activity.make({
+            name: `merge.${gos}.policy`,
+            success: Schema.Boolean,
+            execute: Effect.gen(function* () {
+              if (outcome._tag !== "Refused") {
+                return false;
+              }
+              const questions = yield* host.asked(runId);
+              const goQuestion = Option.getOrUndefined(
+                Arr.findFirst(questions, (one) => one.name === `go-${gos}`),
+              );
+              return (
+                goQuestion?.by?.origin === "host" &&
+                (yield* host.releasePolicy(runId)) !== "automatic"
+              );
+            }),
+          });
+          if (policyChanged) {
+            yield* host.record(
+              runId,
+              `go ${gos} no longer holds for ${short(head)}: the Project's Release policy is now manual`,
             );
             continue;
           }

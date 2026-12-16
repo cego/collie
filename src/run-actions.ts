@@ -75,6 +75,7 @@ import {
   startRun,
   steerRun,
   withdrawNoteRun,
+  setFindingRun,
   resumeRun,
   runViews,
   sweepNow,
@@ -145,6 +146,7 @@ import {
   grantsLine,
   grantsOf,
   projectGrants,
+  releasePolicyOf,
 } from "./project";
 import type { GrantKind, ProjectGrants } from "./project";
 import type { ManagerOverride, ProjectRecord, ProjectRef, WakePolicy } from "./project";
@@ -556,6 +558,28 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         request: by.requestId,
         door: by,
       }),
+    ),
+  );
+  registerExecutor("set_finding", (action, by, env) =>
+    carry(
+      setFindingRun(env, {
+        door: by,
+        runId: action.run,
+        id: action.id,
+        status: action.status,
+        reason: action.reason ?? null,
+        request: by.requestId,
+      }).pipe(
+        Effect.map((set) =>
+          set.ok
+            ? {
+                ok: true as const,
+                data: { run: action.run, finding: set.value },
+                human: `${set.value.id} ${set.value.status}${set.value.reason === undefined ? "" : ` — ${set.value.reason}`}`,
+              }
+            : set,
+        ),
+      ),
     ),
   );
   registerExecutor("navigate", (action) =>
@@ -2356,6 +2380,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           )}): an agent that could widen its own grants would authorise itself. Ask the human; setting one to ask is open to anyone. Nothing was changed`,
         );
       }
+      if (action.release === "automatic" && !speaksForHuman(by)) {
+        return failed(
+          "only the human, or chat carrying their words, sets a Project's Release policy to automatic: an agent that could turn on automatic release would publish to the default branch and tag without a human. Ask the human; setting it to manual is open to anyone. Nothing was changed",
+        );
+      }
       const changed = yield* withProjectLock(
         action.project,
         Effect.gen(function* () {
@@ -2369,8 +2398,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             action.grants === undefined
               ? rest
               : { ...rest, grants: { ...rest.grants, ...action.grants } };
+          const released: ProjectRecord =
+            action.release === undefined ? granted : { ...granted, release: action.release };
           const kept: ProjectRecord =
-            Struct.keys(policy).length === 0 ? granted : { ...granted, wake: policy };
+            Struct.keys(policy).length === 0 ? released : { ...released, wake: policy };
           let asked: ManagerOverride = action.default === true ? {} : (was ?? {});
           if (action.agent !== undefined) {
             asked = { ...asked, agent: action.agent };
@@ -2431,7 +2462,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           (done.manager === undefined
             ? `${done.name}'s Manager runs on the manager settings`
             : `${done.name}'s Manager is overridden: ${stringifyJson(done.manager)}`) +
-          `; it wakes by ${stringifyJson(done.wake ?? {})}; its grants are ${grants}`,
+          `; it wakes by ${stringifyJson(done.wake ?? {})}; its grants are ${grants}; release policy is ${releasePolicyOf(done)}`,
         project: done.id,
         grants: answeredGrants(done),
       };

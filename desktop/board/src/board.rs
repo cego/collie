@@ -1821,6 +1821,22 @@ impl App {
     }
 
     pub fn pick_offer(&mut self, offer: OffersSuccessItem) {
+        if offer.selects.is_some()
+            && let Some(Dialog::Offers {
+                card,
+                installation,
+                run,
+                ..
+            }) = &self.board.dialog
+            && let Some(placed) = self.placed_by(card)
+        {
+            let machine = placed.machine.clone();
+            let installation = installation.clone();
+            let run = offer.run.unwrap_or_else(|| run.clone());
+            self.board.dialog = None;
+            self.open_record(installation, run, machine, Some("review"));
+            return;
+        }
         let at_once = !offer_form::asks_before_taking(&offer);
         if let Some(Dialog::Offers { picked, fields, .. }) = &mut self.board.dialog {
             *fields = offer_form::entries_for(offer.arguments.as_ref());

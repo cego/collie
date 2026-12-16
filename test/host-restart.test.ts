@@ -229,3 +229,107 @@ test("stopping a host whose holder died without releasing its lock ends at once"
       expect(Option.isSome(stopped)).toBe(true);
     }).pipe(Effect.scoped),
   ));
+
+const envValue = (environ: ReadonlyArray<string>, name: string) =>
+  Option.getOrUndefined(
+    Option.map(
+      Arr.findFirst(environ, (entry) => Str.startsWith(`${name}=`)(entry)),
+      Str.slice(name.length + 1),
+    ),
+  );
+
+test.skipIf(process.platform !== "linux")(
+  "initial start and restart launch the host through a login shell, preserving arguments and owning PID",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "collie-host-login-" });
+        const state = `${home}/state dir`;
+        const extraBin = `${home}/extra-bin`;
+        const probe = `${extraBin}/collie-login-probe`;
+        const fakeShell = `${home}/fake-shell`;
+        yield* fs.makeDirectory(state);
+        yield* fs.makeDirectory(extraBin);
+        yield* Effect.addFinalizer(() => stopHost(state).pipe(Effect.ignore));
+        yield* fs.writeFileString(probe, "#!/bin/sh\necho ok\n");
+        yield* fs.chmod(probe, 0o755);
+        yield* fs.writeFileString(
+          fakeShell,
+          `#!/bin/sh\n[ "$1" = "-lc" ] || exit 99\nshift\nexport PATH="${extraBin}:$PATH"\nexec /bin/sh -c "$@"\n`,
+        );
+        yield* fs.chmod(fakeShell, 0o755);
+        const env = {
+          PATH: yield* Config.String("PATH").pipe(Config.withDefault("/usr/bin:/bin")),
+          HOME: home,
+          SHELL: fakeShell,
+          ...(yield* suiteEnv),
+          COLLIE_ROOT: ROOT,
+          COLLIE_STATE_DIR: state,
+        };
+
+        const initial = yield* collieJson(["task", "list"], home, env);
+        expect(initial.said.error?.message).toBeUndefined();
+        const firstOwner = yield* ownerOf(state);
+        expect(firstOwner).not.toBeNull();
+        const firstPid = firstOwner?.pid ?? 0;
+        const firstEnv = Str.split(yield* fs.readFileString(`/proc/${firstPid}/environ`), "\0");
+        const firstPath = envValue(firstEnv, "PATH") ?? "";
+        expect(Bun.which("collie-login-probe", { PATH: firstPath })).toBe(probe);
+        const firstCmd = Arr.filter(
+          Str.split(yield* fs.readFileString(`/proc/${firstPid}/cmdline`), "\0"),
+          Boolean,
+        );
+        expect(firstCmd.slice(-3)).toEqual(["host", "--dir", yield* fs.realPath(state)]);
+
+        const restarted = yield* collieJson(["host", "restart"], home, env);
+        expect(restarted.said.error?.message).toBeUndefined();
+        const { before, after } = parseJson(Restarted, restarted.stdout).data;
+        expect(before?.pid).toBe(firstPid);
+        expect(after.pid).not.toBe(firstPid);
+        expect((yield* ownerOf(state))?.pid).toBe(after.pid);
+        expect(yield* answeringPid(state)).toBe(after.pid);
+        const nextEnv = Str.split(yield* fs.readFileString(`/proc/${after.pid}/environ`), "\0");
+        const nextPath = envValue(nextEnv, "PATH") ?? "";
+        expect(Bun.which("collie-login-probe", { PATH: nextPath })).toBe(probe);
+        const nextCmd = Arr.filter(
+          Str.split(yield* fs.readFileString(`/proc/${after.pid}/cmdline`), "\0"),
+          Boolean,
+        );
+        expect(nextCmd.slice(-3)).toEqual(["host", "--dir", yield* fs.realPath(state)]);
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "the host still starts with the caller's environment when SHELL is unset or unsupported",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, state, env } = yield* stateDir;
+
+        const initial = yield* collieJson(["task", "list"], home, {
+          ...env,
+          COLLIE_CALLER_PROBE: "from-caller",
+        });
+        expect(initial.said.error?.message).toBeUndefined();
+        const firstPid = (yield* ownerOf(state))?.pid ?? 0;
+        const firstEnv = Str.split(yield* fs.readFileString(`/proc/${firstPid}/environ`), "\0");
+        expect(firstEnv).toContain("COLLIE_CALLER_PROBE=from-caller");
+
+        const fish = `${home}/fish`;
+        yield* fs.writeFileString(fish, "#!/bin/sh\nexit 99\n");
+        yield* fs.chmod(fish, 0o755);
+        const restarted = yield* collieJson(["host", "restart"], home, {
+          ...env,
+          SHELL: fish,
+          COLLIE_CALLER_PROBE: "from-unsupported",
+        });
+        expect(restarted.said.error?.message).toBeUndefined();
+        const { after } = parseJson(Restarted, restarted.stdout).data;
+        const nextEnv = Str.split(yield* fs.readFileString(`/proc/${after.pid}/environ`), "\0");
+        expect(nextEnv).toContain("COLLIE_CALLER_PROBE=from-unsupported");
+      }).pipe(Effect.scoped),
+    ),
+);

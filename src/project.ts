@@ -138,6 +138,14 @@ export const WakePolicy = Schema.Struct({
   paused: Schema.optionalKey(Schema.Boolean),
 });
 export type WakePolicy = typeof WakePolicy.Type;
+export const ReleasePolicy = Schema.Literals(["manual", "automatic"]).annotate({
+  identifier: "ReleasePolicy",
+});
+export type ReleasePolicy = typeof ReleasePolicy.Type;
+export const releasePolicyOf = (project?: Pick<ProjectRecord, "release"> | null) => {
+  const returned: ReleasePolicy = project?.release ?? "manual";
+  return returned;
+};
 export const ProjectSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -153,6 +161,7 @@ export const ProjectSchema = Schema.Struct({
   manager: Schema.optionalKey(ManagerOverride),
   wake: Schema.optionalKey(WakePolicy),
   grants: Schema.optionalKey(StoredGrants),
+  release: Schema.optionalKey(ReleasePolicy),
   shared_branches: Schema.optionalKey(Schema.Array(SharedBranch)),
 });
 export type ProjectRecord = Schema.Schema.Type<typeof ProjectSchema>;

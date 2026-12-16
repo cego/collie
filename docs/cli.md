@@ -962,6 +962,7 @@ collie project manager project-1a2b3c4d --set "fallbacks=claude/sonnet, pi"
 collie project manager project-1a2b3c4d --set effort=
 collie project manager project-1a2b3c4d --set default
 collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
+collie project manager project-1a2b3c4d --set release=automatic
 collie project manager project-1a2b3c4d --pause
 collie project manager project-1a2b3c4d --rotate
 collie project manager project-1a2b3c4d --grant heal=ask --grant past_usage=ask --grant merge_shared=ask
@@ -984,7 +985,9 @@ answers to is refused with nothing changed. The override is the Project's `manag
 fresh session seeded with its Project's handover, once its turn ends or at once if idle (if
 paused, once resumed), and is
 refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
-`quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, and `--pause` and
+`quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, `release=manual|automatic`
+sets the Project's Release policy (default `manual`; only you, or chat carrying your words,
+may set `automatic`, while anyone may set `manual`), and `--pause` and
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
 `--grant <kind>=own|ask`, repeatable, sets what the Manager does on its own for `start`,
 `follow_up`, `heal`, `answer`, `past_usage` and `merge_shared`, leaving the other grants as they
@@ -2021,6 +2024,36 @@ carrying on is one of its offers:
 collie --json run actions <run-id>
 collie --json run action <run-id> follow-up --input plan="the docs change is still outside src/"
 ```
+
+Use the IDs from the source Run. For example, on an investigation with three observations,
+take the first two together and record why the third can wait.
+
+```sh
+collie --json run findings run-a
+collie --json run action run-a implement-selected --input 'findings=["run-a-F1","run-a-F2"]' --request-id picked-1
+collie --json run action run-a investigate-further --input 'findings=["run-a-F3"]' --request-id probe-1
+collie --json run action run-a plan-this --input 'findings=["run-a-F3"]' --request-id plan-1
+collie --json run finding run-a run-a-F3 --dismiss "Covered by the retry tests"
+collie --json run finding run-a run-a-F3 --reopen
+```
+
+On success `data` contains `{run, findings}`, `{run, from, offer}` (the new Run, source
+and offer), or `{run, finding}` (the disposition receipt). Each finding read includes
+`id`, `status`, the underlying `judgement` and any `disposition` with `by`, `at` and
+the dismissal `reason` or the take's `offer` and child `run`. Older records without
+stamped IDs receive deterministic IDs when read. Single-finding offers (`investigate-further`,
+`plan-this`) require exactly one actionable ID in `findings` and bind the child's `goal` on
+the host from that finding's evidence, location and report reference (refusing extra `goal`
+overrides or zero/multiple IDs). Retry with the same request ID and
+arguments, including the same attachments in order.
+
+Chat reads `collie_run` with `{"run":"run-a"}`. Chat's `collie_do` and the board's
+`act` take the same actions, one request per gesture. For example, send
+`{"actions":[{"kind":"take_offer","run":"run-a","offer":"implement-selected","inputs":{"findings":"[\"run-a-F1\",\"run-a-F2\"]"}}]}`.
+To dismiss use `{"kind":"set_finding","run":"run-a","id":"run-a-F3","status":"dismissed","reason":"Already covered"}`
+inside `actions`. To reopen use `"status":"open"` and omit the reason.
+Selecting offers require an explicit nonempty list. A direct Implement start on a managed
+findings directory with an omitted or empty list takes just the remaining actionable IDs.
 
 A follow-up carries on its parent's work, so it runs on the parent's branch — in the
 worktree that branch already has — and updates the parent's merge request rather than
@@ -3909,6 +3942,15 @@ The process durable work runs in. Nobody is expected to type the first: a client
 a host and finds none starts one, detached, and leaves it running — so the work outlives the
 command, the board or the chat turn that asked for it. Typing it is how you watch one in a
 terminal.
+
+Both an initial start and `host restart` (including starts from Desktop) launch the host
+through the operator's login shell (`$SHELL -lc 'out=$1; shift; exec "$@" >>"$out" 2>&1' ...`)
+so the host inherits the login `PATH` (such as `mise` shims for `gh` and `glab`). Execing the
+host inside the shell preserves literal arguments, the restart marker and owning PID; a host
+failure after exec reports the same diagnosis. When `$SHELL` is unset, missing, not executable,
+or a non-POSIX shell (`fish`, `csh`, `tcsh`, `nu`, `nushell`, `pwsh`, `elvish`, `xonsh`, `ion`,
+`nologin`, `false`), Collie falls back to direct start through `/bin/sh -c` with the caller's
+environment.
 
 `host restart` replaces the host that owns the state directory (this installation's by
 default) with this install's: it asks the owner to hand its running checks over and to stop,

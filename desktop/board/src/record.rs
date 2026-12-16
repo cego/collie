@@ -6,6 +6,7 @@ pub mod agents;
 pub mod artefacts;
 pub mod diff;
 pub mod evidence;
+pub mod findings;
 mod overview;
 pub(crate) mod plan;
 pub mod reports;
@@ -197,6 +198,7 @@ pub struct Record {
     pub send_back: Option<SendBack>,
     /// Whether the host offers a follow-up of the Run, and the status it was last asked at.
     pub follows_up: bool,
+    pub findings: findings::Picker,
     pub offers_at: Option<String>,
     /// Whether the log was read whole, past what the record carries.
     pub whole_log: bool,
@@ -279,6 +281,7 @@ impl Record {
             form: None,
             send_back: None,
             follows_up: false,
+            findings: findings::Picker::default(),
             offers_at: None,
             whole_log: false,
             opening: Vec::new(),
@@ -878,6 +881,15 @@ impl App {
                 });
                 record.artefacts.dirty = true;
                 let flow = kept.detail.as_ref().and_then(|d| d.flow.clone().flatten());
+                if let Some(detail) = &kept.detail {
+                    if record
+                        .detail()
+                        .is_some_and(|was| was.findings != detail.findings)
+                    {
+                        record.offers_at = None;
+                    }
+                    record.findings.refresh(&detail.findings);
+                }
                 record.kept = Some(kept);
                 if let Some(flow) = flow {
                     self.flow_read(serial, flow);

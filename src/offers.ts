@@ -21,6 +21,7 @@ export interface Declared {
   readonly inputs: Readonly<Record<string, Source>>;
   readonly given?: OfferGiven | undefined;
   readonly ships?: Ships | undefined;
+  readonly selects?: "many" | "one" | undefined;
   readonly confirm?: string | undefined;
 }
 
@@ -36,9 +37,11 @@ export interface Offer {
   readonly inputs: Readonly<Record<string, Source>>;
   readonly given?: OfferGiven;
   readonly ships?: Ships;
+  readonly selects?: "many" | "one";
   readonly confirm?: string;
   readonly takesOver?: true;
   readonly primary: boolean;
+  readonly unread?: boolean;
   readonly unavailable: string | null;
 }
 
@@ -46,6 +49,7 @@ export interface OfferOptions {
   readonly self?: string;
   readonly keepUnavailable?: boolean;
   readonly refused?: ReadonlyMap<string, string>;
+  readonly unread?: ReadonlySet<string>;
 }
 
 export function offersFrom(
@@ -88,6 +92,12 @@ export function offersFrom(
     }
     if (one.kind === "follow-up" && Rec.some(one.inputs, (source) => source === "run-dir")) {
       offer.takesOver = true;
+    }
+    if (one.selects && options.unread?.has(one.id)) {
+      offer.unread = true;
+    }
+    if (one.selects !== undefined) {
+      offer.selects = one.selects;
     }
     offers.push(offer);
   }
@@ -143,6 +153,7 @@ export const SOURCES = {
   "diff-target": "what this Run was pointed at",
   branch: "the branch its checkout is on",
   "merge-request": "the merge request it opened or was given",
+  finding: "the one finding whoever invokes it chose, as text",
   "started-with": "what the Run was started with for the same input",
 } as const;
 export type Source = keyof typeof SOURCES;
@@ -153,6 +164,7 @@ export const SOURCE_NAMES: ReadonlyArray<Source> = [
   "diff-target",
   "branch",
   "merge-request",
+  "finding",
   "started-with",
 ];
 export const isSource = (value: string): value is Source => value in SOURCES;
@@ -226,6 +238,8 @@ export function inputsFor(
         return from.facts.branch ?? undefined;
       case "merge-request":
         return from.facts.mrUrl ?? undefined;
+      case "finding":
+        return undefined;
       case "started-with":
         return from.input[name];
     }
