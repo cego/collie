@@ -1207,7 +1207,7 @@ export const slicePath = (ask: {
           execute: inlinePlanRefusal(planDir, cwd, source),
         });
         if (refused === null) {
-          return { kind: "plan-dir", value: planDir, last: operation };
+          return { kind: "plan-dir", value: planDir };
         }
         tries += 1;
         if (refused === last || tries >= ROUNDS) {
@@ -1223,11 +1223,8 @@ export const slicePath = (ask: {
         refusal = `The plan you wrote cannot be built: ${pipe(refused, Str.replace(/\.+$/, ""))}. Correct it in place.`;
       }
     });
-    let plannedLast = "";
     if (planned) {
-      const made = yield* planning(planFirst);
-      source = { kind: made.kind, value: made.value };
-      plannedLast = made.last;
+      source = yield* planning(planFirst);
       told = { ...told, inputs: { ...told.inputs, plan: source.value, plan_kind: source.kind } };
     }
 
@@ -1569,35 +1566,17 @@ export const slicePath = (ask: {
       readonly agent: string;
       readonly last: string;
       readonly domain: WorkDomain;
-    } | null = planned ? { agent: BUILDER, last: plannedLast, domain: repoDomain } : null;
-    const usedAgents = new Set<string>(holder === null ? [] : [holder.agent]);
+    } | null = null;
     const domainOf = (ticket: Slice) => ticket.domain ?? repoDomain ?? ("general" as const);
-    const allocateAgent = (domain: WorkDomain, multiDomain: boolean) => {
-      const base = multiDomain || usedAgents.has(BUILDER) ? `${BUILDER}-${domain}` : BUILDER;
-      if (!usedAgents.has(base)) {
-        return base;
-      }
-      for (let n = 2; ; n++) {
-        const candidate = `${base}-${n}`;
-        if (!usedAgents.has(candidate)) {
-          return candidate;
-        }
-      }
-    };
     let firstBase = "";
     // WARNING: a ruling holds for the whole Run, so a later Slice's or the gate's review cannot raise it again.
     const overruled: Array<Finding> = [];
     const carried: Array<Finding> = [];
-    const buildSlice = (ticket: Slice, multiDomain: boolean) =>
+    const buildSlice = (ticket: Slice) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
         const sliceDomain = domainOf(ticket);
-        const previous = holder;
-        const reusing = previous !== null && previous.domain === sliceDomain;
-        const agent =
-          previous !== null && previous.domain === sliceDomain
-            ? previous.agent
-            : allocateAgent(sliceDomain, multiDomain);
+        const agent = holder === null ? BUILDER : `${BUILDER}-${stem}`;
         const about = { ticket: { file: ticket.file, title: ticket.title } };
         const doing = {
           agent,
@@ -1653,16 +1632,14 @@ export const slicePath = (ask: {
           accepted: [...accepted],
           checks: ticket.checks,
         } as const;
-        // WARNING: consecutive slices in the same domain reuse the warm builder conversation; switching domains starts a fresh domain-scoped builder so a running conversation never changes Harness (ADR-0030).
+        // WARNING: the agent that planned builds Slice 1; a plan written elsewhere goes to a fresh agent with the Hand-over. Each later Slice starts fresh so its domain routes freely without changing a running Harness (ADR-0030).
         let built = yield* holder === null
-          ? agentWork({ ...first, handOver })
-          : reusing
-            ? agentWork(first)
-            : agentWork({
-                ...first,
-                takesOver: { agent: holder.agent, why: `finished ${holder.last}` },
-                handOver,
-              });
+          ? agentWork(planned ? first : { ...first, handOver })
+          : agentWork({
+              ...first,
+              takesOver: { agent: holder.agent, why: `finished ${holder.last}` },
+              handOver,
+            });
         let last = ticket.file;
         let rounds: Array<Round> = [];
         let since = "";
@@ -1737,7 +1714,6 @@ export const slicePath = (ask: {
           notes.push(noteOf(built));
           builds.push(built);
         }
-        usedAgents.add(agent);
         holder = { agent, last, domain: sliceDomain };
         accepted.push(`${ticket.file} — ${built.changed}`);
         acceptedTickets.push(ticket);
@@ -1763,8 +1739,7 @@ export const slicePath = (ask: {
       if (ticket === undefined) {
         break;
       }
-      const multiDomain = new Set(Arr.map(tickets, domainOf)).size > 1;
-      yield* building(buildSlice(ticket, multiDomain), {
+      yield* building(buildSlice(ticket), {
         item: ticket.file,
         items: Arr.map(tickets, (one) => one.file),
       });

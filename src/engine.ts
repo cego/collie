@@ -1982,6 +1982,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly role: string;
     readonly workflow: string;
     readonly harness: string;
+    readonly model?: string | null;
     readonly terminalId?: string;
   }
 
@@ -2010,6 +2011,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
      * record it under \`assumptions\` in its Output, which that Output's schema has to have.
      */
     readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
+    readonly lastLaunch: (runId: string, agent: string) => Effect.Effect<Launched | null>;
     readonly launch: (ask: AgentAsk) => Effect.Effect<Launched, AgentUncertain | AgentParked>;
     /** This work's agent started again with its prompt, where it is gone and wrote nothing. */
     readonly revive: (
@@ -2087,6 +2089,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /** What the Output has to be. Left out, the agent answers in plain text. */
     readonly output?: Output;
     readonly role?: string;
+    readonly domain?: WorkDomain;
+    readonly avoidProvider?: string;
+    readonly peerChoice?: { readonly harness: string; readonly model: string };
     /** The agent this work goes to, where several operations are one agent's list. */
     readonly agent?: string;
     readonly workflow?: string;

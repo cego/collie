@@ -108,7 +108,13 @@ const FULL_POOL = [
 
 const SHIPPED = [
   { id: "architecture", workflow: architecture, role: "architect", highEffort: true },
-  { id: "general", workflow: general, role: "generalist", highEffort: false },
+  {
+    id: "general",
+    workflow: general,
+    role: "generalist",
+    highEffort: false,
+    defaultEffort: "medium",
+  },
   { id: "heal", workflow: heal, role: "healer", highEffort: true },
   { id: "implement", workflow: implement, role: "implementer", highEffort: false },
   { id: "implement:reviewer", workflow: implement, role: "reviewer", highEffort: true },
@@ -210,7 +216,9 @@ describe("shipped workflow unpinning", () => {
           });
           expect(chosen.harness).toBe("claude");
           expect(chosen.model).toBe("opus");
-          expect(chosen.effort).toBe(entry.highEffort ? "high" : null);
+          expect(chosen.effort).toBe(
+            "defaultEffort" in entry ? entry.defaultEffort : entry.highEffort ? "high" : null,
+          );
           expect(chosen.routing).toEqual({
             role: entry.role,
             domain: "general",

@@ -19383,7 +19383,7 @@ scenario("a general Run launches one generalist on the goal and ends with its su
       expect(said(result)).toBe(DONE.summary);
       const agents = yield* launched();
       expect(agents).toHaveLength(1);
-      expect(agents[0]?.args).toContain("--model opus --effort high");
+      expect(agents[0]?.args).toContain("--model opus --effort medium");
       const work = yield* asked("r-general", "task");
       expect(work).toContain(CHORE);
       expect(work).toContain(`Project root: ${rig.projectDir}`);

@@ -141,7 +141,7 @@ describe("routing config persistence", () => {
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     ));
 
-  test("unifies legacy fallbacks into modelPool on read when models is unset", () =>
+  test("keeps legacy fallbacks as exhaustion fallbacks without auto-enabling modelPool", () =>
     Effect.runPromise(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -154,7 +154,7 @@ describe("routing config persistence", () => {
         );
         const legacy = yield* loadDefaults(userDir);
         expect(legacy.fallbacks).toEqual(["codex", "antigravity/gemini-4-neon"]);
-        expect(legacy.modelPool).toEqual(["claude/opus", "codex", "antigravity/gemini-4-neon"]);
+        expect(legacy.modelPool).toEqual([]);
 
         yield* setSetting(userDir, "models", ["claude/opus", "codex"], "2026-10-08T08:00:01Z");
         const explicit = yield* loadDefaults(userDir);

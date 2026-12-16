@@ -345,12 +345,7 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
   const explicitPool = Schema.decodeUnknownOption(StringList)(
     raw[MODEL_POOL_KEY] ?? (Arr.isArray(raw.models) ? raw.models : undefined),
   );
-  const primaryEntry = model === "default" || model === "" ? harness : `${harness}/${model}`;
-  const modelPool = Option.isSome(explicitPool)
-    ? explicitPool.value
-    : fallbacks.length > 0
-      ? Arr.dedupe([primaryEntry, ...fallbacks])
-      : [];
+  const modelPool = Option.getOrElse(explicitPool, () => []);
   const defaults: Defaults = {
     harness,
     model,

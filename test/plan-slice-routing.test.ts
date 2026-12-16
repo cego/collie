@@ -111,7 +111,7 @@ const promptFor = (dir: string, run: string, step: string) =>
     return yield* until(
       () => fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")),
       (text) => text !== "",
-      80,
+      400,
     ).pipe(
       Effect.catchCause(() =>
         Effect.gen(function* () {
@@ -289,18 +289,19 @@ const runPlanImplement = (options: {
   });
 
 describe("domain-keyed slice routing in implement", () => {
-  test("single-domain plan reuses one warm build conversation on the domain's best model", () =>
+  test("single-domain plan routes every slice to the domain's best model with cross-vendor review", () =>
     runEffect(
       fastForward(
         Effect.gen(function* () {
-          const { runId, launches, calls } = yield* runPlanImplement({
+          const { runId, launches } = yield* runPlanImplement({
             modelPool: FULL_POOL,
             tickets: [
               { file: "01-schema.md", title: "Add schema", domain: "backend" },
               { file: "02-api.md", title: "Add API", domain: "backend", blockedBy: "01" },
             ],
           });
-          const build = agentName(runId, "build", null, 1);
+          const build1 = agentName(runId, "build", null, 1);
+          const build2 = agentName(runId, "build-02-api", null, 1);
           const builders = Arr.filter(
             launches,
             (one) => one.role === "implementer" && one.operation !== "mr",
@@ -308,15 +309,9 @@ describe("domain-keyed slice routing in implement", () => {
           expect(
             Arr.map(builders, (one) => [one.operation, one.agent, one.harness, one.model]),
           ).toEqual([
-            ["01-schema.md", build, "antigravity", "gemini-4-neon-medium"],
-            ["02-api.md", build, "antigravity", "gemini-4-neon-medium"],
+            ["01-schema.md", build1, "antigravity", "gemini-4-neon-medium"],
+            ["02-api.md", build2, "antigravity", "gemini-4-neon-medium"],
           ]);
-
-          const spawned = Arr.filter(
-            calls,
-            (call) => call.cmd === "terminal.run" && call.params?.name === build,
-          );
-          expect(spawned).toHaveLength(1);
 
           const reviewers = Arr.filter(launches, (one) => one.role === "reviewer");
           expect(Arr.map(reviewers, (one) => [one.operation, one.harness, one.model])).toEqual([
@@ -328,11 +323,11 @@ describe("domain-keyed slice routing in implement", () => {
       ),
     ));
 
-  test("omitted ticket domains fall back to the repository stack domain with warm builder reuse", () =>
+  test("omitted ticket domains fall back to the repository stack domain", () =>
     runEffect(
       fastForward(
         Effect.gen(function* () {
-          const { runId, launches, calls } = yield* runPlanImplement({
+          const { runId, launches } = yield* runPlanImplement({
             modelPool: FULL_POOL,
             repoFiles: { "nuxt.config.ts": "export default defineNuxtConfig({});\n" },
             tickets: [
@@ -340,7 +335,8 @@ describe("domain-keyed slice routing in implement", () => {
               { file: "02-grid.md", title: "Add grid", blockedBy: "01" },
             ],
           });
-          const build = agentName(runId, "build", null, 1);
+          const build1 = agentName(runId, "build", null, 1);
+          const build2 = agentName(runId, "build-02-grid", null, 1);
           const builders = Arr.filter(
             launches,
             (one) => one.role === "implementer" && one.operation !== "mr",
@@ -348,18 +344,15 @@ describe("domain-keyed slice routing in implement", () => {
           expect(
             Arr.map(builders, (one) => [one.operation, one.agent, one.harness, one.model]),
           ).toEqual([
-            ["01-card.md", build, "claude", "opus"],
-            ["02-grid.md", build, "claude", "opus"],
+            ["01-card.md", build1, "claude", "opus"],
+            ["02-grid.md", build2, "claude", "opus"],
           ]);
-          expect(
-            Arr.filter(calls, (call) => call.cmd === "terminal.run" && call.params?.name === build),
-          ).toHaveLength(1);
         }),
         100,
       ),
     ));
 
-  test("multi-domain plan reuses warm builders within a domain, switches cleanly across domains, and routes cross-vendor reviews per slice", () =>
+  test("multi-domain plan routes each slice to its domain's best model, hands over cleanly across domains, and routes cross-vendor reviews per slice", () =>
     runEffect(
       fastForward(
         Effect.gen(function* () {
@@ -372,8 +365,10 @@ describe("domain-keyed slice routing in implement", () => {
               { file: "04-styles.md", title: "Polish styles", domain: "frontend", blockedBy: "03" },
             ],
           });
-          const buildBackend = agentName(runId, "build-backend", null, 1);
-          const buildFrontend = agentName(runId, "build-frontend", null, 1);
+          const build1 = agentName(runId, "build", null, 1);
+          const build2 = agentName(runId, "build-02-db", null, 1);
+          const build3 = agentName(runId, "build-03-ui", null, 1);
+          const build4 = agentName(runId, "build-04-styles", null, 1);
           const builders = Arr.filter(
             launches,
             (one) => one.role === "implementer" && one.operation !== "mr",
@@ -381,38 +376,25 @@ describe("domain-keyed slice routing in implement", () => {
           expect(
             Arr.map(builders, (one) => [one.operation, one.agent, one.harness, one.model]),
           ).toEqual([
-            ["01-api.md", buildBackend, "antigravity", "gemini-4-neon-medium"],
-            ["02-db.md", buildBackend, "antigravity", "gemini-4-neon-medium"],
-            ["03-ui.md", buildFrontend, "claude", "opus"],
-            ["04-styles.md", buildFrontend, "claude", "opus"],
+            ["01-api.md", build1, "antigravity", "gemini-4-neon-medium"],
+            ["02-db.md", build2, "antigravity", "gemini-4-neon-medium"],
+            ["03-ui.md", build3, "claude", "opus"],
+            ["04-styles.md", build4, "claude", "opus"],
           ]);
 
-          expect(
-            Arr.filter(
-              calls,
-              (call) => call.cmd === "terminal.run" && call.params?.name === buildBackend,
-            ),
-          ).toHaveLength(1);
-          expect(
-            Arr.filter(
-              calls,
-              (call) => call.cmd === "terminal.run" && call.params?.name === buildFrontend,
-            ),
-          ).toHaveLength(1);
-
-          const backendTerminal = Option.getOrUndefined(
-            Arr.findFirst(launches, (one) => one.agent === buildBackend),
+          const dbTerminal = Option.getOrUndefined(
+            Arr.findFirst(launches, (one) => one.agent === build2),
           )?.terminalId;
           const killedBackend = Arr.findFirstIndex(
             calls,
             (call) =>
               call.cmd === "terminal.kill" &&
-              backendTerminal !== undefined &&
-              call.params?.terminal === backendTerminal,
+              dbTerminal !== undefined &&
+              call.params?.terminal === dbTerminal,
           );
           const startedFrontend = Arr.findFirstIndex(
             calls,
-            (call) => call.cmd === "terminal.run" && call.params?.name === buildFrontend,
+            (call) => call.cmd === "terminal.run" && call.params?.name === build3,
           );
           expect(Option.isSome(killedBackend)).toBe(true);
           expect(Option.isSome(startedFrontend)).toBe(true);
