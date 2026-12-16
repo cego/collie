@@ -126,6 +126,16 @@ test("a Run's detail and run show carry its agents", () =>
       const run = yield* settledRun(world, "hello");
       yield* seed(twoAgents(run.id)).pipe(Effect.provide(recordsAt(world.state)));
 
+      const shown = yield* collie(world, ["run", "show", run.id]);
+      expect(shown.exit).toBe(0);
+      expect(shown.envelope.data).toMatchObject({
+        agents: [
+          { operation: "review", harness: "codex" },
+          { operation: "build", model: "opus", effort: "xhigh" },
+          { operation: "re-review", agent: `${run.id}-review-r1` },
+        ],
+      });
+
       const detail = yield* (yield* frontDoor(socketOf(world.state)))
         .runDetail({ runId: run.id, tail: false, pages: 1, refreshMr: false })
         .pipe(Stream.map(recordIn), Stream.runHead, Effect.timeout("30 seconds"));
@@ -143,16 +153,6 @@ test("a Run's detail and run show carry its agents", () =>
         Effect.provide(recordsReadLayer(world.state)),
       );
       expect(facts).toContain(`### Agents\n\n- review: codex/gpt-5 as ${run.id}-review-r1`);
-
-      const shown = yield* collie(world, ["run", "show", run.id]);
-      expect(shown.exit).toBe(0);
-      expect(shown.envelope.data).toMatchObject({
-        agents: [
-          { operation: "review", harness: "codex" },
-          { operation: "build", model: "opus", effort: "xhigh" },
-          { operation: "re-review", agent: `${run.id}-review-r1` },
-        ],
-      });
 
       const human = yield* exec([...(yield* collieCommand), "run", "show", run.id], {
         cwd: world.project,
