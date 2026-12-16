@@ -722,6 +722,7 @@ const provenBy = <R, RS, ES>(ask: {
           reviewers: `gate.review-${r.n}.r1.`,
           base,
           source: null,
+          peerAgent: from.agent,
           criteria: `This review is of the whole change since ${base}, read as \`git diff ${base} HEAD\`, held to the outcome ${outcome}, which the Run was given after its Slices were reviewed.`,
         });
         const unjudged = yield* Activity.make({
@@ -1385,6 +1386,7 @@ export const slicePath = (ask: {
       readonly notes: ReadonlyArray<string>;
       readonly answered: string;
       readonly overruled: ReadonlyArray<Finding>;
+      readonly peerAgent: string;
     }) =>
       Effect.gen(function* () {
         const report = yield* reviewPass({
@@ -1402,6 +1404,7 @@ export const slicePath = (ask: {
           reviewers: `${r.stem}.r${r.round}.`,
           base: r.base,
           source: null,
+          peerAgent: r.peerAgent,
           criteria: `This review is of one Slice, ${r.ticket.file} — ${r.ticket.title} (\`${source.value}/issues/${r.ticket.file}\`): what changed since ${r.base}. Its acceptance criteria:\n\n${r.criteria}\n\nIts builder's note:\n\n${Arr.join(r.notes, "\n")}`,
         });
         judged.set(r.ticket.file, report);
@@ -1634,6 +1637,7 @@ export const slicePath = (ask: {
               notes,
               answered: last,
               overruled,
+              peerAgent: agent,
             });
             handed = review.handed;
             failures = [...Arr.map(handed, (one) => handedBack(one)), ...review.unjudged];

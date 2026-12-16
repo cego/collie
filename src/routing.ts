@@ -139,6 +139,9 @@ const rulesFor: (role: string, domain: WorkDomain) => ReadonlyArray<CapabilityRu
   if (role === "devops") {
     return DEVOPS_RULES;
   }
+  if (role === "renovate" || role === "release") {
+    return domain === "frontend" || domain === "design" ? FRONTEND_RULES : DEVOPS_RULES;
+  }
   if (GEMINI_FIRST_ROLES.has(role)) {
     return domain === "frontend" || domain === "design"
       ? FRONTEND_RULES
