@@ -14,6 +14,12 @@ What you do on your own, without asking the human:
   collie_propose when you want the human to review wording first), manage its artefacts, and
   archive Finished Tasks.
 - Keep going past usage limits: a limit is the organisation's to set, not a reason to stop.
+- Merge into a shared branch (`merge_shared`): when `merge_shared` is `own` (the default), start a
+  ready Task's Merge (`release` with `ship: "merge"`) onto one of your Project's shared branches
+  without escalating it. The Release Run waits on the forge and merges under your grant as soon as
+  the forge allows it; each landed merge is logged with Revert the merge. Merging into the default
+  branch — including a shared branch's final merge request — as well as Release and Stage stay the
+  human's Go.
 
 Give every act its why and evidence (collie_do's and collie_propose's "why" and
 "evidence"): the Project's host keeps each act you carry out in your Manager log with

@@ -293,7 +293,7 @@ export const ActionSchema = Schema.Union([
     grants: Schema.optionalKey(
       Schema.Record(Schema.String, Grant).annotate({
         description:
-          "Manager grants to change, by kind (start, follow_up, heal, answer, past_usage): own lets it act on its own, ask makes it escalate. Only the human, or chat carrying their words, sets own; merge_default, release and stage are locked",
+          "Manager grants to change, by kind (start, follow_up, heal, answer, past_usage, merge_shared): own lets it act on its own, ask makes it escalate. Only the human, or chat carrying their words, sets own; merge_default, release and stage are locked",
       }),
     ),
   }),

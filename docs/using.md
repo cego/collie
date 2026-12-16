@@ -4023,6 +4023,18 @@ answer them, and `collie project manager <project> --grant <kind>=own|ask` or
   starts no fallback. The Project carries `outOfUsage`, with `until` when its window
   resets, and Desktop sends the Project's News to the Flock's chat until it has room again.
   With `own`, it moves to a fallback as below.
+- `merge_shared`: with `own` (the default), gives the **Go** for a Merge (a Release Run started
+  by that Project's Manager with `ship: merge` alone) onto a **Shared branch** of that same
+  Project, as soon as the forge allows the merge (its branch protection, required approvals and
+  required pipelines; Collie adds no rule of its own). The host judges `merge_shared` at each Go
+  against the merge request's target as the forge reads it then, never at admission: if
+  `merge_shared` is `ask`, if the merge request targets the default branch (including a shared
+  branch's final merge request) or another Project's shared branch, or if another agent or chat
+  without your words started the Merge, the Run asks you for the Go as usual. When a granted
+  merge lands, the host writes a Manager log entry from its own records (with the merge sha, Run,
+  head, forge evidence and **Revert the merge** as its undo, which starts `revert-merge` in the
+  same Task via `manager_undo`) and attaches it to the Task's `target.merge`; a merge the forge
+  refuses writes no merged entry.
 
 A Manager refused for a grant at `ask` is told so, with nothing done, on every door: an act,
 a proposal, a control or a front-door call. It raises an Escalation with what it wanted as an
@@ -4030,7 +4042,8 @@ option, and you pick. A Task kept on another Machine is judged by that Machine's
 Project, and when that Machine cannot be asked the act is refused. Merging into the default
 branch (`merge_default`), releasing (`release`) and staging (`stage`) are never a Manager's,
 and no grant changes that: it is refused a question's shipping Go, an option or a question
-marked with one of them, and the start of Release or Stage, whose definitions name the grant
+marked with one of them, and the start of Release (other than a Merge alone with `ship: merge`,
+which falls under `start` and is judged at its Go) or Stage, whose definitions name the grant
 their start ships under. An agent, the Manager included, may set a grant to `ask`; only you, or
 chat carrying your words, set one back to `own`. A changed grant is told to a live Manager.
 

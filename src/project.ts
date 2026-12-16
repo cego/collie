@@ -49,7 +49,14 @@ export const ManagerOverride = Schema.Struct({
   fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type ManagerOverride = typeof ManagerOverride.Type;
-export const GRANT_KINDS = ["start", "follow_up", "heal", "answer", "past_usage"] as const;
+export const GRANT_KINDS = [
+  "start",
+  "follow_up",
+  "heal",
+  "answer",
+  "past_usage",
+  "merge_shared",
+] as const;
 export type GrantKind = (typeof GRANT_KINDS)[number];
 export const LOCKED_GRANTS = [
   "merge_default",
@@ -63,6 +70,7 @@ export const GRANT_LABELS: Record<GrantKind, string> = {
   heal: "Heal stuck Runs",
   answer: "Answer Run questions",
   past_usage: "Keep going past usage limits",
+  merge_shared: "Merge into a shared branch",
 };
 export const Grant = Schema.Literals(["own", "ask"]);
 export type Grant = typeof Grant.Type;
@@ -72,6 +80,7 @@ export const ManagerGrants = Schema.Struct({
   heal: Grant,
   answer: Grant,
   past_usage: Grant,
+  merge_shared: Schema.optionalKey(Grant),
   locked: Schema.Array(Schema.Literals(LOCKED_GRANTS)),
 }).annotate({ identifier: "ManagerGrants" });
 export type ManagerGrants = typeof ManagerGrants.Type;
@@ -88,6 +97,7 @@ export const grantsOf = (project: Pick<ProjectRecord, "grants">) => {
     heal: grantOf(project, "heal"),
     answer: grantOf(project, "answer"),
     past_usage: grantOf(project, "past_usage"),
+    merge_shared: grantOf(project, "merge_shared"),
     locked: LOCKED_GRANTS,
   };
   return returned;

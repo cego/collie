@@ -847,7 +847,7 @@ const actDetails = (act: ManagerLogEntry["act"]) => {
 };
 
 export const entryLines = (project: string, entry: ManagerLogEntry) => {
-  const act = entry.act?.kind ?? entry.kind;
+  const act = entry.title ?? entry.act?.kind ?? entry.kind;
   const facts = [
     entry.at,
     entry.grant === undefined ? act : `${act} (${entry.grant} grant)`,
@@ -856,7 +856,7 @@ export const entryLines = (project: string, entry: ManagerLogEntry) => {
     ...(entry.receipt === undefined
       ? []
       : [
-          `${entry.receipt.state}${entry.receipt.note === "" ? "" : `: ${entry.receipt.note}`} (request ${entry.receipt.request})`,
+          `${entry.receipt.state}${entry.receipt.note === "" ? "" : `: ${entry.receipt.note}`}${entry.receipt.sha === undefined ? "" : ` · sha ${entry.receipt.sha}`}${entry.receipt.head === undefined ? "" : ` · head ${entry.receipt.head}`} (request ${entry.receipt.request})`,
         ]),
   ];
   const escalation = entry.escalation;

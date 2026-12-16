@@ -257,6 +257,8 @@ pub struct ManagerGrants {
     pub heal: Start,
     pub answer: Start,
     pub past_usage: Start,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_shared: Option<Start>,
     pub locked: Vec<LockedItem>,
 }
 
@@ -1114,11 +1116,27 @@ pub struct Target {
     pub shared: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reverted: Option<Reverted>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<Merge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reverted {
     pub mr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Merge {
+    pub by: By,
+    pub entry: String,
+    pub at: String,
+    pub sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum By {
+    #[serde(rename = "manager")]
+    Manager,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2488,7 +2506,7 @@ pub struct Verification {
     pub expect: Expect,
     pub exit: i64,
     pub at: String,
-    pub by: By,
+    pub by: VerificationBy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2529,7 +2547,7 @@ pub enum Expect {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum By {
+pub enum VerificationBy {
     #[serde(rename = "agent")]
     Agent,
     #[serde(rename = "collie")]
@@ -6552,6 +6570,8 @@ pub struct ManagerLogEntry {
     pub at: String,
     pub kind: ManagerLogEntryKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalation: Option<Escalation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<Act>,
@@ -6602,6 +6622,10 @@ pub struct ManagerLogReceipt {
     pub filed: Option<Vec<FiledItem>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<Revision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

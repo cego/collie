@@ -64,7 +64,7 @@ import type { Recovery, ReviewScope } from "./recovery";
 export { Recovery, ReviewScope } from "./recovery";
 import type { Integration } from "./integrate";
 import type { BenchmarkPlan, Measurement } from "./measurement-model";
-import type { MergeOutcome, Takeover } from "./landing";
+import type { MergeGoGrant, MergeOutcome, Takeover } from "./landing";
 import type { ReviewHead, ReviewStanding } from "./review-wait";
 import { Woke } from "./mr-watch-model";
 import type { WatchCursor } from "./mr-watch-model";
@@ -135,7 +135,14 @@ export {
 } from "./measurement-model";
 /** The harness commits a tree lacks, decided by content (`carryHarness`, the base tree). */
 export { harnessLacking } from "./harness-held";
-export { MergeOutcomeSchema, TakeoverSchema, type MergeOutcome, type Takeover } from "./landing";
+export {
+  MergeGoGrantSchema,
+  MergeOutcomeSchema,
+  TakeoverSchema,
+  type MergeGoGrant,
+  type MergeOutcome,
+  type Takeover,
+} from "./landing";
 /** Whether the Changes a ticket needs merged have landed (`HostApi.awaitPrerequisites`). */
 export { PrerequisiteStandingSchema, type PrerequisiteStanding } from "./prerequisites";
 /** Where a merge request's review stands for a Release Run (`HostApi.awaitReview`). */
@@ -647,6 +654,7 @@ export interface Declarations {
   readonly heals?: true;
   /** Its start can ship with no further Go: which of the human's grants it falls under, so no Manager starts it on its own. */
   readonly shipsOnStart?: ShipGrant;
+  readonly shipsOnStartUnless?: Readonly<Record<string, string>>;
   /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
   /** The input that accepts a space-separated set of merge requests with separately reviewed heads. */
@@ -1201,6 +1209,17 @@ export interface HostApi {
     readonly cwd: string;
     readonly head: string;
   }) => Effect.Effect<MergeOutcome, WorkflowError>;
+  /**
+   * Judges at the merge Go whether a Project Manager's `merge_shared` grant gives this Run's
+   * next merge its Go, reading each merge request's target live from the forge.
+   */
+  readonly mergeGoGrant: (options: {
+    readonly runId: string;
+    readonly cwd: string;
+    readonly head: string;
+    readonly mergeOnly: boolean;
+    readonly mrs: ReadonlyArray<string>;
+  }) => Effect.Effect<MergeGoGrant>;
   /**
    * One read of the review of the merge request this Run recorded, judged against `proved`,
    * the head its Checks were proved on: `Ready`, `Waiting` with what is missing, or any of
@@ -2140,6 +2159,7 @@ export interface WorkflowMetadata {
   readonly closes?: "reported";
   readonly heals?: true;
   readonly shipsOnStart?: ShipGrant;
+  readonly shipsOnStartUnless?: Readonly<Record<string, string>>;
   readonly slices?: true;
   readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
@@ -2290,6 +2310,7 @@ const DeclaredMetadata = Schema.Struct({
   closes: Schema.optionalKey(Schema.Literal("reported")),
   heals: Schema.optionalKey(Schema.Literal(true)),
   shipsOnStart: Schema.optionalKey(ShipGrant),
+  shipsOnStartUnless: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   slices: Schema.optionalKey(Schema.Literal(true)),
   releaseSet: Schema.optionalKey(Schema.NonEmptyString),
   outcome: Schema.optionalKey(

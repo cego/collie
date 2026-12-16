@@ -585,7 +585,7 @@ const managerSet = (said: ReadonlyArray<string>) => {
   return asked;
 };
 const GRANT_TAKES =
-  "--grant takes <kind>=own|ask, for start, follow_up, heal, answer or past_usage; merge_default, release and stage stay the human's.";
+  "--grant takes <kind>=own|ask, for start, follow_up, heal, answer, past_usage or merge_shared; merge_default, release and stage stay the human's.";
 const managerGrants = (said: ReadonlyArray<string>) => {
   const grants = Arr.map(said, (one) => {
     const [kind, value] = Arr.map(Str.split(one, "="), Str.trim);
@@ -607,7 +607,7 @@ const manager = Command.make(
     ),
     grant: Flag.String("grant").pipe(
       Flag.withDescription(
-        "<kind>=own|ask: whether its Manager acts on its own or escalates, for start, follow_up, heal, answer and past_usage. Only the human sets own. Repeatable",
+        "<kind>=own|ask: whether its Manager acts on its own or escalates, for start, follow_up, heal, answer, past_usage and merge_shared. Only the human sets own. Repeatable",
       ),
       Flag.atLeast(0),
     ),

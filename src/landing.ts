@@ -22,8 +22,45 @@ export const LandingSchema = Schema.Struct({
   sha: Schema.optionalKey(Schema.String),
   why: Schema.optionalKey(Schema.String),
   from: Schema.optionalKey(Schema.String),
+  manager: Schema.optionalKey(
+    Schema.Struct({
+      entry: Schema.String,
+      at: Schema.String,
+    }),
+  ),
 });
 export type Landing = typeof LandingSchema.Type;
+
+export const MergeGoGrantSchema = Schema.Union([
+  Schema.TaggedStruct("Granted", {
+    grant: Schema.Literal("merge_shared"),
+    project: Schema.Struct({ installation: Schema.String, id: Schema.String }),
+    projectName: Schema.String,
+    branch: Schema.String,
+  }),
+  Schema.TaggedStruct("NotGranted", {
+    reason: Schema.String,
+  }),
+]);
+export type MergeGoGrant = typeof MergeGoGrantSchema.Type;
+
+export const GrantedMergeGoSchema = Schema.Struct({
+  project: Schema.Struct({ installation: Schema.String, id: Schema.String }),
+  projectName: Schema.String,
+  branch: Schema.String,
+  mrs: Schema.Array(Schema.String),
+  head: Schema.String,
+  at: Schema.String,
+});
+export type GrantedMergeGo = typeof GrantedMergeGoSchema.Type;
+
+export const GRANTED_MERGE_GO = "granted-merge-go.json";
+export const decodeGrantedMergeGo = Schema.decodeOption(
+  Schema.fromJsonString(GrantedMergeGoSchema),
+);
+export const encodeGrantedMergeGo = Schema.encodeEffect(
+  Schema.fromJsonString(GrantedMergeGoSchema),
+);
 
 export const MergeOutcomeSchema = Schema.Union([
   Schema.TaggedStruct("Merged", { sha: Schema.String }),

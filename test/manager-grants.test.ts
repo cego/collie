@@ -61,7 +61,7 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
             project,
             effort: "low",
             wake: { routine: "next" },
-            grants: { merge_shared: "ask" },
+            grants: { future_grant: "ask" },
           },
           "h-1",
         );
@@ -99,7 +99,8 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
         expect(narrowed?.grants).toMatchObject({
           heal: "ask",
           start: "own",
-          merge_shared: "ask",
+          merge_shared: "own",
+          future_grant: "ask",
         });
         const lift = yield* actAs(manager, { kind: "release", run }, "m-3");
         expect(lift?.state).toBe("skipped");
@@ -131,7 +132,8 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
         expect(restored?.state).toBe("applied");
         expect(restored?.grants).toMatchObject({
           heal: "own",
-          merge_shared: "ask",
+          merge_shared: "own",
+          future_grant: "ask",
         });
         const told = yield* until(
           () => sendsTo(core, terminal),
@@ -169,6 +171,7 @@ test("an agent narrows a Manager's grant but cannot widen it, the next act sees 
           heal: "own",
           answer: "own",
           past_usage: "own",
+          merge_shared: "own",
           locked: ["merge_default", "release", "stage"],
         });
       }),

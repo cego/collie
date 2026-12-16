@@ -671,6 +671,15 @@ export const TaskView = Schema.Struct({
       shared: Schema.optionalKey(Schema.String),
       // WARNING: the revert merge request that last merged over its work, where one did.
       reverted: Schema.optionalKey(Schema.Struct({ mr: Schema.String })),
+      // WARNING: present when the Project Manager merged this Task into a shared branch under merge_shared.
+      merge: Schema.optionalKey(
+        Schema.Struct({
+          by: Schema.Literal("manager"),
+          entry: Schema.String,
+          at: Schema.String,
+          sha: Schema.String,
+        }),
+      ),
     }),
   ),
   // WARNING: present only while the Task's chat terminal is live on core.
@@ -725,6 +734,8 @@ export const ManagerLogReceipt = Schema.Struct({
   installation: Schema.optionalKey(Schema.String),
   filed: Schema.optionalKey(Schema.Array(FilingSchema)),
   revision: Schema.optionalKey(RunRevision),
+  sha: Schema.optionalKey(Schema.String),
+  head: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "ManagerLogReceipt" });
 
 export const LoggedAction = Schema.StructWithRest(Schema.Struct({ kind: Schema.String }), [
@@ -742,6 +753,7 @@ export const ManagerLogEntry = Schema.Struct({
   id: Schema.String,
   at: Schema.String,
   kind: Schema.Literals(["acted", "escalated"]),
+  title: Schema.optionalKey(Schema.String),
   escalation: Schema.optionalKey(Escalation),
   act: Schema.optionalKey(LoggedAction),
   grant: Schema.optionalKey(Schema.String),
