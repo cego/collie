@@ -790,13 +790,16 @@ fn ended_said(p: &Placed<'_>, now: f64, offset: &dyn Fn(f64) -> i64) -> String {
     )
 }
 
-fn ending(task: &Task) -> &'static str {
+fn ending(task: &Task) -> String {
+    if let Some(target) = task.target.as_ref().filter(|t| t.reverted.is_some()) {
+        return format!("Reverted on {}", target.branch);
+    }
     match task.state {
-        _ if task.landed => "Landed",
-        State::Failed => "Failed",
-        State::Stopped => "Stopped",
-        State::Abandoned => "Abandoned",
-        _ => "Finished",
+        _ if task.landed => "Landed".into(),
+        State::Failed => "Failed".into(),
+        State::Stopped => "Stopped".into(),
+        State::Abandoned => "Abandoned".into(),
+        _ => "Finished".into(),
     }
 }
 
@@ -818,7 +821,8 @@ fn done_title(k: &Kit, name: &str, unseen: bool) -> El {
 
 /// When a Done row ended: just `time` when it Landed, else how it ended too.
 fn done_time(k: &Kit, task: &Task, time: String) -> El {
-    let said = if task.landed {
+    let reverted = task.target.as_ref().is_some_and(|t| t.reverted.is_some());
+    let said = if task.landed && !reverted {
         time
     } else {
         format!("{} {time}", ending(task))
@@ -1213,6 +1217,7 @@ pub(crate) fn label_of(action: &CardAction, primary: bool) -> Option<String> {
             mr.url()?;
             cards::open_mr_label(mr, primary, named.as_deref())
         }
+        CardAction::ApproveMr { tag, .. } => format!("Open {tag} to approve"),
         CardAction::Offer(offer) => offer.unavailable.as_ref().map_or_else(
             || offer.title.clone(),
             |why| format!("{} — {why}", offer.title),
@@ -1495,7 +1500,11 @@ pub(crate) fn card_menu(
         let item = MenuItem::new(label)
             .danger(action == CardAction::Stop)
             .disabled(
-                (!live && !matches!(action, CardAction::OpenMr { .. }))
+                (!live
+                    && !matches!(
+                        action,
+                        CardAction::OpenMr { .. } | CardAction::ApproveMr { .. }
+                    ))
                     || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
             );
         let item = if action == CardAction::Archive {
@@ -1625,16 +1634,20 @@ pub(crate) fn card_menu(
 pub(crate) fn state_chip(k: &Kit, task: &Task, id: &str) -> El {
     let needs = needs_you(task);
     let state = Status::of_task(task);
-    let said = if needs {
+    let approval = cards::active_approval(task);
+    let said = if let Some(approval) = approval {
+        cards::approval_wait_label(approval)
+    } else if needs {
         format!("Needs you · {}", cards::needs_why(task))
     } else {
-        cards::card_state_label(task).to_string()
+        cards::card_state_label(task)
     };
+    let mine = approval.is_some_and(|a| a.mine == Some(true));
     pill(
         k,
         "state",
         &said,
-        if needs {
+        if needs || mine {
             Some(&k.c.warning)
         } else {
             status::soft(k, state.tone())

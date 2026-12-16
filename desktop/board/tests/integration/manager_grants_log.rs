@@ -801,3 +801,172 @@ fn task_and_project_escalations_show_recommended_first_send_option_and_settle() 
     assert!(!shows(&rt, "esc-opt-p-task-esc-release"));
     assert!(!shows(&rt, "rail-esc-opt-p-proj-esc-wait"));
 }
+
+#[test]
+fn merge_shared_grant_row_appears_only_when_served_and_toggling_sends_manager_set() {
+    let harness_without = Harness::<App>::new();
+    let (mut rt_without, mut at_without) = opened(
+        &harness_without,
+        face(json!({ "grants": grants(json!({})) })),
+        json!({}),
+        report(json!({})),
+    );
+    tap(&mut rt_without, "manager-tab-grants", &mut at_without);
+    rt_without.frame_at(at_without);
+
+    assert!(!shows(&rt_without, "manager-grant-merge_shared"));
+    assert!(!said(&rt_without, "Merge into a shared branch"));
+    assert!(said(
+        &rt_without,
+        "including a shared branch's final merge request"
+    ));
+
+    let harness = Harness::<App>::new();
+    let (mut rt, mut at) = opened(
+        &harness,
+        face(json!({ "grants": grants(json!({ "merge_shared": "own" })) })),
+        json!({}),
+        report(json!({})),
+    );
+    tap(&mut rt, "manager-tab-grants", &mut at);
+    rt.frame_at(at);
+
+    assert!(shows(&rt, "manager-grant-merge_shared"));
+    assert!(said(&rt, "Merge into a shared branch"));
+    assert!(said(
+        &rt,
+        "A Task's merge request into a shared branch, as soon as the forge allows it: its branch protection, required approvals and required pipelines. Collie adds no rule of its own. Logged with Revert the merge. Never into the default branch."
+    ));
+    assert!(is_checked(&rt, "manager-grant-merge_shared-own"));
+
+    rt.update(|_, tx| tx.scroll_to_y("manager-side", 240.0));
+    rt.frame_at(at);
+    tap(&mut rt, "manager-grant-merge_shared-ask", &mut at);
+    tap(&mut rt, "manager-grant-merge_shared-own", &mut at);
+    assert_eq!(
+        acted(&harness)[1..],
+        [
+            json!({ "_tag": "ManagerSet", "project": "pay", "grants": { "merge_shared": "ask" } }),
+            json!({ "_tag": "ManagerSet", "project": "pay", "grants": { "merge_shared": "own" } }),
+        ]
+    );
+}
+
+#[test]
+fn merge_shared_log_entry_shows_title_and_grant_chip() {
+    let harness = Harness::<App>::new();
+    let log_marker = json!({ "latest": "log-merge-1", "count": 1, "revision": 1 });
+    let read = report(json!({
+        "log": {
+            "entries": [{
+                "id": "log-merge-1",
+                "at": "2026-12-09T11:30:00.000Z",
+                "kind": "acted",
+                "grant": "merge_shared",
+                "title": "Merged !713 into feature/checkout-v2",
+                "why": "The forge allowed the merge into feature/checkout-v2: approved by carol; pipeline passed",
+                "evidence": ["!713", "approved by carol", "pipeline passed"],
+                "receipt": {
+                    "request": "req-merge-1",
+                    "state": "applied",
+                    "note": "Merged !713 into feature/checkout-v2",
+                    "sha": "abc1234567890"
+                },
+                "undo": {
+                    "label": "Revert the merge",
+                    "action": { "kind": "start" }
+                }
+            }],
+            "count": 1
+        }
+    }));
+    let (mut rt, mut at) = opened(
+        &harness,
+        face(json!({ "log": log_marker })),
+        json!({}),
+        read,
+    );
+    tap(&mut rt, "manager-tab-log", &mut at);
+    rt.frame_at(at);
+
+    assert!(said(&rt, "Merged !713 into feature/checkout-v2"));
+    assert!(said(&rt, "Merge into a shared branch"));
+    assert!(said(&rt, "Revert the merge"));
+}
+
+#[test]
+fn merge_shared_log_entry_undo_asks_confirmation_before_sending_manager_undo() {
+    let harness = Harness::<App>::new();
+    let log_marker = json!({ "latest": "log-merge-1", "count": 1, "revision": 1 });
+    let read = report(json!({
+        "log": {
+            "entries": [{
+                "id": "log-merge-1",
+                "at": "2026-12-09T11:30:00.000Z",
+                "kind": "acted",
+                "grant": "merge_shared",
+                "title": "Merged !713 into feature/checkout-v2",
+                "why": "The forge allowed the merge into feature/checkout-v2: approved by carol; pipeline passed",
+                "evidence": [
+                    "https://gitlab.example/cego/monorepo/-/merge_requests/713",
+                    "approved by carol",
+                    "pipeline passed"
+                ],
+                "receipt": {
+                    "request": "req-merge-1",
+                    "state": "applied",
+                    "note": "Merged !713 into feature/checkout-v2",
+                    "sha": "abc1234567890"
+                },
+                "undo": {
+                    "label": "Revert the merge",
+                    "action": { "kind": "start" }
+                }
+            }],
+            "count": 1
+        }
+    }));
+    let (mut rt, mut at) = opened(
+        &harness,
+        face(json!({ "log": log_marker })),
+        json!({}),
+        read,
+    );
+    tap(&mut rt, "manager-tab-log", &mut at);
+    rt.frame_at(at);
+
+    let before = acted(&harness).len();
+    tap(&mut rt, "manager-log-undo-log-merge-1", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        acted(&harness).len(),
+        before,
+        "clicking Revert the merge in Manager Log must ask before dispatching ManagerUndo"
+    );
+    assert!(said(
+        &rt,
+        "Collie opens a merge request on feature/checkout-v2 that reverts !713. It never rewrites the branch or force-pushes."
+    ));
+
+    tap(&mut rt, "revert-merge-cancel", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(acted(&harness).len(), before);
+    assert!(rt.state.board.dialog.is_none());
+
+    tap(&mut rt, "manager-log-undo-log-merge-1", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    tap(&mut rt, "revert-merge-confirm", &mut at);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        acted(&harness)[before..],
+        [json!({
+            "_tag": "ManagerUndo",
+            "project": "pay",
+            "entry": "log-merge-1"
+        })]
+    );
+}

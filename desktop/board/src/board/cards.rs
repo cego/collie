@@ -5,7 +5,8 @@
 use super::model::{can_resume, is_settled};
 use crate::status::Status;
 use collie_desktop_protocol::generated::{
-    Action, Decision, Flow, Glyph, GlyphState, Kind, Mr, MrState, Offer, Park, State, Target, Task,
+    Action, ApprovalRule, ApprovalRuleKind, Decision, Flow, Glyph, GlyphState, Kind, Mr, MrState,
+    Offer, Park, State, Target, Task, TaskApproval,
 };
 
 /// A merge request reference: `host/group/project` (none for an old bare iid) and its number.
@@ -197,6 +198,10 @@ pub enum CardAction {
         mr: MrRef,
         named: Option<String>,
     },
+    ApproveMr {
+        tag: String,
+        url: String,
+    },
     Offer(Offer),
     ReleaseSet,
     CheckOutput,
@@ -379,7 +384,8 @@ impl MenuGroup {
             | CardAction::HandToCollie
             | CardAction::GoToTab
             | CardAction::ChatAboutTask
-            | CardAction::OpenMr { .. } => MenuGroup::Open,
+            | CardAction::OpenMr { .. }
+            | CardAction::ApproveMr { .. } => MenuGroup::Open,
             CardAction::Steer | CardAction::Attach | CardAction::CheckOutput => MenuGroup::Guide,
             CardAction::Offer(_)
             | CardAction::ReleaseSet
@@ -481,6 +487,14 @@ pub fn primary_action(task: &Task) -> Option<CardAction> {
     }
     if let Some(Some(park)) = &task.park {
         return Some(step_left(park, Some(task)));
+    }
+    if let Some(approval) = active_approval(task).filter(|a| a.mine == Some(true))
+        && let Some(url) = mr_url(&approval.mr)
+    {
+        return Some(CardAction::ApproveMr {
+            tag: mr_tag(&approval.mr),
+            url,
+        });
     }
     if matches!(task.state, State::Active | State::Quiet) {
         return Some(CardAction::GoToTab);
@@ -699,12 +713,75 @@ pub fn state_label(state: &State) -> &'static str {
     }
 }
 
+pub fn mr_tag(raw: &str) -> String {
+    read_mr_ref(raw)
+        .map(|r| format!("{}{}", if r.github() { '#' } else { '!' }, r.iid))
+        .unwrap_or_else(|| raw.to_string())
+}
+
+pub fn mr_url(raw: &str) -> Option<String> {
+    read_mr_ref(raw).and_then(|r| r.url()).or_else(|| {
+        (raw.starts_with("https://") || raw.starts_with("http://")).then(|| raw.to_string())
+    })
+}
+
+pub fn active_approval(task: &Task) -> Option<&TaskApproval> {
+    (task.queued != Some(true)
+        && task.decision.is_none()
+        && !matches!(task.park, Some(Some(_)))
+        && task.held.is_none()
+        && !is_settled(&task.state))
+    .then_some(task.approval.as_ref())
+    .flatten()
+}
+
+pub fn approval_needed(approval: &TaskApproval) -> u64 {
+    let deficit = |rule: &ApprovalRule| (rule.required - rule.given).max(0.0).ceil() as u64;
+    let branch = approval
+        .rules
+        .iter()
+        .filter(|rule| rule.kind == ApprovalRuleKind::Branch)
+        .map(deficit)
+        .max()
+        .unwrap_or(0);
+    let other: u64 = approval
+        .rules
+        .iter()
+        .filter(|rule| rule.kind != ApprovalRuleKind::Branch)
+        .map(deficit)
+        .sum();
+    branch.max(other).max(1)
+}
+
+pub fn approval_count_said(approval: &TaskApproval) -> String {
+    match approval_needed(approval) {
+        1 => "1 approval".into(),
+        n => format!("{n} approvals"),
+    }
+}
+
+pub fn approval_wait_label(approval: &TaskApproval) -> String {
+    if approval.mine == Some(true) {
+        "Needs your approval".into()
+    } else {
+        format!("Waits for {}", approval_count_said(approval))
+    }
+}
+
 pub fn card_state_label(task: &Task) -> String {
     let status = Status::of_task(task);
+    if status == Status::Done
+        && let Some(target) = task.target.as_ref().filter(|t| t.reverted.is_some())
+    {
+        return format!("Reverted on {}", target.branch);
+    }
     if let (Status::Done, Some(MrState::Merged), Some(target)) =
         (status, &task.mr_state, &task.target)
     {
         return format!("Merged into {}", target.branch);
+    }
+    if let Some(approval) = active_approval(task) {
+        return approval_wait_label(approval);
     }
     match status {
         Status::Queued | Status::Parked | Status::Held | Status::Ready => status.label().into(),

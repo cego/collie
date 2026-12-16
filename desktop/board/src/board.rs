@@ -229,6 +229,13 @@ pub enum Dialog {
         shown: [f32; 2],
         end: f32,
     },
+    RevertMerge {
+        installation: String,
+        project: String,
+        entry: String,
+        mr: String,
+        branch: String,
+    },
 }
 
 /// A card's answer Desktop holds until Undo can no longer take it back.
@@ -1045,7 +1052,21 @@ impl App {
                 if tag == "ManagerTell" {
                     self.manager_told(&again.request, &again.action, true);
                 }
+                let refreshed_merge = if tag == "ManagerUndo" {
+                    let project = again.action["project"].as_str();
+                    let entry = again.action["entry"].as_str();
+                    self.refresh_merge_entry(&again.installation, project, entry)
+                } else {
+                    false
+                };
+                let undo_for_loaded_manager = tag == "ManagerUndo"
+                    && !refreshed_merge
+                    && self.pages.manager.project.as_ref().is_some_and(|scope| {
+                        scope.installation == again.installation
+                            && again.action["project"].as_str() == Some(scope.id.as_str())
+                    });
                 if (saved.is_some() && saved == self.nav.scope)
+                    || undo_for_loaded_manager
                     || (tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager)
                 {
                     crate::pages::manager::Manager::read(self);
@@ -1511,6 +1532,9 @@ impl App {
                 if let Some(url) = mr.url() {
                     self.open_link(url);
                 }
+            }
+            CardAction::ApproveMr { url, .. } => {
+                self.open_link(url.clone());
             }
             // An offer of another Run of the Task is that Run's to make.
             CardAction::Offer(offer) => {
@@ -2061,6 +2085,23 @@ impl App {
         let installation = installation.clone();
         self.board.dialog = None;
         self.act(&installation, action, None);
+    }
+
+    pub fn confirm_revert_merge(&mut self) {
+        let Some(Dialog::RevertMerge {
+            installation,
+            project,
+            entry,
+            ..
+        }) = self.board.dialog.take()
+        else {
+            return;
+        };
+        self.act(
+            &installation,
+            json!({ "_tag": "ManagerUndo", "project": project, "entry": entry }),
+            None,
+        );
     }
 
     pub fn review(&mut self, key: &str) {
