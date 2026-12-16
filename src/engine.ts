@@ -220,14 +220,7 @@ import {
   recoveryLine,
 } from "./park-cause";
 import { healOn, healRequest, healerFor, passedOver } from "./heal";
-import type {
-  Metrics,
-  Solution,
-  Answered,
-  Controlled,
-  MrRef,
-  RequestConflict,
-} from "./board-model";
+import type { Metrics, Solution, Answered, Controlled, MrRef } from "./board-model";
 import {
   forgeOfRef,
   mrId,
@@ -292,7 +285,19 @@ import {
 } from "./intent";
 import type { IntentSeed } from "./intent";
 import { latest, readDispositions } from "./disposition";
-import { openFindingsIn } from "./output";
+import { canonical } from "./canonical";
+import { isRecord } from "./schema";
+import {
+  changingFindings,
+  Selection,
+  chooseFindings,
+  findingGoal,
+  finishSelection,
+  findingsWithStatus,
+  OPEN_FINDINGS,
+  materializeFindings,
+  projectFindings,
+} from "./finding-status";
 import {
   changeKey,
   changeOfKey,
@@ -328,7 +333,7 @@ import type {
   StillArchived,
   StoreApi,
 } from "./store";
-import { HostRefused, RequestedBy, RunReport, namedOption } from "./board-model";
+import { HostRefused, RequestConflict, RequestedBy, RunReport, namedOption } from "./board-model";
 import { lastPushOf, recordPush } from "./pushes";
 import type { Disposition, TaskApproval } from "./board-model";
 import {
@@ -1057,6 +1062,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** What the host lends a workflow. Hold and stop are read fresh on every replay. */
   export interface HostApi {
+    readonly findings: (runId: string) => Effect.Effect<ReadonlyArray<{ readonly id?: string; readonly judgement?: string; readonly status?: string; readonly disposition?: { readonly status: "open" | "dismissed" | "taken"; readonly run?: string } }>>;
     readonly reviewFix: (runId: string, target: string) => Effect.Effect<{ readonly owned: boolean; readonly head: string; readonly reviewed: string; readonly lineage: ReadonlyArray<string>; readonly following: boolean }>;
     readonly reviewScope: (runId: string, source: string, outcome: string, risks: string) => Effect.Effect<ReviewScope | null>;
     readonly recordReview: (runId: string, scope: ReviewScope | null, base: string, review: SynthesisReport) => Effect.Effect<void>;
@@ -2189,6 +2195,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly findings?: ReadonlyArray<Finding>;
     /** The head the findings were reviewed at. */
     readonly reviewed?: string;
+    readonly selection?: string;
     /** The outgoing agent's last Output. */
     readonly said?: Outgoing;
     /** One line per accepted Slice. */
@@ -2263,6 +2270,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | "diff-target"
     | "branch"
     | "merge-request"
+    | "finding"
     | "started-with";
 
   export interface FollowUp {
@@ -2275,6 +2283,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly when: "succeeded" | "failed" | "always";
     /** What Collie fills in from the Run itself; the rest is the caller's to give. */
     readonly inputs?: Readonly<Record<string, Source>>;
+    readonly selects?: "many" | "one";
     /** A further condition on the facts, where how it ended is not the whole of it. */
     readonly eligible?: (facts: ActionFacts) => boolean;
     readonly given?: OfferGiven;
@@ -2319,6 +2328,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly eligible: (facts: ActionFacts) => boolean;
     /** What Collie fills in from the Run itself; the rest is the caller's to give. */
     readonly inputs?: Readonly<Record<string, Source>>;
+    readonly selects?: "many" | "one";
     readonly given?: OfferGiven;
     readonly ships?: Ships;
     /** What taking it does, which a front door shows and asks about before taking it. */
@@ -2339,6 +2349,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     severity: string;
     title: string;
     detail?: string;
+    evidence?: string;
+    basis?: string;
+    suggested?: string;
+    report?: string;
     internal?: boolean;
     forge?: boolean;
     /** A reviewer's answer to the implementer's reason for disputing this finding. */
@@ -2533,7 +2547,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     outstanding: ReadonlyArray<Finding>,
   ): Effect.Effect<void, never, FileSystem.FileSystem>;
 
-  /** The findings of the review the Run that owns this directory left, or none. */
+  export function identified(dir: string, findings: ReadonlyArray<Finding>): ReadonlyArray<Finding & { id: string }>;
+  /** The findings this Run left, or none. */
   export function findingsIn(
     dir: string,
   ): Effect.Effect<ReadonlyArray<Finding>, never, FileSystem.FileSystem>;
@@ -2992,7 +3007,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** Where the work to be done was described. */
   export interface WorkSource {
-    readonly kind: "plan-dir" | "linear" | "text" | "review" | "followup" | "mr" | "branch" | "worktree";
+    readonly kind: "plan-dir" | "linear" | "text" | "review" | "findings" | "followup" | "mr" | "branch" | "worktree";
     readonly value: string;
     readonly source: string;
     readonly label?: string;
@@ -3030,6 +3045,7 @@ export function declaredByModule(metadata: WorkflowMetadata | undefined) {
     arguments: jsonSchemaFor(Schema.Struct(action.arguments)).document,
     kind: "action" as const,
     inputs: action.inputs ?? {},
+    selects: action.selects,
     given: action.given,
     ships: action.ships,
     confirm: action.confirm,
@@ -3044,6 +3060,7 @@ export function declaredByModule(metadata: WorkflowMetadata | undefined) {
     kind: "follow-up" as const,
     entry: offer.entry,
     inputs: offer.inputs ?? {},
+    selects: offer.selects,
     given: offer.given,
     ships: offer.ships,
     confirm: offer.confirm,
@@ -3324,6 +3341,13 @@ const ended = (runId: string, status: typeof RunStatus.Type) =>
       const records = yield* Effect.serviceOption(RunRecords);
       if (Option.isNone(records)) {
         return yield* Effect.die(`${runId} ended with no records to keep it`);
+      }
+      const host = yield* Effect.serviceOption(Host);
+      if (Option.isSome(host)) {
+        yield* findingsWithStatus(runDir(host.value.dir, runId)).pipe(
+          Effect.flatMap((findings) => projectFindings(runId, findings)),
+          Effect.provideService(RunRecords, records.value),
+        );
       }
       yield* records.value.put(runId, TERMINAL, asJsonText(status));
       // WARNING: requests its agents made after their last delivery are read nowhere else.
@@ -5679,6 +5703,8 @@ export const hostLayer: (options: {
           })),
         );
       const host = Host.of({
+        findings: (runId) =>
+          under(findingsWithStatus(runDir(dir, runId)).pipe(Effect.provideContext(bun))),
         reviewFix: (runId, target) =>
           under(
             reviewFacts(store, dir, runId, target, (ref, cwd) =>
@@ -7089,6 +7115,32 @@ export const hostLayer: (options: {
                 reason: `could not read ${mrLabel(asked.target)}: ${panel.reason}`,
               });
             }
+            const id = mrId(asked.target);
+            if (id !== null && panel.head !== null) {
+              yield* Effect.gen(function* () {
+                const requests = yield* MergeRequests;
+                const existing = (yield* requests.entries).get(id);
+                if (existing !== undefined && existing.head !== panel.head) {
+                  const now = yield* nowIso;
+                  yield* requests.merge(
+                    new Map([
+                      [
+                        id,
+                        {
+                          ...existing,
+                          head: panel.head,
+                          author: panel.author,
+                          source: panel.sourceBranch,
+                          draft: panel.state === "draft",
+                          read: now,
+                          asked: now,
+                        },
+                      ],
+                    ]),
+                  );
+                }
+              }).pipe(Effect.provideContext(bun));
+            }
             const read = readingOf(panel);
             const discussion = asked.replies
               ? yield* reviewForge(forgeOf(ref).readReview(ref, asked.cwd, runShell))
@@ -8469,6 +8521,9 @@ const Cut = Schema.Struct({
 type Cut = typeof Cut.Type;
 
 const Placing = Schema.Struct({
+  invoked: Schema.optionalKey(Schema.String),
+  direct: Schema.optionalKey(Schema.String),
+  selection: Schema.optionalKey(Selection),
   requestedBy: Schema.optional(RequestedBy),
   heals: Schema.optionalKey(Schema.String),
   started: Schema.optional(StartedSchema),
@@ -9109,6 +9164,8 @@ export interface RegistryApi {
     readonly attachments?: ReadonlyArray<string> | undefined;
     readonly started?: Started | undefined;
     readonly head?: string | undefined;
+    readonly by?: string;
+    readonly caller?: string;
     readonly reviewed?: Readonly<Record<string, string>> | undefined;
   }) => Effect.Effect<Admitted, HostRefused | RequestConflict, HostServices>;
   readonly routed: (
@@ -9117,6 +9174,15 @@ export interface RegistryApi {
 }
 
 export interface StartOptions {
+  readonly by?: string | undefined;
+  readonly caller?: string | undefined;
+  readonly invoked?: string;
+  readonly taking?: {
+    readonly offer: string;
+    readonly mode: "many" | "one";
+    readonly given?: Schema.Json | undefined;
+    readonly field?: string | undefined;
+  };
   readonly requestedBy?: RequestedBy;
   readonly heals?: string;
   readonly started?: Started;
@@ -10247,9 +10313,19 @@ const makeRegistry: (
         });
   };
 
+  const finishTaken = (row: RunRow) => {
+    const selection = decodedRowFieldsOf(row).placing?.selection;
+    return selection === undefined
+      ? Effect.void
+      : finishSelection(runDir(dir, selection.source), selection, row.run, row.admitted).pipe(
+          Effect.provideContext(bun),
+        );
+  };
+
   const placeAdmission = Effect.fn("Engine.placeAdmission")(function* (admission: Admission) {
     const claimed = yield* store.admit(admission);
     const row = yield* placeClaimed(claimed.row, claimed.fresh);
+    yield* finishTaken(row);
     if (claimed.fresh || liveExecutions.has(row.execution)) {
       remember(row);
     }
@@ -10586,7 +10662,7 @@ const makeRegistry: (
         Effect.flatMap((now) =>
           now === null || now.accepted !== null
             ? Effect.succeed(false)
-            : placeClaimed(now, false).pipe(Effect.flatMap(handOver)),
+            : placeClaimed(now, false).pipe(Effect.tap(finishTaken), Effect.flatMap(handOver)),
         ),
         Effect.catchTag("HostRefused", (failure) =>
           Effect.logWarning(`${row.run} was not started: ${failure.reason}`).pipe(Effect.as(false)),
@@ -10664,7 +10740,11 @@ const makeRegistry: (
     );
 
   // WARNING: only a Live Run's engine status is kept; a History Run's is read and dropped.
-  const liveExecutions = new Set(Arr.map(yield* store.runs, (row) => row.execution));
+  const initialRuns = yield* store.runs;
+  const liveExecutions = new Set(Arr.map(initialRuns, (row) => row.execution));
+  const initialIds = Arr.map(initialRuns, (row) => row.run);
+  yield* materializeFindings(dir, initialIds).pipe(Effect.provideContext(bun));
+  yield* Effect.forEach(yield* store.pending, finishTaken, { discard: true });
   const finished = new Map<string, typeof RunStatus.Type>();
   const shared: KeptViews | undefined =
     options?.keep === undefined ? undefined : { revision: options.keep.revision, views: new Map() };
@@ -12063,7 +12143,10 @@ const makeRegistry: (
           offer.arguments,
           new Set([
             ...Rec.keys(offer.given ?? {}),
-            ...Rec.keys(Rec.filter(target?.hints ?? {}, (hint) => hint === "internal")),
+            ...Arr.filter(
+              Rec.keys(Rec.filter(target?.hints ?? {}, (hint) => hint === "internal")),
+              (name) => !(offer.selects !== undefined && name === "findings"),
+            ),
           ]),
         ),
       })),
@@ -12140,7 +12223,7 @@ const makeRegistry: (
       nothingToLand: (yield* runRecords.fact(runId, NOTHING_TO_LAND)) !== null,
       planIssues: yield* planIssuesIn(where),
       disposed: disposition !== null,
-      openFindings: yield* openFindingsIn(where),
+      openFindings: Number(yield* runRecords.fact(runId, OPEN_FINDINGS)),
       diffTarget: pointedAt(generation, input),
       claim: yield* claimOf(runId),
     };
@@ -12198,8 +12281,10 @@ const makeRegistry: (
       }
     }
     const refused = new Map<string, string>();
+    const pending = new Set<string>();
     if (unread !== null) {
       for (const offer of generation.offers) {
+        pending.add(offer.id);
         refused.set(offer.id, `${unread} is still being read from its forge; offered once it is`);
       }
     }
@@ -12230,6 +12315,7 @@ const makeRegistry: (
             : yield* Context.get(bun, ConnectionRows).of({ id, cwd }));
         if (reading === null) {
           if (!refused.has(offer.id)) {
+            pending.add(offer.id);
             refused.set(offer.id, `${id} is still being read; offered once it is`);
           }
           continue;
@@ -12314,17 +12400,25 @@ const makeRegistry: (
         Rec.toEntries(offer.inputs),
         ([, source]) => source === "merge-request",
       );
+      const targetFields = Arr.filter(
+        Rec.toEntries(offer.inputs),
+        ([, source]) => source === "diff-target",
+      );
       const withMr = mr !== null && fields.length > 0;
+      const withTarget = facts.diffTarget !== null && targetFields.length > 0;
       if (withMr && (merged === "merged" || merged === "on-stage" || merged === "in-prod")) {
         refused.set(offer.id, `${mr} is merged`);
       }
       const workflow = offer.workflow === SELF ? generation.id : offer.workflow;
+      if (offer.selects !== undefined && !withMr && !withTarget) {
+        continue;
+      }
       for (const candidate of runs) {
         if (candidate.workflow !== workflow || candidate.request === request) {
           continue;
         }
         if (candidate.parent !== runId) {
-          if (!withMr) {
+          if (!withMr && !withTarget) {
             continue;
           }
           const given = yield* decodeInput(candidate.input).pipe(
@@ -12333,21 +12427,28 @@ const makeRegistry: (
               return none;
             }),
           );
-          if (!Arr.some(fields, ([name]) => given[name] === mr)) {
+          const sameMr = withMr && Arr.some(fields, ([name]) => given[name] === mr);
+          const sameTarget =
+            withTarget &&
+            Arr.some(targetFields, ([name]) => sameChange(given[name], facts.diffTarget));
+          if (!sameMr && !sameTarget) {
             continue;
           }
         }
         if (yield* hasEnded(candidate.run)) {
           continue;
         }
+        if (!refused.has(offer.id)) {
+          pending.add(offer.id);
+        }
         refused.set(
           offer.id,
-          `a ${offer.title}${withMr ? ` of ${mr}` : ""} is still going: ${candidate.run}`,
+          `a ${offer.title}${withMr ? ` of ${mr}` : withTarget ? ` of ${facts.diffTarget}` : ""} is still going: ${candidate.run}`,
         );
         break;
       }
     }
-    return { row, generation, facts, where, refused, input };
+    return { row, generation, facts, where, refused, pending, input };
   });
 
   const connectionIds = Effect.fn("Engine.Registry.connectionIds")(function* (
@@ -12544,13 +12645,174 @@ const makeRegistry: (
     return { request, launch, settled, provenance, payload, approved };
   });
 
+  const conflict = (request: string, row: RunRow) =>
+    new RequestConflict({
+      request,
+      reason: `request "${request}" is already ${row.run}, started with other arguments`,
+    });
+  const replay = Effect.fn("Engine.replay")(function* (row: RunRow) {
+    if (row.accepted === null) {
+      yield* recoverAdmission(row);
+    } else {
+      yield* finishTaken(row);
+    }
+    return { runId: row.run, registration: row.generation, execution: row.execution, fresh: false };
+  });
+
   const startWork = Effect.fn("Engine.Registry.start")(function* (options: StartOptions) {
     const generation = options.generation;
     const runId = options.runId ?? `run-${pipe(yield* random.uuidV4(), Str.slice(0, 8))}`;
+    const previousClaim = yield* store.requested(options.request);
+    const previous = previousClaim === null ? undefined : decodedRowFieldsOf(previousClaim).placing;
+    if (
+      previousClaim !== null &&
+      previous?.invoked !== undefined &&
+      previous.invoked !== options.invoked
+    ) {
+      return yield* conflict(options.request, previousClaim);
+    }
+    let selection: Selection | undefined;
+    let effective = options;
+    if (options.taking?.mode === "one") {
+      if (previousClaim !== null && previous?.selection !== undefined) {
+        return yield* replay(previousClaim);
+      }
+      const source = options.parent;
+      const goalField = options.taking.field;
+      if (source === undefined || source === null || goalField === undefined) {
+        return yield* new HostRefused({ reason: "Single-finding offer is missing its source" });
+      }
+      const sourcePath = runDir(dir, source);
+      const [id] = yield* chooseFindings(sourcePath, options.taking.given, "one");
+      const found = Arr.findFirst(
+        yield* findingsWithStatus(sourcePath).pipe(Effect.provideContext(bun)),
+        (one) => one.id === id,
+      );
+      if (Option.isNone(found)) {
+        return yield* new HostRefused({
+          reason: "Choose exactly one actionable finding ID on this Run",
+        });
+      }
+      const goal = yield* findingGoal(source, sourcePath, found.value).pipe(
+        Effect.provideContext(bun),
+      );
+      effective = { ...options, input: { ...options.input, [goalField]: goal } };
+      selection = {
+        source,
+        ids: [id!],
+        offer: options.taking.offer,
+        by: options.by ?? options.request,
+      };
+    }
     const { request, launch, settled, provenance, payload, approved } = yield* settleStart(
-      options,
+      effective,
       runId,
     );
+    const field = fieldWith(generation.hints, "work-source");
+    const plan = field === undefined ? undefined : settled.input[field];
+    const direct =
+      "findings" in generation.fields && options.invoked === undefined
+        ? canonical({
+            workflow: generation.id,
+            project: options.project,
+            input: settled.input,
+            options: launch,
+            task: options.task,
+            parent: options.parent,
+            attachments: options.attachments ?? [],
+            caller: options.caller,
+          })
+        : "";
+    if (previousClaim !== null && previous?.selection !== undefined) {
+      if (previous.direct !== direct) {
+        return yield* conflict(options.request, previousClaim);
+      }
+      return yield* replay(previousClaim);
+    }
+    if (selection === undefined && "findings" in generation.fields) {
+      const selecting = options.taking !== undefined;
+      const path = isText(plan) ? Str.trim(plan) : "";
+      const canonicalPath =
+        path === "" ? "" : yield* fs.realPath(path).pipe(Effect.orElseSucceed(() => ""));
+      const previousId = isText(launch.previous) ? Str.trim(launch.previous) : "";
+      const source = selecting
+        ? options.parent
+        : canonicalPath !== ""
+          ? runOfDir(canonicalPath)
+          : previousId !== ""
+            ? previousId
+            : undefined;
+      const sourcePath = source ? runDir(dir, source) : "";
+      const managed =
+        Boolean(source) &&
+        (canonicalPath === "" || canonicalPath === sourcePath) &&
+        (yield* store.run(source!)) !== null &&
+        (yield* fs.exists(`${sourcePath}/findings.json`).pipe(Effect.orElseSucceed(() => false)));
+      const targetField = fieldWith(generation.hints, "diff-target");
+      const targetValue = targetField === undefined ? undefined : settled.input[targetField];
+      if (!selecting && targetField !== undefined && isText(targetValue)) {
+        for (const candidate of yield* store.runs) {
+          if (candidate.workflow !== generation.id || candidate.request === options.request) {
+            continue;
+          }
+          const given = yield* decodeInput(candidate.input).pipe(
+            Effect.orElseSucceed(() => {
+              const none: Record<string, Schema.Json> = {};
+              return none;
+            }),
+          );
+          const sameSource = source !== undefined && candidate.parent === source;
+          const sameTarget = sameChange(given[targetField], targetValue);
+          if ((sameSource || sameTarget) && !(yield* hasEnded(candidate.run))) {
+            return yield* new HostRefused({
+              reason: `a ${generation.id} of ${targetValue} is still going: ${candidate.run}`,
+            });
+          }
+        }
+        if (source && managed && readMrRef(targetValue) !== null) {
+          const review = yield* Context.get(hostServices, Host).reviewFix(source, targetValue);
+          if (!review.owned) {
+            return yield* new HostRefused({
+              reason: "Collie never pushes to someone else's branch",
+            });
+          }
+          if (review.head === "" || review.head !== review.reviewed) {
+            return yield* new HostRefused({
+              reason: "no finding is open at the current head",
+            });
+          }
+        }
+      }
+      const reviewedHead =
+        source &&
+        targetField !== undefined &&
+        isText(targetValue) &&
+        readMrRef(targetValue) !== null
+          ? Str.trim(
+              yield* fs
+                .readFileString(`${sourcePath}/review-head`)
+                .pipe(Effect.orElseSucceed(() => "")),
+            )
+          : undefined;
+      if (source && (selecting || managed)) {
+        const ids = yield* chooseFindings(
+          sourcePath,
+          settled.input.findings,
+          selecting ? "many" : "direct",
+          reviewedHead,
+        );
+        settled.input.findings = ids;
+        selection = {
+          source,
+          ids,
+          offer: options.taking?.offer ?? generation.id,
+          by: options.by ?? options.request,
+        };
+        if (field !== undefined) {
+          settled.input[field] = sourcePath;
+        }
+      }
+    }
     const following = yield* followRequest({
       workflow: generation.id,
       setting: generation.follows,
@@ -12584,7 +12846,7 @@ const makeRegistry: (
         followed: following.mr,
       };
     }
-    const claimed = yield* claimAndPlace({
+    const admission = claimAndPlace({
       request: following?.request ?? options.request,
       run: runId,
       workflow: generation.id,
@@ -12593,6 +12855,10 @@ const makeRegistry: (
       provenance,
       options: launch,
       placing: encodePlacing({
+        ...(options.invoked === undefined
+          ? { direct: selection ? direct : "" }
+          : { invoked: options.invoked }),
+        ...(selection && { selection }),
         requestedBy: options.requestedBy,
         ...(options.heals !== undefined && { heals: options.heals }),
         started: options.started,
@@ -12604,11 +12870,14 @@ const makeRegistry: (
         ...(options.continues !== undefined && { continues: options.continues }),
       }),
       generation: generation.name,
-      execution: yield* generation.registration.workflow.executionId(payload),
+      execution: yield* generation.registration.workflow.executionId(
+        selection === undefined ? payload : { runId, input: settled.input },
+      ),
       task: options.task ?? null,
       parent: options.parent ?? null,
       attachments: options.attachments,
     });
+    const claimed = yield* selection ? Effect.uninterruptible(admission) : admission;
     yield* freezeApproved({
       dir,
       runId: claimed.row.run,
@@ -12936,11 +13205,12 @@ const makeRegistry: (
     // WARNING: a listing reads each module's kept revision; taking an offer computes it afresh.
     offers: (runId: string) =>
       offeredBy(runId).pipe(
-        Effect.flatMap(({ row, generation, facts, where, refused, input }) =>
+        Effect.flatMap(({ row, generation, facts, where, refused, pending, input }) =>
           Effect.forEach(
             offersFrom(generation.offers, facts, {
               self: generation.id,
               keepUnavailable: true,
+              unread: pending,
               refused,
             }),
             (offer) =>
@@ -12964,8 +13234,68 @@ const makeRegistry: (
       readonly attachments?: ReadonlyArray<string> | undefined;
       readonly started?: Started | undefined;
       readonly head?: string | undefined;
+      readonly by?: string;
+      readonly caller?: string;
       readonly reviewed?: Readonly<Record<string, string>> | undefined;
     }) {
+      const raw = options.input.findings;
+      const parsed = isText(raw) ? asParsedJson(raw) : undefined;
+      const inputGiven =
+        parsed?._tag === "Success" ? { ...options.input, findings: parsed.success } : options.input;
+      const invoked = canonical({
+        caller: options.caller,
+        parent: options.runId,
+        offer: options.offer,
+        input: inputGiven,
+        head: options.head,
+        reviewed: options.reviewed,
+        attachments: options.attachments ?? [],
+      });
+      const claimed = yield* store.requested(options.request);
+      if (claimed !== null) {
+        const receipt = decodedRowFieldsOf(claimed).placing;
+        if (receipt?.invoked === invoked) {
+          return yield* changingFindings(replay(claimed));
+        }
+        if (
+          receipt?.invoked !== undefined ||
+          receipt?.direct !== undefined ||
+          claimed.parent !== options.runId ||
+          !Arr.some(
+            yield* readAudit(runDir(dir, options.runId)).pipe(Effect.orElseSucceed(() => [])),
+            (line) =>
+              line.operation === "invoke" &&
+              line.request === options.request &&
+              canonical({ origin: line.actor.origin, from: line.actor.from }) === options.caller &&
+              isRecord(line.result) &&
+              line.result.runId === claimed.run,
+          )
+        ) {
+          return yield* conflict(options.request, claimed);
+        }
+        const original = decodedRowFieldsOf(claimed).input;
+        if (original.findings !== undefined) {
+          const asked = Option.getOrUndefined(decodeInputOption(claimed.asked ?? ""));
+          const source = runDir(dir, options.runId);
+          const owned = Arr.filter(
+            yield* findingsWithStatus(source).pipe(Effect.provideContext(bun)),
+            (one) =>
+              one.disposition?.run === claimed.run && one.disposition.offer === options.offer,
+          );
+          if (
+            original.plan !== source ||
+            canonical({ findings: original.findings }) !== canonical(inputGiven) ||
+            original[HEAD] !== options.head ||
+            canonical(asked?.attachments ?? []) !== canonical(options.attachments ?? []) ||
+            !Arr.isArray(original.findings) ||
+            !owned.length ||
+            !Arr.every(original.findings, (id) => Arr.some(owned, (one) => one.id === id))
+          ) {
+            return yield* conflict(options.request, claimed);
+          }
+          return yield* replay(claimed);
+        }
+      }
       const { row, generation, facts, where, refused, input } = yield* offeredBy(
         options.runId,
         options.request,
@@ -12988,9 +13318,30 @@ const makeRegistry: (
         });
       }
       const starting = yield* resolve({ project: row.project, id: offer.workflow });
+      const findingField = Option.getOrUndefined(
+        Arr.findFirst(Rec.toEntries(offer.inputs), ([, source]) => source === "finding"),
+      )?.[0];
+      if (
+        offer.selects === "many" &&
+        (!("findings" in starting.fields) ||
+          Arr.some(Rec.keys(options.input), (name) => name !== "findings"))
+      ) {
+        return yield* refusedInput("Give only the selected finding IDs");
+      }
+      if (
+        offer.selects === "one" &&
+        (findingField === undefined ||
+          !(findingField in starting.fields) ||
+          Arr.some(Rec.keys(options.input), (name) => name !== "findings"))
+      ) {
+        return yield* refusedInput("Give only the selected finding IDs");
+      }
       const bound = Arr.findFirst(
         Rec.keys(options.input),
-        (name) => name in (offer.given ?? {}) || starting.hints[name] === "internal",
+        (name) =>
+          name in (offer.given ?? {}) ||
+          (starting.hints[name] === "internal" &&
+            !(offer.selects !== undefined && name === "findings")),
       );
       if (Option.isSome(bound)) {
         return yield* new HostRefused({
@@ -13013,9 +13364,13 @@ const makeRegistry: (
         });
       }
       // WARNING: the caller's own values win over an offer's fill-ins, but a change it names is written as the Run's own.
+      const base = inputsFor(offer, { runId: row.run, runDir: where, facts, input });
+      const merged =
+        offer.selects === "one"
+          ? base
+          : { ...base, ...(offer.selects === "many" ? inputGiven : options.input) };
       const offered = {
-        ...inputsFor(offer, { runId: row.run, runDir: where, facts, input }),
-        ...options.input,
+        ...merged,
         ...Rec.map(
           Rec.filter(
             offer.inputs,
@@ -13077,7 +13432,20 @@ const makeRegistry: (
             ? filled[name] === startedWith[name]
             : stringifyJson(filled[name]) === stringifyJson(startedWith[name]),
         );
-      return yield* startWork({
+      const startingWork = startWork({
+        invoked,
+        by: options.by,
+        caller: options.caller,
+        ...(offer.selects !== undefined && {
+          taking: {
+            offer: offer.id,
+            mode: offer.selects,
+            ...(offer.selects === "one" && {
+              given: inputGiven.findings,
+              field: findingField,
+            }),
+          },
+        }),
         continues: sameWork ? yield* consumedCard(row.run, where) : undefined,
         generation: starting,
         request: options.request,
@@ -13090,9 +13458,15 @@ const makeRegistry: (
         started: options.started,
         options: launch,
       });
+      return yield* offer.selects !== undefined || "findings" in starting.fields
+        ? changingFindings(startingWork)
+        : startingWork;
     }, invoking.withPermits(1)),
 
-    start: startWork,
+    start: (options) =>
+      options.taking !== undefined || "findings" in options.generation.fields
+        ? changingFindings(startWork(options))
+        : startWork(options),
     check: (options) => settleStart(options, "run-check").pipe(Effect.asVoid),
     result: (runId) =>
       lending(

@@ -232,7 +232,27 @@ export const TaskChangeView = Schema.Struct({
   pushers: Schema.optionalKey(Schema.Array(ChangePushView)),
 }).annotate({ identifier: "TaskChange" });
 
+export const FindingDisposition = Schema.Struct({
+  id: Schema.String,
+  status: Schema.Literals(["open", "dismissed", "taken"]),
+  by: Schema.String,
+  at: Schema.String,
+  reason: Schema.optionalKey(Schema.String),
+  offer: Schema.optionalKey(Schema.String),
+  run: Schema.optionalKey(Schema.String),
+});
+export type FindingDisposition = typeof FindingDisposition.Type;
+
 export const ReviewFinding = Schema.Struct({
+  id: Schema.optionalKey(Schema.String),
+  judgement: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.String),
+  disposition: Schema.optionalKey(FindingDisposition),
+  note: Schema.optionalKey(Schema.String),
+  basis: Schema.optionalKey(Schema.String),
+  evidence: Schema.optionalKey(Schema.String),
+  report: Schema.optionalKey(Schema.String),
+  suggested: Schema.optionalKey(Schema.String),
   severity: Schema.String,
   title: Schema.String,
   file: Schema.NullOr(Schema.String),

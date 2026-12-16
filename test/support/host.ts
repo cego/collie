@@ -577,6 +577,7 @@ export const workspace = Effect.fn("HostTest.workspace")(function* (prefix: stri
     "reassess.md",
     "delivering.ts",
     "slicing.ts",
+    "selected.ts",
     "connections.ts",
     "measuring.ts",
     "measuring.md",

@@ -1,7 +1,10 @@
-import { Host, Run, agentWork, contentOf, defineWorkflow, step } from "collie";
+import * as Activity from "effect/workflow/Activity";
+import * as Arr from "effect/Array";
+import { Host, leaveOutstanding, Run, agentWork, contentOf, defineWorkflow, step } from "collie";
 import { Effect, Schema } from "effect";
 import markdown from "./investigate.md" with { type: "text" };
 import { measuredBy } from "./measuring.ts";
+import { selectedOffers } from "./selected.ts";
 
 const Findings = Schema.Struct({
   summary: Schema.String,
@@ -39,11 +42,13 @@ export default defineWorkflow({
   hints: { goal: "goal" },
   checkout: "branch",
   closes: "reported",
+  actions: [...selectedOffers],
   run: ({ input }) =>
     Effect.gen(function* () {
       const run = yield* Run;
-      const place = yield* (yield* Host).place(run.id);
-      return yield* agentWork({
+      const host = yield* Host;
+      const place = yield* host.place(run.id);
+      const result = yield* agentWork({
         operation: "investigate",
         role: "investigator",
         instructions: content.template("investigate", {
@@ -58,5 +63,24 @@ export default defineWorkflow({
         },
         output: Findings,
       });
+      const ref = result.report;
+      yield* leaveOutstanding(
+        place.dir,
+        Arr.map(result.findings, (one, index) => ({
+          id: `${run.id}-F${index + 1}`,
+          title: one.what,
+          severity: "minor",
+          evidence: one.evidence,
+          ...(ref && {
+            report: `${ref.installation}/${ref.run}/${ref.id}@${ref.revision} (${ref.step})`,
+          }),
+        })),
+      );
+      yield* Activity.make({
+        name: "nothing-to-land",
+        success: Schema.NullOr(Schema.String),
+        execute: host.nothingToLand(run.id, place.cwd),
+      });
+      return result;
     }).pipe(investigate),
 });

@@ -984,6 +984,8 @@ pub struct Reopened {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selects: Option<Selects>,
     pub id: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -992,6 +994,14 @@ pub struct Offer {
     pub unavailable: Option<String>,
     #[serde(rename = "takesOver", default, skip_serializing_if = "Option::is_none")]
     pub takes_over: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Selects {
+    #[serde(rename = "many")]
+    Many,
+    #[serde(rename = "one")]
+    One,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2453,6 +2463,24 @@ pub struct DetailMr2 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Finding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judgement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<Disposition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested: Option<String>,
     pub severity: String,
     pub title: String,
     pub file: Option<String>,
@@ -2466,6 +2494,30 @@ pub struct Finding {
     pub quote: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Disposition {
+    pub id: String,
+    pub status: DispositionStatus,
+    pub by: String,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DispositionStatus {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "dismissed")]
+    Dismissed,
+    #[serde(rename = "taken")]
+    Taken,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3393,6 +3445,7 @@ pub enum ActPayloadAction {
     Confirm(Confirm),
     Decline(Decline),
     Guidance(Guidance),
+    SetFinding(SetFinding),
     Dispose(Dispose),
     Seen(ActPayloadActionSeen),
     Steer(ActPayloadActionSteer),
@@ -3538,6 +3591,22 @@ pub struct Guidance {
 pub enum GuidanceTag {
     #[serde(rename = "Guidance")]
     Guidance,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetFinding {
+    #[serde(rename = "_tag")]
+    pub tag: SetFindingTag,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub id: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SetFindingTag {
+    #[serde(rename = "SetFinding")]
+    SetFinding,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4120,6 +4189,10 @@ pub enum ManagerRotateTag {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OffersSuccessItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selects: Option<Selects>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
     #[serde(rename = "pinsHead", default, skip_serializing_if = "Option::is_none")]
     pub pins_head: Option<bool>,
     #[serde(rename = "releaseSet", default, skip_serializing_if = "Option::is_none")]

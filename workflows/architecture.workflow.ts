@@ -9,10 +9,12 @@ import {
   ask,
   contentOf,
   defineWorkflow,
+  leaveOutstanding,
   step,
 } from "collie";
 import { Effect, Schema } from "effect";
 import markdown from "./architecture.md" with { type: "text" };
+import { selectedOffers } from "./selected.ts";
 
 const content = contentOf(markdown);
 const attended = content.template("attended", {
@@ -74,6 +76,7 @@ export default defineWorkflow({
   output: Schema.String,
   agents: { effort: "high" },
   path: [architecture, menu],
+  actions: [...selectedOffers],
   run: ({ input: asked }) =>
     Effect.gen(function* () {
       const host = yield* Host;
@@ -96,6 +99,17 @@ export default defineWorkflow({
           output: Report,
         }),
       );
+      const deferred = report.deferred ?? [];
+      if (deferred.length > 0) {
+        yield* leaveOutstanding(
+          place.dir,
+          Arr.map(deferred, (one, index) => ({
+            ...one,
+            id: one.id ?? `${run.id}-F${index + 1}`,
+            ...(report.report !== "" && { report: report.report }),
+          })),
+        );
+      }
       const next = yield* menu(
         ask({
           name: "next",

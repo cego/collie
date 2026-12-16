@@ -133,7 +133,8 @@ import {
   revisionOf,
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
-import { RequestedBy, sortBoard } from "./board-model";
+import { changingFindings, findingsWithStatus, setFinding } from "./finding-status";
+import { FindingDisposition, RequestedBy, sortBoard } from "./board-model";
 import { TaskContext } from "./task-context";
 import { readinessKeeper, withHandOvers } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
@@ -4258,6 +4259,11 @@ export const frontDoorHandlers = (
                         Effect.flatMap(([generation, task]) =>
                           registry.start({
                             generation,
+                            by: actorName({ ...whoOf(client), requestId: request }),
+                            caller: canonical({
+                              origin: whoOf(client).origin,
+                              from: whoOf(client).from,
+                            }),
                             started: startedOf(
                               whoOf(client).origin,
                               whoOf(client).said,
@@ -5029,6 +5035,8 @@ export const frontDoorHandlers = (
                   request,
                   attachments,
                   head,
+                  by: actorName({ ...whoOf(client), requestId: request }),
+                  caller: canonical({ origin: whoOf(client).origin, from: whoOf(client).from }),
                   reviewed,
                   started,
                 });
@@ -6107,6 +6115,33 @@ export const frontDoorHandlers = (
               );
               return { ...batch, items };
             }),
+          ),
+        runFindings: ({ runId }) =>
+          known(runId).pipe(Effect.andThen(findingsWithStatus(trail(runId))), plainly),
+        setFinding: ({ runId, id, status, reason, request }, { client }) =>
+          known(runId).pipe(
+            Effect.andThen(
+              once(
+                trail(runId),
+                {
+                  operation: "finding",
+                  request,
+                  ...whoOf(client),
+                  asked: { id, status, reason },
+                  result: FindingDisposition,
+                },
+                changingFindings(
+                  setFinding(
+                    trail(runId),
+                    id,
+                    status,
+                    reason,
+                    actorName({ ...whoOf(client), requestId: request }),
+                  ),
+                ),
+              ),
+            ),
+            plainly,
           ),
         dispose: ({ runId, kind, ref, note, request }, { client }) =>
           known(runId).pipe(

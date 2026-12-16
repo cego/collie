@@ -697,7 +697,8 @@ export const CollieTools = Toolkit.make(
       "`collie_receipts` for a Run. In Desktop chat with several Machines, set `proposal` " +
       "to `<machine>:<proposal id>` using the Machine that listed it. " +
       "`take_offer` takes one of a Run's offers by the id `collie_run` lists, with " +
-      "what its own arguments take as `inputs`: when the human asks for what a Run offers " +
+      "what its own arguments take as `inputs`. For a selecting offer, give `findings` as a JSON array of distinct finding IDs encoded as a string. " +
+      "Use `set_finding` with run, id, status dismissed and a reason, or status open to reopen. When the human asks for what a Run offers " +
       '("release it", "stage it", "fix the findings"), take the matching offer rather than ' +
       "start its Workflow fresh. `release` lifts a hold; it does not release a merge " +
       "request. This is not a proposal: it is done, and the board shows the result. Do not " +

@@ -55,7 +55,7 @@ import {
 import type { CheckCommand, Verification } from "./verify";
 import { approvedFor, approvedIn } from "./verify-spec";
 import { readIntent } from "./intent";
-import { findingsIn, isBlocking, openFindingsIn } from "./output";
+import { BLOCKING_FINDINGS, OPEN_FINDINGS } from "./finding-status";
 import { checkFace, checkSaid, marksCheck, markersOf } from "./checks";
 import { turnsLong } from "./flow-timing";
 import { runningChecks } from "./check-processes";
@@ -1973,7 +1973,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             cards.content?.([runId]) ?? cards.revision([runId]),
             touched.get(runId) ?? 0,
             yield* planIssuesOf(run),
-            yield* openFindingsIn(run.dir),
+            yield* RunRecords.use((records) => records.fact(run.id, OPEN_FINDINGS)),
             latest(yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => []))),
             modulesFor(cards.modules ?? new Map(), [run]),
             id === null ? null : (mrStates.get(id) ?? null),
@@ -2103,6 +2103,25 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           settlementOf({ id: null, runs, forge: null, read: null, revived }, recorded, leader.id),
         );
         const settlements = [...Arr.map(fates, (one) => one.settlement), ...unnamed];
+        const selections: Array<BoardOffer> = [];
+        for (const candidate of everyRun) {
+          const open = yield* RunRecords.use((records) =>
+            records.fact(candidate.id, OPEN_FINDINGS),
+          );
+          if (Number(open) === 0) {
+            continue;
+          }
+          for (const offer of yield* offersFor(candidate.id)) {
+            if (offer.selects === "many" && (offer.unavailable === null || offer.unread)) {
+              selections.push({
+                ...boardOffer(offer),
+                run: candidate.id,
+                ...(offer.unavailable !== null && { unavailable: offer.unavailable }),
+              });
+            }
+          }
+        }
+        const choosing = selections.length > 0;
         const owing =
           Arr.some(settlements, (one) => one.by === null) ||
           !Arr.every(everyRun, (run) => over(run, everyRun));
@@ -2133,6 +2152,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Arr.every(runs, (run) => over(run, runs)) &&
           last < now - finishedForMs &&
           pending.length === 0 &&
+          !choosing &&
           ((yield* nothingToFile(everyRun, planIssuesOf)) ||
             standingOf({
               settled: true,
@@ -2257,7 +2277,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
               (b) => b !== null,
             ),
           ) ?? null;
-        const { planReady, landed } = standingOf({
+        const { planReady, landed: settledWork } = standingOf({
           settled: settledNow,
           succeeded: status === "succeeded",
           branch: owed,
@@ -2267,6 +2287,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           disposed: disposition !== null,
           asking: decision !== null,
         });
+        const landed = settledWork && !choosing;
         const movement = landed
           ? null
           : ((yield* syncedBranch(leader, true))?.movement?.said ?? null);
@@ -2328,7 +2349,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             blocking:
               mr === null
                 ? 0
-                : Arr.filter(yield* findingsIn(merging.dir), (one) => isBlocking(one)).length,
+                : Number(
+                    yield* RunRecords.use((records) => records.fact(merging.id, BLOCKING_FINDINGS)),
+                  ),
             mergeable: forged?.mergeable ?? null,
           });
           return {
@@ -2488,6 +2511,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
               id: offer.id,
               title: several ? `${offer.title} ${one.named}` : offer.title,
               run: one.run,
+              ...(offer.selects && { selects: offer.selects }),
               ...(offer.takesOver && { takesOver: offer.takesOver }),
             };
             const returned: BoardOffer =
@@ -2495,6 +2519,11 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             return returned;
           }),
         );
+        for (const selected of selections) {
+          if (!Arr.some(offers, (o) => o.id === selected.id && o.run === selected.run)) {
+            offers.push(selected);
+          }
+        }
         offers.sort(
           (one, other) =>
             Number(one.unavailable !== undefined) - Number(other.unavailable !== undefined),
@@ -2829,7 +2858,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
         const linked = task === null ? withContext : linearOf(withContext, task);
-        const view = phased(mrs.length === 0 ? linked : { ...linked, mrs, offers }, leader.outcome);
+        const view = phased(
+          mrs.length ? { ...linked, mrs, offers } : choosing ? { ...linked, offers } : linked,
+          leader.outcome,
+        );
         opts.flows?.set(
           id,
           flowActions(
@@ -3008,6 +3040,7 @@ const boardOffer = (offer: OfferView) => ({
   id: offer.id,
   title: offer.title,
   ...(offer.run !== undefined && { run: offer.run }),
+  ...(offer.selects && { selects: offer.selects }),
   ...(offer.takesOver && { takesOver: offer.takesOver }),
 });
 

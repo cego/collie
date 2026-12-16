@@ -484,6 +484,9 @@ export class RunRecords extends Context.Service<RunRecords, RunRecordsApi>()("co
 
 // WARNING: writing one of these does not make the Run active: it is not work the Run did.
 export const BOOKKEEPING: ReadonlySet<string> = new Set([
+  "open-findings",
+  "blocking-findings",
+  "finding-dispositions",
   "operations.jsonl",
   "steering/disposition.jsonl",
   "steering/seen.jsonl",
@@ -654,6 +657,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       readonly rows: ReadonlyArray<{ readonly name: string; readonly data: string }>;
       readonly byName: ReadonlyMap<string, string>;
     }>(sql, "facts");
+    const keptCounts = held?.kept<string | null>(sql, "facts");
     const keptControls = held?.kept<ReadonlyArray<ControlRow>>(sql, "controls");
     const keptVerificationsLatest = held?.kept<ReadonlyArray<VerificationLatestRow>>(
       sql,
@@ -1227,6 +1231,8 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               Effect.gen(function* () {
                 const byRun = new Map<string, string>();
                 const missing: Array<string> = [];
+                const counts =
+                  name === "open-findings" || name === "blocking-findings" ? keptCounts : undefined;
                 const peek = keptFacts?.peek;
                 if (peek !== undefined) {
                   for (const run of runs) {
@@ -1237,7 +1243,14 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                         byRun.set(run, data);
                       }
                     } else {
-                      missing.push(run);
+                      const cached = yield* (
+                        counts?.peek?.(run, name) ?? Effect.succeed(Option.none<string | null>())
+                      );
+                      if (Option.isNone(cached)) {
+                        missing.push(run);
+                      } else if (cached.value !== null) {
+                        byRun.set(run, cached.value);
+                      }
                     }
                   }
                 } else {
@@ -1246,11 +1259,30 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                   }
                 }
                 if (missing.length > 0) {
-                  const rows = yield* sql<{ readonly run: string; readonly data: string }>`
+                  const read = sql<{ readonly run: string; readonly data: string }>`
                     SELECT run, data FROM collie_run_facts WHERE name = ${name} AND run IN ${sql.in(missing)}
-                  `.pipe(Effect.orDie);
-                  for (const row of rows) {
-                    byRun.set(row.run, row.data);
+                  `.pipe(
+                    Effect.map((rows) => {
+                      const values = new Map<string, string | null>();
+                      for (const row of rows) {
+                        values.set(row.run, row.data);
+                      }
+                      if (counts) {
+                        for (const id of missing) {
+                          if (!values.has(id)) {
+                            values.set(id, null);
+                          }
+                        }
+                      }
+                      return values;
+                    }),
+                    Effect.orDie,
+                  );
+                  const found = yield* counts?.readMany?.(missing, name, read) ?? read;
+                  for (const [run, data] of found) {
+                    if (data !== null) {
+                      byRun.set(run, data);
+                    }
                   }
                 }
                 return byRun;

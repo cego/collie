@@ -1095,7 +1095,7 @@ export const register = (share: number) => {
               const improved = yield* registry.invoke({
                 runId: parent.runId,
                 offer: "improve",
-                input: {},
+                input: { findings: ["F1"] },
                 request: "improve-task",
               });
               const waiting = yield* until(
@@ -1114,7 +1114,7 @@ export const register = (share: number) => {
                 .invoke({
                   runId: parent.runId,
                   offer: "improve",
-                  input: {},
+                  input: { findings: ["F1"] },
                   request: "improve-task-again",
                 })
                 .pipe(
@@ -1203,7 +1203,7 @@ export const register = (share: number) => {
             yield* registry.invoke({
               runId: parent.runId,
               offer: "improve",
-              input: {},
+              input: { findings: ["F1"] },
               request: "improve-fresh",
             });
             expect(reads()).toBeGreaterThan(synced);
@@ -1270,7 +1270,7 @@ export const register = (share: number) => {
             const improved = yield* registry.invoke({
               runId: parent.runId,
               offer: "improve",
-              input: {},
+              input: { findings: ["F1"] },
               request: "improve-twice",
             });
             yield* until(
@@ -1330,14 +1330,14 @@ export const register = (share: number) => {
               const improved = yield* registry.invoke({
                 runId: parent.runId,
                 offer: "improve",
-                input: {},
+                input: { findings: ["F1"] },
                 request: "improve-one",
               });
               const duplicate = yield* registry
                 .invoke({
                   runId: parent.runId,
                   offer: "improve",
-                  input: {},
+                  input: { findings: ["F1"] },
                   request: "improve-two",
                 })
                 .pipe(
