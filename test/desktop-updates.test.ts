@@ -366,8 +366,12 @@ test("an update collie upgrade staged is said to be ready within a minute, witho
         preparedAtStart: true,
       });
       const updates = yield* updatesOf(port, "0.32.0", key.publicKey);
-      const said = yield* told(updates, Effect.sleep("2 minutes"));
-      expect(said.at(-1)).toEqual({ _tag: "Ready", version: "0.33.0" });
+      const said = yield* updates.news.pipe(
+        Stream.filter((news) => news._tag === "Ready"),
+        Stream.runHead,
+        Effect.timeout("2 minutes"),
+      );
+      expect(said).toEqual(Option.some({ _tag: "Ready", version: "0.33.0" }));
     }).pipe(Effect.scoped, (effect) => fastForward(effect, 10_000)),
   );
 });

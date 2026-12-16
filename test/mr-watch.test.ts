@@ -619,9 +619,14 @@ test("a host restarting inside the quiet window wakes the resumed Run at the dea
             () => watchOf(runId),
             (row) => row?.name === "round-2",
           );
-          const wokeAt = yield* Clock.currentTimeMillis;
-          expect(wokeAt - since).toBeGreaterThanOrEqual(QUIET_MS);
-          expect(wokeAt - since).toBeLessThan(QUIET_MS + 2 * MERGE_SYNC_MS);
+          const wakes = Arr.filter(
+            tagged(yield* readWatchJournal(host.dir()), "woke"),
+            (event) => event.run === runId,
+          );
+          expect(Arr.map(wakes, (event) => event.head)).toEqual([H2]);
+          const waited = epochMs(wakes[0]!.at) - since;
+          expect(waited).toBeGreaterThanOrEqual(QUIET_MS);
+          expect(waited).toBeLessThan(QUIET_MS + 2 * MERGE_SYNC_MS);
           expect(yield* agentStarts).toEqual([]);
         }),
       );

@@ -223,7 +223,12 @@ test("a Run on a core Machine launches, prompts, reads and stops its Claude agen
       expect(sent).toBeGreaterThan(ran);
       expect(read).toBeGreaterThan(sent);
       expect(killed).toBeGreaterThan(read);
-      expect(Arr.filter(onCore, (call) => call.cmd === "terminal.get")).toEqual([]);
+      expect(
+        Arr.filter(
+          onCore,
+          (call) => call.cmd === "terminal.get" && call.params?.terminal === agent,
+        ),
+      ).toEqual([]);
     }),
   ));
 

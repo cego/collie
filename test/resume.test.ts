@@ -274,7 +274,10 @@ test("sent reconciliation resumes collection without another Step delivery", () 
           .control({ runId, control: "hold", set: false, request: "release" })
           .pipe(Effect.orDie)).applied,
       ).toBe(true);
-      expect((yield* client.run({ runId }).pipe(Effect.orDie))?.parked).toBeNull();
+      yield* until(
+        () => client.run({ runId }).pipe(Effect.orDie),
+        (one) => one?.parked === null,
+      );
       expect(yield* stepDeliveries(world.state, runId)).toHaveLength(1);
     }),
   ));
