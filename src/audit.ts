@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
-import { Effect, FileSystem, Schema, Semaphore, flow, Result } from "effect";
+import { Effect, FileSystem, Random, Schema, Semaphore, flow, Result } from "effect";
 import { FrontDoor, RequestConflict, Where } from "./board-model";
 import { voiceOf } from "./proposals";
 import type { Voice } from "./proposals";
@@ -103,22 +103,87 @@ export const lastAudit = Effect.fn("Audit.last")(function* (
   );
 });
 
-export const trimAudit = Effect.fn("Audit.trim")(function* (runDir: string, keep: number) {
-  const lines = yield* readAudit(runDir);
-  if (lines.length <= keep) {
-    return;
-  }
-  const fs = yield* FileSystem.FileSystem;
-  const encode = flow(Schema.encodeResult(AuditJson), Result.getOrThrow);
-  const tmp = `${fileOf(runDir)}.${process.pid}.tmp`;
-  yield* fs.writeFileString(
-    tmp,
-    Arr.join(
-      Arr.map(lines.slice(-keep), (line) => `${encode(line)}\n`),
-      "",
-    ),
+interface TrailLock {
+  readonly gate: Semaphore.Semaphore;
+  users: number;
+  knownLines: number | undefined;
+}
+
+const trailLocks = new Map<string, TrailLock>();
+let nextTmp = 0;
+
+const lockKeyOf = (file: string) =>
+  Arr.join(
+    Arr.filter(Str.split(file, "/"), (segment, index) => index === 0 || segment !== ""),
+    "/",
   );
-  yield* fs.rename(tmp, fileOf(runDir));
+
+const withTrailLock =
+  (file: string) =>
+  <A, E, R>(body: (entry: TrailLock) => Effect.Effect<A, E, R>) => {
+    const key = lockKeyOf(file);
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        let entry = trailLocks.get(key);
+        if (entry === undefined) {
+          entry = { gate: Semaphore.makeUnsafe(1), users: 0, knownLines: undefined };
+          trailLocks.set(key, entry);
+        }
+        entry.users++;
+        return entry;
+      }),
+      (entry) => entry.gate.withPermits(1)(body(entry)),
+      (entry) =>
+        Effect.sync(() => {
+          if (--entry.users === 0) {
+            trailLocks.delete(key);
+          }
+        }),
+    );
+  };
+
+export const trimAudit = Effect.fn("Audit.trim")(function* (runDir: string, keep: number) {
+  const file = fileOf(runDir);
+  yield* withTrailLock(file)((entry) =>
+    Effect.gen(function* () {
+      const bound = Math.max(0, keep);
+      if (entry.knownLines !== undefined && entry.knownLines <= bound) {
+        return;
+      }
+      const lines = yield* readAudit(runDir);
+      if (lines.length <= bound) {
+        entry.knownLines = lines.length;
+        return;
+      }
+      const fs = yield* FileSystem.FileSystem;
+      const encode = flow(Schema.encodeResult(AuditJson), Result.getOrThrow);
+      const kept = bound === 0 ? [] : Arr.takeRight(lines, bound);
+      const tmp = `${file}.${process.pid}.${++nextTmp}.${yield* Random.nextInt}.tmp`;
+      let renamed = false;
+      yield* fs
+        .writeFileString(
+          tmp,
+          Arr.join(
+            Arr.map(kept, (line) => `${encode(line)}\n`),
+            "",
+          ),
+        )
+        .pipe(
+          Effect.andThen(fs.rename(tmp, file)),
+          Effect.tap(() =>
+            Effect.sync(() => {
+              renamed = true;
+              entry.knownLines = kept.length;
+            }),
+          ),
+          Effect.ensuring(
+            Effect.suspend(() =>
+              renamed ? Effect.void : fs.remove(tmp, { force: true }).pipe(Effect.ignore),
+            ),
+          ),
+        );
+    }),
+  );
 });
 
 export const actorOf = (
@@ -170,9 +235,22 @@ export const recordAudit = Effect.fn("Audit.record")(function* <A, I extends Sch
   if (line.unfinal === true) {
     full = { ...full, unfinal: true };
   }
-  yield* ofRun(runDir)
-    ? appendRunJournal(runJournal(runDir, AUDIT_FILE), AuditJson, full)
-    : appendJournal(fileOf(runDir), AuditJson, full);
+  if (ofRun(runDir)) {
+    yield* appendRunJournal(runJournal(runDir, AUDIT_FILE), AuditJson, full);
+  } else {
+    const file = fileOf(runDir);
+    yield* withTrailLock(file)((entry) =>
+      appendJournal(file, AuditJson, full).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            if (entry.knownLines !== undefined) {
+              entry.knownLines += 1;
+            }
+          }),
+        ),
+      ),
+    );
+  }
 });
 
 const recorded = Effect.fn("Audit.recorded")(function* <A, I extends Schema.Json, E, R>(

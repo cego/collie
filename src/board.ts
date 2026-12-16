@@ -1248,13 +1248,16 @@ const branchOwed = Effect.fn("Board.branchOwed")(function* (run: RunFacts) {
   return nothing !== null ? null : run.branch;
 });
 
-const nothingToFile = Effect.fn("Board.nothingToFile")(function* (runs: ReadonlyArray<RunFacts>) {
+const nothingToFile = Effect.fn("Board.nothingToFile")(function* (
+  runs: ReadonlyArray<RunFacts>,
+  planIssuesOf: (run: RunFacts) => ReturnType<typeof planIssuesIn> = (run) => planIssuesIn(run.dir),
+) {
   for (const run of runs) {
     if (
       filed({
         branch: yield* branchOwed(run),
         mr: mrOf(run),
-        planIssues: yield* planIssuesIn(run.dir),
+        planIssues: yield* planIssuesOf(run),
       })
     ) {
       return false;
@@ -1290,6 +1293,24 @@ export interface KeptCard {
   readonly reads?: ReadonlyArray<string>;
   readonly revived?: number;
 }
+
+interface KeptMemo {
+  readonly planIssues: Map<string, { readonly revision: number; readonly issues: number }>;
+  readonly flows: Map<string, { readonly key: string; readonly flow: Flow }>;
+}
+
+const keptMemos = new WeakMap<KeptCards, KeptMemo>();
+const memoOf = (cards: KeptCards | undefined) => {
+  if (cards === undefined) {
+    return undefined;
+  }
+  let memo = keptMemos.get(cards);
+  if (memo === undefined) {
+    memo = { planIssues: new Map(), flows: new Map() };
+    keptMemos.set(cards, memo);
+  }
+  return memo;
+};
 
 export interface KeptCards {
   readonly revision: (runs: ReadonlyArray<string>) => number;
@@ -1904,6 +1925,21 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           cards!.kept.set(id, { ...kept, reads, revived: revivedAt });
           return kept.view;
         }
+        const memo = memoOf(cards);
+        const planIssuesOf = (run: RunFacts) =>
+          Effect.gen(function* () {
+            if (memo !== undefined && cards !== undefined) {
+              const rev = cards.revision([run.id]);
+              const hit = memo.planIssues.get(run.id);
+              if (hit !== undefined && hit.revision === rev) {
+                return hit.issues;
+              }
+              const found = yield* planIssuesIn(run.dir);
+              memo.planIssues.set(run.id, { revision: rev, issues: found });
+              return found;
+            }
+            return yield* planIssuesIn(run.dir);
+          });
         const offersFor = Effect.fnUntraced(function* (runId: string) {
           const run = runsById.get(runId);
           if (cards === undefined || run === undefined) {
@@ -1918,7 +1954,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           const key = cardKey([
             cards.content?.([runId]) ?? cards.revision([runId]),
             touched.get(runId) ?? 0,
-            yield* planIssuesIn(run.dir),
+            yield* planIssuesOf(run),
             yield* openFindingsIn(run.dir),
             latest(yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => []))),
             modulesFor(cards.modules ?? new Map(), [run]),
@@ -1977,7 +2013,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const checking = Arr.filter(everyRun, (run) => checked.has(run.id));
         let issues = 0;
         for (const run of runs) {
-          issues = Math.max(issues, yield* planIssuesIn(run.dir));
+          issues = Math.max(issues, yield* planIssuesOf(run));
         }
         let owed: string | null = null;
         for (const run of everyRun) {
@@ -2079,7 +2115,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Arr.every(runs, (run) => over(run, runs)) &&
           last < now - finishedForMs &&
           pending.length === 0 &&
-          ((yield* nothingToFile(everyRun)) ||
+          ((yield* nothingToFile(everyRun, planIssuesOf)) ||
             standingOf({
               settled: true,
               succeeded: leader.state === "succeeded",
@@ -2438,61 +2474,114 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             run === checkOf ? check : yield* checkFace(run, listing(), markers, now),
           );
         }
-        const flow = yield* taskFlowFor(
-          opts.env,
-          {
-            rows: runs,
-            all,
-            repoRunsOf,
-            waves: fan?.waves ?? [],
-            leader,
-            settled: settledNow,
-            leaderOnly: opts.flows === undefined,
-            waitOf: (run) => {
-              const waits = waitsOf(run);
-              const running = checksOf.get(run.id) ?? null;
-              return laneWaitOf({
-                proposals: waits.proposals.length,
-                blocked: waits.blocked !== null,
-                parked: waits.parked,
-                heldBy: waits.held ? (holders.get(run.id) ?? "someone") : null,
-                memory: waits.memory,
-                usage: waits.usage,
-                check: running,
-                awaiting: waits.awaiting !== null,
-                machine,
-                now: wall,
-                sleeping:
-                  (run.engine?.wakes ?? null) !== null ||
-                  Arr.some(flowInputs.children.get(run.id) ?? [], (one) => !ended(one)),
-              });
-            },
-            offer,
-            mr,
-            merging: merging.id,
-            mrState,
-            mrStates: effectiveStates,
-            ci: forged?.checks ?? null,
-            releases: several
-              ? Arr.map(each, (one, at) => ({
-                  id: one.id,
-                  short: mrs[at]!.short,
-                  mrState: one.state,
-                  ci: one.forged?.checks ?? null,
-                  url: mrs[at]!.url,
-                }))
-              : undefined,
-            readiness:
-              mr !== null && (mrState === null || mrState === "open")
-                ? readiness.ready
-                  ? "Ready to release"
-                  : (readiness.missing[0]?.said ?? null)
-                : null,
-            mrOf,
-            mrIdOf: (run) => Effect.provideService(mrIdOf(run), SyncedBranches, synced),
-          },
-          flowInputs,
-        );
+        const waitOf = (run: RunFacts) => {
+          const waits = waitsOf(run);
+          const running = checksOf.get(run.id) ?? null;
+          return laneWaitOf({
+            proposals: waits.proposals.length,
+            blocked: waits.blocked !== null,
+            parked: waits.parked,
+            heldBy: waits.held ? (holders.get(run.id) ?? "someone") : null,
+            memory: waits.memory,
+            usage: waits.usage,
+            check: running,
+            awaiting: waits.awaiting !== null,
+            machine,
+            now: wall,
+            sleeping:
+              (run.engine?.wakes ?? null) !== null ||
+              Arr.some(flowInputs.children.get(run.id) ?? [], (one) => !ended(one)),
+          });
+        };
+        const releases = several
+          ? Arr.map(each, (one, at) => ({
+              id: one.id,
+              short: mrs[at]!.short,
+              mrState: one.state,
+              ci: one.forged?.checks ?? null,
+              url: mrs[at]!.url,
+            }))
+          : undefined;
+        const readinessText =
+          mr !== null && (mrState === null || mrState === "open")
+            ? readiness.ready
+              ? "Ready to release"
+              : (readiness.missing[0]?.said ?? null)
+            : null;
+        const flowKey =
+          memo === undefined || cards === undefined
+            ? ""
+            : cardKey([
+                key,
+                cards.revision([
+                  ...Arr.flatMap(everyRun, (run) => [
+                    run.id,
+                    ...(run.parent === null ? [] : [run.parent]),
+                    ...Arr.map(flowInputs.children.get(run.id) ?? [], (child) => child.id),
+                  ]),
+                  ...(offer?.run === undefined ? [] : [offer.run]),
+                ]),
+                Arr.map(everyRun, (run) => [
+                  run.id,
+                  run.state,
+                  run.branch,
+                  run.finished,
+                  run.parked,
+                  run.undriven,
+                  run.engine?.execution ?? null,
+                ]),
+                leader.id,
+                settledNow,
+                opts.flows === undefined,
+                fan?.waves ?? [],
+                Arr.map(runs, waitOf),
+                offer,
+                mr,
+                merging.id,
+                mrState,
+                forged?.checks ?? null,
+                releases ?? null,
+                readinessText,
+                Arr.flatMap(carried, ({ id }) =>
+                  id === null ? [] : [effectiveStates.get(id) ?? null],
+                ),
+              ]);
+        const cachedFlow = memo?.flows.get(id);
+        const flow =
+          cachedFlow !== undefined && cachedFlow.key === flowKey
+            ? cachedFlow.flow
+            : yield* taskFlowFor(
+                opts.env,
+                {
+                  rows: runs,
+                  all,
+                  repoRunsOf,
+                  waves: fan?.waves ?? [],
+                  leader,
+                  settled: settledNow,
+                  leaderOnly: opts.flows === undefined,
+                  waitOf,
+                  offer,
+                  mr,
+                  merging: merging.id,
+                  mrState,
+                  mrStates: effectiveStates,
+                  ci: forged?.checks ?? null,
+                  releases,
+                  readiness: readinessText,
+                  mrOf,
+                  mrIdOf: (run) => Effect.provideService(mrIdOf(run), SyncedBranches, synced),
+                },
+                flowInputs,
+              ).pipe(
+                Effect.tap((built) =>
+                  Effect.sync(() => {
+                    if (memo !== undefined) {
+                      memo.flows.set(id, { key: flowKey, flow: built });
+                    }
+                  }),
+                ),
+              );
         const sentenceState =
           state === "stopped" &&
           disposition?.kind === "merged" &&
@@ -2730,13 +2819,18 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       : keptCards.members!;
     const cardOfRun: Map<string, string> = touched === undefined ? new Map() : keptCards.cardOfRun!;
     const redrawn = new Set([...(touched ?? keptCards.kept.keys()), ...groups.keys()]);
+    const memo = keptMemos.get(keptCards);
     for (const id of redrawn) {
       if (!groups.has(id) || archived(id)) {
         keptCards.kept.delete(id);
+        memo?.flows.delete(id);
       }
       for (const run of members.get(id) ?? []) {
         if (cardOfRun.get(run) === id) {
           cardOfRun.delete(run);
+        }
+        if (!runsById.has(run)) {
+          memo?.planIssues.delete(run);
         }
       }
       members.delete(id);

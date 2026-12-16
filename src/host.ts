@@ -128,6 +128,7 @@ import {
   evidenceDir,
   STOP,
   AWAITING,
+  detachSpan,
   revisionOf,
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
@@ -2825,7 +2826,7 @@ export const questionsLayer = Layer.effectDiscard(
         Effect.flatMap(registry.tendQuestions(moved).pipe(Effect.provideContext(hosted)), atGrace),
       );
     yield* Effect.forkScoped(
-      Effect.andThen(tend("every"), Effect.forever(Effect.flatMap(facts.taken, tend))),
+      detachSpan(Effect.andThen(tend("every"), Effect.forever(Effect.flatMap(facts.taken, tend)))),
     );
   }),
 );
