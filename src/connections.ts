@@ -132,16 +132,18 @@ const cachedForgeProbe = <R>(
     bucket.inFlight.set(key, deferred);
     return yield* probe.pipe(
       Effect.tap((value) =>
-        Clock.currentTimeMillis.pipe(
-          Effect.map((doneAt) => {
-            if (bucket.generation === generation && forgeProbeCacheGeneration === generation) {
-              bucket.entries.set(key, {
-                value,
-                expiresAt: doneAt + FORGE_PROBE_CACHE_TTL_MS,
-              });
-            }
-          }),
-        ),
+        value.state !== "ok"
+          ? Effect.void
+          : Clock.currentTimeMillis.pipe(
+              Effect.map((doneAt) => {
+                if (bucket.generation === generation && forgeProbeCacheGeneration === generation) {
+                  bucket.entries.set(key, {
+                    value,
+                    expiresAt: doneAt + FORGE_PROBE_CACHE_TTL_MS,
+                  });
+                }
+              }),
+            ),
       ),
       Effect.onExit((exit) =>
         Effect.sync(() => {

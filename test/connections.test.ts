@@ -225,6 +225,41 @@ test("probeGithub and probeGitlab cache results within TTL and re-probe after ex
     }).pipe(Effect.provide(TestClock.layer())),
   ));
 
+test("a forge probe that is not ok is probed again so a login made since is seen at once", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearConnectionProbeCache();
+      const rig = yield* Effect.acquireRelease(Rig.make(), (rig) => rig.close().pipe(Effect.orDie));
+      let loggedIn = false;
+      let ghCalls = 0;
+      const run: Runner<never> = (cmd) =>
+        Effect.sync(() => {
+          if (cmd === "gh") {
+            ghCalls += 1;
+            return loggedIn
+              ? {
+                  code: 0,
+                  stdout: "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n",
+                }
+              : { code: 1, stdout: "", stderr: "not logged into any GitHub hosts" };
+          }
+          return { code: 127, stdout: "" };
+        });
+
+      const env = rig.pluginEnv();
+      const readGithub = () =>
+        readConnections(Arr.filter(connectionProbes(env, run), (probe) => probe.id === "github"));
+
+      expect((yield* readGithub())[0]?.reading.state).toBe("absent");
+      loggedIn = true;
+      expect((yield* readGithub())[0]?.reading).toMatchObject({
+        state: "ok",
+        account: "octocat",
+      });
+      expect(ghCalls).toBe(2);
+    }),
+  ));
+
 test("concurrent probeGithub and probeGitlab calls deduplicate in-flight probes", () =>
   runEffect(
     Effect.gen(function* () {

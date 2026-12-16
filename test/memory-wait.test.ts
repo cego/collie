@@ -641,7 +641,7 @@ const handedOverCheck = (
       second,
       waiter,
       reads,
-      read: TestClock.adjust("250 millis").pipe(
+      read: TestClock.adjust("1 second").pipe(
         Effect.provideContext(reads),
         Effect.andThen(Effect.sleep("300 millis")),
       ),
