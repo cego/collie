@@ -72,35 +72,6 @@ jobs:
           COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
           COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
 
-  macos-tests:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7
-      - id: desktop-hash
-        uses: ./.github/actions/desktop-hash
-      - id: passed
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/macos-tests-ok
-          key: macos-tests-ok-v1-${{ runner.arch }}-${{ steps.desktop-hash.outputs.rust }}
-      - if: steps.passed.outputs.cache-hit != 'true'
-        uses: ./.github/actions/ghostty-prebuilt
-      - if: steps.passed.outputs.cache-hit != 'true'
-        run: rustup toolchain install
-        working-directory: desktop
-      - if: steps.passed.outputs.cache-hit != 'true'
-        uses: ./.github/actions/desktop-rust-cache
-        with:
-          profile: dev
-      - if: steps.passed.outputs.cache-hit != 'true'
-        run: cargo test -p collie-desktop-board --lib video::tests
-        working-directory: desktop
-      - if: steps.passed.outputs.cache-hit != 'true'
-        run: "cargo test --locked -p collie-desktop-terminal --test integration vt::"
-        working-directory: desktop
-      - if: steps.passed.outputs.cache-hit != 'true'
-        run: echo ok > "$RUNNER_TEMP/macos-tests-ok"
-
   # Signed with the Developer ID where Apple secrets are set; ad hoc otherwise.
   # On tags, notarization is dispatched asynchronously after release creation so releases stay sub-minute.
   macos:

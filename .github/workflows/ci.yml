@@ -165,6 +165,7 @@ jobs:
         history-size-plant,
         suite,
         macos,
+        macos-tests,
         desktop-clippy,
         desktop-checks,
         desktop-bundle,
@@ -180,6 +181,7 @@ jobs:
           test "${{ needs.history-size-plant.result }}" = success
           test "${{ needs.suite.result }}" = success
           test "${{ needs.macos.result }}" = success
+          test "${{ needs.macos-tests.result }}" = success
           test "${{ needs.desktop-clippy.result }}" = success
           test "${{ needs.desktop-checks.result }}" = success
           test "${{ needs.desktop-bundle.result }}" = success
@@ -201,6 +203,35 @@ jobs:
       - run: bun test test/prepare.test.ts -t "release key|another key signed|cannot be fetched|LibreSSL|no openssl"
         env:
           COLLIE_OPENSSL: /usr/bin/openssl
+
+  macos-tests:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - id: desktop-hash
+        uses: ./.github/actions/desktop-hash
+      - id: passed
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/macos-tests-ok
+          key: macos-tests-ok-v1-${{ runner.arch }}-${{ steps.desktop-hash.outputs.rust }}
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/ghostty-prebuilt
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: rustup toolchain install
+        working-directory: desktop
+      - if: steps.passed.outputs.cache-hit != 'true'
+        uses: ./.github/actions/desktop-rust-cache
+        with:
+          profile: dev
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: cargo test -p collie-desktop-board --lib video::tests
+        working-directory: desktop
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: "cargo test --locked -p collie-desktop-terminal --test integration vt::"
+        working-directory: desktop
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: echo ok > "$RUNNER_TEMP/macos-tests-ok"
 
   desktop-bundle:
     uses: ./.github/workflows/rune-bundle.yml
