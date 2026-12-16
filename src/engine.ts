@@ -776,6 +776,17 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "Transient"; readonly reason: string };
   export const MergeOutcomeSchema: Schema.Codec<MergeOutcome, unknown, never, never>;
 
+  export type MergeGoGrant =
+    | {
+        readonly _tag: "Granted";
+        readonly grant: "merge_shared";
+        readonly project: { readonly installation: string; readonly id: string };
+        readonly projectName: string;
+        readonly branch: string;
+      }
+    | { readonly _tag: "NotGranted"; readonly reason: string };
+  export const MergeGoGrantSchema: Schema.Codec<MergeGoGrant, unknown, never, never>;
+
   /** What claim holds, with what a free-only claim left to whom, why there is nothing to claim, or why the claims a Run needs could not be settled. */
   export type Claimed =
     | {
