@@ -689,6 +689,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         door: by,
         runId: action.run,
         offer: action.offer,
+        reviewed: action.reviewed,
         input: action.inputs ?? {},
         request: by.requestId,
         attachments: action.attachments,
@@ -2369,7 +2370,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           if (action.agent !== undefined) {
             asked = { ...asked, agent: action.agent };
           }
-          if (action.effort !== undefined) {
+          if (action.effort === null) {
+            const { effort: _, ...left } = asked;
+            asked = left;
+          } else if (action.effort !== undefined) {
             asked = { ...asked, effort: action.effort };
           }
           if (action.fallbacks !== undefined) {

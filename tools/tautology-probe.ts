@@ -206,7 +206,13 @@ const review = Effect.fn("probe.review")(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const argv = [
-    ...startArgs(HARNESSES.claude!, REVIEWER.model, persona, REVIEWER.effort, "auto"),
+    ...startArgs(
+      HARNESSES.claude!,
+      REVIEWER.model ?? HARNESSES.claude!.defaultModel ?? "opus",
+      persona,
+      REVIEWER.effort,
+      "auto",
+    ),
     "-p",
   ];
   const proc = Bun.spawn(["claude", ...argv], {

@@ -10,7 +10,7 @@ import { connect, frontDoor, socketOf } from "../src/host";
 import { stringifyJson } from "../src/json";
 import type { Action } from "../src/actions";
 import type { FakeHc } from "./support/fake-hc";
-import { until } from "./support/host";
+import { stopHost, until } from "./support/host";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 
@@ -346,6 +346,78 @@ test("a Project's view carries its Manager once opened, in the state core report
     [],
   ));
 
+test("effort null on an override holding only an effort removes the override, and the Manager follows the manager settings", () =>
+  proves(
+    "collie-manager-effort-only-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        yield* writeConfigValue(world.config, "manager.effort", "medium");
+        const project = yield* projectNamed(world, "Effortless");
+        const projectWhen = yield* projectsDrawn(world);
+        yield* act(world, { kind: "manager_set", project, effort: "low" }, "s-1");
+        yield* open(world, project, "open-1");
+        yield* projectWhen((one) => one?.manager?.overridden === true, project);
+        expect(
+          (yield* act(world, { kind: "manager_set", project, effort: null }, "s-2"))?.state,
+        ).toBe("applied");
+        const followed = yield* projectWhen(
+          (one) => one?.manager?.overridden === false && one.manager.effort === "medium",
+          project,
+        );
+        expect(followed?.manager).toMatchObject({
+          harness: "claude",
+          model: "opus",
+          effort: "medium",
+        });
+      }),
+    [],
+  ));
+
+test("regression guard: a Project's override survives a host restart and leaves a second Project on the manager settings", () =>
+  proves(
+    "collie-manager-persists-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const kept = yield* projectNamed(world, "Kept over");
+        const other = yield* projectNamed(world, "Left alone");
+        yield* act(
+          world,
+          { kind: "manager_set", project: kept, agent: "codex/gpt-5.5", effort: "low" },
+          "s-1",
+        );
+        yield* stopHost(world.state);
+        yield* connect(world.state, { hostEnv });
+        const door = yield* frontDoor(socketOf(world.state));
+        const chosen = (project: string) =>
+          Effect.map(door.manager({ project }), ({ agent: [head] }) => [
+            head?.harness,
+            head?.model,
+          ]);
+        const launched = (project: string, request: string) =>
+          Effect.map(open(world, project, request), (done) => ({
+            harness: done?.manager?.harness,
+            model: done?.manager?.model,
+            effort: done?.manager?.effort,
+          }));
+        expect(yield* chosen(kept)).toEqual(["codex", "gpt-5.5"]);
+        expect(yield* launched(kept, "open-1")).toEqual({
+          harness: "codex",
+          model: "gpt-5.5",
+          effort: "low",
+        });
+        expect(yield* chosen(other)).toEqual(["claude", "opus"]);
+        expect(yield* launched(other, "open-2")).toEqual({
+          harness: "claude",
+          model: "opus",
+          effort: "high",
+        });
+      }),
+    [],
+  ));
+
 const asManager = (
   world: World,
   core: FakeHc,
@@ -549,6 +621,41 @@ test("collie project manager --grant sets a grant and answers with every one", (
           hostEnv,
         );
         expect(wrong.envelope.ok).toBe(false);
+      }),
+    [],
+  ));
+
+test("collie project manager --set effort= drops only the override's effort, while an empty agent= is refused", () =>
+  proves(
+    "collie-manager-cli-effort-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const project = yield* projectNamed(world, "Effort from a shell");
+        yield* act(
+          world,
+          { kind: "manager_set", project, agent: "codex/gpt-5.5", effort: "low" },
+          "set-1",
+        );
+        const dropped = yield* collie(
+          world,
+          ["project", "manager", project, "--set", "effort="],
+          hostEnv,
+        );
+        expect(dropped.exit).toBe(0);
+        expect(dropped.envelope.ok).toBe(true);
+        const listed = yield* collie(world, ["project", "list"], hostEnv);
+        const { projects } = yield* Schema.decodeUnknownEffect(Listed)(listed.envelope.data);
+        expect(
+          Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))?.manager,
+        ).toEqual({ agent: "codex/gpt-5.5" });
+        const refused = yield* collie(
+          world,
+          ["project", "manager", project, "--set", "agent="],
+          hostEnv,
+        );
+        expect(refused.envelope.ok).toBe(false);
       }),
     [],
   ));

@@ -129,6 +129,7 @@ import {
   evidenceDir,
   STOP,
   AWAITING,
+  detachSpan,
   revisionOf,
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
@@ -194,6 +195,7 @@ import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
 import { askingOf, boardLookup, sideJobs } from "./side-jobs";
+import { repairOver } from "./side-jobs";
 import { healParks, recoverParks } from "./park-recovery";
 import { Notifier } from "./notify";
 import { machineMemory } from "./memory";
@@ -2883,6 +2885,7 @@ const hostBoard = (dir: string) =>
           registry.wake(run, name, woke).pipe(Effect.provideContext(hosted)),
         outstanding: store.outstanding,
       },
+      repair: repairOver(registry, env, hosted),
       requested: requestedOver(
         (suffix) => Effect.map(store.requestedEnding(suffix), (row) => row !== null),
         registry,
@@ -3182,6 +3185,7 @@ const sideJobsLayer = (
         record,
         stop,
         watches,
+        repair,
         requested,
         nudged,
         nudges,
@@ -3226,6 +3230,7 @@ const sideJobsLayer = (
           record,
           stop,
           watches,
+          repair,
           requested,
           intake: {
             me: { installation, host: machineName() },
@@ -3284,7 +3289,7 @@ export const questionsLayer = Layer.effectDiscard(
         Effect.flatMap(registry.tendQuestions(moved).pipe(Effect.provideContext(hosted)), atGrace),
       );
     yield* Effect.forkScoped(
-      Effect.andThen(tend("every"), Effect.forever(Effect.flatMap(facts.taken, tend))),
+      detachSpan(Effect.andThen(tend("every"), Effect.forever(Effect.flatMap(facts.taken, tend)))),
     );
   }),
 );
@@ -4956,29 +4961,68 @@ export const frontDoorHandlers = (
               return dropped;
             }),
           ),
-        invoke: ({ runId, offer, input: given, request, attachments, head }, { client }) => {
+        invoke: (
+          { runId, offer, input: given, request, attachments, head, reviewed },
+          { client },
+        ) => {
           const { value: input, removed } = scrubJson(given);
           return attachedFor(attachments, (asked) =>
             fresh(
               () => runId,
-              {
-                operation: "invoke",
-                request,
-                ...whoOf(client),
-                asked,
-                result: Started,
-              },
-              registry
-                .invoke({
+              { operation: "invoke", request, ...whoOf(client), asked, result: Started },
+              Effect.gen(function* () {
+                let started = startedOf(whoOf(client).origin, whoOf(client).said, input, undefined);
+                if (reviewed !== undefined) {
+                  const card = Arr.findFirst((yield* shared.latest).views, (one) =>
+                    one.runs.includes(runId),
+                  );
+                  const members = Option.getOrUndefined(card)?.releaseSet?.members ?? [];
+                  if (
+                    Rec.keys(reviewed).length < 2 ||
+                    !Arr.some(
+                      members,
+                      (one) =>
+                        one.run === runId && one.offer === offer && reviewed[one.mr] === one.head,
+                    ) ||
+                    !Rec.every(reviewed, (sha, mr) =>
+                      Arr.some(members, (one) => one.mr === mr && one.head === sha),
+                    )
+                  ) {
+                    return yield* new HostRefused({
+                      reason: "The release set changed. Review the ready heads again.",
+                    });
+                  }
+                  if (started !== undefined) {
+                    const approvers: Record<string, ReadonlyArray<string>> = {};
+                    yield* Effect.forEach(
+                      Rec.keys(reviewed),
+                      (mr) =>
+                        Effect.gen(function* () {
+                          const ref = readMrRef(mr);
+                          if (ref === null) {
+                            return;
+                          }
+                          const read = yield* forgeOf(ref).readReview(ref, env.cwd, shell);
+                          if (read.ok && read.state === "open" && read.head === reviewed[mr]) {
+                            approvers[mr] = read.approvers;
+                          }
+                        }),
+                      { concurrency: 4, discard: true },
+                    ).pipe(Effect.provideService(ForgeHttp, forgeHttp));
+                    started = { ...started, reviewed, approvers };
+                  }
+                }
+                return yield* registry.invoke({
                   runId,
                   offer,
                   input,
                   request,
                   attachments,
                   head,
-                  started: startedOf(whoOf(client).origin, whoOf(client).said, input, undefined),
-                })
-                .pipe(Effect.map(saying(removed))),
+                  reviewed,
+                  started,
+                });
+              }).pipe(Effect.map(saying(removed))),
             ),
           );
         },
@@ -5606,7 +5650,7 @@ export const frontDoorHandlers = (
                         yield* Queue.fail(
                           queue,
                           new HostRefused({
-                            reason: `invalid_state: run ${runId} was stopped while "${name}" waited for memory, so it did not run.`,
+                            reason: `invalid_state: run ${runId} was stopped while "${name}" waited to start, so it did not run.`,
                           }),
                         );
                         return;

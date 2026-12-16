@@ -388,7 +388,7 @@ export const renovation = (landing: Landing = shippedLanding) =>
       ),
     }),
     output: Schema.String,
-    agents: { harness: "claude", model: "default", effort: "high" },
+    agents: {},
     path: [trackStep, assessStep, claimStep, mergeStep, tagStep, recordStep, productionStep],
     hints: { repository: "repository" },
     checkout: "roaming",

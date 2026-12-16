@@ -8,6 +8,7 @@ import type { ReviewRead } from "./forge/review";
 import { mrIdIn } from "./mr";
 import type { Runner } from "./mr";
 import { appendLog } from "./oversight";
+import { whileMerging } from "./releasing";
 import { WorkflowError } from "./sdk";
 import { epochMs } from "./time";
 import { RunRecords, runOfDir } from "./run-records";
@@ -16,6 +17,7 @@ export const LandingSchema = Schema.Struct({
   state: Schema.Literals(["attempt", "landed", "withdrawn"]),
   mr: Schema.String,
   head: Schema.String,
+  target: Schema.optionalKey(Schema.String),
   at: Schema.String,
   sha: Schema.optionalKey(Schema.String),
   why: Schema.optionalKey(Schema.String),
@@ -26,12 +28,16 @@ export type Landing = typeof LandingSchema.Type;
 export const MergeOutcomeSchema = Schema.Union([
   Schema.TaggedStruct("Merged", { sha: Schema.String }),
   Schema.TaggedStruct("HeadMoved", { head: Schema.String }),
+  Schema.TaggedStruct("TargetMoved", { target: Schema.String }),
   Schema.TaggedStruct("MergedOutside", {
     sha: Schema.String,
     by: Schema.String,
     at: Schema.String,
   }),
-  Schema.TaggedStruct("Refused", { reason: Schema.String }),
+  Schema.TaggedStruct("Refused", {
+    reason: Schema.String,
+    integration: Schema.optionalKey(Schema.Boolean),
+  }),
   // WARNING: a later merge at the same head may clear a Transient failure.
   Schema.TaggedStruct("Transient", { reason: Schema.String }),
 ]);
@@ -87,6 +93,8 @@ export function settleAttempt(attempt: Landing, read: Extract<ReviewRead, { read
   const returned: Settled =
     (by === read.login || queue) &&
     read.head === attempt.head &&
+    !!attempt.target &&
+    read.target === attempt.target &&
     epochMs(at) >= epochMs(attempt.at) - CLOCK_SKEW_MS
       ? { _tag: "Landed", sha }
       : { _tag: "Outside", sha, by, at };
@@ -132,6 +140,7 @@ const sameMr = <R>(
   });
 
 export const land = Effect.fn("Landing.land")(function* <R>(opts: {
+  readonly target?: string;
   readonly runDir: string;
   readonly mr: string | null;
   readonly head: string;
@@ -148,15 +157,29 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
     writeLanding(opts.runDir, { ...record, state: "withdrawn", why });
   const left = yield* readLanding(opts.runDir);
   const ours = left !== null && (yield* sameMr(left.mr, mr, opts));
-  if (ours && left.head === opts.head && left.state === "landed" && left.sha !== undefined) {
+  const sameTarget = opts.target === undefined || left?.target === opts.target;
+  if (
+    ours &&
+    sameTarget &&
+    left.head === opts.head &&
+    left.state === "landed" &&
+    left.sha !== undefined
+  ) {
     return { _tag: "Merged", sha: left.sha } satisfies MergeOutcome;
   }
-  if (ours && left.state === "attempt") {
+  if (ours && (left.state === "attempt" || (left.state === "landed" && !sameTarget))) {
     const read = yield* forge.readReview(ref, opts.cwd, opts.run);
     if (!read.ok) {
       return yield* new WorkflowError({
         reason: `an earlier attempt to merge ${mr} could not be settled: ${read.reason}`,
       });
+    }
+    if (!sameTarget && read.merged !== null) {
+      const { sha, by, at } = read.merged;
+      if (left.state === "attempt") {
+        yield* withdraw(left, outside(by));
+      }
+      return { _tag: "MergedOutside", sha, by, at } satisfies MergeOutcome;
     }
     const settled = settledOutcome(yield* settleLeft(opts.runDir, left, read));
     if (settled !== null) {
@@ -164,16 +187,27 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
     }
     yield* withdraw(left, "left unanswered by an earlier host");
   }
-  landingNow.add(opts.runDir);
-  return yield* Effect.gen(function* () {
+  const outcome = yield* Effect.gen(function* () {
+    const panel = yield* forge.details(ref, opts.cwd, opts.run);
+    if (panel._tag !== "Details" || !panel.targetBranch) {
+      return {
+        _tag: "Transient",
+        reason: panel._tag === "Details" ? "no target branch" : panel.reason,
+      } satisfies MergeOutcome;
+    }
+    if (opts.target !== undefined && panel.targetBranch !== opts.target) {
+      return { _tag: "TargetMoved", target: panel.targetBranch } satisfies MergeOutcome;
+    }
+    landingNow.add(opts.runDir);
     const attempt: Landing = {
       state: "attempt",
       mr,
       head: opts.head,
+      target: panel.targetBranch,
       at: DateTime.formatIso(yield* DateTime.now),
     };
     yield* writeLanding(opts.runDir, attempt);
-    const answer = yield* forge.merge(ref, opts.head, opts.cwd, opts.run);
+    const answer = yield* forge.merge(ref, opts.head, opts.cwd, opts.run, panel.targetBranch);
     switch (answer._tag) {
       case "Merged":
         yield* writeLanding(opts.runDir, { ...attempt, state: "landed", sha: answer.merged });
@@ -181,6 +215,12 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
           const returned: MergeOutcome = { _tag: "Merged", sha: answer.merged };
           return returned;
         }
+      case "MergedOutside":
+        yield* withdraw(attempt, outside(answer.by));
+        return answer;
+      case "TargetMoved":
+        yield* withdraw(attempt, `the target moved to ${answer.target}`);
+        return answer;
       case "HeadMoved":
         yield* withdraw(attempt, `the head moved to ${answer.head}`);
         {
@@ -216,12 +256,12 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
       }
       case "Refused":
         yield* withdraw(attempt, answer.reason);
-        {
-          const returned: MergeOutcome = { _tag: "Refused", reason: answer.reason };
-          return returned;
-        }
+        return answer;
     }
-  }).pipe(Effect.ensuring(Effect.sync(() => landingNow.delete(opts.runDir))));
+  }).pipe(Effect.ensuring(Effect.sync(() => landingNow.delete(opts.runDir))), whileMerging(ref));
+  return (
+    outcome ?? ({ _tag: "Transient", reason: "a merge is in progress" } satisfies MergeOutcome)
+  );
 });
 
 export const TakeoverSchema = Schema.Union([
@@ -259,7 +299,7 @@ export const takeOver = Effect.fn("Landing.takeOver")(function* <R>(opts: {
   const ended = (runId: string) =>
     Option.getOrUndefined(Arr.findFirst(opts.runs, (one) => one.runId === runId))?.ended ?? null;
   const own = yield* readLanding(opts.runDir);
-  if (own?.state === "landed" && own.from !== undefined && own.sha !== undefined) {
+  if (own?.state === "landed" && own.from !== undefined && own.sha !== undefined && own.target) {
     return {
       _tag: "TakenOver",
       from: own.from,
@@ -302,9 +342,16 @@ export const takeOver = Effect.fn("Landing.takeOver")(function* <R>(opts: {
       `${mr} was merged at ${sha}, not at the ${newest.landing.sha ?? ""} ${newest.runId} landed`,
     );
   }
+  const target = newest.landing.target;
+  if (!target || read.target !== target) {
+    return refused(
+      `${mr} cannot be released again because the forge target (${read.target || "unknown"}) and ${newest.runId}'s approved target (${target || "unknown"}) must both be known and match`,
+    );
+  }
   yield* writeLanding(opts.runDir, {
     state: "landed",
     mr,
+    target,
     head: newest.landing.head,
     at: DateTime.formatIso(yield* DateTime.now),
     sha,

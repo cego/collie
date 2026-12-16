@@ -6,12 +6,6 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as Option from "effect/Option";
 import { Schema, flow, Result } from "effect";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import {
-  StreamableHTTPClientTransport,
-  StreamableHTTPError,
-} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { childEnv } from "../../desktop/src/bun/login-env";
 import type { JsonObject } from "../../src/schema";
 
@@ -81,10 +75,13 @@ const configure = (params: JsonObject) =>
     }
   });
 const connected = async (name: string) => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const given = flow(Schema.decodeUnknownResult(ServerConfig), Result.getOrThrow)(servers[name]);
   const env = childEnv();
   const client = new Client({ name: "codex-stand-in", version: "1" });
   if (given.url !== undefined) {
+    const { StreamableHTTPClientTransport } =
+      await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
     const headers = {
       ...Rec.map(given.env_http_headers ?? {}, (variable) => env[variable] ?? ""),
       ...given.http_headers,
@@ -101,6 +98,7 @@ const connected = async (name: string) => {
       }),
     );
   } else {
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     await client.connect(
       new StdioClientTransport({
         command: given.command ?? "",
@@ -130,6 +128,8 @@ const startup = async (threadId: string) => {
       runtime.set(name, "connected");
       notify("mcpServer/startupStatus/updated", { threadId, name, status: "ready" });
     } catch (error) {
+      const { StreamableHTTPError } =
+        await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
       const message = error instanceof Error ? error.message : String(error);
       const unauthorized = error instanceof StreamableHTTPError && error.code === 401;
       const expired = unauthorized && childEnv().FAKE_CODEX_REAUTH === "1";

@@ -11,6 +11,17 @@ claim, the stage step and the production wait from `renovate`.
 The confirmed-conflict and failed-CI waits in D5 and their D3/D7 return paths are superseded by
 [ADR-draft-release-repairs-actionable-forge-blockers](draft-release-repairs-actionable-forge-blockers.md).
 
+A retarget invalidates the proof and Go even at an unchanged source head. Release
+checks the target again after claiming and before submitting the merge. GitHub's
+merge method lookup and the final read before direct merge or enqueue must
+both report the approved branch. Collie
+defers retargeting through submission and queue settlement. If the Go lapses
+after staging, Release proves rollback before giving back the Helle claim.
+A live Release owns the source repair.
+For idle finished work the host can start a repair Run to prove a plain push and
+return the Release action, without authority to merge or tag. The four conflict
+rounds apply to each target SHA. Exhaustion parks for a target recheck.
+
 An implement Run ends once its merge request is open and its checks left to CI are proved.
 Everything after that is done by hand. Someone answers the reviewers' comments, fixes what
 they found, pushes and chases the approval. Then they claim the project in Helle, deploy to
@@ -97,8 +108,8 @@ start the release once all of these hold:
   did the forge's pipeline;
 - the forge says it can merge.
 
-The question names the merge request, its head and who approved it, and it raises the
-Run's needs-you notification. A go holds for that head only. If the head has moved, a new
+The question names the merge request, its head, its target and who approved it, and raises the
+Run's needs-you notification. A go holds for that head and target. If either changes, a new
 comment is unanswered or the approval is gone, the Run goes back to D3 and asks again once
 the merge request is ready. A head somebody else pushed is proved like any other: the Run
 fast-forwards its checkout to it and runs its Checks there before it can be asked about.
@@ -111,8 +122,8 @@ target. It spends no fix round on it and never takes the target into the branch 
 goes on by itself once the forge no longer says so, proving the head it then has. Whoever answers is
 recorded, and who it was is never a reason to refuse ([AGENTS.md](../../AGENTS.md), Invariant 1). `Finish` ends the Run where it
 stands, with the merge request open. A Release Run a human's own **Release** started takes
-that as its go for the head it was given at, and asks only once that head or its approval
-is worse ([ADR-draft-a-humans-release-is-the-go-for-its-head](draft-a-humans-release-is-the-go-for-its-head.md)).
+that as its go for the head and target at the start, and asks again if either changes or an
+approval is withdrawn ([ADR-draft-a-humans-release-is-the-go-for-its-head](draft-a-humans-release-is-the-go-for-its-head.md)).
 
 **D6. The Run decides what kind of repository it is before the go, and claims it after.**
 Before the review wait, its agent reads the repository and decides, with the evidence,
@@ -218,8 +229,9 @@ Collie reads the tag back on origin rather than from the Output. Each agent step
 its Clearance.
 
 **D8. A merge does not stop the Run that lands it.** Before it merges, the Run records an
-attempt to land that merge request, naming the head. The attempt becomes landed when the
-forge answers the merge, and is withdrawn on a refusal or when the forge says the merge
+attempt to land that merge request, naming the head and approved target branch. The
+forge must confirm that destination on both direct and queued merges before the
+attempt becomes landed. The attempt is withdrawn on a refusal or when the forge says the merge
 request was already merged. When that merge request merges, the merge watch leaves the
 landing Run running, and the Runs it was started from too. It spares a Run whose attempt
 is in flight, too. It still stops every other Run of the Task. If a human merges the merge
@@ -227,16 +239,17 @@ request by hand first, the Release Run is stopped, as before.
 
 A restart can lose the forge's answer. An attempt left by an earlier host is then settled
 on the forge's word, the same way by the replayed merge and by the watch. A merge by
-Collie's login, at the attempt's head, no earlier than the attempt, is the lost answer.
-Any other merge is someone else's: the attempt is withdrawn and the Runs are stopped.
-Collie's login is the operator's own, so a hand merge by that login, at the very head the
-go approved, after the attempt, cannot be told from Collie's. It is taken as the merge the
-go asked for.
+Collie's login or GitHub's queue, at the attempt's head and into its recorded target,
+no earlier than the attempt, is the lost answer. An older attempt without a recorded
+target cannot establish that match. For any other merge the host withdraws the
+attempt and stops the Runs. A hand merge by the operator's login that matches all
+those facts cannot be distinguished from Collie's and counts as the approved merge.
 
 **D9. A release that failed after its merge is finished, not started again.** A failed
 Release Run offers `Release again`. A Release Run started on a merge request that is
 already merged goes on only where it takes over the landing of a Run that landed it and
-ended without succeeding, at the merged commit the forge reports. It then:
+ended without succeeding. Both the merged commit and the target branch the forge
+reports must match that Run's landing. It then:
 
 - skips the wait, the first go, the merge request's stage and the merge, because that go
   was spent;

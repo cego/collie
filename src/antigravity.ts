@@ -10,16 +10,16 @@ import { carriedDelivery } from "./dispatcher";
 import { stringifyJson } from "./json";
 import { currentPid, withLock } from "./lock";
 import { tellHost } from "./tell-host";
-import { isJsonObject } from "./schema";
+import { isJsonObject, isString } from "./schema";
 import type { JsonObject } from "./schema";
 
 const AGY_HOOK_COMMAND = String.raw`if [ -n "$COLLIE_AGY_HOOK" ]; then exec "$COLLIE_AGY_HOOK"; else printf '{}\n'; fi`;
 
+// WARNING: Never register PreToolUse globally; agy < 1.5.32 denies every tool call on "{}" and PreInvocation/PostToolUse already emit "working".
 export const COLLIE_AGY_HOOKS = {
   SessionStart: [{ type: "command", command: AGY_HOOK_COMMAND }],
   PreInvocation: [{ type: "command", command: AGY_HOOK_COMMAND }],
   PostInvocation: [{ type: "command", command: AGY_HOOK_COMMAND }],
-  PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: AGY_HOOK_COMMAND }] }],
   PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: AGY_HOOK_COMMAND }] }],
   Stop: [{ type: "command", command: AGY_HOOK_COMMAND }],
 };
@@ -28,6 +28,13 @@ export const COLLIE_AGY_MCP_ENTRY = {
   command: "sh",
   args: ["-c", 'if [ -n "$COLLIE_AGY_MCP" ]; then exec "$COLLIE_AGY_MCP"; fi'],
 };
+
+// WARNING: agy 1.5.32 fires SessionStart only when the first prompt is submitted, not when the TUI draws its prompt.
+const AGY_PROMPT_BOX = /─{10,}\r?\n>[^\n]*\r?\n─{10,}/;
+
+export const agyPromptReady = (screen: string) =>
+  AGY_PROMPT_BOX.test(screen) &&
+  (Str.includes("? for shortcuts")(screen) || Str.includes("esc to cancel")(screen));
 
 const JsonObjectText = Schema.fromJsonString(Schema.JsonObject);
 
@@ -68,7 +75,36 @@ const mergeGlobalJson = Effect.fn("Antigravity.mergeGlobalJson")(function* (
   );
 });
 
-// WARNING: agy --settings rejects hooks and mcpServers, so Collie installs env-gated entries in ~/.gemini/config (strict no-op outside Collie, never touching worktrees).
+const isStringArray = Schema.is(Schema.Array(Schema.String));
+
+const posixQuote = (value: string) => `'${pipe(value, Str.replaceAll("'", String.raw`'\''`))}'`;
+
+export function wrapAgyMcpEntry(existing: Schema.Json | undefined) {
+  if (existing === undefined) {
+    return COLLIE_AGY_MCP_ENTRY;
+  }
+  if (!isJsonObject(existing)) {
+    return null;
+  }
+  const command = existing["command"];
+  if (!isString(command) || command === "") {
+    return null;
+  }
+  const rawArgs = existing["args"];
+  const args = isStringArray(rawArgs) ? rawArgs : [];
+  if (Arr.some(args, (arg) => pipe(arg, Str.includes("COLLIE_AGY_MCP")))) {
+    return null;
+  }
+  const fallback = Arr.join(Arr.map(Arr.prepend(args, command), posixQuote), " ");
+  const script = `if [ -n "$COLLIE_AGY_MCP" ]; then exec "$COLLIE_AGY_MCP"; else exec ${fallback}; fi`;
+  const env = existing["env"];
+  const wrapped: JsonObject = isJsonObject(env)
+    ? { command: "sh", args: ["-c", script], env }
+    : { command: "sh", args: ["-c", script] };
+  return wrapped;
+}
+
+// WARNING: agy --settings rejects hooks and mcpServers, so Collie installs env-gated entries in ~/.gemini/config (strict no-op or fallback to user's collie mcp outside Collie, never touching worktrees).
 export const ensureAgyConfig = Effect.fn("Antigravity.ensureAgyConfig")(function* (home: string) {
   const configDir = `${home}/.gemini/config`;
   yield* mergeGlobalJson(`${configDir}/hooks.json`, (current) => {
@@ -80,10 +116,11 @@ export const ensureAgyConfig = Effect.fn("Antigravity.ensureAgyConfig")(function
   });
   yield* mergeGlobalJson(`${configDir}/mcp_config.json`, (current) => {
     const servers = isJsonObject(current["mcpServers"]) ? current["mcpServers"] : {};
-    if (servers["collie"] !== undefined) {
+    const nextEntry = wrapAgyMcpEntry(servers["collie"]);
+    if (nextEntry === null) {
       return null;
     }
-    const updated: JsonObject = Object.assign({}, servers, { collie: COLLIE_AGY_MCP_ENTRY });
+    const updated: JsonObject = Object.assign({}, servers, { collie: nextEntry });
     return {
       ...current,
       mcpServers: updated,
@@ -311,7 +348,12 @@ export const recordAgyEvent = Effect.fn("Antigravity.recordAgyEvent")(function* 
     return "{}";
   }
 
-  if (event === "PreToolUse" || event === "PostToolUse") {
+  if (event === "PreToolUse") {
+    yield* reportOsc(tty, "working");
+    return '{"decision":"allow"}';
+  }
+
+  if (event === "PostToolUse") {
     yield* reportOsc(tty, "working");
     return "{}";
   }

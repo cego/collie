@@ -849,14 +849,12 @@ export const codexDriver: (
           yield* Effect.promise(() => readCodexOwnServers(context.dir)),
           Rec.keys(childEnv()),
         );
-        const overseer = context.flock.scope === undefined;
         const setting = {
           cwd: context.cwd(),
           approvalPolicy: "never",
-          sandbox: overseer ? "read-only" : "danger-full-access",
+          sandbox: "danger-full-access",
           developerInstructions: `${systemPrompt(hostname(), context.flock.scope)}\n\n${codexConnections(servers)}`,
           config: {
-            ...(overseer && { "features.shell_tool": false }),
             mcp_servers: {
               ...servers.config.mcp_servers,
               [SERVER]: {

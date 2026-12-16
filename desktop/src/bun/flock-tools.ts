@@ -81,7 +81,7 @@ import type { ActionsLog } from "./sent";
 import type { Door } from "./machine";
 import type { StandingDirection } from "../../../src/standing-direction";
 import { stringifyJson } from "../../../src/json";
-import { describedText, writtenBy } from "../../../src/project-model";
+import { describedText, sourcesText, writtenBy } from "../../../src/project-model";
 import type { ProjectAbout } from "../../../src/project-model";
 
 export const chatDoor = (door: Door) => ({
@@ -106,6 +106,8 @@ export const chatDoor = (door: Door) => ({
   upload: (asked: Parameters<Door["upload"]>[0]) => door.upload(asked),
   read: (asked: Parameters<Door["read"]>[0]) => door.read(asked),
   projectAbout: (asked: Parameters<Door["projectAbout"]>[0]) => door.projectAbout(asked),
+  projectDescriptionSources: (asked: Parameters<Door["projectDescriptionSources"]>[0]) =>
+    door.projectDescriptionSources(asked),
   progress: (asked: Parameters<Door["progress"]>[0]) => door.progress(asked),
   taskRuns: (asked: Parameters<Door["taskRuns"]>[0]) => door.taskRuns(asked),
   schedules: () => door.schedules(),
@@ -827,7 +829,7 @@ const tellManager = Effect.fn("FlockTools.tellManager")(function* (
 // WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
 const onProjectOwner = (
   flock: FlockChat,
-  tool: "collie_handover" | "collie_linear" | "collie_backlog" | "collie_project",
+  tool: "collie_handover" | "collie_linear" | "collie_backlog",
   input: JsonObject & { readonly project?: string },
 ) => {
   const owner = projectOwner(flock, input.project);
@@ -892,24 +894,32 @@ const describedFor = (about: ProjectAbout, told: DescriptionTold | undefined) =>
   }, and ${artefacts.length} artefacts.`;
 };
 
-const describedOn = (flock: FlockChat, project: string, told: DescriptionTold | undefined) => {
-  const owner = projectOwner(flock, project);
+const describedOn = (
+  flock: FlockChat,
+  input: typeof CollieTools.tools.collie_project.parametersSchema.Type,
+  told?: DescriptionTold,
+) => {
+  const owner = projectOwner(flock, input.project);
   if (Result.isFailure(owner)) {
     return Effect.succeed(owner.failure);
   }
-  const { machine } = owner.success;
+  const { machine, project } = owner.success;
   return readable(machine).pipe(
     Effect.matchEffect({
       onFailure: ({ reason }) => Effect.succeed(reason),
       onSuccess: ({ door }) =>
-        answered(machine, door.projectAbout({ project: owner.success.project })).pipe(
-          Effect.map(
-            Result.match({
-              onSuccess: (about) => describedFor(about, told),
-              onFailure: (why) => `${why}.`,
-            }),
-          ),
-        ),
+        answered(
+          machine,
+          Effect.gen(function* () {
+            const about = yield* door.projectAbout({ project });
+            const text = describedFor({ ...about, project: `${machine.name}:${project}` }, told);
+            if (!input.sources) {
+              return text;
+            }
+            const { sources } = yield* door.projectDescriptionSources({ project });
+            return `${text}\n\n${sourcesText(sources)}`;
+          }),
+        ).pipe(Effect.map(Result.getOrElse((why) => `${why}.`))),
     }),
     Effect.map((text) => `## ${machine.name}\n\n${text}`),
   );
@@ -939,7 +949,7 @@ export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
         ? { project: scope.id, limit: TURN_COMMITMENTS }
         : { project: scope.id, about: said, limit: TURN_COMMITMENTS },
     ),
-    described: yield* describedOn(flock, scope.id, told),
+    described: yield* describedOn(flock, { project: scope.id }, told),
   });
 });
 
@@ -1660,11 +1670,16 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     if (Result.isFailure(named)) {
       return Result.fail(named.failure);
     }
-    if (named.success === null && known.length > 1) {
+    const here =
+      kind === "project_create"
+        ? Arr.findFirst(known, ({ machine, board }) => machine.local === true && board !== null)
+        : Option.none();
+    const machine = named.success ?? Option.getOrNull(Option.map(here, ({ machine }) => machine));
+    if (machine === null && known.length > 1) {
       return Result.fail('Name the Machine this is for in its "machine" field. Nothing was done.');
     }
     const { machine: _, ...local } = action;
-    return Result.succeed({ machine: named.success, action: local });
+    return Result.succeed({ machine, action: local });
   }
   if (pipe(kind, Str.startsWith("schedule_"))) {
     const named = machineField(action, known);
@@ -2381,7 +2396,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_handover: (input) => answer(onProjectOwner(flock, "collie_handover", input)),
       collie_linear: (input) => answer(onProjectOwner(flock, "collie_linear", input)),
       collie_backlog: (input) => answer(onProjectOwner(flock, "collie_backlog", input)),
-      collie_project: (input) => answer(onProjectOwner(flock, "collie_project", input)),
+      collie_project: (input) => answer(describedOn(flock, input)),
       collie_task_changes: (input) => answer(taskChanges(flock, input)),
       collie_guidance: (input) => answer(guidance(flock, input)),
       collie_change_diff: (input) => answer(changeDiff(flock, input)),

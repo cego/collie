@@ -1,8 +1,9 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Stream } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
-import { agyStartState, agyStep, antigravityDriver } from "../antigravity-driver";
+import { agyStartState, agyStep, antigravityDriver, mcpBridgeScript } from "../antigravity-driver";
 import type { AntigravityDriverContext } from "../antigravity-driver";
 import type { ChatEndpoint } from "../chat-endpoint";
 import { stringifyJson } from "../../../../src/json";
@@ -219,3 +220,16 @@ for await (const chunk of Bun.stdin.stream()) {
       yield* resumed.close;
     }).pipe(Effect.scoped),
   ));
+
+test("mcpBridgeScript uses resolved JS runtime with process.stdin and falls back to curl", () => {
+  const js = mcpBridgeScript("http://127.0.0.1:9999/mcp", "secret", "/usr/bin/node");
+  expect(Str.startsWith("#!/usr/bin/node\n")(js)).toBe(true);
+  expect(js).toContain("process.stdin");
+  expect(js).not.toContain("Bun.stdin");
+  expect(js).not.toContain("collie-core");
+
+  const sh = mcpBridgeScript("http://127.0.0.1:9999/mcp", "secret", null);
+  expect(Str.startsWith("#!/bin/sh\n")(sh)).toBe(true);
+  expect(sh).toContain("curl -sS -X POST 'http://127.0.0.1:9999/mcp'");
+  expect(sh).toContain("'Authorization: Bearer secret'");
+});

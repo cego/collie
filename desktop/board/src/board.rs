@@ -17,7 +17,7 @@ pub mod questionnaire;
 mod receipts;
 pub mod view;
 
-use collie_desktop_protocol::generated::{About, CheckoutsSuccessItem, LostState};
+use collie_desktop_protocol::generated::{About, LostState};
 pub use dialogs::dialog;
 pub(crate) use dialogs::form as question_form;
 pub use model::{Flock, Placed, Shown};
@@ -30,7 +30,7 @@ use cards::{CardAction, Disposition};
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
     CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, KeptRecord,
-    OffersSuccessItem, Proposal, Question, TaskRunsSuccess, WorkflowsSuccessItem,
+    OffersSuccessItem, Proposal, Question, ReleaseSet, TaskRunsSuccess, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -139,10 +139,16 @@ pub enum Dialog {
         edit: TextEdit,
         as_of: Option<f64>,
     },
+    ReleaseSet {
+        card: String,
+        set: ReleaseSet,
+        selected: HashSet<usize>,
+    },
     Offers {
         card: String,
         installation: String,
         run: String,
+        heads: HashMap<String, String>,
         as_of: Option<f64>,
         /// The offer a button named already, by its key.
         chosen: Option<String>,
@@ -174,19 +180,7 @@ pub enum Dialog {
         project: String,
         edit: TextEdit,
     },
-    /// New Task: its goal, and where its Task chat plans once "Change…" names a checkout.
-    NewTask {
-        installation: String,
-        project: Option<String>,
-        goal: TextEdit,
-        changing: bool,
-        /// The Machine's checkouts under its Projects root, once read.
-        checkouts: Option<Result<Vec<CheckoutsSuccessItem>, String>>,
-        /// The chosen checkout's path; none plans at the Projects root.
-        checkout: Option<String>,
-        why: Option<String>,
-        sending: bool,
-    },
+    NewTask(Box<new_task::NewTask>),
     HandOver(Box<hand_over::HandOverForm>),
     /// Moves the picked cards, or only the card whose menu opened it.
     FileTasks {
@@ -456,17 +450,9 @@ impl App {
         let seen = self.board.focus_seen.borrow().clone();
         self.pages.machines.heard(&item);
         let was_live = self.record_live();
-        let manager = self.shown_manager();
-        let served = self.scoped_manager_served();
-        let woke = self.scoped_manager_woke();
+        let manager = self.scoped_manager().cloned();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
         self.manager_heard(manager);
-        if served != self.scoped_manager_served() {
-            self.manager_came_or_went();
-        } else if woke != self.scoped_manager_woke() && self.nav.page != crate::shell::Page::Manager
-        {
-            self.read_rail();
-        }
         if !was_live && self.record_live() {
             self.route_returned();
         }
@@ -1016,6 +1002,17 @@ impl App {
             again.action = self.filings_of(plan);
         }
         self.tried(&again.tried, &again.request, None);
+        if again.action["_tag"] == "ManagerSet"
+            && let Some(id) = again.action["project"].as_str()
+        {
+            self.pages.manager.saving.insert(
+                again.request.clone(),
+                model::Scope {
+                    installation: again.installation.clone(),
+                    id: id.into(),
+                },
+            );
+        }
         let mut payload = json!({
             "installation": again.installation,
             "action": again.action,
@@ -1034,6 +1031,7 @@ impl App {
     /// What came of an act is said; a host's refusal gets no Try again, since the same
     /// request would be refused again.
     fn acted(&mut self, again: Again, answer: Result<String, Failure>) {
+        let saved = self.pages.manager.saving.remove(&again.request);
         match answer {
             Ok(said) => {
                 self.tried(&again.tried, &again.request, Some(Ok(())));
@@ -1044,7 +1042,9 @@ impl App {
                 if tag == "ManagerTell" {
                     self.manager_told(&again.request, &again.action, true);
                 }
-                if tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager {
+                if (saved.is_some() && saved == self.nav.scope)
+                    || (tag.starts_with("Manager") && self.nav.page == crate::shell::Page::Manager)
+                {
                     crate::pages::manager::Manager::read(self);
                 }
                 let said = if tag == "ProjectArchive" {
@@ -1205,7 +1205,6 @@ impl App {
         self.draw_receipts();
     }
 
-    /// Opens a queued Task's own view, and reads the Workflows its Machine can start.
     pub fn open_queued(&mut self, key: &str) {
         let Some(card) = self.placed_by(key) else {
             return;
@@ -1516,6 +1515,17 @@ impl App {
                 self.open_offers(key, installation, run, as_of, Some(offer.id.clone()))
             }
             CardAction::Offers => self.open_offers(key, installation, run, as_of, None),
+            CardAction::ReleaseSet => {
+                if as_of.is_none()
+                    && let Some(set) = card.task.release_set.clone()
+                {
+                    self.board.dialog = Some(Dialog::ReleaseSet {
+                        card: key.into(),
+                        set,
+                        selected: HashSet::new(),
+                    });
+                }
+            }
             CardAction::Resume => {
                 self.act(&installation, json!({"_tag": "Resume", "runId": run}), None);
             }
@@ -1702,10 +1712,18 @@ impl App {
             return;
         };
         let payload = json!({"installation": installation, "runId": run});
+        let heads = self
+            .placed_by(card)
+            .into_iter()
+            .flat_map(|one| one.task.mrs.iter().flatten())
+            .filter(|mr| mr.ready)
+            .filter_map(|mr| Some((mr.run.clone(), mr.head.clone()?)))
+            .collect();
         self.board.dialog = Some(Dialog::Offers {
             card: card.into(),
             installation,
             run,
+            heads,
             as_of,
             chosen,
             offers: None,
@@ -1725,15 +1743,62 @@ impl App {
         );
     }
 
-    fn offers_read(&mut self, read: Vec<OffersSuccessItem>) {
-        let Some(Dialog::Offers { offers, chosen, .. }) = &mut self.board.dialog else {
+    fn release_selected(&mut self) {
+        let Some(Dialog::ReleaseSet {
+            card,
+            set,
+            selected,
+        }) = &self.board.dialog
+        else {
             return;
         };
-        let named = chosen.as_ref().and_then(|chosen| {
-            read.iter()
-                .find(|o| &offer_key(o) == chosen || &o.id == chosen)
-                .cloned()
+        let Some(placed) = self.placed_by(card) else {
+            return;
+        };
+        if placed.as_of.is_some() || placed.task.release_set.as_ref() != Some(set) {
+            return;
+        }
+        let mut members = set
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(at, member)| selected.contains(&at).then_some(member));
+        let Some(first) = members.next() else { return };
+        let mut action =
+            json!({"_tag": "Invoke", "runId": first.run, "offer": first.offer, "input": {}});
+        if selected.len() == 1 {
+            action["head"] = json!(first.head);
+        } else {
+            let reviewed: serde_json::Map<String, Value> = std::iter::once(first)
+                .chain(members)
+                .map(|one| (one.mr.clone(), json!(one.head)))
+                .collect();
+            action["reviewed"] = Value::Object(reviewed);
+        }
+        let installation = placed.installation.to_string();
+        self.board.dialog = None;
+        self.act(&installation, action, None);
+    }
+
+    fn offers_read(&mut self, mut read: Vec<OffersSuccessItem>) {
+        let Some(Dialog::Offers {
+            offers,
+            chosen,
+            heads,
+            run,
+            ..
+        }) = &mut self.board.dialog
+        else {
+            return;
+        };
+        read.retain(|offer| {
+            offer.ships.is_none()
+                || offer.unavailable.is_some()
+                || heads.contains_key(offer.run.as_ref().unwrap_or(run))
         });
+        let named = chosen
+            .as_ref()
+            .and_then(|chosen| read.iter().find(|o| &offer_key(o) == chosen).cloned());
         *offers = Some(read);
         if let Some(named) = named {
             self.pick_offer(named);
@@ -1778,6 +1843,7 @@ impl App {
         let Some(Dialog::Offers {
             installation,
             run,
+            heads,
             picked: Some(offer),
             fields,
             ..
@@ -1788,12 +1854,18 @@ impl App {
         let Some(input) = offer_form::read_form(offer.arguments.as_ref(), fields) else {
             return;
         };
-        let action = json!({
+        let owner = offer.run.as_ref().unwrap_or(run);
+        let mut action = json!({
             "_tag": "Invoke",
-            "runId": offer.run.clone().unwrap_or_else(|| run.clone()),
+            "runId": owner,
             "offer": offer.id,
             "input": input,
         });
+        if offer.pins_head == Some(true)
+            && let Some(head) = heads.get(owner)
+        {
+            action["head"] = json!(head);
+        }
         let installation = installation.clone();
         self.board.dialog = None;
         self.act(&installation, action, None);
@@ -2051,6 +2123,7 @@ impl App {
             Some(
                 Dialog::Words { card, .. }
                 | Dialog::Offers { card, .. }
+                | Dialog::ReleaseSet { card, .. }
                 | Dialog::Proposal { card, .. }
                 | Dialog::Check { card, .. },
             ) => card.clone(),
@@ -2060,6 +2133,37 @@ impl App {
             self.board.dialog = None;
             return;
         };
+        if let Some(Dialog::ReleaseSet { set, .. }) = &self.board.dialog
+            && (placed.as_of.is_some() || placed.task.release_set.as_ref() != Some(set))
+        {
+            self.board.dialog = None;
+            return;
+        }
+        if let Some(Dialog::Offers {
+            run, heads, picked, ..
+        }) = &self.board.dialog
+        {
+            let stale =
+                |(owner, head): (&String, &String)| {
+                    placed.as_of.is_some()
+                        || !placed.task.mrs.iter().flatten().any(|mr| {
+                            mr.ready && mr.run == *owner && mr.head.as_ref() == Some(head)
+                        })
+                };
+            let expired = match picked {
+                Some(offer) => {
+                    offer.ships.is_some()
+                        && heads
+                            .get_key_value(offer.run.as_ref().unwrap_or(run))
+                            .is_none_or(stale)
+                }
+                None => heads.iter().any(stale),
+            };
+            if expired {
+                self.board.dialog = None;
+                return;
+            }
+        }
         let now = match &placed.task.decision {
             Some(collie_desktop_protocol::generated::Decision::Proposal(p)) => Some(p.clone()),
             _ => None,

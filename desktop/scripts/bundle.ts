@@ -187,6 +187,9 @@ const signMac = (env: Env, work: string) => (app: string) =>
     for (const args of macSignings(env, entitlements, app)) {
       yield* run("codesign", args);
     }
+    if (env.COLLIE_NOTARIZE === "skip") {
+      return;
+    }
     const zip = `${work}/Collie.zip`;
     const notarize = notarizeArgs(env, zip);
     if (notarize === null) {
@@ -241,7 +244,7 @@ const Manifest = Schema.fromJsonString(
   }),
 );
 
-export const assemble = Effect.fn("bundle.assemble")(function* (options: AssembleOptions) {
+const stageBundle = Effect.fn("bundle.stage")(function* (options: AssembleOptions) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { os, arch } = options;
@@ -284,15 +287,32 @@ export const assemble = Effect.fn("bundle.assemble")(function* (options: Assembl
   if (options.prepare !== undefined) {
     yield* options.prepare(bundle);
   }
+  return { build, name, hash };
+});
 
+const archiveUpdate = Effect.fn("bundle.archiveUpdate")(function* (
+  options: Pick<AssembleOptions, "out" | "os" | "arch" | "version">,
+  build: string,
+  name: string,
+  hash: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { os, arch } = options;
   const artifacts = path.join(options.out, "artifacts");
   yield* fs.makeDirectory(artifacts, { recursive: true });
   const prefix = prefixOf(os, arch);
   const file = `${prefix}-collie-desktop${os === "macos" ? ".app" : ""}.tar.zst`;
+  const archive = path.join(artifacts, file);
   const tar = path.join(artifacts, `${prefix}.tar`);
   yield* run("tar", ["--format=ustar", ...TAR_OWNER, "-cf", tar, "-C", build, name]);
-  yield* fs.writeFile(path.join(artifacts, file), Bun.zstdCompressSync(yield* fs.readFile(tar)));
-  yield* fs.remove(tar);
+  const zstd = Bun.which("zstd");
+  if (zstd !== null) {
+    yield* run(zstd, ["-T0", "-3", "-f", "-q", "--rm", tar, "-o", archive]);
+  } else {
+    yield* fs.writeFile(archive, Bun.zstdCompressSync(yield* fs.readFile(tar)));
+    yield* fs.remove(tar);
+  }
   yield* fs.writeFileString(
     path.join(artifacts, `${prefix}-update.json`),
     yield* Schema.encodeEffect(Manifest)({
@@ -308,10 +328,20 @@ export const assemble = Effect.fn("bundle.assemble")(function* (options: Assembl
   );
 });
 
+export const assemble = Effect.fn("bundle.assemble")(function* (options: AssembleOptions) {
+  const { build, name, hash } = yield* stageBundle(options);
+  yield* archiveUpdate(options, build, name, hash);
+});
+
 // WARNING: the installed v2 updater requires its native manager in every replacement bundle.
 const compatibilityManager = (os: Os, arch: string, work: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
+    const cacheDir = `${ROOT}node_modules/.cache/collie-compat-manager/0.132.2-${os}-${arch}`;
+    const cached = `${cacheDir}/uninstall`;
+    if (yield* fs.exists(cached)) {
+      return cached;
+    }
     const archive = `stable-${os}-${arch}-collie-desktop${os === "macos" ? ".app" : ""}.tar.zst`;
     const base = "https://github.com/cego/collie/releases/download/0.132.2";
     const bytes = (file: string) =>
@@ -343,7 +373,10 @@ const compatibilityManager = (os: Os, arch: string, work: string) =>
     yield* fs.writeFile(`${source}/bundle.tar`, tar);
     const member = `collie-desktop${os === "macos" ? ".app/Contents" : ""}/Resources/uninstall`;
     yield* run("tar", ["-xf", `${source}/bundle.tar`, "-C", source, member]);
-    return `${source}/${member}`;
+    const extracted = `${source}/${member}`;
+    yield* fs.makeDirectory(cacheDir, { recursive: true });
+    yield* fs.copyFile(extracted, cached).pipe(Effect.ignore);
+    return extracted;
   }).pipe(Effect.provide(FetchHttpClient.layer));
 
 // WARNING: hdiutil's own -srcfolder estimate can run out of room mid-copy; UDZO compresses the slack.
@@ -386,12 +419,14 @@ export const packageInstaller = (out: string, os: Os, arch: string) =>
         }),
       );
     } else {
+      yield* fs.makeDirectory(`${out}/artifacts`, { recursive: true });
       yield* fs.copyFile(`${ROOT}desktop/scripts/install-linux.sh`, `${build}/installer`);
       yield* fs.chmod(`${build}/installer`, 0o755);
+      const pigz = Bun.which("pigz");
       yield* run("tar", [
         "--format=ustar",
         ...TAR_OWNER,
-        "-czf",
+        ...(pigz !== null ? ["-I", pigz, "-cf"] : ["-czf"]),
         `${out}/artifacts/${os}-${arch}-collie-desktop-Setup.tar.gz`,
         "-C",
         build,
@@ -421,20 +456,34 @@ const program = Effect.gen(function* () {
   const os: Os = process.platform === "darwin" ? "macos" : "linux";
   const out = Bun.argv[2] ?? `${ROOT}desktop/dist`;
   const work = `${out}/work`;
-  yield* fs.makeDirectory(work, { recursive: true });
-  yield* run("cargo", ["build", "--release", "-p", "collie-desktop-board"], {
-    cwd: `${ROOT}desktop`,
-  });
-  yield* compileCore(`${work}/collie-core`);
   const env: Env = process.env;
-  yield* assemble({
+  yield* fs.makeDirectory(work, { recursive: true });
+  const prebuiltShell = env.COLLIE_PREBUILT_SHELL;
+  const buildShell =
+    prebuiltShell !== undefined && prebuiltShell !== "" && (yield* fs.exists(prebuiltShell))
+      ? Effect.succeed(prebuiltShell)
+      : run("cargo", ["build", "--release", "-p", "collie-desktop-board"], {
+          cwd: `${ROOT}desktop`,
+        }).pipe(Effect.as(`${ROOT}desktop/target/release/collie-desktop-board`));
+  const [shellPath, _, icon, manager] = yield* Effect.all(
+    [
+      buildShell,
+      compileCore(`${work}/collie-core`),
+      os === "macos"
+        ? macIcon(work)
+        : Effect.succeed(`${ROOT}assets/brand/logos/collie-tile-256.png`),
+      compatibilityManager(os, process.arch, work),
+    ],
+    { concurrency: "unbounded" },
+  );
+  const staged = yield* stageBundle({
     out,
     os,
     arch: process.arch,
-    shell: `${ROOT}desktop/target/release/collie-desktop-board`,
+    shell: shellPath,
     core: `${work}/collie-core`,
-    icon: os === "macos" ? yield* macIcon(work) : `${ROOT}assets/brand/logos/collie-tile-256.png`,
-    manager: yield* compatibilityManager(os, process.arch, work),
+    icon,
+    manager,
     version: manifest.version,
     baseUrl: BASE_URL,
     prepare:
@@ -442,6 +491,19 @@ const program = Effect.gen(function* () {
         ? signMac(env, work)
         : (bundle) =>
             Effect.gen(function* () {
+              const prebuiltMedia = env.COLLIE_PREBUILT_LINUX_MEDIA;
+              if (
+                prebuiltMedia !== undefined &&
+                prebuiltMedia !== "" &&
+                (yield* fs.exists(`${prebuiltMedia}/lib`))
+              ) {
+                for (const sub of ["lib", "libexec", "Resources/media-licenses"]) {
+                  yield* fs.copy(`${prebuiltMedia}/${sub}`, `${bundle}/${sub}`, {
+                    overwrite: true,
+                  });
+                }
+                return;
+              }
               const libDir = yield* shell(
                 "pkg-config",
                 ["--variable=libdir", "gstreamer-1.0"],
@@ -463,9 +525,28 @@ const program = Effect.gen(function* () {
                 Str.trim(libDir.stdout),
                 `${Str.trim(scannerDir.stdout)}/gst-plugin-scanner`,
               );
+              const saveMedia = env.COLLIE_SAVE_LINUX_MEDIA;
+              if (saveMedia !== undefined && saveMedia !== "") {
+                yield* fs.remove(saveMedia, { recursive: true, force: true });
+                yield* fs.makeDirectory(`${saveMedia}/Resources`, { recursive: true });
+                for (const sub of ["lib", "libexec", "Resources/media-licenses"]) {
+                  yield* fs.copy(`${bundle}/${sub}`, `${saveMedia}/${sub}`, { overwrite: true });
+                }
+              }
             }),
   });
-  yield* packageInstaller(out, os, process.arch);
+  yield* Effect.all(
+    [
+      archiveUpdate(
+        { out, os, arch: process.arch, version: manifest.version },
+        staged.build,
+        staged.name,
+        staged.hash,
+      ),
+      packageInstaller(out, os, process.arch),
+    ],
+    { concurrency: "unbounded" },
+  );
   yield* fs.remove(work, { recursive: true });
   yield* Console.log(`built ${bundleNameOf(os)} under ${out}`);
 });

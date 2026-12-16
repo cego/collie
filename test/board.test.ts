@@ -512,7 +512,7 @@ const SENTENCES: Array<[string, Array<TaskView>, { text: string; urgent: boolean
   [
     "one decision",
     [task({ state: "blocked", decision: QUESTION }), task({ id: "t2" })],
-    { text: "One task is waiting on you. 1 working.", urgent: true },
+    { text: "One task needs you. 1 working.", urgent: true },
   ],
   [
     "several decisions, and a quiet one behind them",
@@ -522,7 +522,7 @@ const SENTENCES: Array<[string, Array<TaskView>, { text: string; urgent: boolean
       task({ id: "t3" }),
       task({ id: "t4", state: "quiet" }),
     ],
-    { text: "2 tasks are waiting on you. 2 working, 1 gone quiet.", urgent: true },
+    { text: "2 tasks need you. 2 working, 1 gone quiet.", urgent: true },
   ],
   [
     "finished work, which the header does not count",
@@ -561,8 +561,10 @@ test("the header counts what is waiting on you this week, and the fold counts th
     task({ id: "recent", state: "failed", ended: now - 2 * 24 * 60 * 60 * 1000 }),
     task({ id: "old", state: "stopped", ended: now - 9 * 24 * 60 * 60 * 1000 }),
   ];
-  expect(headerSentence(views, now).text).toBe("Nothing needs you. 1 waiting on you. 1 working.");
-  expect(headerSentence(views).text).toBe("Nothing needs you. 2 waiting on you. 1 working.");
+  expect(headerSentence(views, now).text).toBe(
+    "Nothing needs you. 1 in Waiting on you. 1 working.",
+  );
+  expect(headerSentence(views).text).toBe("Nothing needs you. 2 in Waiting on you. 1 working.");
   const { recent, older } = foldWaiting(sectionsOf(views, "").waiting, now);
   expect(Arr.map(recent, (t) => t.id)).toEqual(["recent"]);
   expect(Arr.map(older, (t) => t.id)).toEqual(["old"]);
@@ -606,7 +608,7 @@ test("a filter narrows the rows that are drawn and never what is supervised", ()
   ];
   expect(sectionsOf(views, "passkey").needs).toEqual([]);
   expect(headerSentence(views)).toEqual({
-    text: "One task is waiting on you. 0 working.",
+    text: "One task needs you. 0 working.",
     urgent: true,
   });
 });
@@ -4024,9 +4026,9 @@ test("the header names what is ready to release before what else waits on you", 
     task({ id: "a3" }),
   ];
   expect(headerSentence(views).text).toBe(
-    "Nothing needs you. 1 ready to ship, 2 waiting on you. 3 working.",
+    "One task needs you (1 ready to ship). 2 in Waiting on you. 3 working.",
   );
-  expect(headerSentence([views[0]!]).text).toBe("Nothing needs you. 1 ready to ship. 0 working.");
+  expect(headerSentence([views[0]!]).text).toBe("One task needs you (1 ready to ship). 0 working.");
 });
 
 const checkout = Effect.fn("board.checkout")(function* (branch: string) {
@@ -4659,7 +4661,7 @@ test("work ready to release is never folded away, however long it has waited", (
   expect(Arr.map(recent, (view) => view.id)).toEqual([]);
   expect(Arr.map(sectionsOf(views, "").ready, (view) => view.id)).toEqual(["ready"]);
   expect(Arr.map(older, (view) => view.id)).toEqual(["stale"]);
-  expect(headerSentence(views, now).text).toBe("Nothing needs you. 1 ready to ship. 0 working.");
+  expect(headerSentence(views, now).text).toBe("One task needs you (1 ready to ship). 0 working.");
 });
 
 test("only a steer herdr took, dated after the Run ended, reopens it", () =>

@@ -2,6 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import { Effect, Result, Schema } from "effect";
+import { RunRecords } from "./run-records";
 import { mrRefOf } from "./board-model";
 import { forgeOf } from "./forge/forge";
 import { appendRunJournal, readRunJournal, runJournal } from "./journal";
@@ -21,6 +22,34 @@ import { defaultBase } from "./inputs";
 import { chosenTargetOf, forgeTargetOf, mergeRequestIn } from "./target-branch";
 import type { TargetUnreadable } from "./target-branch";
 import { diffTargetOf, ontoOf } from "./strategies";
+
+const Conflict = Schema.fromJsonString(
+  Schema.Struct({
+    branch: Schema.String,
+    sha: Schema.String,
+    cwd: Schema.String,
+    mr: Schema.String,
+  }),
+);
+const decodeConflict = Schema.decodeUnknownOption(Conflict);
+const encodeConflict = Schema.encodeEffect(Conflict);
+export const conflictFacts = (runs: ReadonlyArray<string>) =>
+  RunRecords.use((records) => records.factsOf(runs, "conflict.json"));
+
+export const conflictTarget = Effect.fn("Park.conflictTarget")(function* (
+  run: string,
+  cwd: string,
+  mr: string,
+  branch: string,
+) {
+  const tip = yield* liveTip((args) => shell("git", args, cwd), branch);
+  if (tip._tag !== "Present") {
+    return null;
+  }
+  const encoded = yield* encodeConflict({ branch, sha: tip.sha, cwd, mr }).pipe(Effect.orDie);
+  yield* RunRecords.use((records) => records.put(run, "conflict.json", encoded));
+  return tip.sha;
+});
 
 const CiTarget = Schema.fromJsonString(
   Schema.Struct({
@@ -165,6 +194,7 @@ export const recheckPark = (
   stateDir: string,
   herdr: Pick<Herdr, "agentList">,
   target?: Effect.Effect<string | null, TargetUnreadable>,
+  conflicts = conflictFacts([view.runId]),
 ) =>
   Effect.gen(function* () {
     switch (view.park?.cause) {
@@ -205,6 +235,28 @@ export const recheckPark = (
         return carried.code === 0
           ? reply(true, `checkout clean and pushed to origin's ${named}`)
           : reply(false, `checkout clean, but origin's ${named} does not carry its head yet`);
+      }
+      case "target-conflict": {
+        const last = decodeConflict((yield* conflicts).get(view.runId));
+        if (last._tag === "None") {
+          return reply(false, "no conflict target recorded", true);
+        }
+        const { mr, branch, cwd, sha } = last.value;
+        const ref = mrRefOf(mr);
+        if (!ref) {
+          return reply(false, "missing merge request", true);
+        }
+        const panel = yield* forgeOf(ref).details(ref, cwd, shell);
+        if (panel._tag !== "Details") {
+          return reply(false, panel.reason, true);
+        }
+        if (panel.targetBranch !== branch || panel.mergeable?.state === "mergeable") {
+          return reply(true, `${mr} no longer conflicts with ${branch}`);
+        }
+        const tip = yield* liveTip((args) => shell("git", args, cwd), branch);
+        return tip._tag === "Present"
+          ? reply(tip.sha !== sha, `${branch} at ${tip.sha}`)
+          : reply(false, `cannot read ${branch}`, true);
       }
       case "target-red": {
         const latest = yield* lastCiTargets(stateDir, view.runId);

@@ -322,6 +322,7 @@ export const DesktopAction = Schema.Union([
     offer: Schema.String,
     input: Schema.Record(Schema.String, Schema.Json),
     head: Schema.optionalKey(Schema.String),
+    reviewed: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   }),
   // WARNING: a Project is named on the Machine the action reaches, which owns it.
   Schema.TaggedStruct("ProjectCreate", {
@@ -393,7 +394,7 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ManagerSet", {
     project: Schema.String,
     agent: Schema.optionalKey(Schema.String),
-    effort: Schema.optionalKey(Schema.String),
+    effort: Schema.optionalKey(Schema.NullOr(Schema.String)),
     fallbacks: Schema.optionalKey(Schema.Array(Schema.String)),
     default: Schema.optionalKey(Schema.Boolean),
     wake: Schema.optionalKey(

@@ -385,3 +385,55 @@ test("once the model is disabled, a kept card is derived again from the disk", (
       expect(yield* kept).toEqual(yield* buildBoard(opts));
     }).pipe(Effect.provide(TestClock.layer())),
   ));
+
+test("KeptCards caches planIssuesIn across rebuilds for unchanged revision and invalidates on move", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const fs = yield* FileSystem.FileSystem;
+      const { env, runs } = yield* planners(1);
+      const base = runs[0];
+      const run = { ...base, branch: "feature/cached" };
+      yield* fs.makeDirectory(`${run.dir}/plan/issues`, { recursive: true });
+      yield* fs.writeFileString(`${run.dir}/plan/issues/01-first.md`, "# First\n");
+
+      let revision = 1;
+      let planReads = 0;
+      const countingFs = FileSystem.make({
+        ...fs,
+        readDirectory: (path, options) => {
+          if (path === `${run.dir}/plan/issues`) {
+            planReads++;
+          }
+          return fs.readDirectory(path, options);
+        },
+      });
+      const cards: KeptCards = { revision: () => revision, kept: new Map() };
+      const buildAt = (now: number) =>
+        buildBoard({
+          env,
+          runs: [run],
+          registered: [],
+          offers: () => Effect.succeed([]),
+          now,
+          cards,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, countingFs));
+
+      const first = yield* buildAt(NOW);
+      expect(first.length).toBe(1);
+      const afterFirst = planReads;
+      expect(afterFirst).toBeGreaterThan(0);
+
+      cards.kept.clear();
+      const second = yield* buildAt(NOW + 61_000);
+      expect(second.length).toBe(1);
+      expect(planReads).toBe(afterFirst);
+
+      yield* fs.writeFileString(`${run.dir}/plan/issues/02-second.md`, "# Second\n");
+      revision = 2;
+      cards.kept.clear();
+      const third = yield* buildAt(NOW + 62_000);
+      expect(third.length).toBe(1);
+      expect(planReads).toBeGreaterThan(afterFirst);
+    }).pipe(Effect.provide(TestClock.layer())),
+  ));

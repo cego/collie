@@ -227,6 +227,11 @@ export const cloneHistory = (
           !name.startsWith("collie_artefact_words") &&
           name !== "collie_artefact_slots",
       );
+    db.exec("PRAGMA synchronous = OFF");
+    const basePattern = new RegExp(
+      owned.flatMap((one) => [one.run, one.execution, one.request]).join("|"),
+      "g",
+    );
     db.transaction(() => {
       for (const table of tables) {
         const columns = db
@@ -265,40 +270,42 @@ export const cloneHistory = (
         const insert = db.query(
           `INSERT INTO "${table}" (${kept.map((column) => `"${column.name}"`).join(", ")}) VALUES (${kept.map(() => "?").join(", ")})`,
         );
-        const copyOf = (copy: number | null) => {
-          const names = copy === null ? null : renamed(copy);
-          const pattern = names === null ? null : new RegExp([...names.keys()].join("|"), "g");
-          const text = (value: string) => {
-            const moved = shifted(value, by);
-            return names === null
-              ? moved
-              : moved
-                  .replaceAll(pattern!, (id) => names.get(id)!)
-                  .replaceAll(HEX16, (token) =>
-                    hex(Number(BigInt(Bun.hash(`${token}:${copy}`)) % 2n ** 52n), 16),
-                  );
-          };
-          for (const row of rows) {
+        const prepared = rows.map((row) =>
+          kept.map((column) => {
+            const value = row[column.name];
+            if (typeof value === "string") {
+              return shifted(value, by);
+            }
+            if (typeof value === "bigint") {
+              return inEpochMs(Number(value)) ? value + BigInt(by) : value;
+            }
+            return value ?? null;
+          }),
+        );
+        const clusterCols = kept.map((column) => cluster && CLUSTER_IDS.has(column.name));
+        for (const baseRow of prepared) {
+          insert.run(...baseRow);
+        }
+        for (let copy = 0; copy < copies; copy++) {
+          const names = renamed(copy);
+          const shiftId = BigInt(copy + 1) * 1_000_000_000n;
+          for (const baseRow of prepared) {
             insert.run(
-              ...kept.map((column) => {
-                const value = row[column.name];
+              ...baseRow.map((value, idx) => {
                 if (typeof value === "string") {
-                  return text(value);
+                  return value
+                    .replaceAll(basePattern, (id) => names.get(id)!)
+                    .replaceAll(HEX16, (token) =>
+                      hex(Number(BigInt(Bun.hash(`${token}:${copy}`)) % 2n ** 52n), 16),
+                    );
                 }
-                if (typeof value === "bigint") {
-                  if (cluster && CLUSTER_IDS.has(column.name) && copy !== null) {
-                    return value - BigInt(copy + 1) * 1_000_000_000n;
-                  }
-                  return inEpochMs(Number(value)) ? value + BigInt(by) : value;
+                if (typeof value === "bigint" && clusterCols[idx]) {
+                  return value - shiftId;
                 }
-                return value ?? null;
+                return value;
               }),
             );
           }
-        };
-        copyOf(null);
-        for (let copy = 0; copy < copies; copy++) {
-          copyOf(copy);
         }
       }
       db.query(`DELETE FROM collie_cards WHERE task IN (${template.map(() => "?").join(",")})`).run(

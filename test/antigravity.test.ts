@@ -11,13 +11,15 @@ import {
   agyContextTokens,
   agyHookScript,
   agyMcpScript,
+  agyPromptReady,
   agyTranscriptPath,
   ensureAgyConfig,
   recordAgyEvent,
 } from "../src/antigravity";
 import { agyEntries } from "../src/catalogue-model";
 import { COMPACTION_PORTS, VERIFIED_VERSIONS, writeEvent } from "../src/compactors";
-import type { AgentContext } from "../src/compaction";
+import { awaitReady } from "../src/compaction";
+import type { AgentContext, ReadyContext } from "../src/compaction";
 import { probeAntigravity, probeLinearMcp } from "../src/connection-probes";
 import { HARNESSES, harnessBinary, resolveChoice, sessionArgs, startArgs } from "../src/harness";
 import { parseJson, stringifyJson } from "../src/json";
@@ -163,6 +165,7 @@ describe("ensureAgyConfig and wrapper scripts", () => {
             userHook: { Stop: [{ type: "command", command: "echo ok" }] },
             collie: COLLIE_AGY_HOOKS,
           });
+          expect(COLLIE_AGY_HOOKS).not.toHaveProperty("PreToolUse");
           const mcp = parseJson(
             Schema.JsonObject,
             yield* fs.readFileString(`${cfgDir}/mcp_config.json`),
@@ -180,6 +183,102 @@ describe("ensureAgyConfig and wrapper scripts", () => {
           expect(agyMcpScript(["/bin/collie"], { COLLIE_RUN: "run-1" })).toContain(
             "export COLLIE_RUN=run-1",
           );
+        }),
+      ),
+    ));
+
+  test("wraps an existing user collie MCP entry with COLLIE_AGY_MCP override and fallback", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-wrap-" });
+          const cfgDir = `${dir}/.gemini/config`;
+          yield* fs.makeDirectory(cfgDir, { recursive: true });
+          yield* fs.writeFileString(
+            `${cfgDir}/mcp_config.json`,
+            stringifyJson(
+              {
+                mcpServers: {
+                  collie: { command: "/home/mk/.local/bin/collie", args: ["mcp"] },
+                  linear: { url: "https://mcp.linear.app/mcp" },
+                },
+              },
+              2,
+            ),
+          );
+
+          yield* ensureAgyConfig(dir);
+          const first = yield* fs.readFileString(`${cfgDir}/mcp_config.json`);
+          const parsed = parseJson(Schema.JsonObject, first);
+          expect(parsed).toMatchObject({
+            mcpServers: {
+              linear: { url: "https://mcp.linear.app/mcp" },
+              collie: {
+                command: "sh",
+                args: [
+                  "-c",
+                  "if [ -n \"$COLLIE_AGY_MCP\" ]; then exec \"$COLLIE_AGY_MCP\"; else exec '/home/mk/.local/bin/collie' 'mcp'; fi",
+                ],
+              },
+            },
+          });
+
+          yield* ensureAgyConfig(dir);
+          expect(yield* fs.readFileString(`${cfgDir}/mcp_config.json`)).toBe(first);
+        }),
+      ),
+    ));
+
+  test("strips legacy PreToolUse hook from existing collie entry in hooks.json", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-strip-pretool-" });
+          const cfgDir = `${dir}/.gemini/config`;
+          yield* fs.makeDirectory(cfgDir, { recursive: true });
+          yield* fs.writeFileString(
+            `${cfgDir}/hooks.json`,
+            stringifyJson(
+              {
+                userHook: {
+                  PreToolUse: [
+                    { matcher: "run_command", hooks: [{ type: "command", command: "echo ok" }] },
+                  ],
+                },
+                collie: {
+                  ...COLLIE_AGY_HOOKS,
+                  PreToolUse: [
+                    {
+                      matcher: "*",
+                      hooks: [
+                        {
+                          type: "command",
+                          command: String.raw`if [ -n "$COLLIE_AGY_HOOK" ]; then exec "$COLLIE_AGY_HOOK"; else printf '{}\n'; fi`,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+              2,
+            ),
+          );
+
+          yield* ensureAgyConfig(dir);
+
+          const hooks = parseJson(
+            Schema.JsonObject,
+            yield* fs.readFileString(`${cfgDir}/hooks.json`),
+          );
+          expect(hooks["collie"]).toEqual(COLLIE_AGY_HOOKS);
+          expect(hooks["collie"]).not.toHaveProperty("PreToolUse");
+          expect(hooks["userHook"]).toEqual({
+            PreToolUse: [
+              { matcher: "run_command", hooks: [{ type: "command", command: "echo ok" }] },
+            ],
+          });
         }),
       ),
     ));
@@ -232,10 +331,18 @@ describe("recordAgyEvent", () => {
           });
           expect(yield* fs.readFileString(sessionFile)).toBe("conv-abc");
 
-          yield* send({
-            hookEventName: "PreToolUse",
-            conversationId: "conv-abc",
-          });
+          expect(
+            yield* send({
+              hookEventName: "PreToolUse",
+              conversationId: "conv-abc",
+            }),
+          ).toBe('{"decision":"allow"}');
+          expect(
+            yield* send({
+              hookEventName: "PostToolUse",
+              conversationId: "conv-abc",
+            }),
+          ).toBe("{}");
           yield* send({
             hookEventName: "PostInvocation",
             conversationId: "conv-abc",
@@ -524,6 +631,135 @@ describe("Antigravity catalogue, compaction, own-words, ledger, usage, and probe
           );
           const linear = yield* probeLinearMcp(env);
           expect(linear.state).toBe("ok");
+        }),
+      ),
+    ));
+});
+
+const IDLE_AGY_SCREEN = Arr.join(
+  [
+    "",
+    "      ▄▀▀▄        Antigravity CLI 1.5.32",
+    "     ▀▀▀▀▀▀       dev@example.com (Agent Platform)",
+    "   ▄▀▀    ▀▀▄     Gemini 4 Neon (High)",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "? for shortcuts                                             Gemini 4 Neon · high",
+  ],
+  "\n",
+);
+
+const WORKING_AGY_SCREEN = Arr.join(
+  [
+    "────────────────────────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────────────────────────",
+    "esc to cancel                                               Gemini 4 Neon · high",
+  ],
+  "\n",
+);
+
+describe("Antigravity startup readiness", () => {
+  test("agyPromptReady matches the interactive composer box and rejects loading or trust screens", () => {
+    expect(agyPromptReady(IDLE_AGY_SCREEN)).toBe(true);
+    expect(agyPromptReady(WORKING_AGY_SCREEN)).toBe(true);
+    expect(agyPromptReady("")).toBe(false);
+    expect(agyPromptReady("Antigravity CLI 1.5.32\nLoading workspace...")).toBe(false);
+    expect(
+      agyPromptReady("Do you trust this workspace?\n> Yes, trust this folder\n  No, exit"),
+    ).toBe(false);
+  });
+
+  test("antigravity.ready detects prompt readiness before SessionStart fires and ignores synthetic resume markers", () =>
+    runEffect(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-ready-" });
+          const port = COMPACTION_PORTS.antigravity!;
+          let screen: string | null = "Loading...";
+          const ctx: ReadyContext = {
+            agent: "agy-1",
+            harness: "antigravity",
+            cwd: dir,
+            dir,
+            endpoint: null,
+            readPane: () => Effect.succeed(screen),
+          };
+
+          expect(yield* port.ready!(ctx)).toBe(false);
+
+          yield* port.install({
+            agent: "agy-1",
+            harness: "antigravity",
+            cwd: dir,
+            dir,
+            session: "conv-resumed",
+          });
+          expect(yield* port.ready!(ctx)).toBe(false);
+
+          screen = IDLE_AGY_SCREEN;
+          expect(yield* port.ready!(ctx)).toBe(true);
+
+          screen = null;
+          expect(yield* port.ready!(ctx)).toBe(false);
+          yield* writeEvent(dir, {
+            session: "conv-resumed",
+            kind: "session",
+            transcript: `${dir}/transcript.jsonl`,
+          });
+          expect(yield* port.ready!(ctx)).toBe(true);
+        }),
+      ),
+    ));
+
+  test("awaitReady polls herdr.terminalRead until Antigravity draws its prompt", () =>
+    runEffect(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-await-" });
+          const controlDir = `${stateDir}/compaction/agy-2`;
+          yield* fs.makeDirectory(controlDir, { recursive: true });
+          yield* fs.writeFileString(
+            `${controlDir}/control.json`,
+            stringifyJson({
+              agent: "agy-2",
+              harness: "antigravity",
+              cwd: stateDir,
+              dir: controlDir,
+              endpoint: null,
+              pid: null,
+              command: null,
+              started: null,
+              attempt: null,
+              runLog: null,
+              stop: null,
+            }),
+          );
+
+          let polls = 0;
+          const late = yield* awaitReady(
+            {
+              ports: COMPACTION_PORTS,
+              stateDir,
+              log: () => Effect.void,
+              pollMs: 1,
+              herdr: {
+                terminalRead: (target) => {
+                  expect(target).toBe("agy-2");
+                  polls += 1;
+                  return Effect.succeed(polls < 3 ? "Starting..." : IDLE_AGY_SCREEN);
+                },
+              },
+            },
+            "agy-2",
+            2000,
+          );
+          expect(late).toBeNull();
+          expect(polls).toBe(3);
         }),
       ),
     ));

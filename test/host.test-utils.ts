@@ -41,7 +41,7 @@ import { RUNNING_CHECK } from "../src/run-records";
 import { Rig } from "./support/recorder";
 import { stringifyJson } from "../src/json";
 
-export const SHARES = 2;
+export const SHARES = 6;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

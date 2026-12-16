@@ -419,7 +419,21 @@ The chats' agents start elsewhere, and never wait.
 A Check pass and `collie verify` also pass `checkSlot`, the scope that holds a slot under
 the Check cap (`src/cores.ts`) until the Check ends. Once memory and disk are free, the wait
 counts the running-Checks registry's rows and each slot this host holds whose Check has no
-row yet, and takes a slot in the same step, so Checks admitted together never pass the cap.
+row yet. It tests the CPU threshold and takes a free slot in the same step, so Checks
+admitted together never pass the cap.
+
+Only Checks wait for CPU. At a one-minute load average of at least `cpu_hold` times
+the effective cores from `machineShare`, the slot stays free. When a cgroup limits the
+Machine, the host compares `load × period` with `cpu_hold × quota` in decimal so rounding
+a fractional core count cannot admit a Check at equality. The Machine setting defaults
+to `1.5` and accepts `off` to disable this wait. The host uses `loadavg()[0]` on Linux
+and macOS. Tests supply the first field of `loadavg` under `COLLIE_PROC`. The same
+`memory-wait` control carries `cpu: true` and the reading for the card,
+`Waiting for CPU on vm-mk: load 62 on 24 cores.` The host reads again every 15 seconds,
+including the setting, and reports a change of wait reason in the Run's log and to
+`collie verify`. A stop ends the wait, a dead host's row expires as above and rising
+load never interrupts a running Check or holds an agent launch.
+
 `CurrentCheckSlot` (`src/check-slot.ts`) links a slot to the row its Check writes, so the
 two are counted once. A gate replayed after a handover waits for nothing before
 `CheckProcesses.run`: claiming the Check it was handed, whose row already holds a slot, needs
@@ -430,7 +444,7 @@ has its `running-check` row replaced by a `finished-check` row in `host.db` when
 an ended Check holds no slot and only `running-check` rows are counted, so a further handover
 still hands it on and the next host's replay claims its result instead of running it again.
 A claim removes both rows. A slot's
-release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
+release wakes those waiting for a slot at once. Otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the agents' Thread budget, which `launch` in `src/agents.ts` puts in every Run
 agent's environment. Agents are uncapped and can outlive the Checks running at their launch.
@@ -1444,6 +1458,25 @@ contract against both. `test/forge-boundary.test.ts` fails on a `glab` or `gh` i
 in `src/` or `workflows/` outside its adapter, and on workflow content that names either; its
 allowlist names each file that still does, with the ticket that moves it.
 
+### Host migration order
+
+Effect's SQL Migrator applies only IDs above the highest recorded ID. A lower
+migration added later would silently disappear on upgrade. `test/migration-order.test.ts`
+checks the sorted IDs from `Migrator.fromRecord(migrations(...))`, including computed
+keys. Only 5, 25, 52 and 57 may be absent. The loader currently supplies 25, 52 and
+57 through constants. Reusing an ID or leaving another gap fails with that ID.
+
+On cego/collie the required `test` job runs the same test on the merge group's
+integration commit. Two branches can each pass with the next ID. Once the first
+lands, the second must pass against that target, which means renumbering and
+submitting the new head. The fake queue test feeds the combined loader result
+back through GitHub's queue removal and merge responses. The Release scenario
+keeps the feature checks green while the combined loader fails. Release gives
+back the claim and parks with the queue's reason. After a push and resume, it
+proves the new head and asks again before enqueuing it. Enforcement on GitHub
+depends on the ruleset below. Without a queue Collie refuses a direct merge when
+either `src/store.ts` or `src/run-records.ts` changed, or the diff cannot rule that out.
+
 ### Merging through a merge queue
 
 Where a pull request's base branch has a merge queue, which GraphQL's
@@ -1997,10 +2030,12 @@ workers as the Machine has cores free (see [Keeping the suite and a start
 fast](#keeping-the-suite-and-a-start-fast)). The lock also covers
 builds so a queued suite cannot replace the executables an active suite runs. Tests within
 each file stay sequential: fixtures
-change environment variables and prototypes, so `--concurrent` is not safe here. A test's
-default timeout is 30 seconds rather than Bun's five: a test that starts processes is
-slower on a busy machine, and that is not a hang. The `test/support/hosts.ts` preload sets it,
-so every `bun test` gets it, the gate's and an agent's alike. For debugging, `bun test
+change environment variables and prototypes, so `--concurrent` is not safe here. The
+`test/support/hosts.ts` preload gives each test 30 seconds because process startup
+slows down on a busy Machine. In a plain multi-file `bun test`, Bun 1.4.5 resets that
+timeout to five seconds after the first file. The Codex chat tests set the same 30 seconds
+in their own file because reopening and reading a thread starts several App Servers.
+Use `--isolate` to run the preload for each file. For debugging, `bun test
 ./test/engine.test.ts` runs one file against the sources, without workers.
 
 One whole suite runs at a time on a Machine, per user. `bun run test` takes a lock,

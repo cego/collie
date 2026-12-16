@@ -8,6 +8,8 @@ import type { ProposalLine } from "./proposals";
 import type { RunFacts } from "./runs";
 import type { Readiness } from "./task-context";
 import { workSourceOf } from "./strategies";
+import { parseDomain } from "./plan";
+import { WORK_DOMAINS } from "./settings";
 import type { SpecTicket } from "./task-spec";
 
 export const HAND_OVER_WORKFLOW = "implement";
@@ -33,10 +35,20 @@ export const handOverOf = (facts: HandOverFacts) => {
     criteria: Arr.reduce(tickets, 0, (sum, ticket) => sum + ticket.criteria.length),
     missing: [
       ...(facts.spec === null ? ["no spec yet"] : tickets.length === 0 ? ["no tickets"] : []),
-      ...Arr.flatMap(tickets, (ticket) => [
-        ...(ticket.criteria.length === 0 ? [`${named(ticket)} has no acceptance criteria`] : []),
-        ...((ticket.repo ?? null) === null ? [`${named(ticket)} names no repository`] : []),
-      ]),
+      ...Arr.flatMap(tickets, (ticket) => {
+        const domain = parseDomain(ticket.text);
+        return [
+          ...(ticket.criteria.length === 0 ? [`${named(ticket)} has no acceptance criteria`] : []),
+          ...((ticket.repo ?? null) === null ? [`${named(ticket)} names no repository`] : []),
+          ...(!domain.ok
+            ? [
+                `${named(ticket)} names an unrecognized domain "${domain.raw}" (expected one of ${Arr.join(WORK_DOMAINS, ", ")})`,
+              ]
+            : domain.domain === null
+              ? [`${named(ticket)} names no domain`]
+              : []),
+        ];
+      }),
       ...(facts.challenges === 0
         ? []
         : [`${counted(facts.challenges, "unanswered challenge")} on the Task`]),

@@ -1337,7 +1337,7 @@ test("a harness changed while the first message waits for its list applies to th
   );
 });
 
-test("a Project's conversation is its own file, session and question, with the Flock's servers, its own write and shell tools, and its Project in focus", () => {
+test("a Project's chat shares the Flock's servers and write and shell tools but keeps its own file, session, question and focus", () => {
   const seen: Seen = {
     prompts: [],
     contents: [],
@@ -1393,9 +1393,8 @@ test("a Project's conversation is its own file, session and question, with the F
         yield* payments.answer("toolu_payments", { "Which one?": "Payments" });
         yield* Fiber.join(waiting);
         expect(opened).toHaveLength(2);
-        for (const { cwd, tools } of opened) {
-          const own = expect(tools);
-          (pipe_(cwd, Str.includes("project-chats")) ? own : own.not).toContain("Bash");
+        for (const { tools } of opened) {
+          expect(tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
         }
         expect(seen.servers[0]).toEqual(seen.servers[1]);
         expect(opened).toContainEqual(

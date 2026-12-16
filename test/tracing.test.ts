@@ -1,6 +1,18 @@
 import { BunServices } from "@effect/platform-bun";
 import * as Arr from "effect/Array";
-import { ConfigProvider, Effect, FileSystem, Layer, Metric, Schema, Stream, Tracer } from "effect";
+import {
+  ConfigProvider,
+  Context,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Metric,
+  Option,
+  Schema,
+  Stream,
+  Tracer,
+} from "effect";
 import { expect, test } from "bun:test";
 import {
   activeStreamsGauge,
@@ -19,6 +31,8 @@ import {
   trackActiveStream,
 } from "../src/host-metrics";
 import {
+  DEFAULT_TRACE_MAX_PER_SEC,
+  DEFAULT_TRACE_MIN_MS,
   TelemetryFileJson,
   atLeast,
   parseOtlpHeaders,
@@ -77,7 +91,8 @@ test("resolveTelemetryConfig merges file config with env overrides and honors em
     headers: { Authorization: "ApiKey secret==", "X-File": "1" },
     protocol: "protobuf",
     exportIntervalMs: 15_000,
-    traceMinMs: 5,
+    traceMinMs: 50,
+    traceMaxPerSec: 200,
     logLevel: "Info",
     environment: "dev",
     resourceAttributes: {},
@@ -91,6 +106,7 @@ test("resolveTelemetryConfig merges file config with env overrides and honors em
       OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer%20tok,X-Env=2",
       OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
       COLLIE_TRACE_MIN_MS: "12",
+      COLLIE_TRACE_MAX_PER_SEC: "75",
       COLLIE_TELEMETRY_INTERVAL_MS: "5000",
     }),
   ).toEqual({
@@ -99,6 +115,7 @@ test("resolveTelemetryConfig merges file config with env overrides and honors em
     protocol: "json",
     exportIntervalMs: 5000,
     traceMinMs: 12,
+    traceMaxPerSec: 75,
     logLevel: "Info",
     environment: "dev",
     resourceAttributes: {},
@@ -203,3 +220,83 @@ test("tracingLayer exports OTLP protobuf metrics, traces, and logs with configur
       }
     }).pipe(Effect.scoped),
   ));
+
+test("DEFAULT_TRACE_MIN_MS and DEFAULT_TRACE_MAX_PER_SEC protect against telemetry storms", () => {
+  expect(DEFAULT_TRACE_MIN_MS).toBe(50);
+  expect(DEFAULT_TRACE_MAX_PER_SEC).toBe(200);
+});
+
+test("a failed or defecting span shorter than the minimum is still exported, while pure interrupts are filtered", () => {
+  const ended: Array<{ readonly name: string; readonly sampled: boolean }> = [];
+  const recording = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        end(endTime, exit);
+        ended.push({ name: span.name, sampled: span.sampled });
+      };
+      return span;
+    },
+  });
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      yield* Effect.fail("boom").pipe(Effect.withSpan("fast-fail"), Effect.exit);
+      yield* Effect.die("crash").pipe(Effect.withSpan("fast-defect"), Effect.exit);
+      yield* Effect.interrupt.pipe(Effect.withSpan("fast-interrupted"), Effect.exit);
+      yield* Effect.void.pipe(Effect.withSpan("fast-ok"));
+    }).pipe(Effect.withTracer(atLeast(recording, 5000))),
+  ).then(() =>
+    expect(ended).toEqual([
+      { name: "fast-fail", sampled: true },
+      { name: "fast-defect", sampled: true },
+      { name: "fast-interrupted", sampled: false },
+      { name: "fast-ok", sampled: false },
+    ]),
+  );
+});
+
+test("maxPerSecond caps non-error spans per second while still exporting failed spans", () => {
+  const ended: Array<{ readonly name: string; readonly sampled: boolean }> = [];
+  const recording = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        end(endTime, exit);
+        ended.push({ name: span.name, sampled: span.sampled });
+      };
+      return span;
+    },
+  });
+  const filtered = atLeast(recording, 0, { maxPerSecond: 2 });
+  const start = 1_000_000_000n;
+
+  const emit = (name: string, endNs: bigint, exit: Exit.Exit<unknown, unknown>) => {
+    const span = filtered.span({
+      name,
+      parent: Option.none(),
+      annotations: Context.empty(),
+      links: [],
+      startTime: start,
+      kind: "internal",
+      root: true,
+      sampled: true,
+    });
+    span.end(endNs, exit);
+  };
+
+  emit("ok-1", start + 1_000_000n, Exit.void);
+  emit("ok-2", start + 2_000_000n, Exit.void);
+  emit("ok-3-capped", start + 3_000_000n, Exit.void);
+  emit("err-never-capped", start + 4_000_000n, Exit.fail("boom"));
+  emit("ok-next-sec", start + 1_000_000_000n, Exit.void);
+
+  expect(ended).toEqual([
+    { name: "ok-1", sampled: true },
+    { name: "ok-2", sampled: true },
+    { name: "ok-3-capped", sampled: false },
+    { name: "err-never-capped", sampled: true },
+    { name: "ok-next-sec", sampled: true },
+  ]);
+});
