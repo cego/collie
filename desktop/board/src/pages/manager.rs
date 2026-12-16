@@ -1039,6 +1039,7 @@ fn grant_label(kind: &str) -> &str {
         "follow_up" => "Follow up",
         "heal" => "Heal stuck Runs",
         "answer" => "Answer Run questions",
+        "merge_shared" => "Merge into a shared branch",
         "past_usage" => "Keep going past usage limits",
         "merge_default" => "Merge into the default branch",
         "release" => "Release",
@@ -1077,6 +1078,9 @@ fn act_title(kind: &str) -> String {
 fn entry_title(entry: &ManagerLogEntry) -> String {
     if let Some(esc) = &entry.escalation {
         return esc.question.clone();
+    }
+    if let Some(title) = entry.title.as_deref().filter(|s| !s.trim().is_empty()) {
+        return title.to_string();
     }
     if let Some(act) = &entry.act {
         return act_title(&act.kind);
@@ -1314,7 +1318,7 @@ fn log_panel(app: &App, scope: &Scope, k: &Kit, now: f64) -> El {
 }
 
 fn grants_panel(grants: &ManagerGrants, k: &Kit) -> El {
-    let rows: [(&str, &str, &str, &GrantValue); 5] = [
+    let mut rows: Vec<(&str, &str, &str, &GrantValue)> = vec![
         (
             "start",
             "Start work",
@@ -1339,13 +1343,21 @@ fn grants_panel(grants: &ManagerGrants, k: &Kit) -> El {
             "When a Run asks something the plan already settles.",
             &grants.answer,
         ),
-        (
-            "past_usage",
-            "Keep going past usage limits",
-            "Fall back to the next agent when usage runs out instead of stopping.",
-            &grants.past_usage,
-        ),
     ];
+    if let Some(merge_shared) = &grants.merge_shared {
+        rows.push((
+            "merge_shared",
+            "Merge into a shared branch",
+            "A Task's merge request into a shared branch, as soon as the forge allows it: its branch protection, required approvals and required pipelines. Collie adds no rule of its own. Logged with Revert the merge. Never into the default branch.",
+            merge_shared,
+        ));
+    }
+    rows.push((
+        "past_usage",
+        "Keep going past usage limits",
+        "Fall back to the next agent when usage runs out instead of stopping.",
+        &grants.past_usage,
+    ));
     let editable = rows.into_iter().map(|(kind, title, desc, current)| {
         let on = match current {
             GrantValue::Own => "own",
@@ -1402,7 +1414,7 @@ fn grants_panel(grants: &ManagerGrants, k: &Kit) -> El {
             LockedItem::MergeDefault => locked.push(locked_row(
                 "merge_default",
                 "Merge into the default branch",
-                "Every merge into the default branch comes back to you as a decision with guided options.",
+                "Every merge into the default branch, including a shared branch's final merge request, comes back to you as a decision with guided options.",
             )),
             LockedItem::Release => locked.push(locked_row(
                 "release",

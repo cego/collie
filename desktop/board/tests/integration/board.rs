@@ -4509,6 +4509,7 @@ fn menu_place(action: &CardAction) -> Option<(String, Option<&'static str>)> {
         CardAction::GoToTab => ("Go to its terminals".into(), open),
         CardAction::ChatAboutTask => ("Chat about this Task".into(), open),
         CardAction::OpenMr { .. } => ("Open merge request".into(), open),
+        CardAction::ApproveMr { tag, .. } => (format!("Open {tag} to approve"), open),
         CardAction::Steer => ("Steer…".into(), guide),
         CardAction::Attach => ("Attach files…".into(), guide),
         CardAction::CheckOutput => ("Check output…".into(), guide),

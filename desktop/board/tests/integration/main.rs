@@ -31,6 +31,7 @@ mod review;
 mod schedules;
 mod scroll;
 mod settings;
+mod shared_branch_merge;
 mod shell;
 mod standing;
 mod support;

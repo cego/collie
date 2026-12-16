@@ -229,6 +229,13 @@ pub enum Dialog {
         shown: [f32; 2],
         end: f32,
     },
+    RevertMerge {
+        installation: String,
+        project: String,
+        entry: String,
+        mr: String,
+        branch: String,
+    },
 }
 
 /// A card's answer Desktop holds until Undo can no longer take it back.
@@ -1512,6 +1519,9 @@ impl App {
                     self.open_link(url);
                 }
             }
+            CardAction::ApproveMr { url, .. } => {
+                self.open_link(url.clone());
+            }
             // An offer of another Run of the Task is that Run's to make.
             CardAction::Offer(offer) => {
                 let run = offer.run.clone().unwrap_or(run);
@@ -2061,6 +2071,23 @@ impl App {
         let installation = installation.clone();
         self.board.dialog = None;
         self.act(&installation, action, None);
+    }
+
+    pub fn confirm_revert_merge(&mut self) {
+        let Some(Dialog::RevertMerge {
+            installation,
+            project,
+            entry,
+            ..
+        }) = self.board.dialog.take()
+        else {
+            return;
+        };
+        self.act(
+            &installation,
+            json!({ "_tag": "ManagerUndo", "project": project, "entry": entry }),
+            None,
+        );
     }
 
     pub fn review(&mut self, key: &str) {

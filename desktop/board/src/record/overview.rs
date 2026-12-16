@@ -12,13 +12,13 @@ use crate::App;
 use crate::board::answers::{Now, Sitting, open_questions, source_of};
 use crate::board::cards::{self, card_state_label};
 use crate::board::model::Scope;
-use crate::calls::CallError;
+use crate::calls::{CallError, Failure};
 use collie_desktop_protocol::generated::{
     ActPayloadAction, Activity, Agent, Artefact, ArtefactCollection, ArtefactsPayload, ChangeDid,
-    ChangeRun, DetailMr, LinearProgressItemState, Post, Question, Relation, Scope as ChatScope,
-    ScopeKind, Task, TaskChangesSuccess, TaskChatSuccess, TaskChatSuccessOpenedChat,
-    TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunEvidence,
-    TaskRunEvidencePayload, TaskRunsSuccess, Verification,
+    ChangeRun, DetailMr, Forge, LinearProgressItemState, ManagerLogEntry, ManagerSuccess, Post,
+    Question, Relation, Scope as ChatScope, ScopeKind, Task, TaskApproval, TaskChangesSuccess,
+    TaskChatSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess, TaskPost, TaskPostTag,
+    TaskReview, TaskRun, TaskRunEvidence, TaskRunEvidencePayload, TaskRunsSuccess, Verification,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -36,6 +36,9 @@ pub struct Live {
     paging: bool,
     /// The Task post being written.
     pub post: TextEdit,
+    /// Manager log entry id last asked for this Task's Manager merge receipt, and the entry if found.
+    merge_entry_asked: Option<String>,
+    merge_entry: Option<ManagerLogEntry>,
 }
 
 impl App {
@@ -60,6 +63,7 @@ impl App {
         if let Some(record) = &mut self.record.open {
             record.sitting = Some(sitting);
         }
+        self.read_merge_entry();
     }
 
     /// The Overview's decisions see the board and the answers as they now stand, and its
@@ -68,6 +72,7 @@ impl App {
         if self.follows_context() {
             self.read_task_context();
         }
+        self.read_merge_entry();
         let Some(installation) = self.overview_of().map(|r| r.installation.clone()) else {
             return;
         };
@@ -716,6 +721,129 @@ impl App {
         }
     }
 
+    fn read_merge_entry(&mut self) {
+        let Some(record) = self.overview_of() else {
+            return;
+        };
+        let Some(task) = self.task_of_record() else {
+            return;
+        };
+        let Some(target) = task.target.as_ref().filter(|t| t.reverted.is_none()) else {
+            return;
+        };
+        let Some(merge) = &target.merge else {
+            return;
+        };
+        let entry_id = merge.entry.clone();
+        if record
+            .live
+            .merge_entry
+            .as_ref()
+            .is_some_and(|e| e.id == entry_id)
+        {
+            return;
+        }
+        let Some(project) = task.project_id.clone().flatten() else {
+            return;
+        };
+        let scope = Scope {
+            installation: project.installation.clone(),
+            id: project.id.clone(),
+        };
+        if self.pages.manager.project.as_ref() == Some(&scope)
+            && let Some(found) = self
+                .pages
+                .manager
+                .log_entries
+                .iter()
+                .find(|e| e.id == entry_id)
+                .cloned()
+        {
+            if let Some(record) = &mut self.record.open {
+                record.live.merge_entry_asked = Some(entry_id);
+                record.live.merge_entry = Some(found);
+            }
+            return;
+        }
+        if record.live.merge_entry_asked.as_deref() == Some(entry_id.as_str()) {
+            return;
+        }
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let serial = record.serial;
+        if let Some(record) = &mut self.record.open {
+            record.live.merge_entry_asked = Some(entry_id.clone());
+        }
+        core.request_refusable(
+            "manager",
+            json!({ "installation": project.installation, "project": project.id }),
+            move |app: &mut App, read: Result<ManagerSuccess, Failure>| {
+                let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) else {
+                    return;
+                };
+                if let Ok(read) = read
+                    && let Some(log) = read.log
+                    && let Some(found) = log.entries.into_iter().find(|e| e.id == entry_id)
+                {
+                    record.live.merge_entry = Some(found);
+                }
+            },
+        );
+    }
+
+    pub fn shared_branches_of_task(&mut self, tx: &mut Tx) {
+        let Some(home) = self
+            .task_of_record()
+            .and_then(|task| task.project_id.clone().flatten())
+        else {
+            return;
+        };
+        self.open_scope(
+            Some(Scope {
+                installation: home.installation,
+                id: home.id,
+            }),
+            tx,
+        );
+        self.open_page(crate::shell::Page::SharedBranches);
+    }
+
+    pub fn manager_log_of_task(&mut self, tx: &mut Tx) {
+        let Some(home) = self
+            .task_of_record()
+            .and_then(|task| task.project_id.clone().flatten())
+        else {
+            return;
+        };
+        self.open_scope(
+            Some(Scope {
+                installation: home.installation,
+                id: home.id,
+            }),
+            tx,
+        );
+        self.pages.manager.tab = crate::pages::manager::Tab::Log;
+        self.open_page(crate::shell::Page::Manager);
+    }
+
+    pub fn ask_revert_merge(
+        &mut self,
+        installation: String,
+        project: String,
+        entry: String,
+        mr: String,
+        branch: String,
+    ) {
+        self.board.dialog = Some(crate::board::Dialog::RevertMerge {
+            installation,
+            project,
+            entry,
+            mr,
+            branch,
+        });
+    }
+
     // WARNING: read as it is pressed, so a Task moved since the Overview opened goes to its new home.
     pub fn guidance_of_task(&mut self, tx: &mut Tx) {
         let Some(home) = self
@@ -821,6 +949,8 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     }
     let mut sections = Vec::new();
     sections.extend(decisions(app, record, k));
+    sections.extend(task.and_then(|task| approval_wait(task, k)));
+    sections.extend(task.and_then(|task| merge_receipt(app, record, task, k)));
     sections.extend(task.map(|task| standing(record, task, k)));
     sections.extend(changes(app, record, k));
     sections.push(section("overview-goal", "Goal", k, said));
@@ -909,6 +1039,273 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
         col().key("overview").w_full().max_w(super::view::READING_W),
         sections,
         k,
+    )
+}
+
+fn forge_said(forge: &Forge) -> &'static str {
+    match forge {
+        Forge::Github => "GitHub",
+        Forge::Gitlab => "GitLab",
+    }
+}
+
+fn approval_approvers(approval: &TaskApproval) -> Option<String> {
+    let unmet: Vec<_> = approval
+        .rules
+        .iter()
+        .filter(|r| r.required > r.given)
+        .collect();
+    let rules: Vec<_> = if unmet.is_empty() {
+        approval.rules.iter().collect()
+    } else {
+        unmet
+    };
+    let mut names: Vec<String> = Vec::new();
+    for rule in rules {
+        if let Some(who) = &rule.who {
+            for one in who {
+                if !names.contains(&one.name) {
+                    names.push(one.name.clone());
+                }
+            }
+        }
+    }
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+fn approval_wait(task: &Task, k: &Kit) -> Option<El> {
+    let approval = cards::active_approval(task)?;
+    let forge = forge_said(&approval.forge);
+    let mr = cards::mr_tag(&approval.mr);
+    let count = cards::approval_count_said(approval);
+    let mine = approval.mine == Some(true);
+    let title = cards::approval_wait_label(approval);
+    let who = approval_approvers(approval);
+    let body = match (who.as_deref(), approval.mine) {
+        (Some(names), Some(_)) => format!(
+            "Waits for {count} on {mr} from {names}, as {forge} requires for {}. Collie adds none of its own.",
+            approval.branch
+        ),
+        (Some(names), None) => format!(
+            "Waits for {count} on {mr} from {names}, as {forge} requires for {}. {forge} does not say who may approve this merge request. Collie adds none of its own.",
+            approval.branch
+        ),
+        (None, _) => format!(
+            "Waits for {count} on {mr}, as {forge} requires for {}. {forge} does not say who may approve this merge request. Collie adds none of its own.",
+            approval.branch
+        ),
+    };
+    let open = cards::mr_url(&approval.mr).map(|url| {
+        let label = if mine {
+            format!("Open {mr} to approve")
+        } else {
+            format!("Open {mr}")
+        };
+        Button::new(label)
+            .variant(if mine {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Outline
+            })
+            .control_size(ControlSize::Small)
+            .on_press(move |app: &mut App| app.open_link(url.clone()))
+            .build(k)
+            .key("overview-approval-open")
+    });
+    let mut card = col()
+        .key("overview-approval")
+        .role("region")
+        .label(title.clone())
+        .gap(8.0)
+        .padding(14.0)
+        .w_full()
+        .radius(k.radius.lg)
+        .fill(if mine { k.c.warning.bg } else { k.c.layer_02 })
+        .border(
+            1.0,
+            if mine {
+                k.c.warning.border
+            } else {
+                k.c.border_weak
+            },
+        )
+        .child(text(title).font(k.ty.text_small_medium).color(if mine {
+            k.c.warning.fg
+        } else {
+            k.c.text_strong
+        }))
+        .child(
+            text(body)
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .wrap()
+                .w_full(),
+        );
+    if let Some(open) = open {
+        card = card.child(row().gap(8.0).wrap().child(open));
+    }
+    Some(card)
+}
+
+fn merge_mr_tag(task: &Task, log_entry: Option<&ManagerLogEntry>) -> String {
+    if let Some(raw) = task.mr.as_deref() {
+        return cards::mr_tag(raw);
+    }
+    if let Some(mrs) = &task.mrs
+        && let Some(first) = mrs.first()
+    {
+        return cards::mr_tag(&first.mr);
+    }
+    if let Some(first) = log_entry.and_then(|e| e.evidence.first()) {
+        return cards::mr_tag(first);
+    }
+    "the merge request".into()
+}
+
+fn default_branch_for(app: &App, task: &Task, branch: &str) -> String {
+    let Some(project) = task.project_id.clone().flatten() else {
+        return "the default branch".into();
+    };
+    let scope = Scope {
+        installation: project.installation,
+        id: project.id,
+    };
+    if app.pages.shared.project.as_ref() == Some(&scope)
+        && let Some(read) = &app.pages.shared.read
+        && let Some(one) = read.branches.iter().find(|one| one.branch == branch)
+    {
+        return one.target.clone();
+    }
+    "the default branch".into()
+}
+
+fn merge_receipt(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
+    let target = task.target.as_ref().filter(|t| t.reverted.is_none())?;
+    let merge = target.merge.as_ref()?;
+    let log_entry = record
+        .live
+        .merge_entry
+        .as_ref()
+        .filter(|e| e.id == merge.entry)
+        .or_else(|| {
+            app.pages
+                .manager
+                .log_entries
+                .iter()
+                .find(|e| e.id == merge.entry)
+        });
+    let mr = merge_mr_tag(task, log_entry);
+    let when = crate::pages::clock::ago(&merge.at, app.board.now());
+    let default_branch = default_branch_for(app, task, &target.branch);
+    let heading = format!("The Project Manager merged {mr} into {}", target.branch);
+    let summary = format!(
+        "{when} · Nothing reached {default_branch}: that happens with the branch's final merge request, which is yours."
+    );
+    let mut facts: Vec<El> = Vec::new();
+    if let Some(entry) = log_entry {
+        if let Some(why) = entry.why.as_deref().filter(|s| !s.trim().is_empty()) {
+            facts.push(
+                text(why.to_string())
+                    .font(k.ty.text_small)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .w_full(),
+            );
+        }
+        let chips: Vec<El> = entry
+            .evidence
+            .iter()
+            .filter(|ev| !ev.starts_with("http://") && !ev.starts_with("https://"))
+            .map(|ev| {
+                text(ev.clone())
+                    .label(ev.clone())
+                    .font(k.ty.text_xsmall_medium)
+                    .color(k.c.text_muted)
+                    .px(6.0)
+                    .py(2.0)
+                    .radius(k.radius.sm)
+                    .border(1.0, k.c.border_weak)
+            })
+            .collect();
+        if !chips.is_empty() {
+            facts.push(row().gap(6.0).wrap().w_full().children(chips));
+        }
+    }
+    let project = task.project_id.clone().flatten();
+    let mut actions = row().gap(8.0).wrap().center_y();
+    if let Some(project) = project {
+        if log_entry.is_some_and(|e| e.undone.is_some()) {
+            actions = actions.child(
+                text("Undone by you")
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_muted),
+            );
+        } else {
+            let inst = project.installation;
+            let pid = project.id;
+            let entry_id = merge.entry.clone();
+            let mr_arg = mr.clone();
+            let branch_arg = target.branch.clone();
+            actions = actions.child(
+                Button::new("Revert the merge…")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| {
+                        app.ask_revert_merge(
+                            inst.clone(),
+                            pid.clone(),
+                            entry_id.clone(),
+                            mr_arg.clone(),
+                            branch_arg.clone(),
+                        )
+                    })
+                    .build(k)
+                    .key("overview-revert-merge"),
+            );
+        }
+        actions = actions
+            .child(
+                Button::new("Shared branch")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(|app: &mut App, tx| app.shared_branches_of_task(tx))
+                    .build(k)
+                    .key("overview-shared-branch"),
+            )
+            .child(
+                Button::new("Log")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(|app: &mut App, tx| app.manager_log_of_task(tx))
+                    .build(k)
+                    .key("overview-manager-log"),
+            );
+    }
+    Some(
+        col()
+            .key("overview-merge-receipt")
+            .role("region")
+            .label(heading.clone())
+            .gap(8.0)
+            .padding(14.0)
+            .w_full()
+            .radius(k.radius.lg)
+            .fill(k.c.layer_02)
+            .border(1.0, k.c.border_weak)
+            .child(
+                text(heading)
+                    .font(k.ty.text_small_medium)
+                    .color(k.c.text_strong),
+            )
+            .child(
+                text(summary)
+                    .font(k.ty.text_small)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .w_full(),
+            )
+            .children(facts)
+            .child(actions),
     )
 }
 

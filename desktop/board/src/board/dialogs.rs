@@ -731,6 +731,47 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         }
         Dialog::Details { .. } => super::details::drawer(app, k, layer),
         Dialog::Check { card, detail, .. } => check_output(app, k, card, detail.as_ref(), layer),
+        Dialog::RevertMerge { mr, branch, .. } => {
+            let body = col()
+                .gap(16.0)
+                .padding(16.0)
+                .pt(0.0)
+                .child(
+                    text(format!(
+                        "Collie opens a merge request on {branch} that reverts {mr}. It never rewrites the branch or force-pushes."
+                    ))
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .w_full(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .gap(8.0)
+                        .child(
+                            Button::new("Cancel")
+                                .variant(ButtonVariant::Ghost)
+                                .on_press(close)
+                                .build(k)
+                                .key("revert-merge-cancel"),
+                        )
+                        .child(
+                            Button::new("Revert the merge")
+                                .variant(ButtonVariant::Contrast)
+                                .on_press(App::confirm_revert_merge)
+                                .build(k)
+                                .key("revert-merge-confirm"),
+                        ),
+                );
+            Modal::new("revert-merge-dialog", format!("Revert the merge of {mr}?"))
+                .open(true)
+                .fit()
+                .child(body)
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
         Dialog::Proposal {
             card,
             proposal,

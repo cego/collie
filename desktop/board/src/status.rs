@@ -88,6 +88,12 @@ impl Status {
             Status::Parked
         } else if task.held.is_some() {
             Status::Held
+        } else if let Some(approval) = crate::board::cards::active_approval(task) {
+            if approval.mine == Some(true) {
+                Status::Ask
+            } else {
+                Status::Waiting
+            }
         } else if matches!(task.shipping, Some(Some(_))) {
             Status::Ready
         } else {
