@@ -39,7 +39,7 @@ export const CHECK_ID = "COLLIE_CHECK_ID";
 const KILL_AFTER = "2 seconds";
 const KILL_WAIT = 1000;
 const LOST_EXIT = -1;
-const EXIT_POLL = "1 second";
+export const EXIT_POLL = "1 second";
 
 const detachSpan = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.updateContext(effect, (context: Context.Context<never>) =>
