@@ -1,3 +1,4 @@
+import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
 import { judged } from "../bench/history-size/gate";
 import type { Sample } from "../bench/history-size/gate";
@@ -58,7 +59,7 @@ test("enter clears SHELL so the benchmark host skips login profiles", () => {
     enter(worldOf("/tmp/history-size-env-test"));
     expect(Bun.env.SHELL).toBeUndefined();
   } finally {
-    for (const key of Object.keys(Bun.env)) {
+    for (const key of Rec.keys({ ...Bun.env })) {
       if (!(key in saved)) {
         delete Bun.env[key];
       }
