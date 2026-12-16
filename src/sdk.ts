@@ -107,6 +107,7 @@ export { COLLIE_REPOSITORY, mrForgeFacts } from "./forge/forge";
 export { subscriptionOf, usedFor, type UsageReading } from "./usage-model";
 /** Work domains used by dynamic model routing. */
 export { WORK_DOMAINS, isWorkDomain, providerOf, type WorkDomain } from "./routing";
+export { detectRepoDomain, ProjectConfigError } from "./repo-domain";
 export {
   forgeOfRef,
   mrLabel,
@@ -313,12 +314,15 @@ export {
   changeKey,
   checksIn,
   criteriaIn,
+  domainIn,
   isSingleRepo,
   orderedTickets,
   orderedTicketsOf,
+  parseDomain,
   planReposOf,
   readPlanRepos,
   stackedBranch,
+  type DomainParse,
   type PlanRefusal,
   type PlanRepo,
   type PlanRepos,

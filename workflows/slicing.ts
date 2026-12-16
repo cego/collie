@@ -13,6 +13,7 @@ import {
   WorkflowError,
   MAX_ROUNDS,
   ROUNDS,
+  WORK_DOMAINS,
   afterMergeIn,
   agentWork,
   benchmarkFile,
@@ -20,6 +21,7 @@ import {
   ask as askUser,
   conflictsWithTarget,
   contentOf,
+  detectRepoDomain,
   findingKey,
   formatFindings,
   identityProblem,
@@ -42,7 +44,15 @@ import {
   stackedBranch,
   stepFailed,
 } from "collie";
-import type { Finding, Integration, Place, Round, Slice, SynthesisReport } from "collie";
+import type {
+  Finding,
+  Integration,
+  Place,
+  Round,
+  Slice,
+  SynthesisReport,
+  WorkDomain,
+} from "collie";
 import { Effect, FileSystem, Option, Result, Schedule, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
@@ -207,6 +217,7 @@ const RECOVERY: Slice = {
   file: "recovery",
   number: "",
   title: "the follow-up",
+  domain: null,
   blockedBy: [],
   checks: [],
   criteria: [],
@@ -273,6 +284,7 @@ const SliceSchema = Schema.Struct({
   file: text,
   number: text,
   title: text,
+  domain: Schema.optionalKey(Schema.NullOr(Schema.Literals(WORK_DOMAINS))),
   blockedBy: Schema.Array(text),
   checks: Schema.Array(text),
   criteria: Schema.Array(text),
@@ -621,7 +633,7 @@ const ontoOf = (place: Place) =>
 const provenBy = <R, RS, ES>(ask: {
   readonly place: Place;
   readonly told: Omit<Schema.Struct<typeof Given>["Type"], "verify">;
-  readonly from: { readonly agent: string; readonly last: string };
+  readonly from: { readonly agent: string; readonly last: string; readonly domain?: WorkDomain };
   readonly tickets: ReadonlyArray<Slice>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
@@ -872,6 +884,7 @@ const provenBy = <R, RS, ES>(ask: {
       const built = yield* agentWork({
         agent: from.agent,
         role: "implementer",
+        ...(from.domain === undefined ? {} : { domain: from.domain }),
         pushes: true,
         repairs: "until-no-progress",
         output: SliceBuilt,
@@ -892,7 +905,7 @@ const provenBy = <R, RS, ES>(ask: {
         },
       });
       claimed = { ...claimed, ...claimsOf(built) };
-      from = { agent: from.agent, last: operation };
+      from = { ...from, last: operation };
       disputes = built.disputed ?? [];
     }
   });
@@ -901,7 +914,7 @@ const deliverSlices = <R, RS, ES>(ask: {
   readonly place: Place;
   readonly source: { readonly kind: string; readonly value: string };
   readonly told: Omit<Schema.Struct<typeof Given>["Type"], "verify">;
-  readonly from: { readonly agent: string; readonly last: string };
+  readonly from: { readonly agent: string; readonly last: string; readonly domain?: WorkDomain };
   readonly accepted: ReadonlyArray<string>;
   readonly tickets: ReadonlyArray<Slice>;
   readonly assumed: ReadonlyArray<string>;
@@ -1131,6 +1144,14 @@ export const slicePath = (ask: {
       success: Schema.String,
       execute: Effect.succeed(place.options.outcome ?? ""),
     });
+    const repoDomain: WorkDomain = yield* Activity.make({
+      name: "slices.repo-domain",
+      success: Schema.Literals(WORK_DOMAINS),
+      error: WorkflowError,
+      execute: detectRepoDomain(cwd).pipe(
+        Effect.mapError((cause) => new WorkflowError({ reason: cause.message })),
+      ),
+    });
     let told = {
       inputs: {
         plan: source.value,
@@ -1169,6 +1190,7 @@ export const slicePath = (ask: {
           operation,
           agent: BUILDER,
           role: "implementer",
+          domain: repoDomain,
           repairs: "until-no-progress",
           instructions: prompts.plan,
           input: {
@@ -1185,7 +1207,7 @@ export const slicePath = (ask: {
           execute: inlinePlanRefusal(planDir, cwd, source),
         });
         if (refused === null) {
-          return { kind: "plan-dir", value: planDir };
+          return { kind: "plan-dir", value: planDir, last: operation };
         }
         tries += 1;
         if (refused === last || tries >= ROUNDS) {
@@ -1201,8 +1223,11 @@ export const slicePath = (ask: {
         refusal = `The plan you wrote cannot be built: ${pipe(refused, Str.replace(/\.+$/, ""))}. Correct it in place.`;
       }
     });
+    let plannedLast = "";
     if (planned) {
-      source = yield* planning(planFirst);
+      const made = yield* planning(planFirst);
+      source = { kind: made.kind, value: made.value };
+      plannedLast = made.last;
       told = { ...told, inputs: { ...told.inputs, plan: source.value, plan_kind: source.kind } };
     }
 
@@ -1220,7 +1245,14 @@ export const slicePath = (ask: {
           place.options.repo ?? "",
           place.options.change ?? "",
         ),
-      });
+      }).pipe(
+        Effect.map((rows) =>
+          Arr.map(rows, (row): Slice => ({
+            ...row,
+            domain: row.domain ?? null,
+          })),
+        ),
+      );
     });
 
     const needing = (one: Slice) => ({ runId, cwd, ticket: `${source.value}/issues/${one.file}` });
@@ -1530,19 +1562,44 @@ export const slicePath = (ask: {
     const everyBuild: Array<Built> = [];
     const judged = new Map<string, SynthesisReport>();
     const done = new Set<string>();
-    let holder: { readonly agent: string; readonly last: string } | null = null;
+    let holder: {
+      readonly agent: string;
+      readonly last: string;
+      readonly domain: WorkDomain;
+    } | null = planned ? { agent: BUILDER, last: plannedLast, domain: repoDomain } : null;
+    const usedAgents = new Set<string>(holder === null ? [] : [holder.agent]);
+    const domainOf = (ticket: Slice): WorkDomain => ticket.domain ?? repoDomain ?? "general";
+    const allocateAgent = (domain: WorkDomain, multiDomain: boolean) => {
+      const base = multiDomain || usedAgents.has(BUILDER) ? `${BUILDER}-${domain}` : BUILDER;
+      if (!usedAgents.has(base)) {
+        return base;
+      }
+      for (let n = 2; ; n++) {
+        const candidate = `${base}-${n}`;
+        if (!usedAgents.has(candidate)) {
+          return candidate;
+        }
+      }
+    };
     let firstBase = "";
     // WARNING: a ruling holds for the whole Run, so a later Slice's or the gate's review cannot raise it again.
     const overruled: Array<Finding> = [];
     const carried: Array<Finding> = [];
-    const buildSlice = (ticket: Slice) =>
+    const buildSlice = (ticket: Slice, multiDomain: boolean) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
-        const agent = holder === null ? BUILDER : `${BUILDER}-${stem}`;
+        const sliceDomain = domainOf(ticket);
+        const previous = holder;
+        const reusing = previous !== null && previous.domain === sliceDomain;
+        const agent =
+          previous !== null && previous.domain === sliceDomain
+            ? previous.agent
+            : allocateAgent(sliceDomain, multiDomain);
         const about = { ticket: { file: ticket.file, title: ticket.title } };
         const doing = {
           agent,
           role: "implementer",
+          domain: sliceDomain,
           pushes: true,
           repairs: "until-no-progress",
           output: SliceBuilt,
@@ -1593,14 +1650,16 @@ export const slicePath = (ask: {
           accepted: [...accepted],
           checks: ticket.checks,
         } as const;
-        // WARNING: the agent that planned builds Slice 1; a plan written elsewhere goes to a fresh agent with the Hand-over.
+        // WARNING: consecutive slices in the same domain reuse the warm builder conversation; switching domains starts a fresh domain-scoped builder so a running conversation never changes Harness (ADR-0030).
         let built = yield* holder === null
-          ? agentWork(planned ? first : { ...first, handOver })
-          : agentWork({
-              ...first,
-              takesOver: { agent: holder.agent, why: `finished ${holder.last}` },
-              handOver,
-            });
+          ? agentWork({ ...first, handOver })
+          : reusing
+            ? agentWork(first)
+            : agentWork({
+                ...first,
+                takesOver: { agent: holder.agent, why: `finished ${holder.last}` },
+                handOver,
+              });
         let last = ticket.file;
         let rounds: Array<Round> = [];
         let since = "";
@@ -1675,7 +1734,8 @@ export const slicePath = (ask: {
           notes.push(noteOf(built));
           builds.push(built);
         }
-        holder = { agent, last };
+        usedAgents.add(agent);
+        holder = { agent, last, domain: sliceDomain };
         accepted.push(`${ticket.file} — ${built.changed}`);
         acceptedTickets.push(ticket);
         for (const one of builds) {
@@ -1700,7 +1760,8 @@ export const slicePath = (ask: {
       if (ticket === undefined) {
         break;
       }
-      yield* building(buildSlice(ticket), {
+      const multiDomain = new Set(Arr.map(tickets, domainOf)).size > 1;
+      yield* building(buildSlice(ticket, multiDomain), {
         item: ticket.file,
         items: Arr.map(tickets, (one) => one.file),
       });
@@ -1714,7 +1775,7 @@ export const slicePath = (ask: {
       // WARNING: the work as given, not the plan written from it, so a Linear issue is still linked.
       source: ask.source,
       told,
-      from: holder ?? { agent: BUILDER, last: "" },
+      from: holder ?? { agent: BUILDER, last: "", domain: repoDomain },
       accepted,
       tickets: acceptedTickets,
       assumed: Arr.dedupe(assumed),

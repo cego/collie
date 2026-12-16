@@ -4258,7 +4258,10 @@ scenario(
       Effect.gen(function* () {
         const runId = "r-slices-two";
         const { bin, forge } = yield* onSlices(runId);
-        const plan = yield* planOf(THREE_TICKETS.slice(0, 2));
+        const plan = yield* planOf([
+          { ...THREE_TICKETS[0]!, body: "**Domain:** backend\n" },
+          { ...THREE_TICKETS[1]!, body: "**Domain:** frontend\n" },
+        ]);
         yield* rig.queueOutputs([
           slicedAs("made the first"),
           CLEAN_SYNTHESIS,
@@ -4277,8 +4280,8 @@ scenario(
         expect(yield* asked(runId, "mr")).toContain(
           "- 01-first.md — made the first\n- 02-second.md — made the second",
         );
-        const build = agentName(runId, "build", null, 1);
-        const second = agentName(runId, "build-02-second", null, 1);
+        const build = agentName(runId, "build-backend", null, 1);
+        const second = agentName(runId, "build-frontend", null, 1);
         expect(yield* implementedOn(runId)).toEqual([
           ["01-first.md", build],
           ["02-second.md", second],
@@ -6584,7 +6587,7 @@ scenario(
         expect(yield* implementedOn(runId)).toEqual([
           ["plan", build],
           ["01-first.md", build],
-          ["02-second.md", agentName(runId, "build-02-second", null, 1)],
+          ["02-second.md", build],
           ["mr", agentName(runId, "deliver", null, 1)],
         ]);
         expect(yield* asked(runId, "plan")).toContain("The work in the human's own words.");
