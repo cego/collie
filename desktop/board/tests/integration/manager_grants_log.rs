@@ -266,15 +266,97 @@ fn usage_stop_renders_out_of_usage_and_return_time_on_tab_and_rail() {
     assert!(said(&rt2, "Out of usage"));
 }
 
+fn is_checked(rt: &Runtime<App>, key: &str) -> bool {
+    fn find<'a>(node: &'a Value, key: &str) -> Option<&'a Value> {
+        if node["key"].as_str() == Some(key) {
+            return Some(node);
+        }
+        node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|child| find(child, key))
+    }
+    let tree = rt.accessibility_json();
+    find(&tree, key)
+        .and_then(|n| n["states"].as_array())
+        .is_some_and(|states| states.iter().any(|s| s == "selected" || s == "checked"))
+}
+
 #[test]
 fn older_host_without_grants_or_log_hides_both_tabs_and_keeps_slice_11_tabs() {
     let harness = Harness::<App>::new();
-    let (rt, _) = opened(&harness, face(json!({})), json!({}), report(json!({})));
+    let (mut rt, mut at) = opened(
+        &harness,
+        face(json!({
+            "grants": grants(json!({})),
+            "log": { "latest": "log-0", "count": 0, "revision": 0 }
+        })),
+        json!({ "grants": grants(json!({})) }),
+        report(json!({ "log": { "entries": [], "count": 0 } })),
+    );
+    assert!(shows(&rt, "manager-tab-grants"));
+    assert!(shows(&rt, "manager-tab-log"));
+    tap(&mut rt, "manager-tab-grants", &mut at);
+    rt.frame_at(at);
+    assert!(is_checked(&rt, "manager-tab-grants"));
+
+    rt.update(|app, _| {
+        app.apply(snapshot(
+            vec![project("pay", "Payments", Some(face(json!({}))), json!({}))],
+            json!([]),
+        ));
+    });
+    harness.fake.answer("manager", Ok(report(json!({}))));
+    harness
+        .fake
+        .answer("projectHandover", Ok(json!("No open commitments.")));
+    settle(&harness, &mut rt);
+    at += 600.0;
+    rt.frame_at(at);
+
     assert!(shows(&rt, "manager-tab-handover"));
     assert!(shows(&rt, "manager-tab-news"));
     assert!(shows(&rt, "manager-tab-agent"));
     assert!(!shows(&rt, "manager-tab-grants"));
     assert!(!shows(&rt, "manager-tab-log"));
+    assert!(
+        is_checked(&rt, "manager-tab-handover"),
+        "falling back from an unsupported tab must highlight Handover"
+    );
+
+    let harness_grants_only = Harness::<App>::new();
+    let (rt_grants_only, _) = opened(
+        &harness_grants_only,
+        face(json!({ "grants": grants(json!({})) })),
+        json!({ "grants": grants(json!({})) }),
+        report(json!({})),
+    );
+    assert!(shows(&rt_grants_only, "manager-tab-grants"));
+    assert!(!shows(&rt_grants_only, "manager-tab-log"));
+
+    let harness_log_only = Harness::<App>::new();
+    let (rt_log_only, _) = opened(
+        &harness_log_only,
+        face(json!({ "log": { "latest": "log-0", "count": 0, "revision": 0 } })),
+        json!({}),
+        report(json!({ "log": { "entries": [], "count": 0 } })),
+    );
+    assert!(!shows(&rt_log_only, "manager-tab-grants"));
+    assert!(shows(&rt_log_only, "manager-tab-log"));
+
+    let harness_rail = Harness::<App>::new();
+    let (rt_rail, _) = scoped_board(
+        &harness_rail,
+        face(json!({})),
+        json!({}),
+        json!([]),
+        Some(report(json!({}))),
+    );
+    assert!(shows(&rt_rail, "manager-rail-open"));
+    assert!(shows(&rt_rail, "manager-rail-woke"));
+    assert!(!shows(&rt_rail, "manager-rail-open-log"));
+    assert!(!shows(&rt_rail, "manager-rail-out-of-usage"));
 }
 
 fn log_entry_acted(id: &str, at: &str, act_kind: &str, extra: Value) -> Value {

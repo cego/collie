@@ -1125,7 +1125,11 @@ fn chip(k: &Kit, said: String) -> El {
 }
 
 fn tabs(app: &App, k: &Kit, has_log: bool, has_grants: bool) -> El {
-    let on = app.pages.manager.tab;
+    let on = match app.pages.manager.tab {
+        Tab::Log if !has_log => Tab::Handover,
+        Tab::Grants if !has_grants => Tab::Handover,
+        tab => tab,
+    };
     let tab = |key: &str, said: &str, tab: Tab| {
         segment(said.to_string(), on == tab, k)
             .key(format!("manager-tab-{key}"))
