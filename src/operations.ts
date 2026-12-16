@@ -90,7 +90,7 @@ import {
   read as readProposals,
   speaksForHuman,
 } from "./proposals";
-import type { Recorded, Actor, Voice } from "./proposals";
+import type { ProposalRecord, Recorded, Actor, Voice } from "./proposals";
 import { openReports, readDrift } from "./drift";
 import { readCards } from "./cards";
 import { describeAction } from "./lines";
@@ -915,26 +915,32 @@ export const request = Effect.fn("operations.request")(function* (
       ),
     }),
   };
-  const hash = contentHash(bound.targets, bound.actions, escalation);
-  const id = `p-${Bun.hash(`${file}\n${actorName(options.actor)}\n${options.actor.requestId}\n${hash}`).toString(16)}`;
-  const raised = yield* proposalLine({ ...bound, escalation, id });
-  const view = escalationOf(raised);
-  const key = `escalation:${raised.id}`;
-  const how = `collie confirm ${raised.id} --hash ${raised.content_hash}`;
-  const text = Arr.join(
-    [
-      `Escalation${project === undefined ? "" : ` for Project ${project}`}${task === undefined ? "" : ` on Task ${task}`}: ${view.question}`,
-      ...Arr.map(raised.actions, (action) => `  ? ${describeAction(action)}`),
-      ...Arr.map(view.options, optionLine),
-      guided === undefined ? how : `${how} --option <id>`,
-    ],
-    "\n",
-  );
-  yield* atomically(
+  const requestHash = contentHash(bound.targets, bound.actions, {
+    ...escalation,
+    revisions: {},
+  });
+  const id = `p-${Bun.hash(`${file}\n${actorName(options.actor)}\n${options.actor.requestId}\n${requestHash}`).toString(16)}`;
+  const recorded = yield* atomically(
     Effect.gen(function* () {
-      const existing = Arr.some(
-        yield* readProposals(file),
-        (line) => line.kind === "proposal" && line.id === raised.id,
+      const lines = yield* readProposals(file);
+      const existing = Option.getOrUndefined(
+        Arr.findFirst(
+          lines,
+          (line): line is ProposalRecord => line.kind === "proposal" && line.id === id,
+        ),
+      );
+      const raised = existing ?? (yield* proposalLine({ ...bound, escalation, id }));
+      const view = escalationOf(raised);
+      const key = `escalation:${raised.id}`;
+      const how = `collie confirm ${raised.id} --hash ${raised.content_hash}`;
+      const text = Arr.join(
+        [
+          `Escalation${project === undefined ? "" : ` for Project ${project}`}${task === undefined ? "" : ` on Task ${task}`}: ${view.question}`,
+          ...Arr.map(raised.actions, (action) => `  ? ${describeAction(action)}`),
+          ...Arr.map(view.options, optionLine),
+          guided === undefined ? how : `${how} --option <id>`,
+        ],
+        "\n",
       );
       const entry =
         manager === undefined
@@ -947,7 +953,7 @@ export const request = Effect.fn("operations.request")(function* (
               ...(task !== undefined && { task }),
               ...(actor.why !== undefined && { why: actor.why }),
             });
-      if (!existing) {
+      if (existing === undefined) {
         yield* appendProposal(
           file,
           entry === undefined
@@ -955,15 +961,23 @@ export const request = Effect.fn("operations.request")(function* (
             : { ...raised, escalation: { ...escalation, log: entry.id } },
         );
       }
-      yield* appendNews(yield* newsPath(env.stateDir, file), {
-        key,
-        run: "",
-        text,
-        significance: "decision",
-        escalation: view,
-      });
+      const answered = Arr.some(
+        lines,
+        (line) => (line.kind === "confirmed" || line.kind === "declined") && line.id === raised.id,
+      );
+      if (!answered) {
+        yield* appendNews(yield* newsPath(env.stateDir, file), {
+          key,
+          run: "",
+          text,
+          significance: "decision",
+          escalation: view,
+        });
+      }
+      return { raised, view, text };
     }),
   );
+  const { raised, view, text } = recorded;
   return ok(
     { proposal: { id: raised.id, ...view } },
     `${text}\nWaiting for the operator; nothing was done.`,
