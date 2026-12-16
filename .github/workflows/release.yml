@@ -95,7 +95,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: repo
-      - uses: ./.github/actions/bun-setup
+      - uses: ./repo/.github/actions/bun-setup
         with:
           working-directory: repo
       - run: cp repo/install-desktop.sh repo/setup.sh .
