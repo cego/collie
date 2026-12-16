@@ -255,14 +255,21 @@ test("a sign-in completes while the shared callback port 47328 is held", () =>
   runEffect(
     Effect.gen(function* () {
       yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          Bun.serve({
-            hostname: "127.0.0.1",
-            port: SLACK_CALLBACK_PORT,
-            fetch: () => new Response(""),
-          }),
-        ),
-        (server) => Effect.promise(() => server.stop(true)),
+        Effect.sync(() => {
+          try {
+            return Bun.serve({
+              hostname: "127.0.0.1",
+              port: SLACK_CALLBACK_PORT,
+              fetch: () => new Response(""),
+            });
+          } catch (cause) {
+            if (cause instanceof Error && "code" in cause && cause.code === "EADDRINUSE") {
+              return null;
+            }
+            throw cause;
+          }
+        }),
+        (server) => (server === null ? Effect.void : Effect.promise(() => server.stop(true))),
       );
       const app = yield* desktop;
       const { grant } = yield* app.session.signIn;
