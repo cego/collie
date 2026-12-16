@@ -1,7 +1,10 @@
 import { Database } from "bun:sqlite";
+import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
 import { connect } from "../src/host";
+import { managerInbox } from "../src/manager-forward";
+import { read as readNews } from "../src/news";
 import { hostInstallation } from "../src/project";
 import { stopHost } from "./support/host";
 import { proves } from "./support/world";
@@ -352,6 +355,178 @@ test("an unused retry reservation stays recoverable when SQLite ignores or rejec
         yield* actAs(human, { kind: "manager_set", project, grants: { start: "own" } }, "own-2");
 
         expect((yield* askStart("r-abort"))?.state).toBe("failed");
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("a local undo whose marker update is ignored recovers across host restart without re-running the inverse", () =>
+  proves(
+    "collie-manager-undo-restart-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, manager, project, hostEnv } = yield* managed(world, core);
+        const drawn = yield* projectsDrawn(world);
+        yield* actAs(manager, { kind: "project_star", project }, "m-s");
+        yield* drawn((one) => one?.starred === true, project);
+        const starred = (yield* logOf(human, project)).entries[0]!;
+
+        using db = hostDb(world.state);
+        db.run(
+          "CREATE TRIGGER ignore_undo BEFORE UPDATE ON collie_manager_log BEGIN SELECT RAISE(IGNORE); END",
+        );
+        expect(
+          (yield* Effect.exit(
+            actAs(human, { kind: "manager_undo", project, entry: starred.id }, "h-u1"),
+          ))._tag,
+        ).toBe("Failure");
+        yield* drawn((one) => one?.starred === false, project);
+        expect((yield* logOf(human, project)).entries).toEqual([starred]);
+
+        yield* actAs(human, { kind: "project_star", project }, "h-re");
+        yield* drawn((one) => one?.starred === true, project);
+        db.run("DROP TRIGGER ignore_undo");
+
+        yield* stopHost(world.state);
+        yield* connect(world.state, { hostEnv });
+        const again = yield* doorAs(world, { frontDoor: "desktop" });
+
+        const recovered = yield* actAs(
+          again,
+          { kind: "manager_undo", project, entry: starred.id },
+          "h-u2",
+        );
+        expect(recovered?.state).toBe("applied");
+
+        const after = yield* projectsDrawn(world);
+        expect((yield* after((one) => one !== undefined, project))?.starred).toBe(true);
+        expect((yield* logOf(again, project)).entries[0]?.undone).toMatchObject({
+          by: "human:h-u1:0",
+          receipt: { request: "h-u1:0", state: "applied" },
+        });
+        const inbox = yield* readNews(yield* managerInbox(world.state, project));
+        expect(
+          Arr.filter(inbox, (line) => line.kind === "item" && line.key === `undo-${starred.id}`),
+        ).toHaveLength(1);
+
+        const repeat = yield* actAs(
+          again,
+          { kind: "manager_undo", project, entry: starred.id },
+          "h-u3",
+        );
+        expect(repeat?.state).toBe("failed");
+        expect(repeat?.note).toContain("already undone");
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("a local undo recovers on the same host when all SQLite writes were blocked", () =>
+  proves(
+    "collie-manager-undo-blocked-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, manager, project } = yield* managed(world, core);
+        const drawn = yield* projectsDrawn(world);
+        yield* actAs(manager, { kind: "project_star", project }, "m-s");
+        yield* drawn((one) => one?.starred === true, project);
+        const starred = (yield* logOf(human, project)).entries[0]!;
+
+        using db = hostDb(world.state);
+        db.run(
+          "CREATE TRIGGER abort_undo BEFORE UPDATE ON collie_manager_log BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        );
+        db.run(
+          "CREATE TRIGGER abort_pending_undo BEFORE INSERT ON collie_manager_pending_undos BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        );
+        expect(
+          (yield* Effect.exit(
+            actAs(human, { kind: "manager_undo", project, entry: starred.id }, "h-u1"),
+          ))._tag,
+        ).toBe("Failure");
+        yield* drawn((one) => one?.starred === false, project);
+        expect((yield* logOf(human, project)).entries).toEqual([starred]);
+
+        yield* actAs(human, { kind: "project_star", project }, "h-re");
+        yield* drawn((one) => one?.starred === true, project);
+        db.run("DROP TRIGGER abort_undo");
+        db.run("DROP TRIGGER abort_pending_undo");
+
+        const recovered = yield* actAs(
+          human,
+          { kind: "manager_undo", project, entry: starred.id },
+          "h-u2",
+        );
+        expect(recovered?.state).toBe("applied");
+        expect((yield* drawn((one) => one !== undefined, project))?.starred).toBe(true);
+        expect((yield* logOf(human, project)).entries[0]?.undone).toMatchObject({
+          by: "human:h-u1:0",
+          receipt: { request: "h-u1:0", state: "applied" },
+        });
+        const inbox = yield* readNews(yield* managerInbox(world.state, project));
+        expect(
+          Arr.filter(inbox, (line) => line.kind === "item" && line.key === `undo-${starred.id}`),
+        ).toHaveLength(1);
+
+        const repeat = yield* actAs(
+          human,
+          { kind: "manager_undo", project, entry: starred.id },
+          "h-u3",
+        );
+        expect(repeat?.state).toBe("failed");
+        expect(repeat?.note).toContain("already undone");
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("an undo that wrote its marker but failed to write the Manager notice recovers on retry", () =>
+  proves(
+    "collie-manager-undo-notice-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { human, manager, project } = yield* managed(world, core);
+        const drawn = yield* projectsDrawn(world);
+        yield* actAs(manager, { kind: "project_star", project }, "m-s");
+        yield* drawn((one) => one?.starred === true, project);
+        const starred = (yield* logOf(human, project)).entries[0]!;
+
+        const inboxPath = yield* managerInbox(world.state, project);
+        yield* fs.remove(inboxPath, { force: true }).pipe(Effect.orDie);
+        yield* fs.makeDirectory(inboxPath, { recursive: true }).pipe(Effect.orDie);
+
+        expect(
+          (yield* Effect.exit(
+            actAs(human, { kind: "manager_undo", project, entry: starred.id }, "h-u1"),
+          ))._tag,
+        ).toBe("Failure");
+        yield* drawn((one) => one?.starred === false, project);
+        expect((yield* logOf(human, project)).entries[0]?.undone).toMatchObject({
+          by: "human:h-u1:0",
+          receipt: { request: "h-u1:0", state: "applied" },
+        });
+
+        yield* actAs(human, { kind: "project_star", project }, "h-re");
+        yield* drawn((one) => one?.starred === true, project);
+        yield* fs.remove(inboxPath, { recursive: true, force: true }).pipe(Effect.orDie);
+
+        const recovered = yield* actAs(
+          human,
+          { kind: "manager_undo", project, entry: starred.id },
+          "h-u2",
+        );
+        expect(recovered?.state).toBe("applied");
+        expect((yield* drawn((one) => one !== undefined, project))?.starred).toBe(true);
+        const inbox = yield* readNews(inboxPath);
+        expect(
+          Arr.filter(inbox, (line) => line.kind === "item" && line.key === `undo-${starred.id}`),
+        ).toHaveLength(1);
+
+        const repeat = yield* actAs(
+          human,
+          { kind: "manager_undo", project, entry: starred.id },
+          "h-u3",
+        );
+        expect(repeat?.state).toBe("failed");
+        expect(repeat?.note).toContain("already undone");
       }),
     ["attended.workflow.ts"],
   ));

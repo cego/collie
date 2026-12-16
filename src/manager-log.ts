@@ -11,6 +11,7 @@ import {
   LoggedAction,
   ManagerLogEntry,
   ManagerOpened,
+  ManagerUndone,
   optionLine,
   RunRevision,
   Started,
@@ -26,6 +27,9 @@ import type { ProjectRef } from "./project";
 const EntryJson = Schema.fromJsonString(ManagerLogEntry);
 const encode = flow(Schema.encodeResult(EntryJson), Result.getOrThrow);
 const decode = Schema.decodeOption(EntryJson);
+const UndoneJson = Schema.fromJsonString(ManagerUndone);
+const encodeUndone = flow(Schema.encodeResult(UndoneJson), Result.getOrThrow);
+const decodeUndone = Schema.decodeOption(UndoneJson);
 
 const DoorReply = Schema.Struct({
   key: Schema.String,
@@ -94,6 +98,11 @@ export interface ClaimAsk {
   readonly key?: string;
 }
 
+export interface PendingUndo {
+  readonly undone: ManagerUndone;
+  readonly persisted: boolean;
+}
+
 export interface ManagerLogApi {
   readonly put: (
     project: string,
@@ -125,6 +134,17 @@ export interface ManagerLogApi {
   ) => Effect.Effect<ManagerLogPage>;
   readonly entry: (project: string, id: string) => Effect.Effect<ManagerLogEntry | null>;
   readonly replace: (project: string, entry: ManagerLogEntry) => Effect.Effect<void>;
+  readonly pendingUndo: (project: string, entry: string) => Effect.Effect<PendingUndo | null>;
+  readonly keepPendingUndo: (
+    project: string,
+    entry: string,
+    undone: ManagerUndone,
+  ) => Effect.Effect<void>;
+  readonly clearPendingUndo: (
+    project: string,
+    entry: string,
+    persisted: boolean,
+  ) => Effect.Effect<void>;
   readonly markers: Effect.Effect<ReadonlyMap<string, ManagerLogMarker>>;
 }
 
@@ -142,8 +162,10 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
     const active = new Map<string, { prior: string | null; executed: boolean }>();
     const unreleased = new Map<string, string | null>();
     const unsaved = new Map<string, string>();
+    const unsavedUndos = new Map<string, ManagerUndone>();
     const claimKey = (project: string, asker: string, request: string) =>
       stringifyJson([project, asker, request]);
+    const undoKey = (project: string, entry: string) => stringifyJson([project, entry]);
     const clearUnused = (
       project: string,
       asker: string,
@@ -606,6 +628,62 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
       },
       replace: (project, entry) =>
         writes.withPermits(1)(rewrite(project, entry)).pipe(Effect.orDie),
+      pendingUndo: (project, entry) =>
+        Effect.gen(function* () {
+          const mem = unsavedUndos.get(undoKey(project, entry));
+          if (mem !== undefined) {
+            return { undone: mem, persisted: false };
+          }
+          const rows = yield* sql<{ readonly undone: string }>`
+            SELECT undone FROM collie_manager_pending_undos
+            WHERE project = ${project} AND entry = ${entry}
+          `;
+          const saved = Option.getOrUndefined(
+            Option.flatMap(Arr.head(rows), (row) => decodeUndone(row.undone)),
+          );
+          return saved === undefined ? null : { undone: saved, persisted: true };
+        }).pipe(Effect.orDie),
+      keepPendingUndo: (project, entry, undone) =>
+        writes
+          .withPermits(1)(
+            Effect.gen(function* () {
+              const key = undoKey(project, entry);
+              unsavedUndos.set(key, undone);
+              const saved = yield* sql`
+                INSERT OR REPLACE INTO collie_manager_pending_undos (project, entry, undone)
+                VALUES (${project}, ${entry}, ${encodeUndone(undone)})
+                RETURNING 1
+              `;
+              if (saved.length !== 1) {
+                return yield* Effect.die(
+                  new Error(`Could not save pending Manager undo for ${entry}`),
+                );
+              }
+              unsavedUndos.delete(key);
+            }),
+          )
+          .pipe(Effect.orDie),
+      clearPendingUndo: (project, entry, persisted) =>
+        writes
+          .withPermits(1)(
+            Effect.gen(function* () {
+              const key = undoKey(project, entry);
+              if (persisted) {
+                const deleted = yield* sql`
+                  DELETE FROM collie_manager_pending_undos
+                  WHERE project = ${project} AND entry = ${entry}
+                  RETURNING 1
+                `;
+                if (deleted.length !== 1) {
+                  return yield* Effect.die(
+                    new Error(`Could not clear pending Manager undo for ${entry}`),
+                  );
+                }
+              }
+              unsavedUndos.delete(key);
+            }),
+          )
+          .pipe(Effect.orDie),
       markers: knownNow.pipe(
         Effect.map((now) => now.markers),
         Effect.orDie,
@@ -633,6 +711,12 @@ export const logEntry = (project: string, id: string) =>
   ManagerLog.use((log) => log.entry(project, id));
 export const logReplace = (project: string, entry: ManagerLogEntry) =>
   ManagerLog.use((log) => log.replace(project, entry));
+export const logPendingUndo = (project: string, entry: string) =>
+  ManagerLog.use((log) => log.pendingUndo(project, entry));
+export const logKeepPendingUndo = (project: string, entry: string, undone: ManagerUndone) =>
+  ManagerLog.use((log) => log.keepPendingUndo(project, entry, undone));
+export const logClearPendingUndo = (project: string, entry: string, persisted: boolean) =>
+  ManagerLog.use((log) => log.clearPendingUndo(project, entry, persisted));
 export const logMarkers = ManagerLog.use((log) => log.markers);
 
 const undoLocks = new Map<string, Semaphore.Semaphore>();
