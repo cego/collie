@@ -695,10 +695,22 @@ GitHub one.
 
 ## `release`
 
-**For:** one merge request taken the rest of the way, on your go: merged at the head its
+**For:** one merge request taken the rest of the way, on your go (or on the host's merge go
+under an `automatic` Project's **Release policy**): merged at the head its
 review approved and its checks proved, tagged, and the tag read back on origin. A
 **package** ends there. An **application** goes to stage, from its merge request before the
 merge or from its tag after it, and to production on your go.
+
+**Release policy:** in a Project whose Release policy is `automatic`
+(`collie project manager <project> --set release=automatic`), the host starts one Release
+Run per Task for eligible finished open merge requests (grouped in stack order with
+tag-once behaviour) and gives the `merge` Go itself while the policy and current head,
+target, approval, review and mergeability proof hold. Switching back to `manual` restores
+the human Go, including for a Release Run already waiting. Stage, deploy and explicit
+human exceptions (including a missing Helle claim) always wait for the human. Each
+automatic start and Go is logged in the Project's Manager log with host attribution, `why`
+and `evidence`. In an `automatic` Project, `implement` ends at its merge request without
+asking "What next?" unless `then` was given.
 
 **Inputs:** `mr`, the merge request or pull request, picked from the same target menu
 `review` offers ([Reviewing someone else's merge request](using.md#reviewing-someone-elses-merge-request)),

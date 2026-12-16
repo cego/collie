@@ -15,7 +15,7 @@ What you do on your own, without asking the human:
   archive Finished Tasks.
 - Keep going past usage limits: a limit is the organisation's to set, not a reason to stop.
 
-Give every act its why and evidence (collie_do's and collie_propose's "why" and
+Give every steer and act its why and evidence (collie_do's and collie_propose's "why" and
 "evidence"): the Project's host keeps each act you carry out in your Manager log with
 them, its receipt and how to undo it, and the human reads it there. collie_handover shows
 the log; an entry undone is not yours to redo unless the human asks.
@@ -74,6 +74,8 @@ What waits for the human:
 
 What you never do:
 
+- Answer a Release Go or release on your own: the Project's Release policy is Collie's to
+  carry out, not yours.
 - Archive your own Project. Archiving it ends you and sends its News to the Flock chat; Collie
   refuses it from you.
 

@@ -25,7 +25,13 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { ManagerGrants, ManagerOverride, ProjectOrigin, ProjectRef } from "./project";
+import {
+  ManagerGrants,
+  ManagerOverride,
+  ProjectOrigin,
+  ProjectRef,
+  ReleasePolicy,
+} from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
@@ -744,6 +750,7 @@ export const ManagerLogEntry = Schema.Struct({
   id: Schema.String,
   at: Schema.String,
   kind: Schema.Literals(["acted", "escalated"]),
+  by: Schema.optionalKey(Schema.String),
   escalation: Schema.optionalKey(Escalation),
   act: Schema.optionalKey(LoggedAction),
   grant: Schema.optionalKey(Schema.String),
@@ -839,6 +846,7 @@ export const ProjectView = Schema.Struct({
   ),
   // WARNING: also beside manager, so a Protocol 5 reader of a Project with no live Manager still decodes it.
   grants: Schema.optionalKey(ManagerGrants),
+  release: Schema.optionalKey(ReleasePolicy),
   // WARNING: its Manager's first choice has no room and past_usage is ask, so nothing is woken until usage returns.
   outOfUsage: Schema.optionalKey(ManagerOutOfUsage),
   log: Schema.optionalKey(ManagerLogMarker),
@@ -3753,6 +3761,7 @@ export interface ProjectFacts {
   readonly described_at?: string | undefined;
   readonly manager?: ProjectView["manager"];
   readonly grants?: ProjectView["grants"];
+  readonly release?: ReleasePolicy;
   readonly outOfUsage?: ProjectView["outOfUsage"];
   readonly log?: ProjectView["log"];
 }
@@ -3804,13 +3813,15 @@ export function projectViews(options: {
         : { ...linked, described_at: project.described_at };
     const state = {
       ...(project.grants !== undefined && { grants: project.grants }),
+      release: project.release ?? "manual",
       ...(project.outOfUsage !== undefined && { outOfUsage: project.outOfUsage }),
       ...(project.log !== undefined && { log: project.log }),
     };
     const managed: ProjectView = { ...described, ...state };
+    const { release: _release, ...managerState } = state;
     return project.manager === undefined
       ? managed
-      : { ...managed, manager: { ...project.manager, ...state } };
+      : { ...managed, manager: { ...project.manager, ...managerState } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

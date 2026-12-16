@@ -3,7 +3,13 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Predicate, Result, Schema, Struct } from "effect";
 import { VerifySpecSchema } from "./verify-spec";
-import { ProjectRef as ProjectRefSchema, QuietHours, CHECK_INS, Grant } from "./project";
+import {
+  ProjectRef as ProjectRefSchema,
+  QuietHours,
+  CHECK_INS,
+  Grant,
+  ReleasePolicy,
+} from "./project";
 import { SavedStart } from "./schedule-model";
 import { stringifyJson } from "./json";
 
@@ -301,6 +307,12 @@ export const ActionSchema = Schema.Union([
       Schema.Record(Schema.String, Grant).annotate({
         description:
           "Manager grants to change, by kind (start, follow_up, heal, answer, past_usage): own lets it act on its own, ask makes it escalate. Only the human, or chat carrying their words, sets own; merge_default, release and stage are locked",
+      }),
+    ),
+    release: Schema.optionalKey(
+      ReleasePolicy.annotate({
+        description:
+          "Project Release policy: manual (default) or automatic. Only the human, or chat carrying their words, sets automatic; setting manual is open to anyone",
       }),
     ),
   }),

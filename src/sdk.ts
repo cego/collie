@@ -926,7 +926,11 @@ export interface HostApi {
    * Records the question this run is waiting on, so the host can say what may answer it.
    * `asker` is the operation whose agent asked it, which the workflow is not woken for.
    */
-  readonly asking: (runId: string, question: DecisionSpec, asker?: string) => Effect.Effect<void>;
+  readonly asking: (
+    runId: string,
+    question: DecisionSpec,
+    asker?: string,
+  ) => Effect.Effect<string | null>;
   /** Every question this run has been asked, oldest first, with its answer once it has one. */
   readonly asked: (runId: string) => Effect.Effect<ReadonlyArray<AskedQuestion>>;
   /** Answers an open question with `value` as Collie, waking nothing that waits on it. */
@@ -1152,6 +1156,8 @@ export interface HostApi {
     mr: string,
     cwd: string,
   ) => Effect.Effect<{ readonly branch: string; readonly name: string } | null>;
+  /** The Project's Release policy for this Run's Task ("manual" when unset or in no Project). */
+  readonly releasePolicy: (runId: string) => Effect.Effect<"manual" | "automatic">;
   /** The merge request this Run recorded, or null where it recorded none. */
   readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
   /** The child Run this Run started as `invocation`, or null where it started none. */
@@ -1733,11 +1739,15 @@ const recommendationShortfall = (solutions: ReadonlyArray<Solution>) => {
  * a second answer from the first.
  */
 export const ask = (question: Question) =>
-  opened(question).pipe(
-    Effect.andThen(
-      DurableDeferred.await(DurableDeferred.make(question.name, { success: Schema.String })),
-    ),
-  );
+  Effect.gen(function* () {
+    const answered = yield* opened(question);
+    if (answered !== null) {
+      return answered;
+    }
+    return yield* DurableDeferred.await(
+      DurableDeferred.make(question.name, { success: Schema.String }),
+    );
+  });
 
 interface Question {
   /** Its identity: the same name is the same question, however often the work replays. */
@@ -1779,7 +1789,7 @@ const opened = (question: Question) =>
         execute: host.record(runId, `"${question.name}": ${shortfall}`),
       });
     }
-    yield* host.asking(runId, {
+    return yield* host.asking(runId, {
       name: question.name,
       prompt: question.prompt ?? question.name,
       options: shortfall === null ? solutions : Arr.map(solutions, Struct.omit(["recommended"])),

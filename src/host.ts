@@ -195,8 +195,7 @@ import { readTaskChanges } from "./task-changes";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
-import { askingOf, boardLookup, sideJobs } from "./side-jobs";
-import { repairOver } from "./side-jobs";
+import { askingOf, autoReleaseOver, boardLookup, repairOver, sideJobs } from "./side-jobs";
 import { healParks, recoverParks } from "./park-recovery";
 import { Notifier } from "./notify";
 import { machineMemory } from "./memory";
@@ -428,6 +427,7 @@ import {
   ProjectSchema,
   projectGrants,
   readProject,
+  releasePolicyOf,
   PROJECTS,
 } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
@@ -2456,6 +2456,7 @@ const hostBoard = (dir: string) =>
               raised.has(one.id),
             ),
             grants: grantsOf(one),
+            release: releasePolicyOf(one),
             outOfUsage: managerMemo(one.id)?.outOfUsage,
             log: logs.get(one.id),
           })),
@@ -2888,6 +2889,7 @@ const hostBoard = (dir: string) =>
         outstanding: store.outstanding,
       },
       repair: repairOver(registry, env, hosted),
+      autoRelease: autoReleaseOver(registry, store, env, hosted),
       requested: requestedOver(
         (suffix) => Effect.map(store.requestedEnding(suffix), (row) => row !== null),
         registry,
@@ -3188,6 +3190,7 @@ const sideJobsLayer = (
         stop,
         watches,
         repair,
+        autoRelease,
         requested,
         nudged,
         nudges,
@@ -3233,6 +3236,7 @@ const sideJobsLayer = (
           stop,
           watches,
           repair,
+          autoRelease,
           requested,
           intake: {
             me: { installation, host: machineName() },

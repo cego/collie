@@ -11264,7 +11264,7 @@ const answeredEarly = (question: string, over: HostOverride) => {
           host
             .asking(runId, asked, asker)
             .pipe(
-              Effect.andThen(
+              Effect.tap(() =>
                 asked.name === question && !Deferred.isDoneUnsafe(held)
                   ? Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(reached)))
                   : Effect.void,
@@ -11548,7 +11548,7 @@ scenario(
           (run) =>
             Effect.gen(function* () {
               const go = yield* goAsked(run.asked, "go-1");
-              expect(go.shipping).toEqual({ action: "merge", head });
+              expect(go.shipping).toEqual({ action: "merge", head, target: "main" });
               yield* run.answer("go-1", "Finish");
               return yield* ended(run.status);
             }),
@@ -11617,7 +11617,7 @@ scenario(
           (run) =>
             Effect.gen(function* () {
               const go = yield* goAsked(run.asked, "go-1");
-              expect(go.shipping).toEqual({ action: "merge", head: pushed.sha });
+              expect(go.shipping).toEqual({ action: "merge", head: pushed.sha, target: "main" });
               yield* run.answer("go-1", "Finish");
               return yield* ended(run.status);
             }),
@@ -11670,7 +11670,7 @@ scenario(
           (run) =>
             Effect.gen(function* () {
               const go = yield* goAsked(run.asked, "go-1");
-              expect(go.shipping).toEqual({ action: "merge", head });
+              expect(go.shipping).toEqual({ action: "merge", head, target: "main" });
               yield* run.answer("go-1", "Finish");
               return yield* ended(run.status);
             }),
@@ -17572,7 +17572,7 @@ for (const name of ["gitlab", "github"] as const) {
           const status = yield* driven(options(runId), (run) =>
             Effect.gen(function* () {
               const go = yield* goAsked(run.asked, "go-1");
-              expect(go.shipping).toEqual({ action: "merge", head });
+              expect(go.shipping).toEqual({ action: "merge", head, target: "main" });
               expect(optionsOf([go], "go-1")).toEqual(["Merge, tag and stage", "Finish"]);
               expect(recommendedOf([go], "go-1")).toEqual({
                 recommended: "Merge, tag and stage",
@@ -18128,7 +18128,7 @@ for (const name of ["gitlab", "github"] as const) {
           const status = yield* driven(options(runId), (run) =>
             Effect.gen(function* () {
               const go = yield* goAsked(run.asked, "go-1");
-              expect(go.shipping).toEqual({ action: "stage", head });
+              expect(go.shipping).toEqual({ action: "stage", head, target: "main" });
               expect(optionsOf([go], "go-1")).toEqual(["Stage the merge request", "Finish"]);
               expect(recommendedOf([go], "go-1")).toEqual({
                 recommended: "Stage the merge request",

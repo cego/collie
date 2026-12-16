@@ -1057,6 +1057,15 @@ accounted for and the release succeeded, but one or more updates were deferred w
 operator's approval. The exceptions are named in the checklist entry. An unresolved
 blocker is not an exception: it leaves the entry unchecked and the Run open.
 
+**Release policy** — A **Project** setting (`manual` or `automatic`, default `manual`)
+for who gives the merge **Go** for finished work. In `manual`, a ready merge request gives
+its Task a Release action in Needs you. In `automatic`, the host starts a **Release Run**
+(grouping a Task's eligible merge requests in stack order) and gives the merge Go while
+the policy and current proof hold. The Project's **Manager log** records the host's
+starts and Gos with their reasons and evidence. Stage, deploy and explicit human
+exceptions still require the operator's Go
+([Release policy ADR](docs/adr/draft-a-projects-finished-work-is-released-by-its-release-policy.md)).
+
 **Release Run** — One execution of the `release` Workflow: one merge request taken from
 open to landed. It answers **External review comments** until the forge says the merge
 request is approved, then asks for a **Go**. On it, it claims in Helle every project it
@@ -1109,8 +1118,9 @@ grants** never let it answer a Go, pick an option that gives one, or start a Rel
 Stage. The one exception is a merge alone into a **Shared branch** of its Project: for a Run
 the Manager started, its `merge_shared` grant set to "On its own" is the Go, judged by the
 host at each Go against every merge request's target as the forge reads it then, never the
-default branch, so the **Final merge request**'s Go stays the human's
-([ADR-draft-a-merge-request-is-released-on-a-humans-go](docs/adr/draft-a-merge-request-is-released-on-a-humans-go.md) D10). A Workflow can declare the Go's action and head
+default branch
+([ADR-draft-a-merge-request-is-released-on-a-humans-go](docs/adr/draft-a-merge-request-is-released-on-a-humans-go.md) D10).
+A **Final merge request** follows its Project's **Release policy**. A Workflow can declare the Go's action and head
 or tag on `ask`; the host shows it in **Ready to ship** only while its gates hold.
 Merge and Stage from a Release Run use **Ready to release**; Deploy uses the host's
 recorded stage proof for that head or tag. Staging an open merge request without merging it is
