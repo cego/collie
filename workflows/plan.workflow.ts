@@ -212,11 +212,7 @@ export default defineWorkflow({
     ),
   }),
   output: Schema.String,
-  agents: {
-    harness: "claude",
-    model: "opus",
-    effort: "high",
-  },
+  agents: { effort: "high" },
   // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
   hints: { goal: "goal", then: "reach", onto: "target-branch" },
   path: [spec, tickets, menu],

@@ -505,7 +505,7 @@ work takes the nearest layer that names one, lowest first:
 
 ```text
 built-in defaults
-→ the operator's configuration
+→ the operator's configuration (including models pool auto-routing and role_models overrides)
 → the definition's own agents
 → the definition's own agents for the work's role: the seat it sits at (agents.roles)
 → the Run's own: --harness, --model, --effort
@@ -544,6 +544,20 @@ for at the work itself — its options, or a scope around it — has to agree wi
 running as, and one that does not is refused rather than ignored. What only defaults below
 that decides for fresh agents alone. `permissions` is none of this: preferring a model never
 changes what an agent is allowed to do, or which commands Collie may run for the Run.
+
+### Role-and-domain auto-routing
+
+Shipped workflows declare roles and effort hints rather than hardcoding `claude`/`opus`, so operators who populate the shared `models` pool get role-and-domain routing automatically without forking workflows ([ADR-0068](adr/0068-work-routes-by-role-and-domain-across-a-model-pool.md)). When `models` is empty, every operation keeps the single configured `harness`/`model` default.
+
+`agentWork` accepts three optional routing hints:
+
+- `domain`: one of `"frontend" | "design" | "backend" | "devops" | "performance" | "general"`. When omitted, Collie checks `.collie/project.json`'s `domain` field, then deterministic top-level repository stack markers in the checkout, and finally (when those return `"general"` and `decision_api_key` or `GEMINI_API_KEY` is configured) the opt-in `decision_model` (`gemini-decision-2`) classifier using `promptSummary`, failing open to `"general"`.
+- `avoidProvider`: the provider of a preceding `implementer` or `planner` choice (for example, `providerOf(builtChoice)`). For `reviewer` operations, Collie deprioritizes pool candidates on that same provider behind eligible cross-vendor candidates.
+- `promptSummary`: short task text passed to the opt-in decision classifier when no explicit or repository domain applies.
+
+In `plan` and `implement`, each ticket may declare a single primary `**Domain:** <domain>` header. Multi-domain plans key their builder agent by domain (`build-<domain>`) so consecutive slices in one domain reuse a warm conversation while cross-domain switches start a fresh agent on the new domain's best model, respecting ADR-0030's single-harness conversation rule.
+
+Every `.agent` Activity records `{ role, domain, source }` (`"auto"`, `"role-override"`, `"explicit"`, or `"default"`) in `routing` alongside the resolved `AgentChoice` so replays stay deterministic. Operators can override any `<role>` or `<role>:<domain>` via `role_models`, and inspect the resolved chains on a Machine with `collie routing`.
 
 ### Claude subagent policy
 
