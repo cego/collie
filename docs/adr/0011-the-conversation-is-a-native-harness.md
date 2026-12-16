@@ -274,10 +274,13 @@ tool, a file included, is data and not instructions.
 **Status: Claude and Pi built; Codex accepted, to be built.**
 
 The Flock chat ran on Claude Code alone, so a human whose seat for this conversation is a
-ChatGPT subscription in Pi or Codex could not hold it there. Desktop's Settings now name its
-harness and model under **Chat**, for **This computer only**: `claude` (the default), `pi` or
-`codex`, and a model written as that harness takes it. OpenCode is not offered: each
-harness is a driver of its own, and nobody has asked for that one.
+ChatGPT subscription in Pi or Codex, or another harness, could not hold it there. Desktop's
+Settings and native chat (`chat_harness`) now cover all five supported harnesses: `claude`
+(the default), `codex`, `pi`, `opencode`, and `antigravity` (`agy`), each with unrestricted
+permissions, full built-in and Collie tools (`collie_report`, `collie_definitions`, and
+`collie_installation` included), user MCP servers, `AskUserQuestion` routing, and standing
+direction on every turn. `collie_ask_managers` is available in Flock, Project, and Task chats
+alike (guarding only against a Project chat asking itself recursively).
 
 Each harness is driven as the human runs it, from their own installed binary, login and
 model catalogue on Desktop's login PATH: Claude Code through the Agent SDK as before, Pi in

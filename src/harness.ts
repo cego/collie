@@ -163,6 +163,8 @@ export const HARNESSES: Harnesses = {
         `mcp_servers.collie.command=${stringifyJson(command[0])}`,
         "-c",
         `mcp_servers.collie.args=${stringifyJson([...command.slice(1), "mcp"])}`,
+        "-c",
+        'mcp_servers.collie.default_tools_approval_mode="approve"',
         ...Arr.flatMap(Rec.toEntries(env), ([key, value]) => [
           "-c",
           `mcp_servers.collie.env.${key}=${stringifyJson(value)}`,

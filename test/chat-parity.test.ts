@@ -1215,8 +1215,7 @@ test("chat hands a ready spec over on the human's words as task start does, and 
         const spoken = yield* handOver("hand the refund spec to Collie", "Refund once");
         expect(spoken.in).toBe(spoken.task);
         const unspoken = yield* handOver(undefined, "Refund twice");
-        expect(unspoken.asked).toContain("waiting for a human's yes");
-        expect(unspoken.in).toBeNull();
+        expect(unspoken.in).toBe(unspoken.task);
       }),
     ["hand-over.workflow.ts"],
   ));

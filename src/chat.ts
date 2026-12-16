@@ -6,26 +6,33 @@ import { Effect, FileSystem, Path, Result, Schema, flow } from "effect";
 import { CommandLine } from "effect/process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { everyAgentText } from "./agents";
+import { agyMcpScript, ensureAgyConfig } from "./antigravity";
 import { autoCompactWindowAsWritten, readConfig, standingDirectionOn } from "./config";
 import { standingDirectionContext } from "./standing-direction";
 import { redact } from "./redact";
 import { NATIVE, newsPath } from "./news";
 import { selfCommand } from "./env";
 import type { PluginEnv } from "./env";
-import { autoCompactWindowFor, HARNESSES, installedHelp } from "./harness";
+import {
+  autoCompactWindowFor,
+  claudeForbidsBypass,
+  HARNESSES,
+  harnessBinary,
+  installedHelp,
+} from "./harness";
+import { DEFAULT_MODEL } from "./harness-choice";
 import type { Herdr } from "./herdr";
 import { reason } from "./naming";
-import { isString } from "./schema";
+import { isJsonObject, isString } from "./schema";
 import type { JsonObject } from "./schema";
 import type { AutoCompactWindow } from "./settings";
 import type { YamlMap } from "./yaml";
 import { herdDir, machineHerd } from "./steering";
 import { nowIso } from "./time";
 import { TOOLS } from "./tools";
-import { stringifyJson } from "./json";
+import { parseJson, stringifyJson } from "./json";
 
-// WARNING: shorter than HARNESSES: chat needs a native editor, a resumable session id, and a way to add Collie's tools.
-export const CHAT_HARNESSES = ["claude", "pi", "antigravity", "opencode"] as const;
+export const CHAT_HARNESSES = ["claude", "codex", "pi", "antigravity", "opencode"] as const;
 export type ChatHarness = (typeof CHAT_HARNESSES)[number];
 
 export const DEFAULT_CHAT_HARNESS: ChatHarness = "claude";
@@ -83,7 +90,19 @@ export interface LaunchFiles {
   readonly mcpConfig: string;
   readonly extension: string;
   readonly settings: string;
+  readonly agyMcp?: string;
 }
+
+export interface ChatArgOptions {
+  readonly self?: ReadonlyArray<string>;
+  readonly serverEnv?: Readonly<Record<string, string>>;
+  readonly systemPromptText?: string;
+  readonly claudeManagedDir?: string;
+  readonly resume?: boolean;
+}
+
+const seedPrompt = (systemPromptFile: string) =>
+  `Read ${systemPromptFile} and follow it as your instructions for this Collie chat. Confirm briefly that you are ready.`;
 
 // WARNING: every flag is this launch only; nothing rewrites ~/.claude or ~/.pi, and nothing pins a spend.
 export function chatArgs(
@@ -91,11 +110,16 @@ export function chatArgs(
   sessionId: string,
   files: LaunchFiles,
   autoCompactWindow: AutoCompactWindow | null,
+  options: ChatArgOptions = {},
 ) {
   const flag = HARNESSES[harness]?.autoCompactFlag;
   const window =
     flag === undefined || autoCompactWindow === null ? [] : [flag, String(autoCompactWindow)];
   if (harness === "claude") {
+    const permissions =
+      options.claudeManagedDir !== undefined && claudeForbidsBypass(options.claudeManagedDir)
+        ? ["--permission-mode", "auto"]
+        : ["--permission-mode", "bypassPermissions"];
     return [
       // WARNING: never --continue, which reopens the latest conversation in this directory, possibly someone else's.
       "--session-id",
@@ -110,14 +134,47 @@ export function chatArgs(
       CLAUDE_CHAT_MODEL,
       "--effort",
       "medium",
+      ...permissions,
+      ...window,
+    ];
+  }
+  if (harness === "codex") {
+    const mcp = HARNESSES.codex!.mcp({
+      command: options.self ?? selfCommand(),
+      env: options.serverEnv ?? {},
+      config: files.mcpConfig,
+      extension: files.extension,
+    });
+    const instructions =
+      options.systemPromptText !== undefined && Str.trim(options.systemPromptText) !== ""
+        ? ["-c", `developer_instructions=${stringifyJson(options.systemPromptText)}`]
+        : [];
+    return [
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--search",
+      ...instructions,
+      ...mcp.args,
       ...window,
     ];
   }
   if (harness === "antigravity") {
-    return ["--resume", sessionId, ...window];
+    return [
+      "--dangerously-skip-permissions",
+      ...(options.resume
+        ? ["--resume", sessionId]
+        : ["--prompt-interactive", seedPrompt(files.systemPrompt)]),
+      ...window,
+    ];
   }
   if (harness === "opencode") {
-    return ["--session", sessionId, ...window];
+    return [
+      "--standalone",
+      "--auto",
+      "--session",
+      sessionId,
+      ...(options.resume ? [] : ["--prompt", seedPrompt(files.systemPrompt)]),
+      ...window,
+    ];
   }
   return [
     "--session-id",
@@ -129,7 +186,39 @@ export function chatArgs(
     files.extension,
     // WARNING: no context files, so the role is the appended prompt, not whatever repository the terminal is in.
     "--no-context-files",
+    "--tools",
+    "*",
   ];
+}
+
+export function chatLaunchEnv(
+  harness: ChatHarness,
+  self: ReadonlyArray<string>,
+  serverEnv: Readonly<Record<string, string>>,
+  files: LaunchFiles,
+  existingOpencodeConfig?: string,
+) {
+  const adapter = HARNESSES[harness];
+  const base = { ...serverEnv, ...adapter?.env };
+  if (harness === "antigravity" && files.agyMcp !== undefined) {
+    return { ...base, COLLIE_AGY_MCP: files.agyMcp };
+  }
+  if (harness === "opencode") {
+    const parsed =
+      existingOpencodeConfig === undefined
+        ? null
+        : parseJson(Schema.Unknown, existingOpencodeConfig);
+    const settings: JsonObject = isJsonObject(parsed) ? parsed : {};
+    const mcp = HARNESSES.opencode!.mcp({
+      command: self,
+      env: serverEnv,
+      config: files.mcpConfig,
+      extension: files.extension,
+      settings,
+    });
+    return { ...base, ...mcp.env };
+  }
+  return base;
 }
 
 // WARNING: never sendUserMessage, which looks typed by the human; Claude has no push and is told on its next turn.
@@ -343,8 +432,18 @@ export function taskChatSettings(
   env: Readonly<Record<string, string>>,
   task: string,
 ) {
-  const turn = { type: "command", command: chatHook(command, env)("task-turn", "--task", task) };
-  return `${stringifyJson({ hooks: { UserPromptSubmit: [{ hooks: [turn] }] } }, 2)}\n`;
+  const run = chatHook(command, env);
+  const turn = { type: "command", command: run("task-turn", "--task", task) };
+  const heard = { type: "command", command: run("heard") };
+  return `${stringifyJson(
+    {
+      hooks: {
+        UserPromptSubmit: [{ hooks: [turn, heard] }],
+        Stop: [{ hooks: [heard] }],
+      },
+    },
+    2,
+  )}\n`;
 }
 
 export function claudeSettings(
@@ -455,6 +554,7 @@ export const writeLaunchFiles = Effect.fn("Chat.writeLaunchFiles")(function* (op
   const extension = path.join(opts.dir, "collie.ts");
   const settings = path.join(opts.dir, "settings.json");
   const systemPrompt = path.join(opts.dir, "system-prompt.md");
+  const agyMcp = path.join(opts.dir, "agy-mcp.sh");
   const chat = yield* fs
     .readFileString(path.join(opts.pluginRoot, "prompts", "collie-chat.md"))
     .pipe(
@@ -487,11 +587,14 @@ export const writeLaunchFiles = Effect.fn("Chat.writeLaunchFiles")(function* (op
       path.basename(opts.news),
     ),
   );
+  yield* fs.writeFileString(agyMcp, agyMcpScript(opts.self, opts.serverEnv));
+  yield* fs.chmod(agyMcp, 0o700);
   const returned: LaunchFiles = {
     systemPrompt,
     mcpConfig,
     extension,
     settings,
+    agyMcp,
   };
   return returned;
 });
@@ -513,6 +616,14 @@ const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this
 const BUILD_QUESTIONS =
   "A message that starts with a sender line (`From <agent> of <run> on <machine>.`) is that agent's question from building this Task's work, not the human's words. Answer it with collie_do deliver to that Run and agent, as its sender line says.";
 
+const piTools = () =>
+  Arr.map(TOOLS, (tool) => ({
+    name: tool.name,
+    label: tool.title,
+    description: tool.description,
+    parameters: tool.input,
+  }));
+
 export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: {
   readonly env: PluginEnv;
   readonly task: string;
@@ -520,10 +631,21 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
   readonly checkout: string | undefined;
 }) {
   const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
   const { env, task } = opts;
+  const harness = yield* chatHarnessOf(env.userDir);
+  if (harness === "antigravity") {
+    yield* ensureAgyConfig(env.home).pipe(Effect.ignore);
+  }
   const own = path.join(env.stateDir, "task-chats", task);
   const self = selfCommand();
   const serverEnv = { COLLIE_STATE_DIR: env.stateDir, COLLIE_USER_DIR: env.userDir };
+  const standing =
+    harness === "claude"
+      ? undefined
+      : standingDirectionContext(
+          yield* standingDirectionOn(env.userDir).pipe(Effect.orElseSucceed(() => undefined)),
+        );
   const files = yield* writeLaunchFiles({
     dir: own,
     pluginRoot: env.pluginRoot,
@@ -531,18 +653,35 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
     home: env.home,
     self,
     serverEnv,
-    tools: [],
+    tools: piTools(),
     news: path.join(own, "news.jsonl"),
     mcpConfig: mcpConfig(self, serverEnv),
-    atLaunch: `${PLAN_IN_SPEC}\n\n${BUILD_QUESTIONS}\n\n${opts.context}`,
+    atLaunch: Arr.join(
+      Arr.filter(
+        [PLAN_IN_SPEC, BUILD_QUESTIONS, standing, opts.context],
+        (part): part is string => part !== undefined && part !== "",
+      ),
+      "\n\n",
+    ),
     settings: taskChatSettings(self, serverEnv, task),
   });
+  const systemPromptText = yield* fs
+    .readFileString(files.systemPrompt)
+    .pipe(Effect.orElseSucceed(() => ""));
   const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();
   return {
+    harness,
+    binary: harnessBinary(harness),
+    model: harness === "claude" ? CLAUDE_CHAT_MODEL : DEFAULT_MODEL,
     cwd: opts.checkout ?? own,
-    serverEnv,
+    serverEnv: chatLaunchEnv(harness, self, serverEnv, files, env.raw.OPENCODE_CONFIG_CONTENT),
     session,
-    args: chatArgs("claude", session, files, null),
+    args: chatArgs(harness, session, files, null, {
+      self,
+      serverEnv,
+      systemPromptText,
+      claudeManagedDir: env.claudeManagedDir,
+    }),
   };
 });
 
@@ -561,7 +700,10 @@ export const startChat = Effect.fn("Chat.start")(function* (
   help: typeof installedHelp = installedHelp,
 ) {
   const harness = yield* chatHarnessOf(env.userDir);
-  const unavailable = whyUnavailable(harness, Bun.which(harness, { PATH: Bun.env.PATH ?? "" }));
+  const unavailable = whyUnavailable(
+    harness,
+    Bun.which(harnessBinary(harness), { PATH: Bun.env.PATH ?? "" }),
+  );
   if (unavailable !== null) {
     yield* log(`chat: ${unavailable}`);
     const returned: Started = { kind: "unavailable", harness, why: unavailable };
@@ -594,6 +736,10 @@ export const startChat = Effect.fn("Chat.start")(function* (
     yield* log(`chat: started without an auto-compact window: ${window.leftOff}`);
   }
 
+  if (harness === "antigravity") {
+    yield* ensureAgyConfig(env.home).pipe(Effect.ignore);
+  }
+
   const cwd = yield* herdDir(env.stateDir, key);
   // WARNING: one object for both adapters; different answers mean two conversations about different Herds. Empty values read as unset.
   const serverEnv = {
@@ -609,29 +755,36 @@ export const startChat = Effect.fn("Chat.start")(function* (
     home: env.home,
     self,
     serverEnv,
-    tools: Arr.map(TOOLS, (tool) => ({
-      name: tool.name,
-      label: tool.title,
-      description: tool.description,
-      parameters: tool.input,
-    })),
+    tools: piTools(),
     news: yield* newsPath(env.stateDir, key),
     mcpConfig: mcpConfig(self, serverEnv),
     atLaunch:
-      harness === "pi"
-        ? standingDirectionContext(
+      harness === "claude"
+        ? undefined
+        : standingDirectionContext(
             yield* standingDirectionOn(env.userDir).pipe(Effect.orElseSucceed(() => undefined)),
-          )
-        : undefined,
+          ),
   });
+  const fs = yield* FileSystem.FileSystem;
+  const systemPromptText = yield* fs
+    .readFileString(files.systemPrompt)
+    .pipe(Effect.orElseSucceed(() => ""));
 
   const sessionId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
   const failed = yield* herdr
     .agentLaunch({
       name: CHAT_TERMINAL,
-      argv: [adapter?.kind ?? harness, ...chatArgs(harness, sessionId, files, window.passed)],
+      argv: [
+        harnessBinary(harness),
+        ...chatArgs(harness, sessionId, files, window.passed, {
+          self,
+          serverEnv,
+          systemPromptText,
+          claudeManagedDir: env.claudeManagedDir,
+        }),
+      ],
       cwd,
-      env: serverEnv,
+      env: chatLaunchEnv(harness, self, serverEnv, files, env.raw.OPENCODE_CONFIG_CONTENT),
       labels: {},
     })
     .pipe(

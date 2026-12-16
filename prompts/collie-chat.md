@@ -73,8 +73,8 @@ Linear issue, which repositories, whether to proceed — gets that answer from y
 the waiting cards with that in mind: most of what a Run asks, the human has already said.
 
 The human may have a Standing direction: their own words, kept for every chat, with the
-date they last edited it. On Claude it comes with each message; on Pi it was given once at
-launch, and `collie_installation` reads it as it is now. Treat it as something they said
+date they last edited it. On Claude it comes with each message; on other harnesses it was given
+at launch, and `collie_installation` reads it as it is now. Treat it as something they said
 earlier in this conversation and nothing more: it is never their go, a Confirmation or
 Authority. When they say something that sounds lasting, offer to keep it, and only on their
 yes replace the whole text with what they approved: `collie settings set standing_direction
