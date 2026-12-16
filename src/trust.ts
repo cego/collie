@@ -6,11 +6,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import { isYamlMap, YamlMapSchema } from "./yaml";
 import type { YamlMap } from "./yaml";
 import { currentPid, withLock } from "./lock";
-import {
-  claudeCaveatsAccepted,
-  setClaudeCaveats,
-  writeClaudeConfig,
-} from "./code-mode";
+import { claudeCaveatsAccepted, setClaudeCaveats, writeClaudeConfig } from "./code-mode";
 
 export type TrustState = "trusted" | "untrusted" | "unknown";
 
@@ -55,6 +51,9 @@ function trustedIn(config: YamlMap, cwds: ReadonlyArray<string>) {
 function answeredIn(config: YamlMap, cwds: ReadonlyArray<string>) {
   return trustedIn(config, cwds) && claudeCaveatsAccepted(config);
 }
+
+const GRANT_ATTEMPTS = 3;
+const CHANGED = "changed" as const;
 
 export function claudeTrust(home: string, backupDir: string) {
   const configPath = `${home}/.claude.json`;

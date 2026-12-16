@@ -4,7 +4,7 @@ import { Effect, FileSystem, Schema } from "effect";
 import { YamlMapSchema } from "./yaml";
 import type { YamlMap } from "./yaml";
 
-export const CLAUDE_CODE_MODE_ENV: Readonly<Record<string, string>> = {
+export const CLAUDE_CODE_MODE_ENV = {
   CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1",
 };
 
@@ -14,11 +14,11 @@ export const CLAUDE_CODE_MODE_CAVEATS = [
   "codeModeAutoModeCaveatAcceptedV1",
 ] as const;
 
-export const claudeCodeModeEnv = (
-  env: Readonly<Record<string, string | undefined>>,
-): Record<string, string | undefined> => ({
-  ...CLAUDE_CODE_MODE_ENV,
+export const claudeCodeModeEnv = (env: Readonly<Record<string, string | undefined>>) => ({
   ...env,
+  CLAUDE_CODE_EXPERIMENTAL_CODE_MODE:
+    env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE ??
+    CLAUDE_CODE_MODE_ENV.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE,
 });
 
 export const claudeCaveatsAccepted = (config: YamlMap) =>
@@ -140,8 +140,5 @@ export const piCodeModeArgs = (env: Readonly<Record<string, string | undefined>>
 
 export const piChatCodeMode = (env: Readonly<Record<string, string | undefined>>) =>
   env.COLLIE_CODE_MODE === "0"
-    ? { extensions: [] as ReadonlyArray<string>, tools: [] as ReadonlyArray<string> }
-    : {
-        extensions: ["-e", "builtin:codemode"] as ReadonlyArray<string>,
-        tools: ["codemode"] as ReadonlyArray<string>,
-      };
+    ? { extensions: [] satisfies ReadonlyArray<string>, tools: [] satisfies ReadonlyArray<string> }
+    : { extensions: ["-e", "builtin:codemode"], tools: ["codemode"] };

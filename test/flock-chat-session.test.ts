@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 /* oxlint-enable effecttsgo/node-builtin-import */
 import { Effect, FileSystem, Schema, Stream } from "effect";
 import type { Scope } from "effect";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { platformLayer } from "../src/platform";
 import { SESSION_STORES, sessionStoreReached } from "../src/own-words";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
@@ -624,7 +625,7 @@ test("opening a Claude chat accepts Code Mode's caveats in ~/.claude.json withou
       env.CLAUDE_CONFIG_DIR = home;
       delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
 
-      const services = yield* Effect.context<FileSystem.FileSystem>();
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
       const claude: ClaudeCode<string> = {
         query: () =>
           Object.assign(Stream.toAsyncIterable(Stream.never), {
@@ -640,9 +641,14 @@ test("opening a Claude chat accepts Code Mode's caveats in ~/.claude.json withou
       const driver = claudeDriver(claude, {
         dir: state,
         cwd: () => state,
-        run: Effect.runPromiseWith(services) as DriverContext["run"],
-        flock: {},
-      } as DriverContext);
+        run: Effect.runPromiseWith(services),
+        // WARNING: opening a session reads only flock.scope, which is undefined for the Flock chat.
+        flock: {} as DriverContext["flock"],
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      });
       yield* driver.open("conversation", "opus", "medium");
 
       const written = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
