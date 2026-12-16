@@ -389,6 +389,7 @@ import {
   activeStep,
   applyInverse,
   logManagerAct,
+  completeEscalationAnswer,
   createSuggested,
   declineEscalation,
   followUpField,
@@ -5079,12 +5080,22 @@ export const frontDoorHandlers = (
               : Effect.suspend(
                   () =>
                     carriedBy(proposal, request, pick) ??
-                    readProposals(file).pipe(
-                      Effect.map((now) => ({
-                        proposal,
-                        results: stepResults(now, proposal),
-                      })),
-                    ),
+                    Effect.gen(function* () {
+                      const now = yield* readProposals(file);
+                      const results = stepResults(now, proposal);
+                      const found = Option.getOrUndefined(
+                        Arr.findFirst(
+                          now,
+                          (line): line is ProposalRecord =>
+                            line.kind === "proposal" && line.id === proposal,
+                        ),
+                      );
+                      const prior = answeredBy(now, request);
+                      if (found !== undefined && prior !== undefined) {
+                        yield* completeEscalationAnswer(env, file, found, prior, results);
+                      }
+                      return { proposal, results };
+                    }),
                 ),
           ),
         guidance: ({ project }) => guidanceListing(project),
@@ -5123,7 +5134,21 @@ export const frontDoorHandlers = (
                         ),
                   ),
                 )
-              : Effect.succeed({ proposal }),
+              : Effect.gen(function* () {
+                  const now = yield* readProposals(file);
+                  const found = Option.getOrUndefined(
+                    Arr.findFirst(
+                      now,
+                      (line): line is ProposalRecord =>
+                        line.kind === "proposal" && line.id === proposal,
+                    ),
+                  );
+                  const prior = answeredBy(now, request);
+                  if (found !== undefined && prior !== undefined) {
+                    yield* completeEscalationAnswer(env, file, found, prior, []);
+                  }
+                  return { proposal };
+                }),
           ),
         propose: ({ herd, request: requestId, ...given }, { client }) => {
           const scrubbed = scrubJson(given);

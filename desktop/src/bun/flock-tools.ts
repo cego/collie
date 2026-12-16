@@ -1201,18 +1201,23 @@ const bySignificance = (newestFirst: boolean) => (a: PlacedNews, b: PlacedNews) 
         : pipe(a.item.at, Str.localeCompare(b.item.at))),
   );
 
+const asksWithOptions = (item: HeardItem) => (item.escalation?.options.length ?? 0) > 0;
+
 export const flockBatch = (heard: ReadonlyArray<Heard>) => {
   const all = Arr.flatMap(heard, ({ machine, herd, items }) =>
     Arr.map(items, (item) => ({ machine, herd, item })),
   );
-  const pressing = Arr.sortWith(all, (value) => value, bySignificance(true));
+  const asked = Arr.filter(all, ({ item }) => asksWithOptions(item));
+  const news = Arr.filter(all, ({ item }) => !asksWithOptions(item));
+  const pressing = Arr.sortWith(news, (value) => value, bySignificance(true));
+  const pressingAsked = Arr.sortWith(asked, (value) => value, bySignificance(true));
   const items = Arr.sortWith(
-    pressing.slice(0, NEWS_BATCH),
+    [...pressing.slice(0, NEWS_BATCH), ...pressingAsked.slice(0, NEWS_BATCH)],
     (value) => value,
     bySignificance(false),
   );
   const omitted = new Map<string, number>();
-  for (const { machine } of pressing.slice(NEWS_BATCH)) {
+  for (const { machine } of [...pressing.slice(NEWS_BATCH), ...pressingAsked.slice(NEWS_BATCH)]) {
     omitted.set(machine, (omitted.get(machine) ?? 0) + 1);
   }
   return { items, omitted };

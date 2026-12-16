@@ -80,12 +80,14 @@ import { logPut } from "./manager-log";
 import { append as appendNews, newsPath } from "./news";
 import {
   actorName,
+  contentHash,
   record as recordProposal,
   voiceOf,
   proposalLine,
   append as appendProposal,
   atomically,
   escalationOf,
+  read as readProposals,
   speaksForHuman,
 } from "./proposals";
 import type { Recorded, Actor, Voice } from "./proposals";
@@ -913,7 +915,9 @@ export const request = Effect.fn("operations.request")(function* (
       ),
     }),
   };
-  const raised = yield* proposalLine({ ...bound, escalation });
+  const hash = contentHash(bound.targets, bound.actions, escalation);
+  const id = `p-${Bun.hash(`${file}\n${actorName(options.actor)}\n${options.actor.requestId}\n${hash}`).toString(16)}`;
+  const raised = yield* proposalLine({ ...bound, escalation, id });
   const view = escalationOf(raised);
   const key = `escalation:${raised.id}`;
   const how = `collie confirm ${raised.id} --hash ${raised.content_hash}`;
@@ -928,6 +932,10 @@ export const request = Effect.fn("operations.request")(function* (
   );
   yield* atomically(
     Effect.gen(function* () {
+      const existing = Arr.some(
+        yield* readProposals(file),
+        (line) => line.kind === "proposal" && line.id === raised.id,
+      );
       const entry =
         manager === undefined
           ? undefined
@@ -939,10 +947,14 @@ export const request = Effect.fn("operations.request")(function* (
               ...(task !== undefined && { task }),
               ...(actor.why !== undefined && { why: actor.why }),
             });
-      yield* appendProposal(
-        file,
-        entry === undefined ? raised : { ...raised, escalation: { ...escalation, log: entry.id } },
-      );
+      if (!existing) {
+        yield* appendProposal(
+          file,
+          entry === undefined
+            ? raised
+            : { ...raised, escalation: { ...escalation, log: entry.id } },
+        );
+      }
       yield* appendNews(yield* newsPath(env.stateDir, file), {
         key,
         run: "",

@@ -3967,31 +3967,70 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
       }
     }
   }).pipe(Effect.ensuring(claims?.release ?? Effect.void));
-  yield* answeredEscalation(
+  yield* completeEscalationAnswer(
     env,
     file,
     judged.proposal,
-    actor,
-    pick,
-    Arr.every(results, (one) => one.state === "applied")
-      ? "Approved and applied"
-      : `Approved, not applied (${Arr.join(
-          Arr.map(
-            results,
-            (one) => `${one.kind} ${one.state}${one.note === "" ? "" : `: ${one.note}`}`,
-          ),
-          "; ",
-        )})`,
+    {
+      kind: "confirmed",
+      by: actorName(actor),
+      ...(pick.option !== undefined && { option: pick.option }),
+      ...(pick.words !== undefined && { words: pick.words }),
+    },
+    results,
   );
   return { proposal: proposalId, results } satisfies ProposalCarried;
   // WARNING: a hung-up client must not cut steps off from their record.
 }, Effect.uninterruptible);
 
+const carriedOutcome = (results: ReadonlyArray<StepResult>) =>
+  Arr.every(results, (one) => one.state === "applied")
+    ? "Approved and applied"
+    : `Approved, not applied (${Arr.join(
+        Arr.map(
+          results,
+          (one) => `${one.kind} ${one.state}${one.note === "" ? "" : `: ${one.note}`}`,
+        ),
+        "; ",
+      )})`;
+
+export const completeEscalationAnswer = Effect.fn("runActions.completeEscalationAnswer")(function* (
+  env: PluginEnv,
+  journal: string,
+  proposal: ProposalRecord,
+  answer: {
+    readonly kind: "confirmed" | "declined";
+    readonly option?: string | undefined;
+    readonly words?: string | undefined;
+    readonly by: string;
+  },
+  results: ReadonlyArray<StepResult>,
+) {
+  if (proposal.escalation === undefined) {
+    return;
+  }
+  const pick: Picked | null =
+    answer.kind === "declined"
+      ? null
+      : {
+          ...(answer.option !== undefined && { option: answer.option }),
+          ...(answer.words !== undefined && { words: answer.words }),
+        };
+  yield* answeredEscalation(
+    env,
+    journal,
+    proposal,
+    answer.by,
+    pick,
+    answer.kind === "declined" ? "Declined" : carriedOutcome(results),
+  );
+});
+
 const answeredEscalation = Effect.fn("runActions.answeredEscalation")(function* (
   env: PluginEnv,
   journal: string,
   proposal: ProposalRecord,
-  actor: Actor,
+  by: string,
   pick: Picked | null,
   outcome: string,
 ) {
@@ -4000,8 +4039,6 @@ const answeredEscalation = Effect.fn("runActions.answeredEscalation")(function* 
     return;
   }
   const key = `escalation:${proposal.id}`;
-  yield* supersede(yield* newsPath(env.stateDir, journal), (item) => item.key !== key);
-  const by = actorName(actor);
   const selected = Option.getOrUndefined(
     Arr.findFirst(asked.options ?? [], (one) => one.id === pick?.option),
   );
@@ -4014,13 +4051,18 @@ const answeredEscalation = Effect.fn("runActions.answeredEscalation")(function* 
     " — ",
   );
   if (asked.task !== undefined) {
-    yield* postTo({ task: asked.task, by, kind: "decision", text, about: [proposal.id] }).pipe(
-      Effect.ignore,
-    );
+    yield* postTo({
+      id: `post-${proposal.id}`,
+      task: asked.task,
+      by,
+      kind: "decision",
+      text,
+      about: [proposal.id],
+    });
   }
   if (proposal.manager !== undefined && asked.log !== undefined) {
     const entry = yield* logEntry(proposal.manager, asked.log);
-    if (entry?.escalation !== undefined) {
+    if (entry?.escalation !== undefined && entry.escalation.answered === undefined) {
       yield* logReplace(proposal.manager, {
         ...entry,
         escalation: {
@@ -4036,6 +4078,7 @@ const answeredEscalation = Effect.fn("runActions.answeredEscalation")(function* 
     }
     yield* tellManager(env, proposal.manager, key, "", `Escalation ${proposal.id}: ${text}`);
   }
+  yield* supersede(yield* newsPath(env.stateDir, journal), (item) => item.key !== key);
 });
 
 export const declineEscalation = Effect.fn("runActions.decline")(function* (
@@ -4052,7 +4095,13 @@ export const declineEscalation = Effect.fn("runActions.decline")(function* (
     ),
   );
   if (done.refused === null && found !== undefined) {
-    yield* answeredEscalation(env, journal, found, actor, null, "Declined");
+    yield* completeEscalationAnswer(
+      env,
+      journal,
+      found,
+      { kind: "declined", by: actorName(actor) },
+      [],
+    );
   }
   return done;
 });
@@ -4443,7 +4492,7 @@ const tellManager = (env: PluginEnv, project: string, key: string, run: string, 
       significance: "consequential",
     });
     yield* wakeManager(env, project, "news");
-  }).pipe(Effect.ignore);
+  });
 
 export const activeStep = (request: string, token: string | undefined) => {
   const held = token === undefined ? undefined : heldBySteps.get(token);

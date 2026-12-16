@@ -735,8 +735,9 @@ export const postTo = Effect.fn("TaskContext.postTo")(function* (input: {
   readonly about?: ReadonlyArray<string> | undefined;
   // WARNING: who wrote it, not where it points: an answer citing a Run is still its writer's.
   readonly actor?: Actor["kind"] | undefined;
+  readonly id?: string | undefined;
 }) {
-  const id = yield* newPostId();
+  const id = input.id ?? (yield* newPostId());
   const last = Option.getOrNull(
     Arr.last(yield* TaskContext.use((context) => context.posts(input.task, 1, null))),
   );

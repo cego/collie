@@ -63,6 +63,41 @@ test("news older than one batch is still deduplicated", () =>
     }),
   ));
 
+test("waiting Escalations do not push other pending News out of a batch", () =>
+  runEffect(
+    Effect.gen(function* () {
+      for (let n = 0; n < NEWS_BATCH; n++) {
+        yield* append(file, {
+          key: `escalation:p-${n}`,
+          run: "",
+          text: `Question ${n}?`,
+          significance: "decision",
+          escalation: {
+            proposal: `p-${n}`,
+            hash: `h-${n}`,
+            question: `Question ${n}?`,
+            options: [
+              { id: "wait", title: "Wait", detail: "Leave it alone." },
+              { id: "go", title: "Go", detail: "Do it.", recommended: true },
+            ],
+          },
+        });
+      }
+      yield* append(file, {
+        key: "r9:halt",
+        run: "r9",
+        text: "r9 halted.",
+        significance: "consequential",
+      });
+      const batch = pending(yield* read(file));
+      expect(Arr.map(batch.items, (one) => one.key)).toContain("r9:halt");
+      expect(Arr.filter(batch.items, (one) => one.escalation !== undefined)).toHaveLength(
+        NEWS_BATCH,
+      );
+      expect(batch.omitted).toBe(0);
+    }),
+  ));
+
 test("a burst becomes one batch that says what it left out, not a turn each", () =>
   runEffect(
     Effect.gen(function* () {

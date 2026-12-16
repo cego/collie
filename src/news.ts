@@ -60,7 +60,12 @@ export function pending(lines: ReadonlyArray<Line>, conversation = NATIVE, bound
     Arr.filter(live(lines), (entry) => !entry.read.has(conversation)),
     (entry) => entry.item,
   );
-  const kept = all.length > bound ? all.slice(-bound) : all;
+  const asked = Arr.filter(all, (item) => (item.escalation?.options.length ?? 0) > 0);
+  const news = Arr.filter(all, (item) => (item.escalation?.options.length ?? 0) === 0);
+  const keptAsked = asked.length > bound ? asked.slice(-bound) : asked;
+  const keptNews = news.length > bound ? news.slice(-bound) : news;
+  const keptKeys = new Set([...keptAsked, ...keptNews]);
+  const kept = Arr.filter(all, (item) => keptKeys.has(item));
   return { items: kept, omitted: all.length - kept.length };
 }
 

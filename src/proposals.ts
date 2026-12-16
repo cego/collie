@@ -228,6 +228,7 @@ export const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Proposals.use((proposals) => proposals.atomically(effect));
 
 export interface Recorded {
+  readonly id?: string;
   readonly interpretation: string;
   readonly targets: ReadonlyArray<{ readonly run: string }>;
   readonly actions: ReadonlyArray<Action>;
@@ -248,7 +249,7 @@ export const proposalLine = Effect.fn("Proposals.line")(function* (what: Recorde
   const hash = contentHash(what.targets, what.actions, what.escalation);
   const line: ProposalRecord = {
     kind: "proposal",
-    id: `p-${Bun.hash(`${at}${nonce}${what.by}${hash}`).toString(16)}`,
+    id: what.id ?? `p-${Bun.hash(`${at}${nonce}${what.by}${hash}`).toString(16)}`,
     content_hash: hash,
     interpretation: what.interpretation,
     targets: [...what.targets],
