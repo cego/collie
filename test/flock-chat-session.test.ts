@@ -661,3 +661,168 @@ test("opening a Claude chat accepts Code Mode's caveats in ~/.claude.json withou
       });
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   ));
+
+test("opening a Claude chat respects the Claude config lock and leaves ~/.claude.json untouched while held", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-chat-locked-" });
+      const home = `${root}/home`;
+      const state = `${root}/state`;
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* fs.makeDirectory(state, { recursive: true });
+      const configPath = `${home}/.claude.json`;
+      const lockPath = `${configPath}.herdr-lock`;
+      const initial = {
+        installMethod: "native",
+        projects: { "/other": { hasTrustDialogAccepted: true } },
+      };
+      const before = `${stringifyJson(initial)}\n`;
+      yield* fs.writeFileString(configPath, before);
+      yield* fs.writeFileString(lockPath, `{"pid":${globalThis.process.pid},"start":null}\n`);
+
+      const env = Bun.env;
+      const previousDir = env.CLAUDE_CONFIG_DIR;
+      const previousCodeMode = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousDir === undefined) {
+            delete env.CLAUDE_CONFIG_DIR;
+          } else {
+            env.CLAUDE_CONFIG_DIR = previousDir;
+          }
+          if (previousCodeMode === undefined) {
+            delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+          } else {
+            env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previousCodeMode;
+          }
+        }),
+      );
+      env.CLAUDE_CONFIG_DIR = home;
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
+      const claude: ClaudeCode<string> = {
+        query: () =>
+          Object.assign(Stream.toAsyncIterable(Stream.never), {
+            interrupt: () => Promise.resolve(),
+            close: () => {},
+          }),
+        getSessionInfo: () => Promise.resolve(undefined),
+        getSessionMessages: () => Promise.resolve([]),
+        listSessions: () => Promise.resolve([]),
+        server: () => "collie",
+        userServers: () => Promise.resolve({}),
+      };
+      const driver = claudeDriver(claude, {
+        dir: state,
+        cwd: () => state,
+        run: Effect.runPromiseWith(services),
+        // WARNING: opening a session reads only flock.scope, which is undefined for the Flock chat.
+        flock: {} as DriverContext["flock"],
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      });
+      yield* driver.open("conversation-locked", "opus", "medium");
+
+      expect(yield* fs.readFileString(configPath)).toBe(before);
+      expect(yield* fs.exists(lockPath)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+test("opening two Claude chats concurrently serializes on the config lock and leaves no temp files", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-chat-concurrent-" });
+      const home = `${root}/home`;
+      const state = `${root}/state`;
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* fs.makeDirectory(state, { recursive: true });
+      const configPath = `${home}/.claude.json`;
+      const lockPath = `${configPath}.herdr-lock`;
+      const initial = {
+        installMethod: "native",
+        projects: { "/other": { hasTrustDialogAccepted: true } },
+      };
+      yield* fs.writeFileString(configPath, `${stringifyJson(initial)}\n`);
+      yield* fs.writeFileString(lockPath, `{"pid":${globalThis.process.pid},"start":null}\n`);
+
+      const env = Bun.env;
+      const previousDir = env.CLAUDE_CONFIG_DIR;
+      const previousCodeMode = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousDir === undefined) {
+            delete env.CLAUDE_CONFIG_DIR;
+          } else {
+            env.CLAUDE_CONFIG_DIR = previousDir;
+          }
+          if (previousCodeMode === undefined) {
+            delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+          } else {
+            env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previousCodeMode;
+          }
+        }),
+      );
+      env.CLAUDE_CONFIG_DIR = home;
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
+      const claude: ClaudeCode<string> = {
+        query: () =>
+          Object.assign(Stream.toAsyncIterable(Stream.never), {
+            interrupt: () => Promise.resolve(),
+            close: () => {},
+          }),
+        getSessionInfo: () => Promise.resolve(undefined),
+        getSessionMessages: () => Promise.resolve([]),
+        listSessions: () => Promise.resolve([]),
+        server: () => "collie",
+        userServers: () => Promise.resolve({}),
+      };
+      const driver = claudeDriver(claude, {
+        dir: state,
+        cwd: () => state,
+        run: Effect.runPromiseWith(services),
+        // WARNING: opening a session reads only flock.scope, which is undefined for the Flock chat.
+        flock: {} as DriverContext["flock"],
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      });
+
+      const updated = {
+        ...initial,
+        projects: {
+          ...initial.projects,
+          "/run-worktree": { mcpServers: {}, hasTrustDialogAccepted: true },
+        },
+      };
+      const releaseHolder = Effect.sleep("60 millis").pipe(
+        Effect.andThen(fs.writeFileString(configPath, `${stringifyJson(updated)}\n`)),
+        Effect.andThen(fs.remove(lockPath, { force: true })),
+      );
+      yield* Effect.all(
+        [
+          releaseHolder,
+          driver.open("conversation-a", "opus", "medium"),
+          driver.open("conversation-b", "opus", "medium"),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const written = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
+        yield* fs.readFileString(configPath),
+      );
+      expect(written).toEqual({
+        ...updated,
+        codeModeCaveatsAcceptedV1: true,
+        codeModeAutoModeCaveatAcceptedV1: true,
+      });
+      expect(yield* fs.readDirectory(home)).toEqual([".claude.json"]);
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
