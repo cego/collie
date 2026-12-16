@@ -1502,8 +1502,10 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
     projectDescriptionSources: ({ installation, ...about }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, about))),
-    manager: ({ installation, project }) =>
-      doorTo(doors, installation).pipe(Effect.flatMap((door) => managerOn(door, project))),
+    manager: ({ installation, project, before, limit }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => managerOn(door, project, before, limit)),
+      ),
     projectHandover: ({ installation, project }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectHandoverOn(door, project))),
     projectRepositories: ({ installation }) =>

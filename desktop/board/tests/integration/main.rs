@@ -14,6 +14,7 @@ mod flow_terminal;
 mod guidance;
 mod machines;
 mod manager;
+mod manager_grants_log;
 mod manager_rail;
 mod narrative_reports;
 mod notify;

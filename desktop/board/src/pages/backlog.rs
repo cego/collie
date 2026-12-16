@@ -228,6 +228,8 @@ impl App {
                 tag: ConfirmTag::Confirm,
                 proposal: suggestion.id,
                 hash: suggestion.hash,
+                option: None,
+                words: None,
                 text: None,
                 skip: (!skip.is_empty()).then_some(skip),
             }),

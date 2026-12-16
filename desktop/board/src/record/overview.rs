@@ -1060,12 +1060,30 @@ fn linear(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
 /// settled stays, saying what was settled.
 fn decisions(app: &App, record: &Record, k: &Kit) -> Option<El> {
     app.record_archived().is_none().then_some(())?;
-    let sitting = record.sitting.as_ref().filter(|s| !s.entries.is_empty())?;
-    let each = sitting
-        .entries
-        .iter()
-        .map(|entry| decision(app, record, &entry.question, k));
-    Some(section("overview-decisions", "Open decisions", k, each))
+    let mut each: Vec<El> = record
+        .sitting
+        .as_ref()
+        .map(|s| {
+            s.entries
+                .iter()
+                .map(|entry| decision(app, record, &entry.question, k))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(task_id) = record.task.as_deref()
+        && let Some(placed) = app.placed_at(&record.machine, task_id)
+        && let Some(collie_desktop_protocol::generated::Decision::Proposal(proposal)) =
+            &placed.task.decision
+    {
+        each.push(crate::board::view::proposed(
+            proposal,
+            placed.key,
+            "overview",
+            placed.as_of.is_none(),
+            k,
+        ));
+    }
+    (!each.is_empty()).then(|| section("overview-decisions", "Open decisions", k, each))
 }
 
 pub(super) fn decision(app: &App, record: &Record, question: &Question, k: &Kit) -> El {

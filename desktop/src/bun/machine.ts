@@ -1535,6 +1535,7 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "ManagerOpen" }>
     | Extract<DesktopAction, { _tag: "ManagerTell" }>
     | Extract<DesktopAction, { _tag: "ManagerSet" }>
+    | Extract<DesktopAction, { _tag: "ManagerUndo" }>
     | Extract<DesktopAction, { _tag: "ManagerRotate" }>,
 ) => {
   const returned: Action = (() => {
@@ -1621,6 +1622,8 @@ const collieAction = (
           ? { kind: "manager_set", ...fields, default: true }
           : { kind: "manager_set", ...fields };
       }
+      case "ManagerUndo":
+        return { kind: "manager_undo", project: action.project, entry: action.entry };
       case "ManagerRotate":
         return { kind: "manager_rotate", project: action.project };
     }
@@ -1708,6 +1711,8 @@ const aboutOf = (action: DesktopAction) => {
       return { about: action.project, what: `waking the Manager of ${action.project}` };
     case "ManagerSet":
       return { about: action.project, what: `the Manager settings of ${action.project}` };
+    case "ManagerUndo":
+      return { about: action.project, what: `undoing ${action.entry} on ${action.project}` };
     case "ManagerRotate":
       return { about: action.project, what: `rotating the Manager of ${action.project}` };
     default:
@@ -1781,6 +1786,12 @@ export const act = (
           hash: action.hash,
           request,
         };
+        if (action.option !== undefined) {
+          confirm.option = action.option;
+        }
+        if (action.words !== undefined) {
+          confirm.words = action.words;
+        }
         if (action.text !== undefined) {
           confirm.text = action.text;
         }
@@ -1942,6 +1953,7 @@ export const act = (
       case "ManagerOpen":
       case "ManagerTell":
       case "ManagerSet":
+      case "ManagerUndo":
       case "ManagerRotate":
         return door.act({ actions: [collieAction(action)], request }).pipe(
           Effect.flatMap(([done]) =>
@@ -2210,8 +2222,15 @@ export const projectSourcesOn = (
   door: Reached,
   about: { readonly project?: string; readonly repository?: string },
 ) => over(door, door.desktop.projectDescriptionSources(about));
-export const managerOn = (door: Reached, project: string) =>
-  over(door, door.desktop.manager({ project }));
+export const managerOn = (door: Reached, project: string, before?: string, limit?: number) =>
+  over(
+    door,
+    door.desktop.manager({
+      project,
+      ...(before !== undefined ? { before } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    }),
+  );
 export const projectHandoverOn = (door: Reached, project: string) =>
   over(door, door.desktop.read({ tool: "collie_handover", input: { project } }));
 export const projectRepositoriesOn = (door: Reached) =>

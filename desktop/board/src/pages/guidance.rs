@@ -237,6 +237,8 @@ impl App {
                 tag: ConfirmTag::Confirm,
                 proposal,
                 hash,
+                option: None,
+                words: None,
                 text: None,
                 skip: None,
             }),
@@ -277,6 +279,8 @@ impl App {
             tag: ConfirmTag::Confirm,
             proposal: editing.id.clone(),
             hash: editing.hash.clone(),
+            option: None,
+            words: None,
             text: Some(wording),
             skip: None,
         });

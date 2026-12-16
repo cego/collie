@@ -1724,21 +1724,35 @@ News & wakes, any other wake that rotated keeps its cause with the rotation besi
 "by its resume, rotated (asked)". The strip also says today's turns, its cache ("warm, cools in N min" for 5 minutes
 after its last turn ended, then cold) and its context. **Wake now** sends `manager_tell`, and
 **Pause** and **Resume** send `manager_set`; what the host says of an action, a refusal
-included, shows on the tab. While the Manager runs on a fallback, a notice says what it moved
-to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran out". The tab reads the
-`manager` call again after each of its actions and each change to the face, and a failed
-read is shown there and read again rather than hiding the tab. A rotation attaches the new
-terminal, even under the same name. Files pasted or dropped on its
-terminal are placed on the Project's Machine.
+included, shows on the tab. While the Manager is stopped by its usage limit, the strip and rail
+show **Out of usage** with any return time the host knows. While the Manager runs on a fallback,
+a notice says what it moved to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran
+out". The tab reads the `manager` call again after each of its actions and each change to the
+face (including its log marker), and a failed read is shown there and read again rather than
+hiding the tab. A rotation attaches the new terminal, even under the same name. Files pasted or
+dropped on its terminal are placed on the Project's Machine.
 
-Beside the terminal, three tabs:
+Beside the terminal, up to five tabs (**Log** and **Grants** are hidden when the Project's host
+does not serve those fields):
 
 - **Handover**: what the Manager owes and waits on, as `collie_handover` reports it.
+- **Log**: acts the Manager carried out and Escalations it raised, newest first, with state,
+  title, time, reasoning ("No reason given" when absent), grant, evidence chips and receipt.
+  Entries naming a Task offer **Open the Task**. Undoable entries offer their stored inverse
+  through `manager_undo`; undone entries show **Undone by you**; acts with no inverse show
+  **Cannot be undone: it already happened**. Open Escalations show their guided options in place,
+  answered Escalations show the chosen option and any words on the same entry, and **Load older**
+  pages further back.
 - **News & wakes**: each recent wake with what it carried, what is held for the next one, the
   wake policy as the host applies it (urgent News waits for a working Manager's turn to end,
   routine News goes only while its cache is warm, or always waits under "Routine at the next
   wake", and a paused Manager takes no wakes), quiet hours, and the routine and check-in choices, each saved with
   `manager_set`.
+- **Grants**: five two-way switches (**On its own** / **Ask me**) for **Start work**, **Follow
+  up**, **Heal stuck Runs**, **Answer Run questions** and **Keep going past usage limits**, each
+  saved for this Project through `manager_set`. Below them, **Always yours** lists the locked
+  acts (**Merge into the default branch**, **Release**, **Stage** and **Archive a Project**) with
+  no switch.
 - **Agent** shows the agent chain. Only fallbacks are editable here. Edit the comma-separated
   list and choose **Override** to save it for this Project. An empty list turns off fallbacks.
   The list follows the host until you edit it. Usage, with the running agent's subscription window
@@ -1747,11 +1761,18 @@ Beside the terminal, three tabs:
   rotations and **Rotate now** (`manager_rotate`) are below.
 
 On the Project's **Board** tab the Manager's rail stands where the Project chat would: its
-state, what woke it, **N waiting on you** while Tasks need you (it opens the tab), the start of
-its handover, **Open**, and **Ask or tell the Project Manager…**, which sends your words with
-`manager_tell`. The words stay in the box until the host takes them, unless you edited them after
-sending. **Send** waits for the host's answer before it sends again, and so does a **Try
-again** of a failed ask. While the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
+state, what woke it, any **Out of usage** notice, **N waiting on you** while Tasks need you (it
+opens the tab), any open Project-only Escalations with their options, **N done for you today**
+(counting acts since local midnight across page boundaries, excluding Escalations; one click
+opens **Log**), the start of its handover, **Open**, and **Ask or tell the Project Manager…**,
+which sends your words with `manager_tell`. Guided Escalations that name a Task show their
+options directly on the Needs-you card and in the Task's decision area (recommended option first,
+each consequence underneath, and **Decline**); choosing an option sends `confirm` with that
+option's ID. Escalations without options keep the existing **Review…** yes/no dialog. The words
+stay in the box until the host takes them, unless you edited them after sending. **Send** waits
+for the host's answer before it sends again, and so does a **Try again** of a failed ask. While
+the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock,
+wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
 chat of its own. At 1440 points wide and up, the same harness, model and effort dropdowns and default
 controls appear under the rail's title. Both headers follow changes to the Project's override
 from other clients even while the Manager is paused. In a narrower window the rail folds to a strip above the

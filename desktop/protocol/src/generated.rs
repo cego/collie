@@ -3419,6 +3419,7 @@ pub enum ActPayloadAction {
     ManagerOpen(ManagerOpen),
     ManagerTell(ManagerTell),
     ManagerSet(ManagerSet),
+    ManagerUndo(ManagerUndo),
     ManagerRotate(ManagerRotate),
 }
 
@@ -3488,6 +3489,10 @@ pub struct Confirm {
     pub tag: ConfirmTag,
     pub proposal: String,
     pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4035,6 +4040,8 @@ pub struct ManagerSet {
     pub wake: Option<ManagerWakeSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<std::collections::BTreeMap<String, Start>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4075,6 +4082,20 @@ pub enum CheckIn {
     Every30m,
     #[serde(rename = "2h")]
     Every2h,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerUndo {
+    #[serde(rename = "_tag")]
+    pub tag: ManagerUndoTag,
+    pub project: String,
+    pub entry: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ManagerUndoTag {
+    #[serde(rename = "ManagerUndo")]
+    ManagerUndo,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6398,6 +6419,16 @@ pub enum ArchivedBy {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManagerPayload {
+    pub installation: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ManagerSuccess {
     pub wakes: Vec<Wake>,
     pub rotations: Vec<ManagerRotationEntry>,
@@ -6524,7 +6555,7 @@ pub struct ManagerLogEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub undo: Option<ManagerUndo>,
+    pub undo: Option<ManagerLogEntryManagerUndo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone: Option<ManagerUndone>,
 }
@@ -6591,7 +6622,7 @@ pub struct Membership {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ManagerUndo {
+pub struct ManagerLogEntryManagerUndo {
     pub label: String,
     pub action: Act,
     #[serde(default, skip_serializing_if = "Option::is_none")]
