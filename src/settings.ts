@@ -297,7 +297,7 @@ export const SETTINGS: ReadonlyArray<Setting> = [
   of("claude_auto_compact_window", "text", String(D.claudeAutoCompactWindow), {
     group: "Agents",
     label: "Claude Code's auto-compact window",
-    description: `Where Claude Code compacts by itself: a whole number of tokens from ${AUTO_COMPACT_LEAST} to ${AUTO_COMPACT_MOST}, or auto for the model's own window. Claude Code agents only, from the next one started.`,
+    description: `Where Claude Code and OpenCode compact by themselves: a whole number of tokens from ${AUTO_COMPACT_LEAST} to ${AUTO_COMPACT_MOST}, or auto for the model's own window. Applies to Claude Code and OpenCode agents, from the next one started.`,
     unit: "tokens",
   }),
   of("quiet_ms", "number", String(D.quietMs), {
