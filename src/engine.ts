@@ -616,7 +616,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
         readonly origin: string;
       }>;
       readonly roaming: boolean;
-      readonly started: { readonly door: "board" | "desktop" | "cli-tty" | "chat"; readonly words: string } | null;
+      readonly started: {
+        readonly door: "board" | "desktop" | "cli-tty" | "chat";
+        readonly words: string;
+        readonly reviewed?: Readonly<Record<string, string>>;
+        readonly approvers?: Readonly<Record<string, ReadonlyArray<string>>>;
+      } | null;
     };
   }
 
@@ -1717,6 +1722,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly heals?: true;
     /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
+    readonly releaseSet?: string;
     readonly followUps?: ReadonlyArray<FollowUp>;
     readonly actions?: ReadonlyArray<ActionProvider>;
     /** The boolean setting that, on, makes a start on a merge request its login's one Run of it. */
@@ -3100,6 +3106,7 @@ const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) 
         closes,
         heals,
         slices,
+        releaseSet: definition.releaseSet,
         followUps,
         actions,
         path,
@@ -8817,6 +8824,7 @@ export interface Generation {
   readonly closes?: "reported";
   readonly follows?: string;
   readonly slices?: true;
+  readonly releaseSet?: string;
   readonly source: string;
   readonly metadata: Schema.Json;
   readonly connections?: Sdk.WorkflowConnections;
@@ -8967,6 +8975,7 @@ export interface RegistryApi {
     readonly attachments?: ReadonlyArray<string> | undefined;
     readonly started?: Started | undefined;
     readonly head?: string | undefined;
+    readonly reviewed?: Readonly<Record<string, string>> | undefined;
   }) => Effect.Effect<Admitted, HostRefused | RequestConflict, HostServices>;
   readonly routed: (
     runId: string,
@@ -9414,6 +9423,7 @@ const makeRegistry: (
       closes: entry.metadata?.closes,
       follows: entry.metadata?.follows,
       slices: entry.metadata?.slices,
+      releaseSet: entry.metadata?.releaseSet,
       checkout: entry.metadata?.checkout ?? "none",
       source,
       metadata: describeMetadata(entry.metadata),
@@ -11850,10 +11860,22 @@ const makeRegistry: (
       };
     }).pipe(Effect.provideContext(bun));
 
+  const takesSet = (offer: Offer, target: Generation) =>
+    target.releaseSet !== undefined &&
+    HEAD in target.fields &&
+    offer.kind === "follow-up" &&
+    offer.ships === "release" &&
+    offer.inputs[target.releaseSet] === "merge-request" &&
+    Rec.keys(offer.inputs).length === 1 &&
+    Rec.every(offer.given ?? {}, (value, name) => name === "ship" && value === "release");
+
   const unfilled = (offer: Offer, row: RunRow, filled: Readonly<Record<string, Schema.Json>>) =>
     resolve({ project: row.project, id: offer.workflow }).pipe(
       Effect.flatMap((target) =>
         Effect.gen(function* () {
+          if (offer.ships !== undefined && HEAD in target.fields) {
+            offer = { ...offer, pinsHead: true };
+          }
           const field = fieldWith(target.hints, "work-source");
           if (field !== undefined) {
             offer = { ...offer, textField: field };
@@ -11863,7 +11885,7 @@ const makeRegistry: (
             ([name]) => !(name in filled) && target.hints[name] !== "internal",
           );
           if (rest.length === 0) {
-            return offer;
+            return takesSet(offer, target) ? { ...offer, releaseSet: true } : offer;
           }
           const drawn: unknown = jsonSchemaFor(Schema.Struct(Rec.fromEntries(rest))).document;
           const onto = Arr.findFirst(rest, ([name]) => target.hints[name] === "target-branch");
@@ -11897,13 +11919,18 @@ const makeRegistry: (
 
   const unbound = (offer: Offer, project: string) =>
     resolve({ project, id: offer.workflow }).pipe(
-      Effect.map((target) => Rec.keys(Rec.filter(target.hints, (hint) => hint === "internal"))),
-      Effect.orElseSucceed(() => [] satisfies ReadonlyArray<string>),
-      Effect.map((internal) => ({
+      Effect.orElseSucceed(() => undefined),
+      Effect.map((target) => ({
         ...offer,
+        ...(offer.ships !== undefined &&
+          target !== undefined &&
+          HEAD in target.fields && { pinsHead: true }),
         arguments: argumentsWithout(
           offer.arguments,
-          new Set([...Rec.keys(offer.given ?? {}), ...internal]),
+          new Set([
+            ...Rec.keys(offer.given ?? {}),
+            ...Rec.keys(Rec.filter(target?.hints ?? {}, (hint) => hint === "internal")),
+          ]),
         ),
       })),
     );
@@ -12806,6 +12833,7 @@ const makeRegistry: (
       readonly attachments?: ReadonlyArray<string> | undefined;
       readonly started?: Started | undefined;
       readonly head?: string | undefined;
+      readonly reviewed?: Readonly<Record<string, string>> | undefined;
     }) {
       const { row, generation, facts, where, refused, input } = yield* offeredBy(
         options.runId,
@@ -12866,6 +12894,19 @@ const makeRegistry: (
         ),
       };
       const filled = options.head === undefined ? offered : Rec.set(offered, HEAD, options.head);
+      if (options.reviewed !== undefined) {
+        if (
+          starting.releaseSet === undefined ||
+          !takesSet(offer, starting) ||
+          options.head !== undefined ||
+          !Rec.isEmptyRecord(options.input) ||
+          facts.mrUrl === null ||
+          !(facts.mrUrl in options.reviewed)
+        ) {
+          return yield* new HostRefused({ reason: "This offer cannot take the reviewed set" });
+        }
+        filled[starting.releaseSet] = Arr.join(Rec.keys(options.reviewed), " ");
+      }
       const inherited = yield* approvedOf(dir, row.run);
       const launch = Rec.map(
         Rec.filter(filled, (_, name) => name in RESERVED_INPUTS),

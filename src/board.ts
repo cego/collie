@@ -2430,9 +2430,40 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Effect.map(offersFor(one.run), (offers) => ({
             run: one.run,
             named: one.short,
-            offers,
+            ready: one.ready ? one.url : null,
+            head: one.head,
+            offers: one.ready
+              ? offers
+              : Arr.filter(
+                  offers,
+                  (offer) => offer.ships === undefined || offer.unavailable !== null,
+                ),
           })),
         );
+        const releaseCandidates =
+          several && shipping === "merge" && go === undefined
+            ? Arr.flatMap(ownedOffers, (one) => {
+                const release = Option.getOrUndefined(
+                  Arr.findFirst(one.offers, (o) => o.releaseSet === true && o.unavailable === null),
+                );
+                return one.ready !== null && one.head !== null && release !== undefined
+                  ? [
+                      {
+                        workflow: release.workflow,
+                        member: { run: one.run, mr: one.ready, head: one.head, offer: release.id },
+                      },
+                    ]
+                  : [];
+              })
+            : [];
+        const releaseSet =
+          releaseCandidates.length > 1 &&
+          Arr.every(releaseCandidates, (one) => one.workflow === releaseCandidates[0]!.workflow)
+            ? {
+                workflow: releaseCandidates[0]!.workflow,
+                members: Arr.map(releaseCandidates, (one) => one.member),
+              }
+            : undefined;
         const offers = Arr.flatMap(ownedOffers, (one) =>
           Arr.map(one.offers, (offer) => {
             const listed = {
@@ -2735,6 +2766,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           ready: readiness.ready,
           shipping,
           shippingMr,
+          ...(releaseSet !== undefined && { releaseSet }),
           readiness,
           check,
           reopened,
