@@ -12735,11 +12735,23 @@ const makeRegistry: (
           }
         }
       }
+      const reviewedHead =
+        source &&
+        targetField !== undefined &&
+        isText(targetValue) &&
+        readMrRef(targetValue) !== null
+          ? Str.trim(
+              yield* fs
+                .readFileString(`${sourcePath}/review-head`)
+                .pipe(Effect.orElseSucceed(() => "")),
+            )
+          : undefined;
       if (source && (selecting || managed)) {
         const ids = yield* chooseFindings(
           sourcePath,
           settled.input.findings,
           selecting ? "many" : "direct",
+          reviewedHead,
         );
         settled.input.findings = ids;
         selection = {

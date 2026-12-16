@@ -199,8 +199,17 @@ export const chooseFindings = Effect.fn("Findings.choose")(function* (
   dir: string,
   given: Schema.Json | undefined,
   mode: "many" | "one" | "direct",
+  reviewedHead?: string,
 ) {
-  const open = Arr.map(Arr.filter(yield* findingsWithStatus(dir), actionable), (one) => one.id!);
+  const open = Arr.map(
+    Arr.filter(
+      yield* findingsWithStatus(dir),
+      (one) =>
+        actionable(one) &&
+        (reviewedHead === undefined || (reviewedHead !== "" && one.head === reviewedHead)),
+    ),
+    (one) => one.id!,
+  );
   const ids = given === undefined ? [] : given;
   if (
     !idsAreStrings(ids) ||

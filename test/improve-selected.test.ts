@@ -5,7 +5,9 @@ import { Effect, FileSystem, Option, Schema } from "effect";
 import { sectionOf } from "../src/board-model";
 import { Registry, runDir } from "../src/engine";
 import { resetExecutors } from "../src/executors";
+import { OPEN_FINDINGS } from "../src/finding-status";
 import { findingsIn } from "../src/output";
+import { RunRecords } from "../src/run-records";
 import { toolNamed } from "../src/tools";
 import { exec } from "./support/command";
 import { installFakeSkills } from "./support/defs";
@@ -611,6 +613,301 @@ test("follow-through reconciliation requires one-to-one matching and rejects a k
             { id: "F1", status: "fixed" },
             { id: "F2", status: "open" },
           ]);
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.orDie),
+  ));
+
+test("selected Improve preserves unselected findings in the child ledger on follow-through early exit", () =>
+  runEffect(
+    Effect.gen(function* () {
+      resetExecutors();
+      const rig = yield* Rig.scoped();
+      yield* rig.startCore();
+      yield* installFakeSkills(rig.root);
+      const first = yield* setupRepo(rig);
+      yield* git(
+        ["config", `url.${rig.root}/origin.git.insteadOf`, `https://${PROJECT}.git`],
+        rig.projectDir,
+      );
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        '{"review":{"follow_through":true}}\n',
+      );
+      const host = watching(rig, undefined, {}, true, "20 millis");
+      const forge = yield* host.gitlab(modelOf(first));
+      yield* rig.queueOutputs([
+        reviewOf([F1, F2, F3]),
+        { verdict: "clean", fixed: [F1], disputed: [], checks: [] },
+      ]);
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const { client } = yield* serveFrontDoor(host, ["review", "review-improve"]);
+          yield* host.mergeWatchedWith({ every: "100 millis" });
+
+          const parent = (yield* client.start({
+            project: rig.projectDir,
+            id: "review",
+            request: "review-ft",
+            input: { target: TARGET },
+          })).runId;
+          yield* until(
+            () => host.watchOf(parent, TARGET),
+            (row) => row?.name === "follow-1" || row?.name === "approve-1",
+          );
+          yield* git(
+            ["config", "--unset-all", `url.${rig.root}/origin.git.insteadOf`],
+            rig.projectDir,
+          );
+          const original = yield* client.runFindings({ runId: parent });
+          const originalF2 = Arr.findFirst(original, (one) => one.id === "F2").pipe(
+            Option.getOrThrow,
+          );
+          const originalF3 = Arr.findFirst(original, (one) => one.id === "F3").pipe(
+            Option.getOrThrow,
+          );
+          expect(originalF2.note).toBeTruthy();
+          expect(originalF3.note).toBeTruthy();
+
+          const child = (yield* client.invoke({
+            runId: parent,
+            offer: "improve",
+            input: { findings: ["F1"] },
+            request: "improve-ft-early",
+          })).runId;
+          const ended = yield* until(
+            () => host.status(child),
+            (view) => view?.status.status === "complete" || view?.status.status === "failed",
+          );
+          expect(ended?.status.status).toBe("complete");
+
+          const childLedger = yield* client.runFindings({ runId: child });
+          expect(childLedger).toHaveLength(3);
+          expect(childLedger).toMatchObject([
+            { id: "F1", judgement: "open", head: first },
+            { id: "F2", judgement: "open", status: "open", head: first, note: originalF2.note },
+            { id: "F3", judgement: "open", status: "open", head: first, note: originalF3.note },
+          ]);
+          expect(yield* RunRecords.use((records) => records.fact(child, OPEN_FINDINGS))).toBe("3");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.orDie),
+  ));
+
+test("selected Improve preserves unselected findings when posting after a refused checkout", () =>
+  runEffect(
+    Effect.gen(function* () {
+      resetExecutors();
+      const rig = yield* Rig.scoped();
+      yield* rig.startCore();
+      yield* installFakeSkills(rig.root);
+      const first = yield* setupRepo(rig);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        '{"review":{"follow_through":false}}\n',
+      );
+      const host = watching(rig, undefined, {}, true, "20 millis");
+      const forge = yield* host.gitlab(modelOf(first));
+      yield* rig.queueOutputs([reviewOf([F1, F2])]);
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const { client } = yield* serveFrontDoor(host, ["review", "review-improve"]);
+          yield* host.mergeWatchedWith({ every: "100 millis" });
+
+          const parent = (yield* client.start({
+            project: rig.projectDir,
+            id: "review",
+            request: "review-post-preserve",
+            input: { target: TARGET },
+          })).runId;
+          const menu = yield* until(
+            () => host.status(parent),
+            (view) => (view?.waiting.length ?? 0) > 0,
+          );
+          yield* client.answer({
+            runId: parent,
+            decision: menu!.waiting[0]!.name,
+            value: "Don't post",
+            request: "dont-post-preserve",
+          });
+          yield* until(
+            () => host.status(parent),
+            (view) => view?.status.status === "complete",
+          );
+          yield* git(
+            ["config", `url.${rig.root}/origin.git.insteadOf`, `https://${PROJECT}.git`],
+            rig.projectDir,
+          );
+
+          const child = (yield* client.invoke({
+            runId: parent,
+            offer: "improve",
+            input: { findings: ["F1"] },
+            request: "improve-post-preserve",
+          })).runId;
+          const childMenu = yield* until(
+            () => host.status(child),
+            (view) => (view?.waiting.length ?? 0) > 0,
+          );
+          yield* client.answer({
+            runId: child,
+            decision: childMenu!.waiting[0]!.name,
+            value: "Post",
+            request: "post-child-preserve",
+          });
+          const ended = yield* until(
+            () => host.status(child),
+            (view) => view?.status.status === "complete" || view?.status.status === "failed",
+          );
+          expect(ended?.status.status).toBe("complete");
+
+          const childLedger = yield* client.runFindings({ runId: child });
+          expect(childLedger).toHaveLength(2);
+          expect(childLedger).toMatchObject([
+            { id: "F1", judgement: "open", status: "open", head: first },
+            { id: "F2", judgement: "open", status: "open", head: first },
+          ]);
+          expect(yield* RunRecords.use((records) => records.fact(child, OPEN_FINDINGS))).toBe("2");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.orDie),
+  ));
+
+test("Improve requires actionable findings stamped at the reviewed head for direct and explicit starts", () =>
+  runEffect(
+    Effect.gen(function* () {
+      resetExecutors();
+      const rig = yield* Rig.scoped();
+      yield* rig.startCore();
+      yield* installFakeSkills(rig.root);
+      const first = yield* setupRepo(rig);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        '{"review":{"follow_through":false}}\n',
+      );
+      const host = watching(rig, undefined, {}, true, "20 millis");
+      const forge = yield* host.gitlab(modelOf(first));
+      yield* rig.queueOutputs([
+        reviewOf([F1, F2]),
+        { verdict: "clean", fixed: [F1], disputed: [], checks: [] },
+        reviewOf([{ ...F1, status: "fixed" }]),
+        { verdict: "clean", fixed: [F2], disputed: [], checks: [] },
+        reviewOf([{ ...F2, status: "fixed" }]),
+      ]);
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const { client } = yield* serveFrontDoor(host, ["review", "review-improve"]);
+          yield* host.mergeWatchedWith({ every: "100 millis" });
+
+          const parent = (yield* client.start({
+            project: rig.projectDir,
+            id: "review",
+            request: "review-head-check",
+            input: { target: TARGET },
+          })).runId;
+          const menu = yield* until(
+            () => host.status(parent),
+            (view) => (view?.waiting.length ?? 0) > 0,
+          );
+          yield* client.answer({
+            runId: parent,
+            decision: menu!.waiting[0]!.name,
+            value: "Don't post",
+            request: "dont-post-head-check",
+          });
+          yield* until(
+            () => host.status(parent),
+            (view) => view?.status.status === "complete",
+          );
+
+          const child = (yield* client.invoke({
+            runId: parent,
+            offer: "improve",
+            input: { findings: ["F1"] },
+            request: "improve-f1-only",
+          })).runId;
+          const settled = yield* until(
+            () => host.status(child),
+            (view) => view?.status.status === "complete" || view?.status.status === "failed",
+          );
+          expect(settled?.status.status).toBe("complete");
+
+          const older = "0000000000000000000000000000000000000001";
+          const childDir = runDir(rig.stateDir, child);
+          const childFindings = yield* findingsIn(childDir);
+          yield* fs.writeFileString(
+            `${childDir}/findings.json`,
+            yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+              Arr.map(childFindings, (one) => (one.id === "F2" ? { ...one, head: older } : one)),
+            ),
+          );
+
+          expect(
+            yield* client
+              .start({
+                project: rig.projectDir,
+                id: "review-improve",
+                request: "direct-stale-entry-only",
+                input: { target: TARGET },
+                options: { previous: child },
+              })
+              .pipe(Effect.flip),
+          ).toMatchObject({ _tag: "HostRefused" });
+
+          expect(
+            yield* client
+              .invoke({
+                runId: child,
+                offer: "improve",
+                input: { findings: ["F2"] },
+                request: "explicit-stale-entry",
+              })
+              .pipe(Effect.flip),
+          ).toMatchObject({ _tag: "HostRefused" });
+
+          const legacy = yield* client.start({
+            project: rig.projectDir,
+            id: "review",
+            request: "legacy-review-improving-stale-entry",
+            input: { target: TARGET, improving: true },
+            options: { previous: child },
+          });
+          const legacyFailed = yield* until(
+            () => host.status(legacy.runId),
+            (view) => view?.status.status === "failed" || view?.status.status === "complete",
+          );
+          expect(legacyFailed?.status.status).toBe("failed");
+          expect(
+            legacyFailed?.status.status === "failed" ? legacyFailed.status.reason : "",
+          ).toContain("Improve requires open findings at the current head");
+
+          yield* fs.writeFileString(
+            `${childDir}/findings.json`,
+            yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+              { ...F1, status: "open", head: older },
+              { ...F2, status: "open", head: first },
+            ]),
+          );
+          const mixed = yield* client.start({
+            project: rig.projectDir,
+            id: "review-improve",
+            request: "direct-mixed-heads",
+            input: { target: TARGET },
+            options: { previous: child },
+          });
+          expect((yield* host.status(mixed.runId))?.input).toMatchObject({
+            findings: ["F2"],
+          });
+          yield* until(
+            () => host.status(mixed.runId),
+            (view) => view?.status.status === "complete" || view?.status.status === "failed",
+          );
         }),
       );
     }).pipe(Effect.scoped, Effect.orDie),

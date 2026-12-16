@@ -188,9 +188,11 @@ export const runReview = (requested: ReviewRequest) =>
     const earlierHead =
       earlierPlace === null
         ? ""
-        : yield* fs
-            .readFileString(`${earlierPlace.dir}/review-head`)
-            .pipe(Effect.orElseSucceed(() => fullLedger?.[0]?.head ?? ""));
+        : Str.trim(
+            yield* fs
+              .readFileString(`${earlierPlace.dir}/review-head`)
+              .pipe(Effect.orElseSucceed(() => fullLedger?.[0]?.head ?? "")),
+          );
     const improving = requested.improving === true;
     let ledger: ReadonlyArray<Finding> | undefined = fullLedger;
     let preserved: ReadonlyArray<Finding> = [];
@@ -213,20 +215,24 @@ export const runReview = (requested: ReviewRequest) =>
         ),
         execute: host.findings(previous),
       });
+      const byLedgerId = new Map(
+        Arr.flatMap(fullLedger, (one) => (one.id === undefined ? [] : [[one.id, one] as const])),
+      );
       const byId = new Map(
         Arr.flatMap(states, (one) => (one.id === undefined ? [] : [[one.id, one] as const])),
       );
       const eligibleForRun = (id: string) => {
-        const state = byId.get(id);
-        if (state === undefined) {
-          return true;
+        const entry = byLedgerId.get(id);
+        if (entry === undefined || earlierHead === "" || entry.head !== earlierHead) {
+          return false;
         }
-        const judgement = state.judgement ?? state.status ?? "open";
+        const state = byId.get(id);
+        const judgement = state?.judgement ?? state?.status ?? entry.status ?? "open";
         if (judgement !== "open" && judgement !== "disputed") {
           return false;
         }
         return (
-          state.disposition === undefined ||
+          state?.disposition === undefined ||
           (state.disposition.status === "taken" && state.disposition.run === run.id)
         );
       };
@@ -267,7 +273,9 @@ export const runReview = (requested: ReviewRequest) =>
         fixContext.head !== earlierHead ||
         !Arr.some(
           ledger ?? [],
-          (one) => (one.status ?? "open") === "open" || one.status === "disputed",
+          (one) =>
+            ((one.status ?? "open") === "open" || one.status === "disputed") &&
+            one.head === earlierHead,
         ))
     ) {
       return yield* new WorkflowError({
@@ -741,8 +749,22 @@ export const runReview = (requested: ReviewRequest) =>
           { round: 1 },
         )));
 
+    const persistedOf = (report: SynthesisReport) => {
+      if (!improving || preserved.length === 0) {
+        return report;
+      }
+      const findings = [...report.findings, ...preserved];
+      return {
+        ...report,
+        findings,
+        verdict: Arr.some(findings, (one) => one.status === "open" || one.status === "disputed")
+          ? ("findings" as const)
+          : ("clean" as const),
+      } satisfies SynthesisReport;
+    };
+
     if (improving) {
-      yield* leaveReview(place.dir, synthesis);
+      yield* leaveReview(place.dir, persistedOf(synthesis));
       yield* fs.writeFileString(`${place.dir}/review-head`, head).pipe(Effect.orDie);
     }
 
@@ -874,7 +896,7 @@ export const runReview = (requested: ReviewRequest) =>
       });
       const approve =
         Arr.every(
-          synthesis.findings,
+          persistedOf(synthesis).findings,
           (one) => one.status === "fixed" || one.status === "obsolete",
         ) &&
         disputed.length === 0 &&
@@ -944,7 +966,7 @@ export const runReview = (requested: ReviewRequest) =>
       }
 
       if (chosen === POST) {
-        const note = reviewNote(synthesis, ledger, head);
+        const note = reviewNote(persistedOf(synthesis), improving ? fullLedger : ledger, head);
         const noteFile = `${place.dir}/review-note.md`;
         if (note !== "") {
           yield* fs.writeFileString(noteFile, note).pipe(Effect.orDie);
@@ -973,7 +995,7 @@ export const runReview = (requested: ReviewRequest) =>
               note: one.note || signature,
             })),
           };
-          yield* leaveReview(place.dir, synthesis);
+          yield* leaveReview(place.dir, persistedOf(synthesis));
         }
         yield* host.record(run.id, posted.message);
         if (posted.ok) {
@@ -1023,7 +1045,7 @@ export const runReview = (requested: ReviewRequest) =>
       const to = yield* handOffWork({
         operation,
         role: "implementer",
-        text: handOffText(place.dir),
+        text: handOffText(place.dir, improving && preserved.length > 0 ? split.live : undefined),
         lineage: improving ? fixContext?.lineage : undefined,
       });
       if (to !== null) {
@@ -1229,12 +1251,18 @@ const reviewNote = (
   );
 };
 
-const handOffText = (dir: string) =>
+const handOffText = (dir: string, selected?: ReadonlyArray<Finding>) =>
   Arr.join(
-    [
-      `A review of this work is ready in ${dir}/${REVIEW_FILE}, with its findings as JSON in`,
-      `${dir}/${FINDINGS_FILE}. Apply it as a fix round: fix what it found, commit as you go,`,
-      "and where you disagree with a finding say so with a reason rather than dropping it.",
-    ],
+    selected === undefined
+      ? [
+          `A review of this work is ready in ${dir}/${REVIEW_FILE}, with its findings as JSON in`,
+          `${dir}/${FINDINGS_FILE}. Apply it as a fix round: fix what it found, commit as you go,`,
+          "and where you disagree with a finding say so with a reason rather than dropping it.",
+        ]
+      : [
+          `A selected Improve round is ready in ${dir}/${REVIEW_FILE}, with the ledger in`,
+          `${dir}/${FINDINGS_FILE}. Fix only these selected findings, commit as you go,`,
+          "and leave all other ledger entries untouched:\n\n" + formatFindings(selected),
+        ],
     " ",
   );
