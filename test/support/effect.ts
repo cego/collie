@@ -7,6 +7,7 @@ import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import type { Scope } from "effect";
 import { Clock, Config, Duration, Effect, Layer, ManagedRuntime } from "effect";
+import { ArtefactCopyDeadline } from "../../src/artefacts";
 import { ConnectionDeadline } from "../../src/connections";
 import { ServerStartDeadline } from "../../src/compactors";
 import { TestClock } from "effect/testing";
@@ -70,6 +71,7 @@ export const fastForward = <A, E, R>(
     );
     return yield* effect.pipe(
       Effect.provideService(Clock.Clock, clock),
+      Effect.provideService(ArtefactCopyDeadline, Duration.infinity),
       Effect.provideService(ConnectionDeadline, Duration.infinity),
       Effect.provideService(ServerStartDeadline, Duration.infinity),
     );

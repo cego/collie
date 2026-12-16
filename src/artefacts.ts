@@ -4,6 +4,7 @@ import {
   Context,
   Data,
   Deferred,
+  Duration,
   Effect,
   FileSystem,
   Layer,
@@ -115,6 +116,10 @@ export class ProviderReaders extends Context.Service<
   ReadonlyMap<string, ProviderReader>
 >()("collie/ProviderReaders") {}
 const OBSERVATION_TIMEOUT = "4 seconds";
+export const ArtefactCopyDeadline = Context.Reference<Duration.Duration>(
+  "collie/ArtefactCopyDeadline",
+  { defaultValue: () => Duration.seconds(4) },
+);
 
 const KIND = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -254,13 +259,14 @@ const retain = Effect.fn("Artefacts.retain")(function* (run: Owner, source: stri
 
 const copied = Effect.fn("Artefacts.copied")(function* (run: Owner, source: string) {
   const path = yield* Path.Path;
+  const deadline = yield* ArtefactCopyDeadline;
   return yield* retain(run, source, path.dirname(source)).pipe(
     Effect.retry({
       schedule: Schedule.recurs(2),
       while: (error) =>
         error._tag === "HostRefused" && Str.startsWith("The source changed")(error.reason),
     }),
-    Effect.timeout("4 seconds"),
+    Effect.timeout(deadline),
   );
 });
 

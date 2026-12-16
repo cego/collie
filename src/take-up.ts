@@ -6,6 +6,29 @@ import { mrOf, readMrStates } from "./merges";
 import { mrIdIn, shell } from "./mr";
 import { factsOfView } from "./runs";
 
+const resumeTarget = (
+  registry: RegistryApi,
+  view: RunView,
+  recoveryPark?: string,
+  healing?: string,
+) =>
+  Effect.gen(function* () {
+    if (recoveryPark !== undefined || healing !== undefined || view.parent === null) {
+      return view;
+    }
+    const seen = new Set<string>([view.runId]);
+    let cur = view;
+    while (cur.parent !== null && !seen.has(cur.parent)) {
+      seen.add(cur.parent);
+      const next = yield* registry.view(cur.parent);
+      if (next === null) {
+        break;
+      }
+      cur = next;
+    }
+    return cur.status.status === "suspended" || cur.controls.includes(STOP) ? cur : view;
+  });
+
 // WARNING: A Run stopped after its merge request landed stays stopped.
 export const takeUp = (
   opts: { readonly registry: RegistryApi; readonly stateDir: string },
@@ -14,8 +37,9 @@ export const takeUp = (
   healing?: string,
 ) =>
   Effect.gen(function* () {
-    const { runId } = view;
-    const run = factsOfView(opts.stateDir, view);
+    const target = yield* resumeTarget(opts.registry, view, recoveryPark, healing);
+    const { runId } = target;
+    const run = factsOfView(opts.stateDir, target);
     const mr = run.state !== "stopped" ? null : mrOf(run);
     const id = mr === null ? null : yield* mrIdIn(mr, run.cwd, shell);
     const states =
