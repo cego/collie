@@ -4678,15 +4678,32 @@ const decodeAskedOptions = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(RecordedSolution)),
 );
 
-const startShips = (env: PluginEnv, cwd: string, workflow: string) =>
-  Effect.map(moduleFor({ ...env, cwd }, workflow), (found) =>
-    found !== null && "shipsOnStart" in found && found.shipsOnStart !== undefined
-      ? {
-          grant: found.shipsOnStart,
-          why: `starting ${workflow} can ship with no further Go`,
-        }
-      : null,
-  );
+const startShips = (
+  env: PluginEnv,
+  cwd: string,
+  workflow: string,
+  inputs?: Extract<Action, { readonly kind: "start" }>["inputs"],
+) =>
+  Effect.map(moduleFor({ ...env, cwd }, workflow), (found) => {
+    if (found === null || !("shipsOnStart" in found) || found.shipsOnStart === undefined) {
+      return null;
+    }
+    const unless =
+      "shipsOnStartUnless" in found && found.shipsOnStartUnless !== undefined
+        ? found.shipsOnStartUnless
+        : undefined;
+    if (
+      unless !== undefined &&
+      inputs !== undefined &&
+      Rec.every(unless, (value, key) => inputs[key] === value)
+    ) {
+      return null;
+    }
+    return {
+      grant: found.shipsOnStart,
+      why: `starting ${workflow} can ship with no further Go`,
+    };
+  });
 
 const startedIn = Effect.fn("runActions.startedIn")(function* (
   env: PluginEnv,
@@ -4705,7 +4722,12 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
   startCwd: string | undefined,
 ) {
   if (action.kind === "start") {
-    return yield* startShips(env, startCwd ?? (yield* startedIn(env, action)), action.workflow);
+    return yield* startShips(
+      env,
+      startCwd ?? (yield* startedIn(env, action)),
+      action.workflow,
+      action.inputs,
+    );
   }
   if (action.kind === "take_offer" || action.kind === "followup") {
     const offers = yield* offersOf(env, action.run);
@@ -4716,9 +4738,12 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
     if (Option.isNone(offer)) {
       return null;
     }
-    if (offer.value.ships !== undefined) {
+    if (offer.value.ships === "merge") {
+      return null;
+    }
+    if (offer.value.ships === "release") {
       return {
-        grant: offer.value.ships === "merge" ? ("merge_default" as const) : ("release" as const),
+        grant: "release" as const,
         why: `taking ${offer.value.id} ships it (${offer.value.ships})`,
       };
     }

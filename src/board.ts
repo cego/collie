@@ -1052,6 +1052,12 @@ const targetOf = (
   forge: ReadonlyMap<string, ForgeFacts>,
   project: string | null,
   reverted?: { readonly mr: string },
+  merge?: {
+    readonly by: "manager";
+    readonly entry: string;
+    readonly at: string;
+    readonly sha: string;
+  },
 ) => {
   const onto = Option.getOrNull(
     Arr.findFirst(
@@ -1073,8 +1079,11 @@ const targetOf = (
   if (base === undefined) {
     return undefined;
   }
-  const target: NonNullable<TaskView["target"]> =
-    reverted === undefined ? base : { ...base, reverted };
+  const target: NonNullable<TaskView["target"]> = {
+    ...base,
+    ...(reverted !== undefined && { reverted }),
+    ...(merge !== undefined && { merge }),
+  };
   return target;
 };
 
@@ -2833,6 +2842,24 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           latestMerged !== undefined && openedRevert(latestMerged.owner)
             ? { mr: latestMerged.mr }
             : undefined;
+        const managerLanded = Option.getOrUndefined(
+          Arr.findLast(
+            everyRun,
+            (run) =>
+              run.landing?.state === "landed" &&
+              run.landing.sha !== undefined &&
+              run.landing.manager !== undefined,
+          ),
+        );
+        const merge =
+          managerLanded?.landing?.manager !== undefined && managerLanded.landing.sha !== undefined
+            ? {
+                by: "manager" as const,
+                entry: managerLanded.landing.manager.entry,
+                at: managerLanded.landing.manager.at,
+                sha: managerLanded.landing.sha,
+              }
+            : undefined;
         const target = targetOf(
           projects,
           runs,
@@ -2840,6 +2867,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           forge,
           membership?.project?.id ?? null,
           reverted,
+          merge,
         );
         const approvals = Arr.filter(
           Arr.map(everyRun, (run) => waitsOf(run).awaiting?.approval),

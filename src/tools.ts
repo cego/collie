@@ -171,9 +171,18 @@ export const projectHandover = (
       Effect.provide(recordsReadLayer(env.stateDir)),
     );
     const handover = `${handoverText(all, { ...asked, now, posts, elsewhere })}\n${logText(project, log)}`;
-    return record === null
-      ? handover
-      : `Grants (what its Manager does on its own): ${grantsLine(record)}.\n${handover}`;
+    if (record === null) {
+      return handover;
+    }
+    const shared = record.shared_branches ?? [];
+    const branches =
+      shared.length === 0
+        ? ""
+        : `\nShared branches:\n${Arr.join(
+            Arr.map(shared, (one) => `- ${one.name}: ${one.branch}`),
+            "\n",
+          )}`;
+    return `Grants (what its Manager does on its own): ${grantsLine(record)}.${branches}\n${handover}`;
   });
 
 // WARNING: a tool call cannot fail into the conversation: an unreadable record is an answer the model can act on.

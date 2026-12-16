@@ -8,6 +8,7 @@ import {
   FixOutputSchema,
   SavedAlignmentSchema,
   Host,
+  MergeGoGrantSchema,
   MergeOutcomeSchema,
   ProductionReadSchema,
   ReviewStandingSchema,
@@ -1825,18 +1826,41 @@ const runRelease =
                     )
                     .pipe(Effect.as(goes[0] ?? GO.finish)),
                 })
-              : ask({
-                  name: `go-${gos}`,
-                  shipping: {
-                    action: goes[0] === GO.test ? "stage" : "merge",
-                    head,
-                    target: ready.target,
-                  },
-                  prompt: `${mergeAlone ? GO.merge : GO.release} ${mr} at ${short(head)} into ${ready.target}, approved by ${approvers}? ${offered} Finish leaves it open.`,
-                  options: Arr.map([...goes, GO.finish], (id, at) => ({
-                    id,
-                    recommended: at === 0,
-                  })),
+              : Effect.gen(function* () {
+                  const grant = yield* Activity.make({
+                    name: `go-${gos}.grant`,
+                    success: MergeGoGrantSchema,
+                    execute: host.mergeGoGrant({
+                      runId,
+                      cwd,
+                      head,
+                      mergeOnly,
+                      mrs: [mr],
+                    }),
+                  });
+                  if (grant._tag === "Granted") {
+                    yield* Activity.make({
+                      name: `go-${gos}.granted`,
+                      execute: host.record(
+                        runId,
+                        `go ${gos}: the Project Manager's grant to merge into ${grant.branch} is the go, so nobody was asked`,
+                      ),
+                    });
+                    return goes[0] ?? GO.finish;
+                  }
+                  return yield* ask({
+                    name: `go-${gos}`,
+                    shipping: {
+                      action: goes[0] === GO.test ? "stage" : "merge",
+                      head,
+                      target: ready.target,
+                    },
+                    prompt: `${mergeAlone ? GO.merge : GO.release} ${mr} at ${short(head)} into ${ready.target}, approved by ${approvers}? ${offered} Finish leaves it open.`,
+                    options: Arr.map([...goes, GO.finish], (id, at) => ({
+                      id,
+                      recommended: at === 0,
+                    })),
+                  });
                 }),
             { round: gos },
           );
@@ -2364,6 +2388,7 @@ const runRelease =
 export default defineWorkflow({
   id: "release",
   shipsOnStart: "release",
+  shipsOnStartUnless: { ship: "merge" },
   connections: {
     needs: {
       helle: { with: "Holds the release while it ships" },

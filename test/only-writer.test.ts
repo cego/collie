@@ -223,6 +223,12 @@ test("what became of a Run and its follow-up are the host's to write, stamped wi
           (one) => one.parent === runId,
         );
         expect(children).toHaveLength(1);
+        for (const one of children) {
+          yield* until(
+            () => client.run({ runId: one.runId }),
+            (view) => view?.status.status === "complete",
+          );
+        }
         // WARNING: a propose cut off before its answer was kept is carried out again as the same steps.
         const proposed = {
           ...followUp,
@@ -238,6 +244,12 @@ test("what became of a Run and its follow-up are the host's to write, stamped wi
           (one) => one.parent === runId,
         );
         expect(afterPropose).toHaveLength(2);
+        for (const one of afterPropose) {
+          yield* until(
+            () => client.run({ runId: one.runId }),
+            (view) => view?.status.status === "complete",
+          );
+        }
 
         const child = yield* client.followUp({ runId, text: "what is left", request: "f-1" });
         expect((yield* client.run({ runId: child.runId }))?.parent).toBe(runId);

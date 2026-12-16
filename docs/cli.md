@@ -965,7 +965,7 @@ collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:
 collie project manager project-1a2b3c4d --set release=automatic
 collie project manager project-1a2b3c4d --pause
 collie project manager project-1a2b3c4d --rotate
-collie project manager project-1a2b3c4d --grant heal=ask --grant past_usage=ask
+collie project manager project-1a2b3c4d --grant heal=ask --grant past_usage=ask --grant merge_shared=ask
 collie project manager project-1a2b3c4d --log --json
 collie project manager project-1a2b3c4d --log --before log-41
 collie project manager project-1a2b3c4d --undo log-42
@@ -990,9 +990,9 @@ sets the Project's Release policy (default `manual`; only you, or chat carrying 
 may set `automatic`, while anyone may set `manual`), and `--pause` and
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
 `--grant <kind>=own|ask`, repeatable, sets what the Manager does on its own for `start`,
-`follow_up`, `heal`, `answer` and `past_usage`, leaving the other grants as they are, and
-answers with every grant; `merge_default`, `release` and `stage` are refused, since they are
-always yours ([what a Manager does on its own](using.md#what-a-manager-does-on-its-own)).
+`follow_up`, `heal`, `answer`, `past_usage` and `merge_shared`, leaving the other grants as they
+are, and answers with every grant; `merge_default`, `release` and `stage` are refused, since they
+are always yours ([what a Manager does on its own](using.md#what-a-manager-does-on-its-own)).
 An agent may set a grant to `ask`; only you, or chat carrying your words, set one to `own`.
 `--log` reads the Project's [Manager log](using.md#the-manager-log), each act its Manager
 carried out on its own with its receipt and undo, newest first, 20 at a time. With `--json`,

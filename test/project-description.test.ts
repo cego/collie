@@ -373,6 +373,7 @@ test("the board says when a description changed, and its reads and the CLI say w
             heal: "own",
             answer: "own",
             past_usage: "own",
+            merge_shared: "own",
             locked: ["merge_default", "release", "stage"],
           },
         });

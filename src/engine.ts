@@ -2,7 +2,15 @@ import { syncerClock } from "./costs";
 import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
-import { hostInstallation } from "./project";
+import {
+  grantOf,
+  hostInstallation,
+  isArchived,
+  listProjects,
+  readProject,
+  releasePolicyOf,
+} from "./project";
+import { logPut } from "./manager-log";
 import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
 import * as Rec from "effect/Record";
@@ -22,6 +30,7 @@ import {
   Cache,
   Cause,
   Clock,
+  Config,
   Context,
   Data,
   Deferred,
@@ -164,7 +173,17 @@ import { followRequest } from "./follow-through";
 import { EngineTouches, engineTouchesLayer, touching } from "./engine-touches";
 import { ciJob, sharedFailure, takeTarget } from "./ci-job";
 import { conflictTarget, parkEvidence, rememberFailedCi } from "./park-recheck";
-import { land, LandingSchema, readLanding, takeOver } from "./landing";
+import {
+  decodeGrantedMergeGo,
+  encodeGrantedMergeGo,
+  GRANTED_MERGE_GO,
+  land,
+  LandingSchema,
+  readLanding,
+  takeOver,
+  writeLanding,
+} from "./landing";
+import type { MergeGoGrant } from "./landing";
 import {
   carried,
   fastForward,
@@ -390,9 +409,7 @@ import {
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
 import type { TaskRecord } from "./task";
-import { listProjects, readProject, releasePolicyOf } from "./project";
 import { sharingProjectOf } from "./shared-branches";
-import { logPut } from "./manager-log";
 import { sharedNamed } from "./project-model";
 import { peersOf } from "./peers";
 import { nowIso, epochMs, isoAt } from "./time";
@@ -457,6 +474,8 @@ export class EntryError extends Schema.TaggedError<EntryError, { readonly brand:
 
 export const REFUSED_INPUT = "invalid_input";
 export const NEEDS_INPUT = "needs_input";
+
+const decodeInvokeResult = Schema.decodeUnknownOption(Schema.Struct({ runId: Schema.String }));
 
 // WARNING: a placement may have changed things outside Collie, which nothing here can prove either way.
 class PlacementUncertain extends Schema.TaggedError<
@@ -776,6 +795,17 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "Refused"; readonly reason: string; readonly integration?: boolean }
     | { readonly _tag: "Transient"; readonly reason: string };
   export const MergeOutcomeSchema: Schema.Codec<MergeOutcome, unknown, never, never>;
+
+  export type MergeGoGrant =
+    | {
+        readonly _tag: "Granted";
+        readonly grant: "merge_shared";
+        readonly project: { readonly installation: string; readonly id: string };
+        readonly projectName: string;
+        readonly branch: string;
+      }
+    | { readonly _tag: "NotGranted"; readonly reason: string };
+  export const MergeGoGrantSchema: Schema.Codec<MergeGoGrant, unknown, never, never>;
 
   /** What claim holds, with what a free-only claim left to whom, why there is nothing to claim, or why the claims a Run needs could not be settled. */
   export type Claimed =
@@ -1348,6 +1378,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly cwd: string;
       readonly head: string;
     }) => Effect.Effect<MergeOutcome, WorkflowError>;
+    readonly mergeGoGrant: (options: {
+      readonly runId: string;
+      readonly cwd: string;
+      readonly head: string;
+      readonly mergeOnly: boolean;
+      readonly mrs: ReadonlyArray<string>;
+    }) => Effect.Effect<MergeGoGrant>;
     /** One read of the review of the merge request this Run recorded, judged against \`proved\`. Take it inside an Activity. */
     readonly review: (options: {
       readonly runId: string;
@@ -1751,6 +1788,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly heals?: true;
     /** Its start can ship with no further Go: which of the human's grants it falls under, so no Manager starts it on its own. */
     readonly shipsOnStart?: "merge_default" | "release" | "stage";
+    readonly shipsOnStartUnless?: Readonly<Record<string, string>>;
     /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
     readonly releaseSet?: string;
@@ -3177,6 +3215,7 @@ const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) 
     closes,
     heals,
     shipsOnStart,
+    shipsOnStartUnless,
     slices,
     followUps,
     actions,
@@ -3206,6 +3245,7 @@ const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) 
         closes,
         heals,
         shipsOnStart,
+        shipsOnStartUnless,
         slices,
         releaseSet: definition.releaseSet,
         followUps,
@@ -7230,6 +7270,77 @@ export const hostLayer: (options: {
               cwd: asked.cwd,
               run: runShell,
             });
+            if (outcome._tag === "Merged" && mr !== null) {
+              const rawGrant = yield* runRecords.fact(asked.runId, GRANTED_MERGE_GO);
+              const granted =
+                rawGrant === null ? null : Option.getOrNull(decodeGrantedMergeGo(rawGrant));
+              if (
+                granted !== null &&
+                granted.head === asked.head &&
+                granted.mrs.includes(mr) &&
+                (asked.target === undefined || granted.branch === asked.target)
+              ) {
+                const ref = mrRefOf(mr);
+                const read =
+                  ref === null
+                    ? null
+                    : yield* forgeOf(ref)
+                        .readReview(ref, asked.cwd, runShell)
+                        .pipe(Effect.orElseSucceed(() => null));
+                const approvals =
+                  read !== null && read.ok && read.approvers.length > 0
+                    ? `approved by ${Arr.join(read.approvers, ", ")}`
+                    : "approvals satisfied on the forge";
+                const pipeline =
+                  read !== null && read.ok
+                    ? `pipeline ${read.pipeline.state}`
+                    : "pipeline satisfied on the forge";
+                const row = yield* store.run(asked.runId);
+                const here = (yield* hostInstallation(dir)) ?? undefined;
+                const label = mrLabel(mr);
+                const request = `merge:${asked.runId}:${mr}:${outcome.sha}`;
+                const at = yield* nowIso;
+                const task = row?.task ?? undefined;
+                const workspace = row?.project ?? undefined;
+                const written = yield* logPut(granted.project.id, request, {
+                  at,
+                  kind: "acted",
+                  title: `Merged ${label} into ${granted.branch}`,
+                  grant: "merge_shared",
+                  ...(task !== undefined && { task }),
+                  run: asked.runId,
+                  why: `The forge allowed the merge into ${granted.branch}: ${approvals}; ${pipeline}`,
+                  evidence: [mr, approvals, pipeline],
+                  receipt: {
+                    request,
+                    state: "applied",
+                    note: `Merged ${label} into ${granted.branch} at ${Str.slice(0, 7)(outcome.sha)}`,
+                    run: asked.runId,
+                    ...(task !== undefined && { task }),
+                    sha: outcome.sha,
+                    head: asked.head,
+                  },
+                  ...(here !== undefined && { ran: here }),
+                  undo: {
+                    label: "Revert the merge",
+                    action: {
+                      kind: "start",
+                      workflow: "revert-merge",
+                      inputs: { mr },
+                      ...(workspace !== undefined && { workspace }),
+                      ...(task !== undefined && { task }),
+                    },
+                  },
+                });
+                const landed = yield* readLanding(runDir(dir, asked.runId));
+                if (landed !== null && landed.state === "landed") {
+                  yield* writeLanding(runDir(dir, asked.runId), {
+                    ...landed,
+                    manager: { entry: written.id, at: written.at },
+                  });
+                }
+              }
+            }
             if (autoCtx !== null && outcome._tag !== "Transient") {
               const now = yield* nowIso;
               if (outcome._tag === "Merged") {
@@ -7312,6 +7423,118 @@ export const hostLayer: (options: {
             Effect.catchTag("PlatformError", (cause) => Effect.die(cause)),
             Effect.provideContext(services),
           ),
+        mergeGoGrant: (asked) =>
+          Effect.gen(function* () {
+            yield* runRecords.put(asked.runId, GRANTED_MERGE_GO, null);
+            const deny = (reason: string) =>
+              ({ _tag: "NotGranted", reason }) satisfies MergeGoGrant;
+            if (!asked.mergeOnly) {
+              return deny("this Run does more than merge");
+            }
+            if (asked.mrs.length === 0) {
+              return deny("no merge requests to merge");
+            }
+            const starterOf = (
+              id: string,
+            ): Effect.Effect<
+              { readonly installation: string; readonly id: string } | null,
+              never,
+              FileSystem.FileSystem | RunRecords
+            > =>
+              Effect.gen(function* () {
+                const lines = yield* readAudit(runDir(dir, id)).pipe(
+                  Effect.orElseSucceed(() => []),
+                );
+                const started = Option.getOrUndefined(
+                  Arr.findFirst(lines, (line) => line.operation === "start"),
+                );
+                if (started !== undefined) {
+                  return started.actor.project ?? null;
+                }
+                const row = yield* store.run(id);
+                if (row?.parent === null || row?.parent === undefined) {
+                  return null;
+                }
+                const parentLines = yield* readAudit(runDir(dir, row.parent)).pipe(
+                  Effect.orElseSucceed(() => []),
+                );
+                const invoked = Option.getOrUndefined(
+                  Arr.findFirst(parentLines, (line) => {
+                    if (line.operation !== "invoke") {
+                      return false;
+                    }
+                    const result = decodeInvokeResult(line.result);
+                    return Option.isSome(result) && result.value.runId === id;
+                  }),
+                );
+                if (invoked !== undefined) {
+                  return invoked.actor.project ?? null;
+                }
+                const answered = Option.getOrUndefined(
+                  Arr.findLast(parentLines, (line) => line.operation === "answer"),
+                );
+                if (answered !== undefined) {
+                  return answered.actor.project ?? null;
+                }
+                return yield* starterOf(row.parent);
+              });
+            const manager = yield* starterOf(asked.runId);
+            if (manager === null) {
+              return deny("not started by a Project Manager");
+            }
+            const here = yield* hostInstallation(dir);
+            if (here === null || manager.installation !== here) {
+              return deny("the Manager belongs to another Machine");
+            }
+            const project = yield* readProject(manager.id);
+            if (project === null || isArchived(project)) {
+              return deny("the Manager's Project is unavailable");
+            }
+            if (grantOf(project, "merge_shared") !== "own") {
+              return deny(`${project.name}'s merge_shared grant is set to ask`);
+            }
+            const def = yield* defaultBase(runShell, asked.cwd);
+            if (def === null) {
+              return deny("the repository's default branch could not be read");
+            }
+            let branch = "";
+            for (const mr of asked.mrs) {
+              const ref = mrRefOf(mr);
+              if (ref === null || ref.project === null) {
+                return deny(`${mr} names no repository`);
+              }
+              const details = yield* forgeOf(ref).details(ref, asked.cwd, runShell);
+              if (details._tag !== "Details" || !details.targetBranch) {
+                return deny(`the target branch of ${mr} could not be read from the forge`);
+              }
+              if (details.targetBranch === def) {
+                return deny(`${mr} targets the default branch ${def}`);
+              }
+              if (sharedNamed([project], ref.project, details.targetBranch) === null) {
+                return deny(
+                  `${mr} targets ${details.targetBranch}, which is not a shared branch of ${project.name}`,
+                );
+              }
+              branch = details.targetBranch;
+            }
+            const encoded = yield* encodeGrantedMergeGo({
+              project: manager,
+              projectName: project.name,
+              branch,
+              mrs: [...asked.mrs],
+              head: asked.head,
+              at: yield* nowIso,
+            }).pipe(Effect.orDie);
+            yield* runRecords.put(asked.runId, GRANTED_MERGE_GO, encoded);
+            const granted: MergeGoGrant = {
+              _tag: "Granted",
+              grant: "merge_shared",
+              project: manager,
+              projectName: project.name,
+              branch,
+            };
+            return granted;
+          }).pipe(Effect.provideContext(services), Effect.orDie),
         review: (asked) => reviewRead(asked).pipe(Effect.map(({ standing }) => standing)),
         awaitReview: (asked) =>
           Effect.gen(function* () {
@@ -7351,7 +7574,15 @@ export const hostLayer: (options: {
                       }
                     : { repair: blockedLine(mr, wait.why), cause: wait.cause },
                 );
-                yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
+                yield* forgeAgainAfter(
+                  options.reviewPoll ??
+                    Option.getOrElse(
+                      yield* Config.option(Config.Duration("COLLIE_HOST_REVIEW_POLL")).pipe(
+                        Effect.orElseSucceed(() => Option.none()),
+                      ),
+                      () => "5 minutes",
+                    ),
+                );
               }
             });
             const standing = yield* Effect.raceFirst(controlled, polled);
@@ -7615,7 +7846,15 @@ export const hostLayer: (options: {
                   return standing;
                 }
                 yield* waitOn(asked.runId, standing);
-                yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
+                yield* forgeAgainAfter(
+                  options.reviewPoll ??
+                    Option.getOrElse(
+                      yield* Config.option(Config.Duration("COLLIE_HOST_REVIEW_POLL")).pipe(
+                        Effect.orElseSucceed(() => Option.none()),
+                      ),
+                      () => "5 minutes",
+                    ),
+                );
               }
             });
             const standing: PrerequisiteStanding = yield* Effect.raceFirst(controlled, polled);
