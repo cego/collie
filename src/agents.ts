@@ -127,6 +127,7 @@ import {
 import type { Defaults } from "./config";
 import { entryString, planRoute, providerOf, ROUTING_SOURCES, WORK_DOMAINS } from "./routing";
 import type { RoutingMode, RoutingSource, WorkDomain } from "./routing";
+import { detectRepoDomain } from "./repo-domain";
 import { autoModeBlock, autoModeFacts } from "./automode";
 import type { AutoModeBlock, RunAuthority } from "./automode";
 import { shell } from "./mr";
@@ -419,6 +420,15 @@ const answerTitle = (asked: AskedQuestion | undefined) =>
   Option.getOrUndefined(Arr.findFirst(asked?.options ?? [], (one) => one.id === asked?.answer))
     ?.title ?? asked?.answer;
 
+export interface ChooseWork {
+  readonly runId: string;
+  readonly operation: string;
+  readonly role?: string;
+  readonly domain?: WorkDomain;
+  readonly cwd?: string;
+  readonly avoidProvider?: string;
+}
+
 export interface AgentsApi {
   readonly outputFor: (runId: string, operation: string) => string;
   readonly skills: (names: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, string>>;
@@ -446,13 +456,7 @@ export interface AgentsApi {
   readonly unhealthy: (launched: Launched) => Effect.Effect<string>;
   readonly choose: (
     layers: ReadonlyArray<Preferences | undefined>,
-    work: {
-      readonly runId: string;
-      readonly operation: string;
-      readonly role?: string;
-      readonly domain?: WorkDomain;
-      readonly avoidProvider?: string;
-    },
+    work: ChooseWork,
     spent?: ReadonlyArray<SpentChoice>,
   ) => Effect.Effect<ChosenAgent, WorkflowError>;
   readonly choiceOf: (
@@ -791,14 +795,21 @@ export const agentWork: <
       ...scopes,
       ceilingIn(given),
     ];
-    const domain = given.domain ?? "general";
     const avoidProvider =
       given.avoidProvider ??
       (given.peerChoice === undefined ? undefined : providerOf(given.peerChoice));
-    const chooseWork =
-      avoidProvider === undefined
-        ? { runId: work.runId, operation: work.operation, role, domain }
-        : { runId: work.runId, operation: work.operation, role, domain, avoidProvider };
+    const chooseWork: Types.Mutable<ChooseWork> = {
+      runId: work.runId,
+      operation: work.operation,
+      role,
+      cwd: work.cwd,
+    };
+    if (given.domain !== undefined) {
+      chooseWork.domain = given.domain;
+    }
+    if (avoidProvider !== undefined) {
+      chooseWork.avoidProvider = avoidProvider;
+    }
     const choice = yield* Activity.make({
       name: `${work.operation}.agent`,
       success: AgentChoiceSchema,
@@ -5298,7 +5309,13 @@ const makeAgents: (
         Effect.gen(function* () {
           const { runId, operation } = work;
           const role = work.role ?? operation;
-          const domain = work.domain ?? "general";
+          const domain =
+            work.domain ??
+            (work.cwd === undefined
+              ? "general"
+              : yield* detectRepoDomain(work.cwd).pipe(
+                  Effect.mapError((cause) => new WorkflowError({ reason: cause.message })),
+                ));
           const raw = (yield* readConfig(host.env.userDir).pipe(
             Effect.mapError((cause) => new WorkflowError({ reason: String(cause) })),
           )).claude_subagents;
