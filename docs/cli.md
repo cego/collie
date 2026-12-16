@@ -279,7 +279,10 @@ and what its definition declares, under `metadata`, its `path` of Steps among it
       ],
       "options": [{ "name": "branch", "meaning": "Branch selection for mutating work, …" }],
       "success": { "schema": { "type": "string" }, "limits": [] },
-      "error": { "schema": { "$ref": "#/$defs/WorkflowErrorEncoded" }, "limits": [] },
+      "error": {
+        "schema": { "$ref": "#/$defs/WorkflowErrorEncoded" },
+        "limits": []
+      },
       "metadata": {
         "hints": { "plan": "work-source" },
         "selectable": ["feature", "…"],
@@ -949,7 +952,7 @@ by id, and anyone brings it back with `project_artefact_restore`.
 
 An agent reaches all of this through `collie_do`'s `project_create`, `project_set_repository`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow`,
-`task_unfollow`, `task_archive`, `task_restore`, `task_chat`, `manager_open`, `manager_set`, `manager_rotate`, `manager_tell` and `manager_reply`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
+`task_unfollow`, `task_archive`, `task_restore`, `task_chat`, `manager_open`, `manager_set`, `manager_rotate`, `manager_undo`, `manager_tell` and `manager_reply`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
 labels, and do not decide membership. A label you change is left alone.
 
 ```sh
@@ -961,12 +964,17 @@ collie project manager project-1a2b3c4d --set default
 collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
 collie project manager project-1a2b3c4d --pause
 collie project manager project-1a2b3c4d --rotate
+collie project manager project-1a2b3c4d --grant heal=ask --grant past_usage=ask
+collie project manager project-1a2b3c4d --log --json
+collie project manager project-1a2b3c4d --log --before log-41
+collie project manager project-1a2b3c4d --undo log-42
+collie act '{"kind":"stop","run":"run-1a2b3c4d"}' --why "it retries a dead endpoint" --evidence run-1a2b3c4d
 collie project tell project-1a2b3c4d "Refunds wait for Friday's release."
 ```
 
 `project manager` opens the Project's Manager on the Machine that owns the Project, or finds
-the one already live, and answers its terminal, harness, model, effort and the `hc attach`
-that opens it ([Project Managers](using.md#project-managers)). With `--set` it edits this
+the one already live, and answers its terminal, harness, model, effort, the `hc attach`
+that opens it, and its grants, each `own`, `ask` or `locked` for the three that stay yours ([Project Managers](using.md#project-managers)). With `--set` it edits this
 Project's override of the `manager.agent`, `manager.effort` and `manager.fallbacks`
 settings instead: `agent` names a harness or `harness/model`, `fallbacks` a comma list of
 the same, `effort=` with no value drops only the override's effort (an override left
@@ -978,10 +986,25 @@ paused, once resumed), and is
 refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
 `quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, and `--pause` and
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
+`--grant <kind>=own|ask`, repeatable, sets what the Manager does on its own for `start`,
+`follow_up`, `heal`, `answer` and `past_usage`, leaving the other grants as they are, and
+answers with every grant; `merge_default`, `release` and `stage` are refused, since they are
+always yours ([what a Manager does on its own](using.md#what-a-manager-does-on-its-own)).
+An agent may set a grant to `ask`; only you, or chat carrying your words, set one to `own`.
+`--log` reads the Project's [Manager log](using.md#the-manager-log), each act its Manager
+carried out on its own with its receipt and undo, newest first, 20 at a time. With `--json`,
+`entries` holds the page and `count` is the total across all pages. When more entries remain,
+`older` gives their count and `next` gives the entry id to pass to `--before <entry>`.
+`--undo <entry>` carries out the entry's undo as you, under the usual checks, once. Collie
+refuses a second undo, an entry with no undo, a target that has moved on (a Run already
+stopped, say) or an undo that would change nothing. The entry stays as it was.
+`collie act`'s `--why` and repeatable
+`--evidence`, and `collie_do`'s and `collie_propose`'s `why` and `evidence`, are kept on a
+Manager's entry; the `why` is also the audit line's `reason`, for a proposal and an act alike.
 `project tell` wakes it now with the words and what is held for it, and is refused while it
 is paused. The actions are `manager_open {project}`, `manager_set {project, agent?, effort?,
-fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?}` (`effort: null` and
-`quiet: null` clear them), `manager_rotate {project}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
+fallbacks?, default?, wake?: {routine?, quiet?, checkIn?}, paused?, grants?: {<kind>: own|ask}}` (`effort: null` and
+`quiet: null` clear them), `manager_rotate {project}`, `manager_undo {project, entry}`, `manager_tell {project, words?}` and `manager_reply {to, words}`, which puts a Manager's
 reply in the Flock's News.
 
 An agent's commands retain their Run's Task scope, with related Runs reachable through
@@ -1031,7 +1054,11 @@ collie run start review --input target=https://github.com/acme/app/pull/30 --inp
 collie run start review --input target=worktree --input plan= --input proves=
 collie run start implement --input plan=ENG-123 --input recovery= --input onto= --input then=
 collie run start plan --input goal="one registry" --input then= --input onto= --input workspace=projects-root
+collie run start revert-merge --mr https://gitlab.example.com/group/project/-/merge_requests/<iid>
 ```
+
+`--mr <ref>` is a shorthand for `--input mr=<ref>` on a Workflow that takes one, such as
+[`revert-merge`](workflows.md#revert-merge).
 
 `plan` takes `goal`, `then` and `onto`. `then=implement` builds the plan as soon as its tickets are
 written, with nothing asked of anyone; empty, its end menu is asked
@@ -1854,10 +1881,44 @@ is refused as Collie's own namespace, not a checkout
 `upgrade` — through the same `validate`, the same proposals journal and
 the same executors. It executes the request immediately, with no separate confirmation.
 Supply `request_id` and reuse it on retries to return the original receipt rather than
-repeat the action. With `escalate` naming a Task, nothing runs: the actions wait as that
-Task's Needs you, bound to each named Run's tree, until a human confirms or declines them,
-and the answer is posted on the Task. That is for a hard-to-reverse destructive choice; a
-reversible one is settled with `task_decision` and never asks. There is no arbitrary shell-command action for chat to run — but
+repeat the action.
+
+With `escalate`, nothing runs until you answer. For a hard-to-reverse destructive choice,
+an agent gives the Task id as `escalate` and puts the actions at the top level. They wait
+under **Needs you** for your yes (`collie confirm <id> --hash <hash>`) or no
+(`collie decline <id> --hash <hash>`). An agent settles a reversible technical choice with
+`task_decision` itself.
+
+A Manager can instead offer two to four choices. This example asks about one Task.
+
+```sh
+collie tools call collie_propose --input '{
+  "interpretation": "The review is split",
+  "actions": [],
+  "escalate": {
+    "task": "task-abc12345",
+    "question": "Get another review?",
+    "options": [
+      {"id":"review","title":"Review","detail":"Ask the team on the Task.","recommended":true,
+       "actions":[{"kind":"task_post","task":"task-abc12345","text":"Please review this change."}]},
+      {"id":"wait","title":"Wait","detail":"Leave the Task as it is."}
+    ]
+  }
+}'
+```
+
+Give either a `task` in the Manager's Project or its own `project` id. Give each option a
+distinct id, title and one-line detail, and mark exactly one `recommended`. Only the options
+carry actions. The reply and the Manager log show the question, choices, proposal id and
+hash. The hash binds all the options and the revisions of all named Runs.
+
+At a terminal, use `collie confirm <id> --hash <hash> --option review --words "Ask today"`.
+The words are optional. Chat carrying your words can send `confirm` with `proposal`, `hash`,
+`option` and optional `words` through `collie_do`. A yes without an option, including one
+from an older Desktop, returns the choices and leaves the question open. A changed Run
+requires fresh options. Decline as above to settle without choosing any option.
+
+There is no arbitrary shell-command action for chat to run — but
 `set_verification`, carried out in the same call with no yes, names a command Collie
 spawns itself at the gate, outside any agent's permission rules, and it may be `sh -c`
 anything. The merge request lists each check with its command, and that is where the human
@@ -3004,7 +3065,11 @@ Each record is kept with the Run's records in `host.db`. Under
           "api.p95": 41
         },
         "load": [3.1, 2.8, 2.5],
-        "memory": { "available": 41943040000, "total": 67108864000, "pressure": 0 },
+        "memory": {
+          "available": 41943040000,
+          "total": 67108864000,
+          "pressure": 0
+        },
         "at": "2026-10-28T12:07:19.029Z"
       }
     ],
@@ -3265,7 +3330,11 @@ Under `--json`, both answer with the same `data`:
     }
   ],
   "keep": [
-    { "kind": "worktree", "target": "/home/me/.herdr/worktrees/…", "reason": "uncommitted changes" }
+    {
+      "kind": "worktree",
+      "target": "/home/me/.herdr/worktrees/…",
+      "reason": "uncommitted changes"
+    }
   ],
   "bytes": 81920
 }
@@ -3465,7 +3534,11 @@ Under `--json`, the envelope is:
     "connections": [
       {
         "id": "gitlab",
-        "reading": { "state": "ok", "account": "mk", "detail": "gitlab.example as mk" }
+        "reading": {
+          "state": "ok",
+          "account": "mk",
+          "detail": "gitlab.example as mk"
+        }
       },
       {
         "id": "github",
@@ -3519,7 +3592,7 @@ checkouts it has, refusing it with its own reason (`invalid_input` or `needs_inp
 
 `pause` stops it firing; a Run it started that is still going goes on. `resume` fires it
 again from its next occurrence after now, never catching up on what fell while it was
-paused; resuming one that is not paused is `invalid_state`. `remove` removes it, and every
+paused; pausing one that is paused, or resuming one that is not, is `invalid_state`. `remove` removes it, and every
 Run it started stays. There is no edit: remove it and add it again.
 
 The host starts each occurrence as a fresh start is placed, in a Task of its own unless it
@@ -3571,7 +3644,11 @@ Machines that did not answer:
       "next": "2026-10-13T05:00:00.000Z",
       "last": {
         "occurrence": "2026-10-12T05:00:00.000Z",
-        "outcome": { "kind": "run", "run": "run-1a2b3c4d", "status": "complete" }
+        "outcome": {
+          "kind": "run",
+          "run": "run-1a2b3c4d",
+          "status": "complete"
+        }
       }
     }
   ],

@@ -386,7 +386,7 @@ const stored = (run: string) =>
       `.pipe(Effect.map(Arr.map((row) => ({ journal: row.journal, line: decodeBlob(row.line) })))),
       decisions: sql<Record<string, string | null>>`
         SELECT run, decision, prompt, options, answer, request, asker, answerer, asked, answered,
-          superseded, cause, superseder, messaged, revises, reached, shortfall, shipping
+          superseded, cause, superseder, messaged, revises, reached, shortfall, shipping, humans_say
         FROM collie_decisions WHERE run = ${run} ORDER BY asked, decision
       `,
     }),

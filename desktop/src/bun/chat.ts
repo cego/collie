@@ -56,6 +56,9 @@ import { nowIso } from "../../../src/time";
 import { TurnCost } from "./driver";
 import type { ChatDriver, ContentBlock, DriverContext } from "./driver";
 import {
+  answerEscalation,
+  guidedQuestions,
+  reasonOf,
   delivered,
   flockBatch,
   flockNewsText,
@@ -87,7 +90,7 @@ export interface FlockConversation {
     now: boolean,
     attachments?: ReadonlyArray<string>,
   ) => Stream.Stream<AguiEvent>;
-  readonly answer: (toolCallId: string, answers: Answers) => Effect.Effect<void>;
+  readonly answer: (toolCallId: string, answers: Answers) => Effect.Effect<void, string>;
   // WARNING: only the reply after the turn's last tool comes back; the rest stays in this conversation.
   readonly asked: (question: string) => Effect.Effect<Consulted>;
   readonly transcript: Effect.Effect<ReadonlyArray<ChatMessage>>;
@@ -606,13 +609,28 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     Effect.orElseSucceed(() => flockBatch([])),
   );
 
+  let showing: ReturnType<typeof guidedQuestions> = [];
+  const refreshQuestions = (batch: FlockBatch) => {
+    const next = guidedQuestions(batch);
+    if (
+      next.length === showing.length &&
+      Arr.every(next, (one, i) => one.message.id === showing[i]?.message.id)
+    ) {
+      return Effect.void;
+    }
+    showing = next;
+    return SubscriptionRef.set(changed, id);
+  };
+
   const speakFirst: Effect.Effect<void> = Effect.gen(function* () {
     if (!opts.proactive() || resting) {
       return;
     }
     const now = yield* Clock.currentTimeMillis;
     const warmCache = lastEnded !== undefined && now - lastEnded < Duration.toMillis(WARM);
-    const fresh = worthSpeaking(yield* waiting, spoken, warmCache);
+    const batch = yield* waiting;
+    yield* refreshQuestions(batch);
+    const fresh = worthSpeaking(batch, spoken, warmCache);
     if (fresh === null) {
       return;
     }
@@ -727,6 +745,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
             return Stream.make(refusal(ended));
           }
           const news = yield* waiting;
+          yield* refreshQuestions(news);
           const voice: Voice = { said: text };
           if (content.files.length > 0) {
             voice.files = content.files;
@@ -743,6 +762,20 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
       ),
     answer: (toolCallId, answers) =>
       Effect.suspend(() => {
+        if (Str.startsWith("escalation:")(toolCallId)) {
+          const asked = Option.getOrUndefined(
+            Arr.findFirst(showing, (one) => one.message.id === toolCallId),
+          );
+          if (asked === undefined) {
+            return Effect.fail("This Escalation is no longer waiting.");
+          }
+          return answerEscalation(flock, asked, answers[asked.escalation.question]).pipe(
+            Effect.provideContext(services),
+            Effect.mapError(reasonOf),
+            Effect.ensuring(Effect.flatMap(waiting, refreshQuestions)),
+            Effect.asVoid,
+          );
+        }
         const answered = asking.get(toolCallId);
         if (answered !== undefined) {
           return Deferred.succeed(answered, answers);
@@ -770,7 +803,10 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
         });
         return consulted;
       }),
-    transcript: Effect.suspend(() => drivers[heldOn]?.transcript(id) ?? Effect.succeed([])),
+    transcript: Effect.gen(function* () {
+      const kept = yield* drivers[heldOn]?.transcript(id) ?? Effect.succeed([]);
+      return [...kept, ...Arr.map(showing, (one) => one.message)];
+    }),
     conversations: Effect.suspend(() =>
       Effect.forEach(
         Arr.filter(Rec.toEntries(drivers), ([, driver]) => driver.installed),

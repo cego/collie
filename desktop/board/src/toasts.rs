@@ -35,6 +35,11 @@ impl Shown {
         !self.held && now - since >= TOAST_MS
     }
 
+    /// Starts its time again from the next ask.
+    pub fn restart(&mut self) {
+        self.since = None;
+    }
+
     /// Held while the pointer is on it, then a full time again from when it leaves.
     pub fn hold(&mut self, held: bool) {
         self.held = held;
@@ -48,7 +53,15 @@ impl App {
     /// Takes down every toast whose time is over; whether any went.
     pub fn expire_toasts(&mut self, now: f64) -> bool {
         let notices = self.board.notices.len();
-        self.board.notices.retain_mut(|n| !n.shown.over(now));
+        if self.board.dialog.is_some() {
+            // A dialog's scrim covers the toasts: their time starts once it closes.
+            self.board
+                .notices
+                .iter_mut()
+                .for_each(|n| n.shown.restart());
+        } else {
+            self.board.notices.retain_mut(|n| !n.shown.over(now));
+        }
         let gone = notices != self.board.notices.len();
         if gone {
             self.draw_receipts();

@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Predicate, Result, Schema, Struct } from "effect";
 import { VerifySpecSchema } from "./verify-spec";
-import { ProjectRef as ProjectRefSchema, QuietHours, CHECK_INS } from "./project";
+import { ProjectRef as ProjectRefSchema, QuietHours, CHECK_INS, Grant } from "./project";
 import { SavedStart } from "./schedule-model";
 import { stringifyJson } from "./json";
 
@@ -297,6 +297,12 @@ export const ActionSchema = Schema.Union([
     paused: Schema.optionalKey(
       Schema.Boolean.annotate({ description: "true stops its wakes and check-in; false resumes" }),
     ),
+    grants: Schema.optionalKey(
+      Schema.Record(Schema.String, Grant).annotate({
+        description:
+          "Manager grants to change, by kind (start, follow_up, heal, answer, past_usage): own lets it act on its own, ask makes it escalate. Only the human, or chat carrying their words, sets own; merge_default, release and stage are locked",
+      }),
+    ),
   }),
   Schema.Struct({
     kind: Schema.Literal("manager_tell"),
@@ -304,6 +310,13 @@ export const ActionSchema = Schema.Union([
     words: Schema.optionalKey(
       Schema.String.annotate({ description: "Sent with what is held; left out, it wakes it now" }),
     ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manager_undo"),
+    project: Schema.String.annotate({ description: "The Project's id" }),
+    entry: Schema.String.annotate({
+      description: "The Manager log entry to undo, by the id collie_handover lists",
+    }),
   }),
   Schema.Struct({
     kind: Schema.Literal("manager_rotate"),
@@ -527,6 +540,8 @@ export const ActionSchema = Schema.Union([
       kind: Schema.Literal(kind),
       machine: Schema.optionalKey(Schema.String),
       name: Schema.String,
+      added: Schema.optionalKey(Schema.String),
+      toggled: Schema.optionalKey(Schema.String),
     }),
   ),
   Schema.Struct({ kind: Schema.Literal("upgrade") }),
@@ -538,6 +553,26 @@ export const ActionSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("none"), why: Schema.String }),
 ]);
 export type Action = Schema.Schema.Type<typeof ActionSchema>;
+
+export const EscalationOption = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  detail: Schema.String,
+  recommended: Schema.optionalKey(Schema.Boolean),
+  actions: Schema.optionalKey(Schema.Array(ActionSchema)),
+});
+
+export const Escalate = Schema.Union([
+  Schema.String,
+  Schema.Struct({
+    task: Schema.optionalKey(Schema.String),
+    project: Schema.optionalKey(Schema.String),
+    question: Schema.String,
+    options: Schema.Array(EscalationOption),
+  }),
+]);
+export type Escalate = typeof Escalate.Type;
+export const decodeEscalation = Schema.decodeUnknownOption(Escalate, { onExcessProperty: "error" });
 export type ActionKind = Action["kind"];
 
 const KINDS: ReadonlySet<unknown> = new Set(

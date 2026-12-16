@@ -1,4 +1,6 @@
 import * as Arr from "effect/Array";
+import * as Predicate from "effect/Predicate";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Option, Path } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
@@ -25,6 +27,7 @@ import type { Action } from "../actions";
 import { err } from "../operations";
 import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
 import { callTool } from "../tools";
+import { logText } from "../manager-log";
 const line = (project: ProjectRecord) =>
   `${project.id}\t${project.name}${isStarred(project) ? "\tstarred" : ""}${
     isArchived(project) ? "\tarchived" : ""
@@ -581,6 +584,17 @@ const managerSet = (said: ReadonlyArray<string>) => {
   }
   return asked;
 };
+const GRANT_TAKES =
+  "--grant takes <kind>=own|ask, for start, follow_up, heal, answer or past_usage; merge_default, release and stage stay the human's.";
+const managerGrants = (said: ReadonlyArray<string>) => {
+  const grants = Arr.map(said, (one) => {
+    const [kind, value] = Arr.map(Str.split(one, "="), Str.trim);
+    return kind !== undefined && kind !== "" && (value === "own" || value === "ask")
+      ? ([kind, value] as const)
+      : null;
+  });
+  return Arr.every(grants, Predicate.isNotNull) ? Rec.fromEntries(grants) : null;
+};
 const manager = Command.make(
   "manager",
   {
@@ -588,6 +602,12 @@ const manager = Command.make(
     set: Flag.String("set").pipe(
       Flag.withDescription(
         "agent=<harness or harness/model>, effort=<effort> (empty drops it), fallbacks=<a, b> or default: this Project's override of the manager settings; routine=warm|next, quiet=HH:MM-HH:MM|none, check-in=off|30m|2h: when it wakes. Repeatable",
+      ),
+      Flag.atLeast(0),
+    ),
+    grant: Flag.String("grant").pipe(
+      Flag.withDescription(
+        "<kind>=own|ask: whether its Manager acts on its own or escalates, for start, follow_up, heal, answer and past_usage. Only the human sets own. Repeatable",
       ),
       Flag.atLeast(0),
     ),
@@ -605,66 +625,157 @@ const manager = Command.make(
       ),
       Flag.withDefault(false),
     ),
+    log: Flag.Boolean("log").pipe(
+      Flag.withDescription(
+        "Read its Manager log, newest first: each act it carried out on its own, with its receipt and undo",
+      ),
+      Flag.withDefault(false),
+    ),
+    before: Flag.String("before").pipe(
+      Flag.withDescription("With --log: read on from this entry's id"),
+      Flag.optional,
+    ),
+    undo: Flag.String("undo").pipe(
+      Flag.withDescription(
+        "Undo this Manager log entry: Collie carries out its inverse as you, under the usual checks",
+      ),
+      Flag.optional,
+    ),
     requestId: requestIdFlag,
   },
-  ({ project, set, pause, resume, rotate, requestId }) =>
-    mutating(
-      {
-        operation: rotate
-          ? "manager_rotate"
-          : set.length === 0 && !pause && !resume
-            ? "manager_open"
-            : "manager_set",
-        run: null,
-        args: { project, set: [...set], pause, resume, rotate },
-      },
-      requestId,
-      (env, id) =>
-        Effect.gen(function* () {
-          const asked = managerSet(set);
-          if (asked === null) {
-            return err("invalid_input", SET_TAKES);
-          }
-          if (pause && resume) {
-            return err("invalid_input", "--pause and --resume ask opposite things; give one.");
-          }
-          if (rotate && (set.length > 0 || pause || resume)) {
-            return err(
-              "invalid_input",
-              "--rotate goes alone; give --set, --pause or --resume apart.",
-            );
-          }
-          const paused = pause ? { paused: true } : resume ? { paused: false } : {};
-          const action = rotate
-            ? { kind: "manager_rotate" as const, project }
-            : set.length === 0 && !pause && !resume
-              ? { kind: "manager_open" as const, project }
-              : { kind: "manager_set" as const, project, ...asked, ...paused };
-          const answered = yield* asks(
-            env,
-            (client) => client.act({ actions: [action], request: id }),
-            yield* cliDoor(env),
-          );
-          if (!answered.ok) {
-            return answered;
-          }
-          const [done] = answered.value;
-          if (done === undefined || done.state !== "applied") {
-            return err("operation_failed", done?.note || "The host did not reach the Manager.");
-          }
-          if (done.manager === undefined) {
-            return { ok: true as const, data: { project }, human: done.note };
-          }
-          return {
-            ok: true as const,
-            data: { project, ...done.manager },
-            human: `${done.manager.terminal} (${done.manager.harness} · ${done.manager.model}, ${done.manager.effort} effort); attach with ${done.manager.attach}`,
-          };
-        }),
-    ),
+  ({ project, set, grant, pause, resume, rotate, log, before, undo, requestId }) =>
+    log
+      ? answering((env) =>
+          Effect.map(
+            asks(env, (client) =>
+              client.manager({ project, ...(Option.isSome(before) && { before: before.value }) }),
+            ),
+            (answered) => {
+              if (!answered.ok) {
+                return answered;
+              }
+              const page = answered.value.log ?? { entries: [], count: 0 };
+              const read: CommandResult = { ok: true, data: page, human: logText(project, page) };
+              return read;
+            },
+          ),
+        )
+      : Option.isSome(undo)
+        ? mutating(
+            { operation: "manager_undo", run: null, args: { project, entry: undo.value } },
+            requestId,
+            (env, id) =>
+              Effect.gen(function* () {
+                const answered = yield* asks(
+                  env,
+                  (client) =>
+                    client.act({
+                      actions: [{ kind: "manager_undo", project, entry: undo.value }],
+                      request: id,
+                    }),
+                  yield* cliDoor(env),
+                );
+                if (!answered.ok) {
+                  return answered;
+                }
+                const [done] = answered.value;
+                return done?.state === "applied"
+                  ? {
+                      ok: true as const,
+                      data: { project, entry: undo.value, ...done },
+                      human: done.note,
+                    }
+                  : err("operation_failed", done?.note || "The host did not undo it.");
+              }),
+          )
+        : mutating(
+            {
+              operation: rotate
+                ? "manager_rotate"
+                : set.length === 0 && grant.length === 0 && !pause && !resume
+                  ? "manager_open"
+                  : "manager_set",
+              run: null,
+              args: { project, set: [...set], grant: [...grant], pause, resume, rotate },
+            },
+            requestId,
+            (env, id) =>
+              Effect.gen(function* () {
+                const asked = managerSet(set);
+                if (asked === null) {
+                  return err("invalid_input", SET_TAKES);
+                }
+                const grants = managerGrants(grant);
+                if (grants === null) {
+                  return err("invalid_input", GRANT_TAKES);
+                }
+                if (pause && resume) {
+                  return err(
+                    "invalid_input",
+                    "--pause and --resume ask opposite things; give one.",
+                  );
+                }
+                if (rotate && (set.length > 0 || grant.length > 0 || pause || resume)) {
+                  return err(
+                    "invalid_input",
+                    "--rotate goes alone; give --set, --grant, --pause or --resume apart.",
+                  );
+                }
+                const paused = pause ? { paused: true } : resume ? { paused: false } : {};
+                const action = rotate
+                  ? { kind: "manager_rotate" as const, project }
+                  : set.length === 0 && grant.length === 0 && !pause && !resume
+                    ? { kind: "manager_open" as const, project }
+                    : {
+                        kind: "manager_set" as const,
+                        project,
+                        ...asked,
+                        ...paused,
+                        ...(grant.length > 0 && { grants }),
+                      };
+                const answered = yield* asks(
+                  env,
+                  (client) => client.act({ actions: [action], request: id }),
+                  yield* cliDoor(env),
+                );
+                if (!answered.ok) {
+                  return answered;
+                }
+                const [done] = answered.value;
+                if (done === undefined || done.state !== "applied") {
+                  return err(
+                    "operation_failed",
+                    done?.note || "The host did not reach the Manager.",
+                  );
+                }
+                if (done.manager === undefined) {
+                  return {
+                    ok: true as const,
+                    data: { project, ...(done.grants !== undefined && { grants: done.grants }) },
+                    human: done.note,
+                  };
+                }
+                const grantsSaid =
+                  done.grants === undefined
+                    ? ""
+                    : `\ngrants: ${Arr.join(
+                        Arr.map(Rec.toEntries(done.grants), ([kind, grant]) => `${kind} ${grant}`),
+                        ", ",
+                      )}`;
+                return {
+                  ok: true as const,
+                  data: {
+                    project,
+                    ...done.manager,
+                    ...(done.grants !== undefined && { grants: done.grants }),
+                  },
+                  human: `${done.manager.terminal} (${done.manager.harness} · ${done.manager.model}, ${done.manager.effort} effort); attach with ${done.manager.attach}${grantsSaid}`,
+                };
+              }),
+          ),
 ).pipe(
   Command.withDescription(
-    "Open a Project's Manager on its host, or find the one already live, and say how to attach; --set edits which agent it runs on and when it wakes, --pause and --resume stop and restart its wakes, --rotate starts it a fresh session",
+    "Open a Project's Manager on its host, or find the one already live, and say how to attach; --set edits which agent it runs on and when it wakes, --grant what it may do on its own, --pause and --resume stop and restart its wakes, --rotate starts it a fresh session",
   ),
 );
 const tell = Command.make(

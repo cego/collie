@@ -21,6 +21,7 @@ use collie_desktop_protocol::generated::{About, LostState};
 pub use dialogs::dialog;
 pub(crate) use dialogs::form as question_form;
 pub use model::{Flock, Placed, Shown};
+pub use new_project::dialog as new_project_dialog;
 pub use view::{view, view_in};
 
 use crate::App;
@@ -282,6 +283,8 @@ pub struct Board {
     told: usize,
     /// Needs you only: every card that does not need the human is dimmed.
     pub needs_only: bool,
+    /// The folds of the Done list that are open, by key.
+    pub done_open: std::collections::HashSet<String>,
     /// The board's width, for its columns.
     pub width: f32,
     /// The column width last drawn, so a change of it lands at once rather than springing.

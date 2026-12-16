@@ -268,6 +268,66 @@ fn a_search_and_a_chosen_project_reach_every_machines_request() {
 }
 
 #[test]
+fn archived_projects_and_task_facts_stay_readable_beside_chat_and_sidebar() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    press(&mut runtime, "nav-archived");
+    let task = archived("inst-pc", "t1", "Handle duplicate refunds", 2.0, "r-1");
+    harness
+        .fake
+        .answer("finishedTasks", Ok(page(vec![task], None)));
+    runtime.state.nav.chat.set_open(true);
+    runtime.state.nav.rail = Some(false);
+    runtime.set_viewport((960.0, 720.0), 1.0);
+    settle(&harness, &mut runtime);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let elements = runtime.elements();
+    for (row, words) in [
+        ("archived-project-inst-pc-project-ledger", "Ledger"),
+        ("archived-task-inst-pc-t1", "no merge request"),
+    ] {
+        let line = elements
+            .iter()
+            .find(|e| e.path.contains(row) && e.text.as_deref().is_some_and(|s| s.contains(words)))
+            .unwrap_or_else(|| panic!("missing {words}"));
+        assert!(
+            line.rect[2] >= 40.0,
+            "{words} squeezed into {:?}",
+            line.rect
+        );
+    }
+}
+
+#[test]
+fn archived_task_facts_line_up_with_their_column_headings() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    press(&mut runtime, "nav-archived");
+    let task = ended(
+        archived("inst-pc", "t1", "Handle duplicate refunds", 2.0, "r-1"),
+        Some("merged"),
+        Some("!12"),
+        "age",
+    );
+    harness
+        .fake
+        .answer("finishedTasks", Ok(page(vec![task], None)));
+    settle(&harness, &mut runtime);
+    let elements = runtime.elements();
+    let left = |text: &str| {
+        elements
+            .iter()
+            .find(|e| e.path.contains("archived-page") && e.text.as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("missing {text}"))
+            .rect[0]
+    };
+    for (heading, value) in [("Project", "Payments"), ("Ending", "Merged"), ("MR", "!12")] {
+        assert!((left(heading) - left(value)).abs() < 1.0, "{heading}");
+    }
+}
+
+#[test]
 fn an_archived_task_says_how_it_ended_and_why_it_was_archived() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness);
@@ -415,6 +475,58 @@ fn an_archived_task_opens_on_its_overview_and_back_returns_to_the_page() {
         "Back returns to the page as it was, without reading it again"
     );
     assert_eq!(asked(&harness).len(), 2);
+}
+
+#[test]
+fn an_archived_tasks_crumbs_keep_one_height_and_place_on_every_tab() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness);
+    press(&mut runtime, "nav-archived");
+    harness.fake.answer("finishedTasks", Ok(page(vec![], None)));
+    harness.fake.answer(
+        "finishedTasks",
+        Ok(page(
+            vec![archived(
+                "inst-pc",
+                "t1",
+                "Show why a Run waits in collie status, and which Step it waits on",
+                2.0,
+                "r-build",
+            )],
+            None,
+        )),
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "archived-open-inst-pc-t1");
+    harness.fake.push("runDetail", Ok(settled("r-build")));
+    settle(&harness, &mut runtime);
+    let crumbs = |runtime: &Runtime<App>| -> Vec<[f32; 4]> {
+        ["crumb-board", "crumb-project", "crumb-task"]
+            .iter()
+            .map(|key| {
+                runtime
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(*key) && !e.exiting)
+                    .unwrap_or_else(|| panic!("no {key}"))
+                    .rect
+            })
+            .collect()
+    };
+    let on_overview = crumbs(&runtime);
+    press(&mut runtime, "tab-review");
+    let on_review = crumbs(&runtime);
+    for rects in [&on_overview, &on_review] {
+        assert!(
+            rects.iter().all(|r| (r[3] - rects[0][3]).abs() < 0.5),
+            "one height: {rects:?}"
+        );
+    }
+    assert_eq!(
+        (on_overview[2][0], on_overview[2][2]),
+        (on_review[2][0], on_review[2][2]),
+        "the Task's crumb is drawn in the same place, type and padding"
+    );
 }
 
 #[test]

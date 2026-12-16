@@ -1218,12 +1218,7 @@ impl App {
     pub fn step_work(&self) -> Option<StepWork<'_>> {
         let record = self.record.open.as_ref()?;
         let map = self.flow.as_ref()?;
-        let spot = map.selected.clone().or_else(|| {
-            map.flow.current.as_ref().map(|c| flow::Spot {
-                run: c.run.clone(),
-                node: c.node.clone(),
-            })
-        })?;
+        let spot = map.inspected()?;
         let parent = flow::node_at(&map.flow, &spot)?;
         let node = record
             .entry
@@ -2155,8 +2150,8 @@ pub fn run_diff(client: &Client, installation: &str, run: &str) -> Result<String
         .collect())
 }
 
-pub(crate) fn flow_of(board: &mut App) -> &mut flow::FlowMap {
-    board.flow.as_mut().expect("a Flow map")
+pub(crate) fn flow_of(board: &mut App) -> Option<&mut flow::FlowMap> {
+    board.flow.as_mut()
 }
 
 /// What ran `agent`, as its Run's record says: "harness · model", "default" for the harness's own.

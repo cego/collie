@@ -18,13 +18,14 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { IntentSeedSchema } from "./intent-model";
+import { stringifyJson } from "./json";
 import { DescriptionSources, ProjectAbout, SharedBranches } from "./project-model";
 import { ScheduleChange, ScheduleChanged, ScheduleListing } from "./schedule-model";
 import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { ManagerOverride, ProjectOrigin, ProjectRef } from "./project";
+import { ManagerGrants, ManagerOverride, ProjectOrigin, ProjectRef } from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
@@ -45,7 +46,7 @@ import { ConnectionLogin, HostConnections } from "./connection-model";
 import { HostDefinitions, SharedDefinition } from "./definitions-model";
 import { VerifySpecSchema } from "./verify-model";
 import { OwnInventory, OwnWords } from "./own-words-model";
-import { MERGE_POLL_MS, ShippingAction, ShippingGo } from "./shipping";
+import { MERGE_POLL_MS, ShipGrant, ShippingAction, ShippingGo } from "./shipping";
 import { agoMs, agoShort, spanned } from "./time";
 
 const STATE_ORDER = [
@@ -119,6 +120,8 @@ export const Solution = Schema.Struct({
   title: Schema.String,
   detail: Schema.optionalKey(Schema.String),
   recommended: Schema.optionalKey(Schema.Boolean),
+  shipping: Schema.optionalKey(ShippingAction),
+  humansSay: Schema.optionalKey(ShipGrant),
 });
 export type Solution = typeof Solution.Type;
 
@@ -131,6 +134,17 @@ export const RecordedSolution = Schema.Union([
     }),
   ),
 ]);
+
+// WARNING: the engine settles an answer with this, so admission must judge the same option.
+export const namedOption = <O extends { readonly id: string; readonly title: string }>(
+  options: ReadonlyArray<O>,
+  value: string,
+) => {
+  const said = Str.toLowerCase(value);
+  return Arr.findFirst(options, (option) => Str.toLowerCase(option.id) === said).pipe(
+    Option.orElse(() => Arr.findFirst(options, (option) => Str.toLowerCase(option.title) === said)),
+  );
+};
 
 export const AuthoredSolution = Schema.Union([
   Schema.String.pipe(
@@ -200,7 +214,40 @@ export const Question = Schema.Struct({
 });
 export type Question = typeof Question.Type;
 
+const PresentedOption = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  detail: Schema.String,
+  recommended: Schema.optionalKey(Schema.Boolean),
+  actions: Schema.optionalKey(Schema.Array(Schema.Json)),
+}).annotate({ identifier: "EscalationOption" });
+
+export const optionDetail = ({ detail, actions }: typeof PresentedOption.Type) =>
+  actions === undefined || actions.length === 0 ? detail : `${detail} ${stringifyJson(actions)}`;
+
+export const optionLine = (one: typeof PresentedOption.Type) =>
+  `  ${one.id}: ${one.title}${one.recommended ? " (Recommended)" : ""} — ${optionDetail(one)}`;
+
+export const Escalation = Schema.Struct({
+  proposal: Schema.String,
+  hash: Schema.String,
+  project: Schema.optionalKey(Schema.String),
+  task: Schema.optionalKey(Schema.String),
+  question: Schema.String,
+  options: Schema.Array(PresentedOption),
+  recommended: Schema.optionalKey(Schema.String),
+  answered: Schema.optionalKey(
+    Schema.Struct({
+      at: Schema.String,
+      by: Schema.String,
+      option: Schema.NullOr(Schema.String),
+      words: Schema.optionalKey(Schema.String),
+    }).annotate({ identifier: "EscalationAnswer" }),
+  ),
+}).annotate({ identifier: "Escalation" });
+
 export const Proposal = Schema.Struct({
+  escalation: Schema.optionalKey(Escalation),
   kind: Schema.Literal("proposal"),
   id: Schema.String,
   hash: Schema.String,
@@ -621,7 +668,12 @@ export const TaskView = Schema.Struct({
   approval: Schema.optionalKey(TaskApproval),
   // WARNING: absent where its work goes to the default branch, or its host is older.
   target: Schema.optionalKey(
-    Schema.Struct({ branch: Schema.String, shared: Schema.optionalKey(Schema.String) }),
+    Schema.Struct({
+      branch: Schema.String,
+      shared: Schema.optionalKey(Schema.String),
+      // WARNING: the revert merge request that last merged over its work, where one did.
+      reverted: Schema.optionalKey(Schema.Struct({ mr: Schema.String })),
+    }),
   ),
   // WARNING: present only while the Task's chat terminal is live on core.
   chat: Schema.optionalKey(TaskChat),
@@ -663,6 +715,69 @@ const ManagerRotated = Schema.Struct({
   cause: Schema.Literals(MANAGER_ROTATIONS).annotate({ identifier: "ManagerRotation" }),
 }).annotate({ identifier: "ManagerRotated" });
 export type ManagerWokenBy = (typeof MANAGER_WOKEN_BY)[number];
+const ManagerOutOfUsage = Schema.Struct({ until: Schema.optionalKey(Schema.String) }).annotate({
+  identifier: "ManagerOutOfUsage",
+});
+export const ManagerLogReceipt = Schema.Struct({
+  request: Schema.String,
+  state: Schema.String,
+  note: Schema.String,
+  run: Schema.optionalKey(Schema.String),
+  task: Schema.optionalKey(Schema.String),
+  installation: Schema.optionalKey(Schema.String),
+  filed: Schema.optionalKey(Schema.Array(FilingSchema)),
+  revision: Schema.optionalKey(RunRevision),
+}).annotate({ identifier: "ManagerLogReceipt" });
+
+export const LoggedAction = Schema.StructWithRest(Schema.Struct({ kind: Schema.String }), [
+  Schema.Record(Schema.String, Schema.Json),
+]);
+
+export const ManagerLogEntry = Schema.Struct({
+  id: Schema.String,
+  at: Schema.String,
+  kind: Schema.Literals(["acted", "escalated"]),
+  escalation: Schema.optionalKey(Escalation),
+  act: Schema.optionalKey(LoggedAction),
+  grant: Schema.optionalKey(Schema.String),
+  task: Schema.optionalKey(Schema.String),
+  run: Schema.optionalKey(Schema.String),
+  why: Schema.optionalKey(Schema.String),
+  evidence: Schema.Array(Schema.String),
+  receipt: Schema.optionalKey(ManagerLogReceipt),
+  ran: Schema.optionalKey(Schema.String),
+  undo: Schema.optionalKey(
+    Schema.Struct({
+      label: Schema.String,
+      action: LoggedAction,
+      expect: Schema.optionalKey(Schema.String),
+    }).annotate({
+      identifier: "ManagerUndo",
+    }),
+  ),
+  undone: Schema.optionalKey(
+    Schema.Struct({ at: Schema.String, by: Schema.String, receipt: ManagerLogReceipt }).annotate({
+      identifier: "ManagerUndone",
+    }),
+  ),
+}).annotate({ identifier: "ManagerLogEntry" });
+export type ManagerLogEntry = typeof ManagerLogEntry.Type;
+
+export const ManagerLogPage = Schema.Struct({
+  entries: Schema.Array(ManagerLogEntry),
+  count: Schema.Int,
+  next: Schema.optionalKey(Schema.String),
+  older: Schema.optionalKey(Schema.Int),
+}).annotate({ identifier: "ManagerLogPage" });
+export type ManagerLogPage = typeof ManagerLogPage.Type;
+
+export const ManagerLogMarker = Schema.Struct({
+  latest: Schema.String,
+  count: Schema.Int,
+  revision: Schema.Int,
+}).annotate({ identifier: "ManagerLogMarker" });
+export type ManagerLogMarker = typeof ManagerLogMarker.Type;
+
 export const ProjectView = Schema.Struct({
   installation: Schema.String,
   id: Schema.String,
@@ -684,7 +799,6 @@ export const ProjectView = Schema.Struct({
   origin: Schema.optionalKey(ProjectOrigin),
   // WARNING: when the description last changed, never its text: projectAbout reads that.
   described_at: Schema.optionalKey(Schema.String),
-  // WARNING: absent where this host serves no Manager for it; Desktop then draws the Project chat.
   manager: Schema.optionalKey(
     Schema.Struct({
       terminal: Schema.String,
@@ -715,8 +829,16 @@ export const ProjectView = Schema.Struct({
         }),
       ),
       rotated: Schema.optionalKey(ManagerRotated),
+      grants: Schema.optionalKey(ManagerGrants),
+      outOfUsage: Schema.optionalKey(ManagerOutOfUsage),
+      log: Schema.optionalKey(ManagerLogMarker),
     }).annotate({ identifier: "ProjectManager" }),
   ),
+  // WARNING: also beside manager, so a Protocol 5 reader of a Project with no live Manager still decodes it.
+  grants: Schema.optionalKey(ManagerGrants),
+  // WARNING: its Manager's first choice has no room and past_usage is ask, so nothing is woken until usage returns.
+  outOfUsage: Schema.optionalKey(ManagerOutOfUsage),
+  log: Schema.optionalKey(ManagerLogMarker),
 });
 export type ProjectView = typeof ProjectView.Type;
 export const ProjectSuggestion = Schema.Struct({
@@ -1584,6 +1706,7 @@ export const Controlled = Schema.Struct({
   detail: Schema.String,
   left: Schema.Array(Schema.String),
   closed: Schema.optionalKey(Schema.Array(Schema.String)),
+  changed: Schema.optionalKey(Schema.Boolean),
 });
 
 // WARNING: a stop that could not make an agent Quiet is a failed operation, never 'Stopped'.
@@ -1726,6 +1849,8 @@ export const ActionResult = Schema.Struct({
   receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
   chat: Schema.optionalKey(TaskChatOpened),
   manager: Schema.optionalKey(ManagerOpened),
+  // WARNING: every kind the Project keeps, its own and a later host's, with each known one's effective value.
+  grants: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   run: Schema.optionalKey(Schema.String),
 });
 export type ActionResult = typeof ActionResult.Type;
@@ -1788,7 +1913,9 @@ export const Declaration = Schema.Struct({
   attachments: Schema.optionalKey(Schema.Array(Schema.String)),
   // WARNING: the Project whose Manager speaks; it only narrows, so a channel naming one grants itself nothing.
   project: Schema.optionalKey(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+  why: Schema.optionalKey(Schema.String),
   stamp: Schema.optionalKey(Schema.String),
+  step: Schema.optionalKey(Schema.String),
 });
 export type Declaration = typeof Declaration.Type;
 
@@ -1811,6 +1938,7 @@ export const NewsReceipt = Schema.Literals(["read", "sent", "uncertain"]);
 export const NewsBatch = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
+      escalation: Schema.optionalKey(Escalation),
       key: Schema.String,
       run: Schema.String,
       text: Schema.String,
@@ -1872,6 +2000,7 @@ export const ManagerReport = Schema.Struct({
     checkIn: Schema.optionalKey(Schema.Literals(["off", "30m", "2h"])),
     paused: Schema.optionalKey(Schema.Boolean),
   }),
+  log: Schema.optionalKey(ManagerLogPage),
 });
 
 export const newsItemText = ({ text, project }: (typeof NewsBatch.Type)["items"][number]) =>
@@ -1922,6 +2051,9 @@ export const FLOCK_READS = [
   "collie_linear",
   "collie_backlog",
   "collie_project",
+  "collie_report",
+  "collie_definitions",
+  "collie_installation",
 ] as const;
 
 export const ShellResult = Schema.Struct({
@@ -2186,6 +2318,8 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   Rpc.make("confirm", {
     payload: {
+      option: Schema.optionalKey(Schema.String),
+      words: Schema.optionalKey(Schema.String),
       proposal: Schema.String,
       hash: Schema.String,
       request: Schema.String,
@@ -2201,8 +2335,9 @@ export const FrontDoorRpcs = RpcGroup.make(
       interpretation: Schema.String,
       actions: Schema.Array(Schema.Json),
       request: Schema.String,
-      // WARNING: names the Task a destructive choice is about; its actions wait for the operator's confirm.
-      escalate: Schema.optionalKey(Schema.String),
+      escalate: Schema.optionalKey(Schema.Json),
+      why: Schema.optionalKey(Schema.String),
+      evidence: Schema.optionalKey(Schema.Array(Schema.String)),
     },
     success: SteerOutcome,
   }),
@@ -2210,6 +2345,8 @@ export const FrontDoorRpcs = RpcGroup.make(
     payload: {
       actions: Schema.Array(Schema.Json),
       request: Schema.String,
+      why: Schema.optionalKey(Schema.String),
+      evidence: Schema.optionalKey(Schema.Array(Schema.String)),
       shown: Schema.optional(RunRevision),
     },
     success: Schema.Array(ActionResult),
@@ -2446,7 +2583,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
   Rpc.make("manager", {
-    payload: { project: Schema.String },
+    payload: {
+      project: Schema.String,
+      before: Schema.optionalKey(Schema.String),
+      limit: Schema.optionalKey(Schema.Int),
+    },
     success: ManagerReport,
     error: HostRefused,
   }),
@@ -3608,6 +3749,9 @@ export interface ProjectFacts {
   readonly origin?: ProjectOrigin | undefined;
   readonly described_at?: string | undefined;
   readonly manager?: ProjectView["manager"];
+  readonly grants?: ProjectView["grants"];
+  readonly outOfUsage?: ProjectView["outOfUsage"];
+  readonly log?: ProjectView["log"];
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3655,7 +3799,15 @@ export function projectViews(options: {
       project.described_at === undefined
         ? linked
         : { ...linked, described_at: project.described_at };
-    return project.manager === undefined ? described : { ...described, manager: project.manager };
+    const state = {
+      ...(project.grants !== undefined && { grants: project.grants }),
+      ...(project.outOfUsage !== undefined && { outOfUsage: project.outOfUsage }),
+      ...(project.log !== undefined && { log: project.log }),
+    };
+    const managed: ProjectView = { ...described, ...state };
+    return project.manager === undefined
+      ? managed
+      : { ...managed, manager: { ...project.manager, ...state } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

@@ -33,6 +33,7 @@ export const AuditLine = Schema.Struct({
     said: Schema.optionalKey(Schema.String),
     attachments: Schema.optionalKey(Schema.Array(Schema.String)),
     schedule: Schema.optionalKey(ScheduledBy),
+    project: Schema.optionalKey(Schema.Struct({ installation: Schema.String, id: Schema.String })),
   }),
   reason: Schema.optionalKey(Schema.String),
   asked: Schema.optionalKey(Schema.Json),
@@ -72,6 +73,19 @@ export const startedBy = (
     : run.id;
   return `Started by ${run.parent} as ${invocation}`;
 };
+
+export const askerKey = (who: {
+  readonly origin: FrontDoor;
+  readonly from?: Where | undefined;
+  readonly project?: { readonly installation: string; readonly id: string } | undefined;
+}) =>
+  who.project !== undefined
+    ? `manager:${who.project.installation}/${who.project.id}`
+    : who.from?.agent !== undefined
+      ? `agent:${who.from.agent}`
+      : who.origin === "agent"
+        ? "agent"
+        : "human";
 
 export const whoActed = (actor: AuditLine["actor"]) =>
   actor.from?.agent ?? STARTED_FROM[actor.origin] ?? actor.origin;
@@ -208,6 +222,7 @@ export const recordAudit = Effect.fn("Audit.record")(function* <A, I extends Sch
     readonly from?: Where | undefined;
     readonly schedule?: ScheduledBy | undefined;
     readonly reason?: string | undefined;
+    readonly why?: string | undefined;
     readonly asked?: Schema.Json | undefined;
     readonly result: Schema.Codec<A, I>;
     readonly value: A;
@@ -223,8 +238,9 @@ export const recordAudit = Effect.fn("Audit.record")(function* <A, I extends Sch
     result: yield* Schema.encodeEffect(line.result)(line.value).pipe(Effect.orDie),
   };
   let full = written;
-  if (line.reason !== undefined) {
-    full = { ...full, reason: line.reason };
+  const reason = line.reason ?? line.why;
+  if (reason !== undefined && reason !== "") {
+    full = { ...full, reason };
   }
   if (line.asked !== undefined) {
     full = { ...full, asked: line.asked };
@@ -262,6 +278,7 @@ const recorded = Effect.fn("Audit.recorded")(function* <A, I extends Schema.Json
     readonly from?: Where | undefined;
     readonly schedule?: ScheduledBy | undefined;
     readonly reason?: string | undefined;
+    readonly why?: string | undefined;
     readonly asked?: Schema.Json | undefined;
     readonly result: Schema.Codec<A, I>;
     // WARNING: an answer that is not final is kept only for a line that says how to carry on with it.
@@ -280,6 +297,12 @@ const recorded = Effect.fn("Audit.recorded")(function* <A, I extends Schema.Json
       return yield* new RequestConflict({
         request: line.request,
         reason: `request "${line.request}" was already ${prior.operation}, not ${line.operation}`,
+      });
+    }
+    if (askerKey(prior.actor) !== askerKey(line)) {
+      return yield* new RequestConflict({
+        request: line.request,
+        reason: `request "${line.request}" was already used by ${whoActed(prior.actor)}, so it cannot be asked again by another`,
       });
     }
     if (prior.asked !== undefined && !sameJson(prior.asked, line.asked ?? null)) {
@@ -317,6 +340,7 @@ export const once = Effect.fn("Audit.once")(function* <A, I extends Schema.Json,
     readonly from?: Where | undefined;
     readonly schedule?: ScheduledBy | undefined;
     readonly reason?: string | undefined;
+    readonly why?: string | undefined;
     readonly asked?: Schema.Json | undefined;
     readonly result: Schema.Codec<A, I>;
     readonly settles?: (value: A) => boolean | undefined;

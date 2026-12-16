@@ -4,6 +4,7 @@
 
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::{App, view};
+use collie_desktop_protocol::rpc::Notice;
 use rune::{AppSpec, Env, Key, KeyEvent, Runtime};
 use serde_json::{Value, json};
 
@@ -401,7 +402,9 @@ fn review_test_on(app: &mut App) -> Harness<App> {
         "unreadable": null, "reviews": [{"installation": "inst-build", "run": "r1", "workflow": "implement",
             "source": "review", "agent": null, "synthesis": false, "revision": "1a2b3c4d", "change": null,
             "verdict": "nothing blocking", "findings": 2.0, "open": 0.0, "unavailable": null,
-            "reviewed": null, "located": []}]})));
+            "reviewed": "mr:gitlab.example.com/payments/refunds!7", "located": [{"severity": "minor",
+                "title": "Log the refused replay", "file": "src/refunds.rs", "line": 2.0, "end": 4.0,
+                "side": "new", "detail": null, "quote": "if seen(id) {", "head": "1a2b3c4d"}]}]})));
     harness.fake.answer("offers", Ok(review_offers()));
     let patch = "--- a/src/refunds.rs\n+++ b/src/refunds.rs\n@@ -1,3 +1,5 @@\n fn refund(id: &str) {\n-    pay(id);\n+    if seen(id) {\n+        return;\n+    }\n+    pay(id);\n }\n";
     harness.fake.answer(
@@ -525,6 +528,16 @@ fn usage(app: &mut App) {
     harness.settle(app);
 }
 
+fn usage_accounts(app: &mut App) {
+    usage(app);
+    app.nav.rail = Some(false);
+    let machines = &mut app.pages.usage.machines;
+    machines[0].readings.truncate(1);
+    let office = &mut machines[1].readings[0];
+    office.account = Some("org:office".into());
+    office.account_label = Some("office@example.com".into());
+}
+
 fn machines(app: &mut App) {
     let pc = json!({ "profile": "local", "name": "mk-pc" });
     let vm = json!({ "profile": "p-vm", "name": "vm-mk", "target": "mk@vm-mk" });
@@ -577,6 +590,33 @@ fn machines(app: &mut App) {
     harness.settle(app);
 }
 
+fn machines_related(app: &mut App) {
+    machines(app);
+    let task = |id: &str, name: &str| {
+        json!({"id": id, "name": name, "project": "content", "state": "active", "steps": [],
+            "sentence": format!("{name} is under way."), "age": "5m", "drift": null,
+            "held": null, "heldBy": null, "decision": null, "agents": [], "children": [],
+            "mr": null, "branch": null, "disposition": null, "landed": false, "ended": null,
+            "mrState": null, "planReady": false, "offer": null, "run": format!("r-{id}"),
+            "runs": [format!("r-{id}")], "at": 1.0})
+    };
+    for (seq, (id, name)) in [
+        ("t1", "Strapi prod seeder"),
+        ("t2", "Nightly evidence sweep"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.apply(
+            serde_json::from_value(json!({
+                "machine": {"installation": "i-pc", "profile": "local", "name": "mk-pc"},
+                "message": {"_tag": "Upsert", "seq": seq + 1, "task": task(id, name)},
+            }))
+            .unwrap(),
+        );
+    }
+}
+
 fn machines_checks(app: &mut App) {
     machines(app);
     app.pages.machines.checks.insert("p-vm".into());
@@ -614,6 +654,18 @@ fn settings(app: &mut App) {
     harness.fake.push(
         "slackUser",
         Ok(json!({ "signedIn": null, "trouble": null })),
+    );
+    harness.settle(app);
+}
+
+fn update_ready(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.listen_updates();
+    harness.fake.push(
+        "updates",
+        Ok(json!({ "version": "1.61.0", "news": { "_tag": "Ready", "version": "1.62.0" } })),
     );
     harness.settle(app);
 }
@@ -1112,6 +1164,75 @@ fn settings_notifications(app: &mut App) {
     app.pages.settings.section = "Notifications".into();
 }
 
+/// The board with a session's worth of notifications posted, short and long.
+fn notifications(app: &mut App) {
+    board(app);
+    let said = [
+        ("Needs you", "Release · #832 asks a question"),
+        (
+            "Parked",
+            "Keep editorial game lists in Content parked: the build could not reach the database \
+             after three tries, and its Heal is waiting on a human to restart the stage",
+        ),
+        ("Landed", "Employee Agent Gateway PM tick"),
+        (
+            "Review ready",
+            "Plan Release set stacked merge request retarget and empty tag fix",
+        ),
+    ];
+    for at in 0..24 {
+        let (title, body) = said[at % said.len()];
+        app.notified(Notice {
+            title: title.into(),
+            body: body.into(),
+            silent: false,
+        });
+    }
+}
+
+/// The board with the chat in its own window.
+fn chat_popped(app: &mut App) {
+    board(app);
+    app.chat.popped = true;
+    collie_desktop_chat::Host::popped(app, true);
+}
+
+fn chat_popped_pane(app: &mut App) {
+    chat_popped(app);
+    app.chat.pop = Some(Box::new(|_| {}));
+    app.nav.chat.set_open(true);
+}
+
+fn artefacts_none(app: &mut App) {
+    board(app);
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.open_page(collie_desktop_board::shell::Page::Artefacts);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(json!({"items": [], "next": null, "complete": true,
+            "machines": [{"installation": "inst-local", "machine": "Local", "state": "searched",
+                "reason": null, "runs": 3, "indexed": 3}]})),
+    );
+    harness.settle(app);
+}
+
+fn notifications_docked(app: &mut App) {
+    notifications(app);
+    app.nav.chat.set_open(true);
+}
+
+fn chat_docked(app: &mut App) {
+    board(app);
+    app.nav.chat.set_open(true);
+}
+
+fn notifications_popped(app: &mut App) {
+    notifications(app);
+    app.chat.popped = true;
+    collie_desktop_chat::Host::popped(app, true);
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 #[test]
@@ -1162,11 +1283,13 @@ const SCENES: &[Scene] = &[
     ("review-test-tray", review_test_tray),
     ("review-test-send-back", review_test_send_back),
     ("usage", usage),
+    ("usage-accounts", usage_accounts),
     ("machines", machines),
     ("machines-checks", machines_checks),
     ("settings", settings),
     ("settings-chat-closed", settings_chat_closed),
     ("settings-notifications", settings_notifications),
+    ("update-ready", update_ready),
     ("schedules", schedules),
     ("parked", parked),
     ("guidance", guidance),
@@ -1184,17 +1307,29 @@ const SCENES: &[Scene] = &[
     ("move-to-project", move_to_project),
     ("project", project),
     ("project-about", project_about),
+    ("project-long-about", project_long_about),
+    ("project-long-task", project_long_task),
     ("project-guidance", project_guidance),
     ("project-backlog", project_backlog),
     ("project-backlog-linear", project_backlog_linear),
     ("project-backlog-unreadable", project_backlog_unreadable),
     ("project-manager", project_manager),
+    ("project-manager-log", project_manager_log),
+    ("project-manager-grants", project_manager_grants),
     ("project-manager-fallback", project_manager_fallback),
     ("project-rail", project_rail),
     ("settings-board", settings_board),
     ("receipt", receipt),
     ("new-project", new_project),
     ("new-project-changed", new_project_changed),
+    ("notifications", notifications),
+    ("notifications-popped", notifications_popped),
+    ("chat-popped", chat_popped),
+    ("chat-popped-pane", chat_popped_pane),
+    ("machines-related", machines_related),
+    ("artefacts-none", artefacts_none),
+    ("notifications-docked", notifications_docked),
+    ("chat-docked", chat_docked),
     ("new-task-project", |app| {
         new_task_project(app);
     }),
@@ -1474,6 +1609,26 @@ fn project_about(app: &mut App) {
     harness.settle(app);
 }
 
+const LONG_PROJECT: &str = "CustomerAccountsAndPaymentsReconciliationPlatform";
+
+/// `project-about` for a Project whose name outgrows a 960-wide title bar.
+fn project_long_about(app: &mut App) {
+    project_about(app);
+    app.machines[0].projects.last_mut().unwrap().name = LONG_PROJECT.into();
+}
+
+fn project_long_task(app: &mut App) {
+    project(app);
+    app.machines[0].projects.last_mut().unwrap().name = LONG_PROJECT.into();
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    let installation = app.machines[0].machine.installation.clone();
+    app.open_record(installation, "r1".into(), "Local".into(), None);
+    let flows: Value = serde_json::from_str(FLOWS).unwrap();
+    harness.fake.push("runDetail", Ok(detail(&flows["before"])));
+    harness.settle(app);
+}
+
 /// The Project's Backlog tab, its host answering `items` from `source`; each `Some(i)` links
 /// the board's i-th card.
 fn backlog_scene(
@@ -1744,6 +1899,94 @@ fn project_manager(app: &mut App) {
             "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"}}),
         manager_read(wakes, agent, held),
         collie_desktop_board::pages::manager::Tab::News,
+    );
+}
+
+fn project_manager_log(app: &mut App) {
+    let mut read = manager_read(
+        json!([]),
+        json!([{"harness": "claude", "model": "opus", "effort": "high", "running": true}]),
+        json!([]),
+    );
+    read["log"] = json!({
+        "entries": [
+            {
+                "id": "log-3",
+                "at": "2026-12-09T11:50:00.000Z",
+                "kind": "escalated",
+                "task": "t-1",
+                "why": "Release is locked to you",
+                "evidence": ["#746", "9 of 10 checks proved"],
+                "escalation": {
+                    "proposal": "p-scene-1",
+                    "hash": "h-scene-1",
+                    "project": "p-1",
+                    "task": "t-1",
+                    "question": "Release #746 now?",
+                    "options": [
+                        { "id": "release", "title": "Release now", "detail": "Start Release as your Go.", "recommended": true },
+                        { "id": "wait", "title": "Wait", "detail": "Leave the MR open for now." }
+                    ],
+                    "recommended": "release"
+                }
+            },
+            {
+                "id": "log-2",
+                "at": "2026-12-09T11:30:00.000Z",
+                "kind": "acted",
+                "act": { "kind": "start" },
+                "grant": "start",
+                "task": "t-1",
+                "why": "Plan approved, starting implement",
+                "evidence": ["#746", "run-1"],
+                "receipt": { "request": "req-2", "state": "applied", "note": "Started run-2" },
+                "undo": { "label": "Stop the Run", "action": { "kind": "stop" } }
+            },
+            {
+                "id": "log-1",
+                "at": "2026-12-09T11:00:00.000Z",
+                "kind": "acted",
+                "act": { "kind": "answer" },
+                "grant": "answer",
+                "why": "Settled by SPEC.md",
+                "evidence": ["SPEC.md"],
+                "receipt": { "request": "req-1", "state": "applied", "note": "Answered question" }
+            }
+        ],
+        "count": 3
+    });
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "claude", "model": "opus",
+            "effort": "high", "state": "waiting", "overridden": false, "held": 0.0,
+            "paused": false, "lastTurnEnded": "2026-12-09T11:58:00.000Z",
+            "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"},
+            "grants": {"start": "own", "follow_up": "own", "heal": "own", "answer": "own",
+                "past_usage": "own", "locked": ["merge_default", "release", "stage"]},
+            "log": {"latest": "log-3", "count": 3, "revision": 3}}),
+        read,
+        collie_desktop_board::pages::manager::Tab::Log,
+    );
+}
+
+fn project_manager_grants(app: &mut App) {
+    let read = manager_read(
+        json!([]),
+        json!([{"harness": "claude", "model": "opus", "effort": "high", "running": true}]),
+        json!([]),
+    );
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "claude", "model": "opus",
+            "effort": "high", "state": "asleep", "overridden": false, "held": 0.0,
+            "paused": false, "lastTurnEnded": "2026-12-09T11:58:00.000Z",
+            "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"},
+            "grants": {"start": "own", "follow_up": "ask", "heal": "own", "answer": "own",
+                "past_usage": "ask", "locked": ["merge_default", "release", "stage"]},
+            "outOfUsage": {"until": "2026-12-09T14:00:00.000Z"},
+            "log": {"latest": "log-1", "count": 1, "revision": 1}}),
+        read,
+        collie_desktop_board::pages::manager::Tab::Grants,
     );
 }
 

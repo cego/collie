@@ -6,7 +6,7 @@ import { Context, Effect, Option, Result, Schema, Stream } from "effect";
 import * as AiError from "effect/ai/AiError";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
-import { ActionSchema } from "./actions";
+import { ActionSchema, Escalate } from "./actions";
 import { DEFAULT_LIMIT, ListState } from "./run-list";
 import { DEFAULT_LINES } from "./text-lines";
 import { RegisterArtefact } from "./artefact-model";
@@ -131,14 +131,29 @@ export const DefinitionInput = Schema.Struct({
 export const refused = (tool: string, why: string, takes: string) =>
   `${tool} refused the request (InvalidInput): ${why}. Nothing was done. ${takes}`;
 
+const WhyField = Schema.optionalKey(
+  Schema.String.annotate({
+    description:
+      "Why you are doing this, in a sentence: a Manager's act keeps it in its Project's Manager log",
+  }),
+);
+const EvidenceField = Schema.optionalKey(
+  Schema.Array(Schema.String).annotate({
+    description:
+      "What you based it on: Run, Task, merge request or artefact ids, or links, kept with the why",
+  }),
+);
+
 export const ProposeInput = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(ActionSchema),
   request_id: Schema.optionalKey(Schema.String),
+  why: WhyField,
+  evidence: EvidenceField,
   escalate: Schema.optionalKey(
-    Schema.String.annotate({
+    Escalate.annotate({
       description:
-        "The Task a hard-to-reverse destructive choice is about. Its actions are not carried out: they wait under Needs you and run once when the operator confirms them",
+        "A Task id for a destructive yes/no choice, or a Manager's {task or project, question, options}. Give 2–4 options with distinct ids, title, one-line detail and optional actions, exactly one recommended. Leave top-level actions empty for options.",
     }),
   ),
 });
@@ -160,6 +175,8 @@ const SettleSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("confirm"),
+    option: Schema.optionalKey(Schema.String),
+    words: Schema.optionalKey(Schema.String),
     proposal: Schema.String,
     hash: Schema.String,
     text: Schema.optionalKey(
@@ -211,6 +228,8 @@ export const SETTLE_KINDS = [
 const AskedInput = Schema.Struct({
   actions: Schema.Array(Schema.Union([ActionSchema, SettleSchema])),
   request_id: Schema.optionalKey(Schema.String),
+  why: WhyField,
+  evidence: EvidenceField,
 });
 export const decodeAsked = decodeStrict(AskedInput);
 
@@ -226,6 +245,8 @@ const MEMBERS = new Map<
 
 const DoInput = Schema.Struct({
   request_id: Schema.optionalKey(Schema.String),
+  why: WhyField,
+  evidence: EvidenceField,
   actions: Schema.Array(
     Schema.Union(
       Arr.map([...MEMBERS.values()], (member) =>
@@ -456,13 +477,16 @@ export const CollieTools = Toolkit.make(
     readOnly: true,
     title: "A Project's handover",
     description:
-      "The commitments a Project's Manager has made and not yet closed, kept by the host " +
+      "A Project's grants, what its Manager does on its own and what it asks the human for, " +
+      "then the commitments its Manager has made and not yet closed, kept by the host " +
       "that keeps the Project across chats, harnesses and restarts: each with its Task, " +
       "where it came from, the response still outstanding, its replies and when it was last " +
       "checked. One unchecked for a while is marked stale: recheck its source, then record " +
       "what you found with `commitment_check`. `about` puts the entries most relevant to " +
       "a question first; `task` and `source` keep only that Task's or source's; " +
-      "`closed` adds the fulfilled and cancelled ones with their outcome. Pages by `after`.",
+      "`closed` adds the fulfilled and cancelled ones with their outcome. Pages by `after`. " +
+      "Then the Manager log, newest first: each act its Manager carried out on its own, with " +
+      "its grant, its why and evidence, its receipt and its undo; `log_before` reads on.",
     parameters: Schema.Struct({
       project: Schema.optionalKey(
         Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
@@ -473,6 +497,9 @@ export const CollieTools = Toolkit.make(
       closed: Schema.optionalKey(Schema.Boolean),
       after: Schema.optionalKey(Schema.Finite),
       limit: Schema.optionalKey(Schema.Finite),
+      log_before: Schema.optionalKey(
+        Schema.String.annotate({ description: "Read the Manager log on from this entry's id" }),
+      ),
     }),
   }),
   collieTool("collie_linear", {
@@ -662,8 +689,8 @@ export const CollieTools = Toolkit.make(
       "or untick one of its acceptance criteria, `task_chat` to open a Task's chat in a core " +
       "terminal (or name the one already live; `workspace` plans it in a detached checkout or " +
       "at `projects-root`; `text` sends it your words under your sender line, as a question from your build), `task_start` to hand a ready spec revision to Collie (a Workflow whose " +
-      "work source it fills with that revision's plan; handed over at once on the human's " +
-      "words, and waiting for a human's yes on the Task when an agent asks without them), " +
+      "work source it fills with that revision's plan; handed over at once for humans, chats and " +
+      "Project Managers, and waiting for a human's yes on the Task when a Run agent asks), " +
       "`disposition` to record what became of a finished Run's work, and `seen` to acknowledge " +
       "a finished Run's report for every board. To `confirm` or `decline`, use the proposal id " +
       "and hash from `collie_guidance` for guidance, `collie_project` for descriptions or " +
@@ -703,8 +730,8 @@ export const CollieTools = Toolkit.make(
       "instead of proposing. `interpretation` is what you understood, in their words. " +
       "With `escalate` naming a Task, nothing is carried out: a destructive choice with no " +
       "recoverable backup waits for the operator's confirm, bound to its actions and each " +
-      "named Run's tree. Escalate only that; settle a reversible choice yourself with " +
-      "`task_decision`.",
+      "named Run's tree. A Manager escalates what needs the human's pick with a question and options. " +
+      "Only the human or chat carrying their words answers with collie_do confirm, option id and optional words.",
     parameters: ProposeInput,
   }),
 );
@@ -740,7 +767,7 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"run": "<run id>", "mr": "<merge request>"}, with "head", "file", "start" or "count".',
   collie_receipts: `It takes {"run": "<run id>"}, or nothing at all for the board's selection.`,
   collie_handover:
-    'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
+    'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after", "limit" or "log_before".',
   collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
   collie_linear: 'It takes {"project": "<project id>"}, with "after".',
   collie_backlog: 'It takes {"project": "<project id>"}, with "after".',

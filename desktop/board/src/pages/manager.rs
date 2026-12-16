@@ -1,7 +1,7 @@
 //! A Project's Project Manager tab: its state strip, its terminal, and the Handover, News &
 //! wakes and Agent side tabs read from the host's `manager` call.
 
-use super::clock::{ago, epoch_ms};
+use super::clock::{Zone, ago, epoch_ms, reset_phrase};
 use super::common::{Tone, heading, muted, panel, toned};
 use super::settings::agents::{self, AgentSettings, harness_name};
 use crate::App;
@@ -14,8 +14,10 @@ use crate::shell::panes::{Held, Side};
 use crate::status::{Status, glyph};
 use collie_desktop_chat::AgentPicker;
 use collie_desktop_protocol::generated::{
-    CheckIn, Machine, ManagerRotation, ManagerState, ManagerSuccess, ManagerWokenBy,
-    ProjectManager, Routine, Significance, Subscription, TerminalPayload, Wake,
+    CheckIn, LockedItem, Machine, ManagerGrants, ManagerLogEntry, ManagerLogEntryKind,
+    ManagerLogPage, ManagerOutOfUsage, ManagerRotation, ManagerState, ManagerSuccess,
+    ManagerWokenBy, ProjectManager, Routine, Significance, Start as GrantValue, Subscription,
+    TerminalPayload, Wake,
 };
 use rune::{El, TextEdit, col, row, text};
 use rune_kit::{
@@ -31,7 +33,9 @@ const WARM_MS: f64 = 5.0 * 60_000.0;
 pub enum Tab {
     #[default]
     Handover,
+    Log,
     News,
+    Grants,
     Agent,
 }
 
@@ -63,6 +67,13 @@ pub struct Manager {
     reading: bool,
     /// Projects whose host refused the `manager` call: they draw no Project Manager tab.
     pub refused: HashSet<Scope>,
+    /// Loaded Manager log entries (newest first), across fetched pages for `project`.
+    pub log_entries: Vec<ManagerLogEntry>,
+    pub log_count: i64,
+    pub log_next: Option<String>,
+    pub log_older: Option<i64>,
+    log_loading: bool,
+    log_cursors: HashSet<String>,
 }
 
 impl Manager {
@@ -103,8 +114,40 @@ impl Manager {
             self.handover = None;
             self.picker = None;
             self.model_menu.close();
+            self.log_entries.clear();
+            self.log_count = 0;
+            self.log_next = None;
+            self.log_older = None;
+            self.log_loading = false;
+            self.log_cursors.clear();
         }
         self.project = project;
+    }
+
+    fn take_log_page(&mut self, page: &ManagerLogPage, reset: bool) {
+        if reset {
+            self.log_entries = page.entries.clone();
+        } else {
+            let mut seen: HashSet<String> = self.log_entries.iter().map(|e| e.id.clone()).collect();
+            for entry in &page.entries {
+                if seen.insert(entry.id.clone()) {
+                    self.log_entries.push(entry.clone());
+                }
+            }
+        }
+        self.log_count = page.count;
+        self.log_next = page.next.clone();
+        self.log_older = page.older;
+    }
+
+    fn next_today_cursor(&self, now: f64) -> Option<String> {
+        let cursor = self.log_next.as_ref()?;
+        if self.log_cursors.contains(cursor) {
+            return None;
+        }
+        let oldest = self.log_entries.last()?;
+        let zone = Zone::here();
+        is_on_or_after_today(&oldest.at, now, &zone).then(|| cursor.clone())
     }
 
     /// Reads the shown Manager's detail and handover again, keeping what is drawn until they come.
@@ -115,6 +158,8 @@ impl Manager {
             return;
         };
         state.reading = true;
+        state.log_loading = false;
+        state.log_cursors.clear();
         let Some(core) = &app.core else { return };
         let payload = json!({ "installation": project.installation, "project": project.id });
         let asked = project.clone();
@@ -136,7 +181,19 @@ impl Manager {
                     Err(failed) => app.pages.manager.read = Some(Err(failed.said)),
                     Ok(read) => {
                         app.pages.manager.seeded(&read);
+                        if let Some(log) = &read.log {
+                            app.pages.manager.take_log_page(log, true);
+                        } else {
+                            app.pages.manager.log_entries.clear();
+                            app.pages.manager.log_count = 0;
+                            app.pages.manager.log_next = None;
+                            app.pages.manager.log_older = None;
+                        }
                         app.pages.manager.read = Some(Ok(read));
+                        let now = app.board.now();
+                        if let Some(cursor) = app.pages.manager.next_today_cursor(now) {
+                            Manager::read_log_page(app, cursor);
+                        }
                     }
                 }
             },
@@ -147,6 +204,42 @@ impl Manager {
             move |app: &mut App, read: Result<String, CallError>| {
                 if app.pages.manager.reads == reads {
                     app.pages.manager.handover = Some(read.map_err(|why| why.0));
+                }
+            },
+        );
+    }
+
+    pub(crate) fn read_log_page(app: &mut App, before: String) {
+        let state = &mut app.pages.manager;
+        let (reads, Some(project)) = (state.reads, state.project.clone()) else {
+            return;
+        };
+        if !state.log_cursors.insert(before.clone()) {
+            return;
+        }
+        state.log_loading = true;
+        let Some(core) = &app.core else { return };
+        let payload = json!({
+            "installation": project.installation,
+            "project": project.id,
+            "before": before,
+        });
+        core.request_refusable(
+            "manager",
+            payload,
+            move |app: &mut App, read: Result<ManagerSuccess, Failure>| {
+                if app.pages.manager.reads != reads {
+                    return;
+                }
+                app.pages.manager.log_loading = false;
+                if let Ok(read) = read
+                    && let Some(log) = &read.log
+                {
+                    app.pages.manager.take_log_page(log, false);
+                    let now = app.board.now();
+                    if let Some(cursor) = app.pages.manager.next_today_cursor(now) {
+                        Manager::read_log_page(app, cursor);
+                    }
                 }
             },
         );
@@ -218,6 +311,47 @@ impl App {
         self.manager_face(self.nav.scope.as_ref()?)
     }
 
+    pub fn manager_grants(&self, scope: &Scope) -> Option<&ManagerGrants> {
+        let project = &self.project_of(scope)?.1;
+        project
+            .grants
+            .as_ref()
+            .or_else(|| project.manager.as_ref().and_then(|m| m.grants.as_ref()))
+    }
+
+    pub fn manager_out_of_usage(&self, scope: &Scope) -> Option<&ManagerOutOfUsage> {
+        let project = &self.project_of(scope)?.1;
+        project.out_of_usage.as_ref().or_else(|| {
+            project
+                .manager
+                .as_ref()
+                .and_then(|m| m.out_of_usage.as_ref())
+        })
+    }
+
+    pub fn manager_log_supported(&self, scope: &Scope) -> bool {
+        let Some((_, project)) = self.project_of(scope) else {
+            return false;
+        };
+        if project.log.is_some() || project.manager.as_ref().is_some_and(|m| m.log.is_some()) {
+            return true;
+        }
+        self.pages.manager.project.as_ref() == Some(scope)
+            && matches!(&self.pages.manager.read, Some(Ok(read)) if read.log.is_some())
+    }
+
+    pub(crate) fn open_task_by_id(&mut self, installation: &str, task_id: &str) {
+        let found = self
+            .placed()
+            .into_iter()
+            .find(|p| p.installation == installation && p.task.id == task_id)
+            .or_else(|| self.placed().into_iter().find(|p| p.task.id == task_id))
+            .map(|p| p.key);
+        if let Some(key) = found {
+            self.open_card(&key);
+        }
+    }
+
     /// After the board changed: a changed face is read again, its terminal attached if new or
     /// rotated; a face gone leaves the tab for the Project's board.
     pub(crate) fn manager_heard(&mut self, was: Option<ProjectManager>) {
@@ -237,6 +371,7 @@ impl App {
                 || now.overridden != was.overridden
                 || now.agent_override != was.agent_override
                 || now.rotated != was.rotated
+                || now.log != was.log
             {
                 self.read_rail();
             }
@@ -793,13 +928,27 @@ fn stat(k: &Kit, key: &str, said: String) -> El {
         .color(k.c.text_muted)
 }
 
-fn strip(app: &App, k: &Kit, face: &ProjectManager) -> El {
+fn out_of_usage_said(out: &ManagerOutOfUsage, now: f64) -> String {
+    match out.until.as_deref() {
+        Some(until) => format!(
+            "Out of usage · {} · paused until usage returns",
+            reset_phrase(until, now, &Zone::here())
+        ),
+        None => "Out of usage · paused until usage returns".into(),
+    }
+}
+
+fn strip(app: &App, k: &Kit, face: &ProjectManager, out: Option<&ManagerOutOfUsage>) -> El {
     let now = app.board.now();
     let usage = match &app.pages.manager.read {
         Some(Ok(read)) => Some(&read.usage),
         _ => None,
     };
-    let word = state_said(&face.state);
+    let word = if out.is_some() {
+        "Out of usage"
+    } else {
+        state_said(&face.state)
+    };
     let paused = face.paused;
     row()
         .key("manager-strip")
@@ -868,8 +1017,119 @@ fn strip(app: &App, k: &Kit, face: &ProjectManager) -> El {
         )
 }
 
-fn tabs(app: &App, k: &Kit) -> El {
-    let on = app.pages.manager.tab;
+fn is_today(iso: &str, now: f64, zone: &Zone) -> bool {
+    let Some(ms) = epoch_ms(iso) else {
+        return false;
+    };
+    let (at, today) = (zone.civil(ms), zone.civil(now));
+    (at.year, at.month, at.day) == (today.year, today.month, today.day)
+}
+
+fn is_on_or_after_today(iso: &str, now: f64, zone: &Zone) -> bool {
+    let Some(ms) = epoch_ms(iso) else {
+        return false;
+    };
+    let (at, today) = (zone.civil(ms), zone.civil(now));
+    (at.year, at.month, at.day) >= (today.year, today.month, today.day)
+}
+
+fn grant_label(kind: &str) -> &str {
+    match kind {
+        "start" => "Start work",
+        "follow_up" => "Follow up",
+        "heal" => "Heal stuck Runs",
+        "answer" => "Answer Run questions",
+        "past_usage" => "Keep going past usage limits",
+        "merge_default" => "Merge into the default branch",
+        "release" => "Release",
+        "stage" => "Stage",
+        other => other,
+    }
+}
+
+fn act_title(kind: &str) -> String {
+    match kind {
+        "start" => "Started a Run".into(),
+        "create_task" => "Created a Task".into(),
+        "take_offer" => "Took an offer".into(),
+        "linear_intake" => "Took a Linear issue".into(),
+        "task_edit_spec" => "Edited a Task spec".into(),
+        "task_adopt_plan" => "Adopted a plan".into(),
+        "followup" => "Started a follow-up Run".into(),
+        "deliver" => "Delivered a message".into(),
+        "resume" => "Resumed a Run".into(),
+        "hold" => "Held a Run".into(),
+        "release" => "Lifted a hold".into(),
+        "stop" => "Stopped a Run".into(),
+        "answer" => "Answered a Run question".into(),
+        "task_decision" => "Recorded a decision".into(),
+        "task_file" => "Filed a Task".into(),
+        "schedule_add" => "Added a Schedule".into(),
+        "schedule_remove" => "Removed a Schedule".into(),
+        "schedule_pause" => "Paused a Schedule".into(),
+        "schedule_resume" => "Resumed a Schedule".into(),
+        "project_star" => "Starred the Project".into(),
+        "project_unstar" => "Unstarred the Project".into(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn entry_title(entry: &ManagerLogEntry) -> String {
+    if let Some(esc) = &entry.escalation {
+        return esc.question.clone();
+    }
+    if let Some(act) = &entry.act {
+        return act_title(&act.kind);
+    }
+    match entry.kind {
+        ManagerLogEntryKind::Acted => "Acted on your behalf".into(),
+        ManagerLogEntryKind::Escalated => "Escalated to you".into(),
+    }
+}
+
+fn entry_status(entry: &ManagerLogEntry) -> Status {
+    if entry.undone.is_some() {
+        return Status::Idle;
+    }
+    match entry.kind {
+        ManagerLogEntryKind::Escalated => {
+            if entry
+                .escalation
+                .as_ref()
+                .is_some_and(|e| e.answered.is_some())
+            {
+                Status::Done
+            } else {
+                Status::Ask
+            }
+        }
+        ManagerLogEntryKind::Acted => {
+            if entry.receipt.as_ref().is_some_and(|r| r.state != "applied") {
+                Status::Failed
+            } else {
+                Status::Done
+            }
+        }
+    }
+}
+
+fn chip(k: &Kit, said: String) -> El {
+    text(said.clone())
+        .label(said)
+        .font(k.ty.text_xsmall_medium)
+        .color(k.c.text_muted)
+        .px(6.0)
+        .py(2.0)
+        .radius(k.radius.sm)
+        .border(1.0, k.c.border_weak)
+}
+
+fn tabs(app: &App, k: &Kit, has_log: bool, has_grants: bool) -> El {
+    let on = match app.pages.manager.tab {
+        Tab::Log if !has_log => Tab::Handover,
+        Tab::Grants if !has_grants => Tab::Handover,
+        tab => tab,
+    };
     let tab = |key: &str, said: &str, tab: Tab| {
         segment(said.to_string(), on == tab, k)
             .key(format!("manager-tab-{key}"))
@@ -882,8 +1142,293 @@ fn tabs(app: &App, k: &Kit) -> El {
         .label("Project Manager")
         .focus_group()
         .child(tab("handover", "Handover", Tab::Handover))
+        .children(has_log.then(|| tab("log", "Log", Tab::Log)))
         .child(tab("news", "News & wakes", Tab::News))
+        .children(has_grants.then(|| tab("grants", "Grants", Tab::Grants)))
         .child(tab("agent", "Agent", Tab::Agent))
+}
+
+fn log_panel(app: &App, scope: &Scope, k: &Kit, now: f64) -> El {
+    let state = &app.pages.manager;
+    let entries = state.log_entries.iter().map(|entry| {
+        let undone = entry.undone.is_some();
+        let title = entry_title(entry);
+        let when = ago(&entry.at, now);
+        let reason = entry
+            .why
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("No reason given");
+        let mut chips: Vec<El> = Vec::new();
+        if let Some(grant) = &entry.grant {
+            chips.push(chip(k, grant_label(grant).to_string()));
+        }
+        for ev in &entry.evidence {
+            chips.push(chip(k, ev.clone()));
+        }
+        let receipt_line = entry.receipt.as_ref().map(|r| {
+            let said = format!("Receipt ({}): {} · {}", r.state, r.note, r.request);
+            text(said.clone())
+                .key(format!("manager-log-receipt-{}", entry.id))
+                .label(said)
+                .font(k.ty.text_small)
+                .color(k.c.text_faint)
+                .wrap()
+                .w_full()
+        });
+        let escalation_block = entry.escalation.as_ref().and_then(|esc| {
+            if let Some(ans) = &esc.answered {
+                let picked = match ans.option.as_deref() {
+                    Some(opt_id) => esc
+                        .options
+                        .iter()
+                        .find(|o| o.id == opt_id)
+                        .map(|o| o.title.clone())
+                        .unwrap_or_else(|| opt_id.to_string()),
+                    None => "Declined".into(),
+                };
+                let mut said = format!("Answered: {picked} ({})", ago(&ans.at, now));
+                if let Some(words) = ans.words.as_deref().filter(|w| !w.trim().is_empty()) {
+                    said.push_str(&format!(" — {words}"));
+                }
+                Some(
+                    toned(k, said.clone(), Tone::Ok)
+                        .key(format!("manager-log-answer-{}", entry.id))
+                        .label(said),
+                )
+            } else if !esc.options.is_empty() {
+                Some(crate::board::view::escalation_options(
+                    esc,
+                    Some(scope.installation.clone()),
+                    None,
+                    "log-esc",
+                    true,
+                    k,
+                ))
+            } else {
+                None
+            }
+        });
+        let task_id = entry
+            .task
+            .clone()
+            .or_else(|| entry.receipt.as_ref().and_then(|r| r.task.clone()));
+        let mut actions = row().w_full().flex_wrap().gap(8.0).center_y();
+        if let Some(tid) = task_id {
+            let inst = scope.installation.clone();
+            actions = actions.child(button(
+                k,
+                &format!("manager-log-open-{}", entry.id),
+                "Open the Task",
+                move |app| app.open_task_by_id(&inst, &tid),
+            ));
+        }
+        if undone {
+            actions = actions
+                .child(muted(k, "Undone by you").key(format!("manager-log-undone-{}", entry.id)));
+        } else if let Some(undo) = &entry.undo {
+            let eid = entry.id.clone();
+            actions = actions.child(button(
+                k,
+                &format!("manager-log-undo-{}", entry.id),
+                &undo.label,
+                move |app| app.manager_act(json!({ "_tag": "ManagerUndo", "entry": eid })),
+            ));
+        } else if entry.kind == ManagerLogEntryKind::Acted {
+            actions = actions.child(
+                muted(k, "Cannot be undone: it already happened")
+                    .key(format!("manager-log-no-undo-{}", entry.id)),
+            );
+        }
+        col()
+            .key(format!("manager-log-entry-{}", entry.id))
+            .w_full()
+            .gap(6.0)
+            .padding(10.0)
+            .radius(k.radius.md)
+            .border(1.0, k.c.border_weak)
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .center_y()
+                    .child(glyph(entry_status(entry), 12.0, k))
+                    .child(
+                        text(title)
+                            .font(k.ty.text_small_medium)
+                            .color(if undone {
+                                k.c.text_muted
+                            } else {
+                                k.c.text_strong
+                            })
+                            .grow(1.0)
+                            .shrink()
+                            .wrap(),
+                    )
+                    .child(text(when).font(k.ty.text_xsmall).color(k.c.text_faint)),
+            )
+            .child(
+                text(reason.to_string())
+                    .font(k.ty.text_small)
+                    .color(if undone {
+                        k.c.text_faint
+                    } else {
+                        k.c.text_muted
+                    })
+                    .wrap()
+                    .w_full(),
+            )
+            .children(
+                (!chips.is_empty()).then(|| row().w_full().flex_wrap().gap(4.0).children(chips)),
+            )
+            .children(receipt_line)
+            .children(escalation_block)
+            .child(actions)
+    });
+    let older = state.log_next.clone().and_then(|cursor| {
+        let rem = state.log_older.unwrap_or(0);
+        (rem > 0).then(|| {
+            button(
+                k,
+                "manager-log-older",
+                if state.log_loading {
+                    "Loading…"
+                } else {
+                    "Load older"
+                },
+                move |app| Manager::read_log_page(app, cursor.clone()),
+            )
+            .disabled(state.log_loading)
+        })
+    });
+    panel(k, "manager-log", "Log")
+        .child(muted(k, "Newest first"))
+        .children(
+            state
+                .log_entries
+                .is_empty()
+                .then(|| muted(k, "No acts recorded yet.")),
+        )
+        .children(entries)
+        .children(older)
+}
+
+fn grants_panel(grants: &ManagerGrants, k: &Kit) -> El {
+    let rows: [(&str, &str, &str, &GrantValue); 5] = [
+        (
+            "start",
+            "Start work",
+            "Create Tasks, start Workflows, take offers, and edit or adopt plans.",
+            &grants.start,
+        ),
+        (
+            "follow_up",
+            "Follow up",
+            "Send follow-up Runs and Deliveries to active or finished Runs.",
+            &grants.follow_up,
+        ),
+        (
+            "heal",
+            "Heal stuck Runs",
+            "Resume, hold, lift a hold, or stop stuck Runs.",
+            &grants.heal,
+        ),
+        (
+            "answer",
+            "Answer Run questions",
+            "When a Run asks something the plan already settles.",
+            &grants.answer,
+        ),
+        (
+            "past_usage",
+            "Keep going past usage limits",
+            "Fall back to the next agent when usage runs out instead of stopping.",
+            &grants.past_usage,
+        ),
+    ];
+    let editable = rows.into_iter().map(|(kind, title, desc, current)| {
+        let on = match current {
+            GrantValue::Own => "own",
+            GrantValue::Ask => "ask",
+        };
+        let switches =
+            segments(k).children([("own", "On its own"), ("ask", "Ask me")].into_iter().map(
+                |(value, said)| {
+                    let kind_key = kind.to_string();
+                    let val = value.to_string();
+                    segment(said.to_string(), on == value, k)
+                        .key(format!("manager-grant-{kind}-{value}"))
+                        .role("radio")
+                        .label(format!("{title}: {said}"))
+                        .on_press(move |app: &mut App| {
+                            app.manager_set(json!({ "grants": { kind_key.clone(): val.clone() } }));
+                        })
+                },
+            ));
+        col()
+            .key(format!("manager-grant-{kind}"))
+            .gap(4.0)
+            .child(
+                text(title)
+                    .font(k.ty.text_small_medium)
+                    .color(k.c.text_strong),
+            )
+            .child(muted(k, desc.to_string()))
+            .child(switches)
+    });
+    let locked_row = |key: &str, title: &str, desc: &str| {
+        col()
+            .key(format!("manager-grant-locked-{key}"))
+            .gap(2.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(title)
+                            .font(k.ty.text_small_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0)
+                            .shrink(),
+                    )
+                    .child(muted(k, "Locked · asks me")),
+            )
+            .child(muted(k, desc.to_string()))
+    };
+    let mut locked = Vec::new();
+    for item in &grants.locked {
+        match item {
+            LockedItem::MergeDefault => locked.push(locked_row(
+                "merge_default",
+                "Merge into the default branch",
+                "Every merge into the default branch comes back to you as a decision with guided options.",
+            )),
+            LockedItem::Release => locked.push(locked_row(
+                "release",
+                "Release",
+                "Comes back to you as a decision with guided options, on Needs you and in the Flock chat.",
+            )),
+            LockedItem::Stage => locked.push(locked_row(
+                "stage",
+                "Stage",
+                "Comes back to you as a decision with guided options, on Needs you and in the Flock chat.",
+            )),
+        }
+    }
+    locked.push(locked_row(
+        "archive",
+        "Archive a Project",
+        "Only you archive a Project, from its menu.",
+    ));
+    panel(k, "manager-grants", "Grants")
+        .child(muted(
+            k,
+            "What the Project Manager may do without asking. Everything it does on its own lands in the Manager log.",
+        ))
+        .children(editable)
+        .child(heading(k, "Always yours"))
+        .children(locked)
 }
 
 fn reading(k: &Kit, said: &str) -> El {
@@ -1157,16 +1702,23 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if !app.board.notices.is_empty() {
         layer.push(crate::board::view::notices(app, k));
     }
-    let Some(face) = app
-        .pages
-        .manager
-        .project
-        .as_ref()
-        .and_then(|scope| app.manager_face(scope))
-    else {
+    let Some(scope) = app.pages.manager.project.as_ref() else {
+        return muted(k, "This Project has no Project Manager running.");
+    };
+    let Some(face) = app.manager_face(scope) else {
         return muted(k, "This Project has no Project Manager running.");
     };
     let now = app.board.now();
+    let grants = app.manager_grants(scope);
+    let has_log = app.manager_log_supported(scope);
+    let out = app.manager_out_of_usage(scope);
+    let out_notice = out.map(|out| {
+        let said = out_of_usage_said(out, now);
+        toned(k, said.clone(), Tone::Warn)
+            .key("manager-out-of-usage")
+            .role("status")
+            .label(said)
+    });
     let fallback = face.fallback.as_ref().map(|fallback| {
         let said = format!(
             "Moved to {} · {}: {}",
@@ -1181,9 +1733,20 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     });
     let side = match (&app.pages.manager.tab, &app.pages.manager.read) {
         (Tab::Handover, _) => handover(app, k),
+        (Tab::Grants, _) => match grants {
+            Some(grants) => grants_panel(grants, k),
+            None => handover(app, k),
+        },
         (_, None) => reading(k, "Reading the Project Manager…"),
         (_, Some(Err(why))) => toned(k, why.clone(), Tone::Bad),
         (Tab::News, Some(Ok(read))) => news(read, face, k, now),
+        (Tab::Log, Some(Ok(_))) => {
+            if has_log {
+                log_panel(app, scope, k, now)
+            } else {
+                handover(app, k)
+            }
+        }
         (Tab::Agent, Some(Ok(read))) => agent(app, k, face, read, now),
     };
     col()
@@ -1194,7 +1757,8 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .padding(20.0)
         .gap(12.0)
         .child(header(app, k, face, layer))
-        .child(strip(app, k, face))
+        .child(strip(app, k, face, out))
+        .children(out_notice)
         .children(fallback)
         .child(
             row()
@@ -1212,7 +1776,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         .scroll(rune::ScrollSpec {
                             stick_bottom: false,
                         })
-                        .child(tabs(app, k))
+                        .child(tabs(app, k, has_log, grants.is_some()))
                         .child(side),
                 ),
         )
@@ -1266,7 +1830,15 @@ pub fn rail(
         .as_ref()
         .filter(|_| shown.project.as_ref() == Some(scope))
         .and_then(|read| read.as_ref().ok());
-    let woke = muted(k, woke_said(app, face, app.board.now(), read)).key("manager-rail-woke");
+    let now = app.board.now();
+    let woke = muted(k, woke_said(app, face, now, read)).key("manager-rail-woke");
+    let out_notice = app.manager_out_of_usage(scope).map(|out| {
+        let said = out_of_usage_said(out, now);
+        toned(k, said.clone(), Tone::Warn)
+            .key("manager-rail-out-of-usage")
+            .role("status")
+            .label(said)
+    });
     let waits = (needs > 0).then(|| {
         row().child(button(
             k,
@@ -1275,12 +1847,58 @@ pub fn rail(
             |app| app.open_page(Page::Manager),
         ))
     });
+    let zone = Zone::here();
+    let scoped_entries: &[ManagerLogEntry] = if shown.project.as_ref() == Some(scope) {
+        &shown.log_entries
+    } else {
+        &[]
+    };
+    let mut today_acts = 0usize;
+    let mut today_has_undo = false;
+    for entry in scoped_entries {
+        if entry.kind == ManagerLogEntryKind::Acted && is_today(&entry.at, now, &zone) {
+            today_acts += 1;
+            if entry.undo.is_some() && entry.undone.is_none() {
+                today_has_undo = true;
+            }
+        }
+    }
+    let rail_log = app.manager_log_supported(scope).then(|| {
+        let label = if today_acts > 0 && today_has_undo {
+            format!("{today_acts} done for you today, each with an undo where one exists")
+        } else {
+            format!("{today_acts} done for you today")
+        };
+        row().child(button(k, "manager-rail-log", &label, |app| {
+            app.pages.manager.tab = Tab::Log;
+            app.open_page(Page::Manager);
+        }))
+    });
+    let project_escalations: Vec<El> = scoped_entries
+        .iter()
+        .filter(|e| e.kind == ManagerLogEntryKind::Escalated && e.task.is_none())
+        .filter_map(|e| e.escalation.as_ref())
+        .filter(|esc| esc.task.is_none() && esc.answered.is_none() && !esc.options.is_empty())
+        .map(|esc| {
+            crate::board::view::escalation_options(
+                esc,
+                Some(scope.installation.clone()),
+                None,
+                "rail-esc",
+                true,
+                k,
+            )
+        })
+        .collect();
     let rail = panel(k, "manager-rail", "Project Manager")
         .padding(12.0)
         .child(head)
         .children((!narrow).then(|| header(app, k, face, layer)))
         .child(woke)
-        .children(waits);
+        .children(out_notice)
+        .children(waits)
+        .children(project_escalations)
+        .children(rail_log);
     if narrow {
         return rail;
     }

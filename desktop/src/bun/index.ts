@@ -884,8 +884,8 @@ const main = Effect.gen(function* () {
           claude: claudeDriver(claudeCode, context),
           codex: codexDriver(context, endpoint, readUserMcpServers),
           pi: piDriver(context, endpoint, readUserMcpServers),
-          antigravity: antigravityDriver(context, endpoint),
-          opencode: opencodeDriver(context, endpoint),
+          antigravity: antigravityDriver(context, endpoint, undefined, readUserMcpServers),
+          opencode: opencodeDriver(context, endpoint, undefined, readUserMcpServers),
         })),
       ),
     dir: own,
@@ -1502,8 +1502,10 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectAboutOn(door, project))),
     projectDescriptionSources: ({ installation, ...about }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectSourcesOn(door, about))),
-    manager: ({ installation, project }) =>
-      doorTo(doors, installation).pipe(Effect.flatMap((door) => managerOn(door, project))),
+    manager: ({ installation, project, before, limit }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => managerOn(door, project, before, limit)),
+      ),
     projectHandover: ({ installation, project }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => projectHandoverOn(door, project))),
     projectRepositories: ({ installation }) =>
@@ -1808,7 +1810,18 @@ const main = Effect.gen(function* () {
         ),
       ),
     answer: ({ toolCallId, answers, scope: asked }) =>
-      withChat((opened) => opened.answer(toolCallId, answers), undefined, asked),
+      withChat(
+        (opened) => Effect.result(opened.answer(toolCallId, answers)),
+        Result.fail("Chat unavailable"),
+        asked,
+      ).pipe(
+        Effect.flatMap(
+          Result.match({
+            onSuccess: () => Effect.void,
+            onFailure: (reason) => Effect.fail(new ActionFailed({ reason })),
+          }),
+        ),
+      ),
     transcript: ({ scope: asked }) => withChat((opened) => opened.transcript, [], asked),
     conversations: ({ scope: asked }) =>
       withChat((opened) => opened.conversations, { current: "", earlier: [] }, asked),

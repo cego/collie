@@ -486,6 +486,8 @@ impl App {
                 tag: ConfirmTag::Confirm,
                 proposal,
                 hash,
+                option: None,
+                words: None,
                 text: Some(text),
                 skip: None,
             }),
@@ -510,6 +512,8 @@ impl App {
                 tag: ConfirmTag::Confirm,
                 proposal: id,
                 hash,
+                option: None,
+                words: None,
                 text: None,
                 skip: None,
             })
@@ -907,11 +911,14 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut children = vec![
         col()
             .gap(4.0)
+            .min_w(0.0)
             .child(
                 text(format!("About {name}"))
                     .role("heading")
                     .font(k.ty.body_medium)
-                    .color(k.c.text_strong),
+                    .color(k.c.text_strong)
+                    .truncate()
+                    .min_w(0.0),
             )
             .child(muted(
                 k,

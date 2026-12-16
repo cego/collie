@@ -12,13 +12,14 @@ use crate::{App, flow, icons};
 use collie_desktop_chat::attachments::iso_of;
 use collie_desktop_chat::glide::smooth;
 use collie_desktop_protocol::generated::{
-    Decision, GlyphState, LostState, ProjectId, Proposal, State, Task,
+    Decision, Escalation, EscalationOption, GlyphState, LostState, ProjectId, Proposal, State, Task,
 };
 use rune::{Color, El, Icon, Key, LiveRegion, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Menu, MenuItem,
     StateColors, Toast, ToastRegion,
 };
+use serde_json::json;
 use std::collections::HashMap;
 
 const LANE_MIN: f32 = 248.0;
@@ -152,10 +153,10 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         }))
         .child(body);
     let scroll = smooth::<App>(scroll, "board-scroll");
-    dialogs::dialog(app, k, layer);
     if !board.notices.is_empty() {
         layer.push(notices(app, k));
     }
+    dialogs::dialog(app, k, layer);
     col()
         .key("board")
         .grow(1.0)
@@ -316,7 +317,6 @@ pub fn unsorted(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .w_full()
             .gap(4.0)
             .py(32.0)
-            .center()
             .child(
                 text("Everything is filed")
                     .font(k.ty.ui_medium)
@@ -389,10 +389,10 @@ fn grid(cards: Vec<El>, columns: usize) -> El {
 
 /// The board's dialogs and what came of its actions, over a page that draws its cards.
 pub fn overlays(app: &App, k: &Kit, layer: &mut Vec<El>) {
-    dialogs::dialog(app, k, layer);
     if !app.board.notices.is_empty() {
         layer.push(notices(app, k));
     }
+    dialogs::dialog(app, k, layer);
 }
 
 /// The board, its overlays drawn over it alone.
@@ -636,68 +636,261 @@ fn empty_said(column: Column) -> &'static str {
     }
 }
 
-/// Done as a quiet list: each Task's name, how it ended and when, and its Project; unseen first.
+/// Done as a quiet list under day headings, newest first, unseen Tasks' days ahead of the rest; a
+/// run of the same name and Project folds into one row.
 fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, String>) -> El {
     let now = app.board.now();
-    let offset = app.offset() as i64;
-    let (unseen, seen): (Vec<&&Placed<'_>>, Vec<&&Placed<'_>>) =
-        done.iter().partition(|p| p.task.unseen == Some(true));
-    let rows = unseen.into_iter().chain(seen).map(|p| {
-        let task = p.task;
-        let ended = match task.state {
-            _ if task.landed => "Landed",
-            State::Failed => "Failed",
-            State::Stopped => "Stopped",
-            State::Abandoned => "Abandoned",
-            _ => "Finished",
-        };
-        let at = iso_of(task.ended.unwrap_or(task.at));
-        let mut said = vec![
-            task.name.clone(),
-            format!(
-                "{ended} {}",
-                crate::record::when::when_at(&at, now, |_| offset)
-            ),
-        ];
-        if app.nav.scope.is_none()
-            && let Some(project) = task
-                .project_id
-                .as_ref()
-                .and_then(|id| id.as_ref())
-                .and_then(|id| project_name(app, id))
-        {
-            said.push(project);
-        }
-        let opens = p.key.clone();
-        let watched = &ids[&p.key];
-        let key = format!("done-{}", watched.trim_start_matches("card-"));
-        let row = Button::new(said.join(" · "))
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .on_press(move |app: &mut App| app.open_card(&opens))
-            .build(k)
-            .key(key.clone());
-        let prefix = format!("{watched}-");
-        let row = if app
-            .board
-            .refocus
-            .as_ref()
-            .is_some_and(|asked| asked == watched || asked.starts_with(&prefix))
-        {
-            row.on_layout_tx(move |app: &mut App, _, tx| {
-                app.board.refocus = None;
-                tx.focus_when_shown(key.clone(), true);
-            })
-        } else {
-            row
-        };
-        if app.board.needs_only && !needs_you(task) {
-            row.opacity(DIMMED)
-        } else {
-            row
-        }
+    let fixed = app.board.utc_offset.map(i64::from);
+    let offset = move |ms: f64| fixed.unwrap_or_else(|| crate::record::when::local_offset(ms));
+    let ended = |p: &Placed<'_>| p.task.ended.unwrap_or(p.task.at);
+    let unseen = |p: &Placed<'_>| p.task.unseen == Some(true);
+    let mut done = done.to_vec();
+    done.sort_by(|a, b| {
+        unseen(b)
+            .cmp(&unseen(a))
+            .then(ended(b).total_cmp(&ended(a)))
     });
-    col().key("done-list").gap(2.0).w_full().children(rows)
+    let mut days: Vec<(String, bool, Vec<&Placed<'_>>)> = Vec::new();
+    for p in done {
+        let day = crate::record::when::day_at(ended(p), now, offset);
+        let day = if unseen(p) {
+            format!("Unseen · {day}")
+        } else {
+            day
+        };
+        match days.last_mut() {
+            Some((last, _, rows)) if *last == day => rows.push(p),
+            _ => days.push((day, unseen(p), vec![p])),
+        }
+    }
+    let mut list = col().key("done-list").gap(2.0).w_full();
+    for (at, (day, unseen, rows)) in days.into_iter().enumerate() {
+        list = list.child(
+            text(day.clone())
+                .key(format!("done-day-{at}"))
+                .role("heading")
+                .label(day)
+                .font(k.ty.small_medium)
+                .color(k.c.text_faint)
+                .pt(if at == 0 { 0.0 } else { 8.0 })
+                .pl(8.0),
+        );
+        for same in rows
+            .chunk_by(|a, b| a.task.name == b.task.name && a.task.project_id == b.task.project_id)
+        {
+            if let [one] = same {
+                list = list.child(done_row(app, k, one, ids, now, &offset));
+                continue;
+            }
+            let fold = format!(
+                "done-fold-{}",
+                ids[&same[0].key].trim_start_matches("card-")
+            );
+            let open = app.board.done_open.contains(&fold);
+            let (name, when) = (&same[0].task.name, ended_said(same[0], now, &offset));
+            let project = project_of(app, same[0].task);
+            let seen = if unseen { ", unseen" } else { "" };
+            let mut said = vec![format!(
+                "{name}, {} times{seen}, the last {when}",
+                same.len()
+            )];
+            if app.nav.scope.is_none()
+                && let Some(project) = &project
+            {
+                said.push(project.clone());
+            }
+            let toggled = fold.clone();
+            let line = row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .center_y()
+                .children(project.map(|name| project_dot(k, &fold, name)))
+                .child(done_title(k, name, unseen))
+                .child(
+                    text(format!("×{}", same.len()))
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    icon(
+                        if open {
+                            &icons::CHEVRON_DOWN
+                        } else {
+                            &icons::CHEVRON_RIGHT
+                        },
+                        14.0,
+                    )
+                    .color(k.c.icon_muted),
+                )
+                .child(done_time(
+                    k,
+                    same[0].task,
+                    crate::record::when::time_at(ended(same[0]), offset(ended(same[0]))),
+                ));
+            let head = Button::new(said.join(" · "))
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .expanded(open)
+                .label_with(move |_, _| line)
+                .on_press(move |app: &mut App| {
+                    if !app.board.done_open.remove(&toggled) {
+                        app.board.done_open.insert(toggled.clone());
+                    }
+                })
+                .build(k)
+                .w_full()
+                .min_w(0.0)
+                .key(fold.clone());
+            let head = if !open && same.iter().any(|p| refocused(app, &ids[&p.key])) {
+                takes_focus(head, fold)
+            } else {
+                head
+            };
+            list = list.child(if app.board.needs_only {
+                head.opacity(DIMMED)
+            } else {
+                head
+            });
+            if open {
+                list = list.children(
+                    same.iter()
+                        .map(|p| done_row(app, k, p, ids, now, &offset).pl(16.0)),
+                );
+            }
+        }
+    }
+    list
+}
+
+/// Whether the keyboard is waiting to come back to a control of the card `watched`.
+fn refocused(app: &App, watched: &str) -> bool {
+    app.board.refocus.as_ref().is_some_and(|asked| {
+        asked == watched
+            || asked
+                .strip_prefix(watched)
+                .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
+fn takes_focus(el: El, key: String) -> El {
+    el.on_layout_tx(move |app: &mut App, _, tx| {
+        app.board.refocus = None;
+        tx.focus_when_shown(key.clone(), true);
+    })
+}
+
+fn ended_said(p: &Placed<'_>, now: f64, offset: &dyn Fn(f64) -> i64) -> String {
+    let task = p.task;
+    let at = iso_of(task.ended.unwrap_or(task.at));
+    format!(
+        "{} {}",
+        ending(task),
+        crate::record::when::when_at(&at, now, offset)
+    )
+}
+
+fn ending(task: &Task) -> &'static str {
+    match task.state {
+        _ if task.landed => "Landed",
+        State::Failed => "Failed",
+        State::Stopped => "Stopped",
+        State::Abandoned => "Abandoned",
+        _ => "Finished",
+    }
+}
+
+fn done_title(k: &Kit, name: &str, unseen: bool) -> El {
+    let (font, ink) = if unseen {
+        (k.ty.small_medium, k.c.text_strong)
+    } else {
+        (k.ty.small, k.c.text_base)
+    };
+    text(name.to_string())
+        .font(font)
+        .color(ink)
+        .truncate()
+        .help_when_truncated(name.to_string())
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+}
+
+/// When a Done row ended: just `time` when it Landed, else how it ended too.
+fn done_time(k: &Kit, task: &Task, time: String) -> El {
+    let said = if task.landed {
+        time
+    } else {
+        format!("{} {time}", ending(task))
+    };
+    text(said).font(k.ty.small).color(k.c.text_faint)
+}
+
+fn project_of(app: &App, task: &Task) -> Option<String> {
+    task.project_id
+        .as_ref()
+        .and_then(|id| id.as_ref())
+        .and_then(|id| project_name(app, id))
+}
+
+fn project_dot(k: &Kit, key: &str, name: String) -> El {
+    el().key(format!("{key}-project"))
+        .w(7.0)
+        .h(7.0)
+        .radius(3.5)
+        .fill(k.c.text_faint)
+        .label(name.clone())
+        .help(name)
+}
+
+fn done_row(
+    app: &App,
+    k: &Kit,
+    p: &Placed<'_>,
+    ids: &HashMap<String, String>,
+    now: f64,
+    offset: &dyn Fn(f64) -> i64,
+) -> El {
+    let task = p.task;
+    let project = project_of(app, task);
+    let mut said = vec![task.name.clone(), ended_said(p, now, offset)];
+    if app.nav.scope.is_none()
+        && let Some(project) = &project
+    {
+        said.push(project.clone());
+    }
+    let opens = p.key.clone();
+    let watched = &ids[&p.key];
+    let key = format!("done-{}", watched.trim_start_matches("card-"));
+    let at = task.ended.unwrap_or(task.at);
+    let time = crate::record::when::time_at(at, offset(at));
+    let line = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .children(project.map(|name| project_dot(k, &key, name)))
+        .child(done_title(k, &task.name, task.unseen == Some(true)))
+        .child(done_time(k, task, time));
+    let row = Button::new(said.join(" · "))
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .label_with(move |_, _| line)
+        .on_press(move |app: &mut App| app.open_card(&opens))
+        .build(k)
+        .w_full()
+        .min_w(0.0)
+        .key(key.clone());
+    let row = if refocused(app, watched) {
+        takes_focus(row, key)
+    } else {
+        row
+    };
+    if app.board.needs_only && !needs_you(task) {
+        row.opacity(DIMMED)
+    } else {
+        row
+    }
 }
 
 fn callout(
@@ -932,6 +1125,7 @@ fn archived(app: &App, k: &Kit) -> El {
         .help("Finished Tasks that left Done, and how each ended")
         .on_press(move |app: &mut App| app.open_archived(project.clone()))
         .build(k)
+        .self_start()
         .key("finished-archived")
 }
 
@@ -1055,7 +1249,146 @@ pub(crate) fn recovery_list(k: &Kit, key: String, lines: Vec<String>) -> El {
         }))
 }
 
+pub(crate) fn escalation_options(
+    escalation: &Escalation,
+    installation: Option<String>,
+    card_key: Option<String>,
+    key_prefix: &str,
+    live: bool,
+    k: &Kit,
+) -> El {
+    let c = &k.c;
+    let is_recommended = |opt: &EscalationOption| {
+        opt.recommended == Some(true) || escalation.recommended.as_deref() == Some(opt.id.as_str())
+    };
+    let mut ordered: Vec<&EscalationOption> = escalation
+        .options
+        .iter()
+        .filter(|opt| is_recommended(opt))
+        .collect();
+    ordered.extend(escalation.options.iter().filter(|opt| !is_recommended(opt)));
+    let proposal_id = escalation.proposal.clone();
+    let hash = escalation.hash.clone();
+    let option_rows: Vec<El> = ordered
+        .into_iter()
+        .map(|opt| {
+            let recommended = is_recommended(opt);
+            let button_text = if recommended {
+                format!("{} (Recommended)", opt.title)
+            } else {
+                opt.title.clone()
+            };
+            let accessible = if recommended {
+                format!("{} (Recommended): {}", opt.title, opt.detail)
+            } else {
+                format!("{}: {}", opt.title, opt.detail)
+            };
+            let inst = installation.clone();
+            let ck = card_key.clone();
+            let prop = proposal_id.clone();
+            let h = hash.clone();
+            let opt_id = opt.id.clone();
+            let variant = if recommended {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Outline
+            };
+            col()
+                .gap(2.0)
+                .w_full()
+                .child(
+                    small_button(button_text, variant)
+                        .disabled(!live)
+                        .on_press(move |app: &mut App| {
+                            let target = inst.clone().or_else(|| {
+                                ck.as_deref().and_then(|k| {
+                                    app.placed_by(k).map(|p| p.installation.to_string())
+                                })
+                            });
+                            if let Some(target) = target {
+                                app.act(
+                                    &target,
+                                    json!({
+                                        "_tag": "Confirm",
+                                        "proposal": prop,
+                                        "hash": h,
+                                        "option": opt_id,
+                                    }),
+                                    None,
+                                );
+                            }
+                        })
+                        .build(k)
+                        .key(format!(
+                            "{key_prefix}-opt-{}-{}",
+                            escalation.proposal, opt.id
+                        ))
+                        .label(accessible),
+                )
+                .child(
+                    text(opt.detail.clone())
+                        .font(k.ty.small)
+                        .color(c.text_muted)
+                        .wrap()
+                        .w_full(),
+                )
+        })
+        .collect();
+    let decl_inst = installation;
+    let decl_ck = card_key;
+    let decl_prop = proposal_id;
+    let decl_hash = hash;
+    col()
+        .key(format!("{key_prefix}-{}", escalation.proposal))
+        .role("group")
+        .label(escalation.question.clone())
+        .gap(8.0)
+        .w_full()
+        .child(
+            text(escalation.question.clone())
+                .font(k.ty.ui_medium)
+                .color(c.text_base)
+                .wrap()
+                .w_full(),
+        )
+        .children(option_rows)
+        .child(
+            row().child(
+                small_button("Decline".into(), ButtonVariant::Ghost)
+                    .disabled(!live)
+                    .on_press(move |app: &mut App| {
+                        let target = decl_inst.clone().or_else(|| {
+                            decl_ck
+                                .as_deref()
+                                .and_then(|k| app.placed_by(k).map(|p| p.installation.to_string()))
+                        });
+                        if let Some(target) = target {
+                            app.act(
+                                &target,
+                                json!({
+                                    "_tag": "Decline",
+                                    "proposal": decl_prop,
+                                    "hash": decl_hash,
+                                }),
+                                None,
+                            );
+                        }
+                    })
+                    .build(k)
+                    .key(format!("{key_prefix}-decline-{}", escalation.proposal))
+                    .label(format!("Decline: {}", escalation.question)),
+            ),
+        )
+}
+
 pub(crate) fn proposed(proposal: &Proposal, key: String, id: &str, live: bool, k: &Kit) -> El {
+    if let Some(escalation) = proposal
+        .escalation
+        .as_ref()
+        .filter(|esc| !esc.options.is_empty() && esc.answered.is_none())
+    {
+        return escalation_options(escalation, None, Some(key), "esc", live, k);
+    }
     let c = &k.c;
     let actions = proposal.actions.iter().enumerate().map(|(at, action)| {
         let said = format!("{} {}", if action.allowed { "✓" } else { "?" }, action.text);
@@ -1385,6 +1718,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
                         .gap(6.0)
                         .center_y()
                         .min_w(0.0)
+                        .shrink()
                         .child(el().w(7.0).h(7.0).radius(3.5).fill(c.text_faint))
                         .child(
                             text(name.clone())
@@ -1629,7 +1963,7 @@ fn card(app: &App, k: &Kit, p: &Placed<'_>, id: &str, layer: &mut Vec<El>) -> El
         .w_full()
         .min_h(26.0)
         .flex_wrap()
-        .gaps(8.0, 0.0)
+        .gaps(0.0, 8.0)
         .center_y();
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
         let glyphs = flow_glyphs(k, &strip, id);

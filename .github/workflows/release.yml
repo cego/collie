@@ -39,11 +39,11 @@ jobs:
         target: [linux-x64, linux-arm64]
     steps:
       - uses: actions/checkout@v7
-      # `--os`/`--cpu` because `@opentui/core` ships its renderer as a per-platform
-      # optional package and a plain install brings only this runner's.
+      # Cross-arch builds need `--os`/`--cpu` because `@opentui/core` ships its renderer as a
+      # per-platform optional package; native linux-x64 reuses the warm root bun store directly.
       - uses: ./.github/actions/bun-setup
         with:
-          install-args: "--os=* --cpu=*"
+          install-args: ${{ matrix.target == 'linux-x64' && '' || '--os=linux --cpu=arm64' }}
           cache-hc: "true"
       # A release's version is its tag; master's package.json is never bumped.
       - if: github.ref_type == 'tag'
@@ -61,51 +61,50 @@ jobs:
           COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
           COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
 
-  # Build and smoke both darwin runners natively on macOS in parallel with Linux builds,
-  # then sign and upload directly to the draft release.
+  # Build, smoke, sign and upload both darwin runners natively on macOS in parallel pipelines.
   macos-runner:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/bun-setup
         with:
-          install-args: "--os=* --cpu=*"
+          install-args: "--os=darwin --cpu=*"
           cache-hc: "true"
       - if: github.ref_type == 'tag'
         run: npm pkg set version="$GITHUB_REF_NAME"
       - run: |
-          bun run tools/build.ts darwin-arm64 collie-darwin-arm64 &
-          p1=$!
-          bun run tools/build.ts darwin-x64 collie-darwin-x64 &
-          p2=$!
-          wait "$p1"
-          wait "$p2"
-      - run: chmod +x collie-darwin-arm64 collie-darwin-x64
-      - run: |
-          if codesign --verify collie-darwin-arm64; then
-            echo "Bun's darwin-arm64 build passes codesign --verify as it is" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Bun's darwin-arm64 build fails codesign --verify, so it is signed ad hoc" | tee -a "$GITHUB_STEP_SUMMARY"
-            codesign --force --sign - collie-darwin-arm64
-            codesign --verify collie-darwin-arm64
-          fi
-      - run: |
-          sh tools/smoke.sh ./collie-darwin-arm64 &
+          (
+            set -e
+            bun run tools/build.ts darwin-arm64 collie-darwin-arm64
+            chmod +x collie-darwin-arm64
+            if codesign --verify collie-darwin-arm64; then
+              echo "Bun's darwin-arm64 build passes codesign --verify as it is" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Bun's darwin-arm64 build fails codesign --verify, so it is signed ad hoc" | tee -a "$GITHUB_STEP_SUMMARY"
+              codesign --force --sign - collie-darwin-arm64
+              codesign --verify collie-darwin-arm64
+            fi
+            sh tools/smoke.sh ./collie-darwin-arm64
+            bun run tools/sign.ts collie-darwin-arm64
+            bun run tools/release-upload.ts "$GITHUB_REF_NAME" collie-darwin-arm64*
+          ) &
           p1=$!
           (
+            set -e
+            bun run tools/build.ts darwin-x64 collie-darwin-x64
+            chmod +x collie-darwin-x64
             if arch -x86_64 /usr/bin/true 2>/dev/null; then
               ./collie-darwin-x64 --version
               ./collie-darwin-x64 --help >/dev/null
             else
               echo "no Rosetta on this runner, so collie-darwin-x64 is published unsmoked"
             fi
+            bun run tools/sign.ts collie-darwin-x64
+            bun run tools/release-upload.ts "$GITHUB_REF_NAME" collie-darwin-x64*
           ) &
           p2=$!
           wait "$p1"
           wait "$p2"
-      - run: |
-          bun run tools/sign.ts collie-darwin-arm64 collie-darwin-x64
-          bun run tools/release-upload.ts "$GITHUB_REF_NAME" collie-darwin-arm64* collie-darwin-x64*
         env:
           GH_TOKEN: ${{ github.token }}
           COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}

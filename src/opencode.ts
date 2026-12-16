@@ -94,16 +94,31 @@ const send = Effect.fn("OpenCode.send")(function* (
   return yield* response.json.pipe(Effect.mapError((cause) => failed(`${what}: ${reason(cause)}`)));
 }, Effect.provide(FetchHttpClient.layer));
 
+export interface OpenCodePermissionRule {
+  readonly action: string;
+  readonly resource: string;
+  readonly effect: "allow" | "deny" | "ask";
+}
+
+export const ALLOW_ALL_PERMISSIONS: ReadonlyArray<OpenCodePermissionRule> = [
+  { action: "*", resource: "*", effect: "allow" },
+];
+
 export const createSession = Effect.fn("OpenCode.createSession")(function* (
   base: string,
   password?: string | null,
+  permissions?: ReadonlyArray<OpenCodePermissionRule>,
 ) {
   const created = yield* decode(
     "POST /api/session",
     SessionEnvelope,
     yield* send(
       "POST /api/session",
-      HttpClientRequest.post(`${base}/api/session`).pipe(HttpClientRequest.bodyJsonUnsafe({})),
+      HttpClientRequest.post(`${base}/api/session`).pipe(
+        HttpClientRequest.bodyJsonUnsafe(
+          permissions === undefined ? {} : { permissions: [...permissions] },
+        ),
+      ),
       password,
     ),
   );
@@ -224,6 +239,23 @@ export const interruptSession = Effect.fn("OpenCode.interruptSession")(function*
 ) {
   const what = `POST /api/session/${session}/interrupt`;
   yield* send(what, HttpClientRequest.post(`${base}/api/session/${session}/interrupt`), password);
+});
+
+export const replyPermission = Effect.fn("OpenCode.replyPermission")(function* (
+  base: string,
+  session: string,
+  requestId: string,
+  decision: "once" | "always" | "reject",
+  password?: string | null,
+) {
+  const what = `POST /api/session/${session}/permission/${requestId}/reply`;
+  yield* send(
+    what,
+    HttpClientRequest.post(`${base}/api/session/${session}/permission/${requestId}/reply`).pipe(
+      HttpClientRequest.bodyJsonUnsafe({ decision }),
+    ),
+    password,
+  );
 });
 
 export type CompactionState =

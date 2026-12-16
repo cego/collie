@@ -135,7 +135,7 @@ fn facts(rows: impl IntoIterator<Item = El>) -> El {
 /// their words.
 pub(crate) fn segments(k: &Kit) -> El {
     row()
-        .h(32.0)
+        .min_h(32.0)
         .padding(2.0)
         .gap(2.0)
         .center_y()
@@ -844,11 +844,16 @@ fn gate_summary(record: &Record, k: &Kit) -> Option<El> {
             let said = format!("Staged on {}", link.title);
             let state = format!("{} Run {}: {}", capital(&run.workflow), run.run, run.state);
             let place = match link.url.clone() {
-                Some(url) => Button::new(format!("{said} · open"))
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |app: &mut App| app.open_link_in_record(url.clone()))
-                    .build(k)
-                    .key("gate-stage-open"),
+                Some(url) => text(format!("{said} · open"))
+                    .key("gate-stage-open")
+                    .role("button")
+                    .focusable(true)
+                    .focus_ring(2.0, 0.0, k.c.border_focus)
+                    .radius(4.0)
+                    .hover(k.c.hover)
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .on_press(move |app: &mut App| app.open_link_in_record(url.clone())),
                 None => line("gate-stage-at", said.clone()),
             };
             row()
@@ -1018,6 +1023,7 @@ fn task_meta(app: &App, record: &Record, task: &Task, k: &Kit) -> El {
         .unwrap_or_else(|| "Unsorted".into());
     let remote = (app.local_installation() != Some(record.installation.as_str()))
         .then(|| format!("on {}", record.machine));
+    let flow = app.record_tabs().iter().any(|tab| tab.value == "flow");
     let runs = (!task.runs.is_empty()).then(|| {
         let at = task
             .runs
@@ -1028,17 +1034,30 @@ fn task_meta(app: &App, record: &Record, task: &Task, k: &Kit) -> El {
             1 => "Run 1".to_string(),
             all => format!("Run {at} of {all}"),
         };
-        Button::new(words)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
+        if !flow {
+            return said(words).key("record-runs");
+        }
+        row()
+            .key("record-runs")
+            .role("button")
+            .label(words.clone())
+            .focusable(true)
+            .focus_ring(2.0, 0.0, k.c.border_focus)
+            .radius(4.0)
+            .hover(k.c.hover)
             .help("Every Run of this Task is in the Flow")
             .on_press(|app: &mut App| app.show_tab("flow"))
-            .build(k)
-            .key("record-runs")
+            .child(
+                text(words)
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_base)
+                    .a11y_hidden(),
+            )
     });
     let mut meta = row()
         .key("record-meta")
         .gap(6.0)
+        .flex_wrap()
         .center_y()
         .min_w(0.0)
         .child(said(crate::board::model::column_of(task).label().into()).key("record-phase"))
@@ -1665,6 +1684,9 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
                 && (record.flow_height - height).abs() > 0.5
             {
                 record.flow_height = height;
+                if let Some(map) = &mut app.flow {
+                    map.reveal = map.inspected();
+                }
             }
         })
         .child(toolbar)
@@ -4408,9 +4430,7 @@ fn verification_row(
         .min_w(40.0);
     let verdict = text(format!("{result}, expected {expected}"))
         .font(k.ty.text_xsmall)
-        .color(k.c.text_muted)
-        .truncate()
-        .min_w(0.0);
+        .color(k.c.text_muted);
     let step = v
         .step
         .clone()
@@ -4425,17 +4445,21 @@ fn verification_row(
     .color(k.c.text_faint)
     .w(170.0)
     .align(rune::Align::End);
+    let facts = row()
+        .flex_wrap()
+        .justify_end()
+        .center_y()
+        .gap(4.0)
+        .shrink()
+        .min_w(0.0)
+        .child(verdict)
+        .child(ran);
     evidence_text(
         EvidenceRow {
             key: format!("check-{}", v.id),
             item: format!("verification:{}", v.id),
             label: format!("{}: {result}, expected {expected}, exit {}", v.name, v.exit),
-            parts: vec![
-                crate::flow::glyph::glyph(&state, 14.0, k),
-                title,
-                verdict,
-                ran,
-            ],
+            parts: vec![crate::flow::glyph::glyph(&state, 14.0, k), title, facts],
             aside: None,
         },
         record,
@@ -4480,8 +4504,10 @@ fn evidence_text(row_of: EvidenceRow, record: &Record, k: &Kit) -> El {
         .focus_ring(2.0, 0.0, k.c.border_focus)
         .gap(10.0)
         .center_y()
-        .h(32.0)
-        .px(8.0)
+        .min_h(32.0)
+        .py(4.0)
+        .pl(4.0)
+        .pr(8.0)
         .grow(1.0)
         .min_w(0.0)
         .radius(k.radius.sm)

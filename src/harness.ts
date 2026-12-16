@@ -15,6 +15,8 @@ import { DEFAULT_MODEL, HARNESS_MODELS } from "./harness-choice";
 import type { HarnessModels } from "./harness-choice";
 import type { YamlValue } from "./yaml";
 import { stringifyJson } from "./json";
+import { codexCodeModeArgs } from "./codex";
+import { CLAUDE_CODE_MODE_ENV, piCodeModeArgs } from "./code-mode";
 
 export {
   DEFAULT_MODEL,
@@ -117,6 +119,7 @@ export interface HarnessAdapter extends HarnessModels {
   autoCompactPlugin?: boolean;
   // WARNING: an agent_profile env value overrides these.
   env?: Readonly<Record<string, string>>;
+  codeModeArgs?(env: Readonly<Record<string, string | undefined>>): ReadonlyArray<string>;
   trust?(home: string, backupDir: string): Trust;
   mcp(launch: McpLaunch): {
     readonly args: Array<string>;
@@ -149,7 +152,7 @@ export const HARNESSES: Harnesses = {
     },
     bypassForbidden: (env) => claudeForbidsBypass(env.claudeManagedDir),
     autoCompactFlag: "--autocompact",
-    env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" },
+    env: CLAUDE_CODE_MODE_ENV,
     trust: claudeTrust,
     ...HARNESS_MODELS.claude!,
   },
@@ -163,6 +166,8 @@ export const HARNESSES: Harnesses = {
         `mcp_servers.collie.command=${stringifyJson(command[0])}`,
         "-c",
         `mcp_servers.collie.args=${stringifyJson([...command.slice(1), "mcp"])}`,
+        "-c",
+        'mcp_servers.collie.default_tools_approval_mode="approve"',
         ...Arr.flatMap(Rec.toEntries(env), ([key, value]) => [
           "-c",
           `mcp_servers.collie.env.${key}=${stringifyJson(value)}`,
@@ -172,6 +177,7 @@ export const HARNESSES: Harnesses = {
     }),
     skillCommand: (name) => `the ${stringifyJson(name)} skill`,
     modelArgs: (model) => ["-m", model],
+    codeModeArgs: codexCodeModeArgs,
     permissionArgs: {
       auto: ["--approve-for-me"],
       bypass: ["--dangerously-bypass-approvals-and-sandbox"],
@@ -184,6 +190,7 @@ export const HARNESSES: Harnesses = {
     mcp: ({ extension }) => ({ args: ["-e", extension], env: {} }),
     skillCommand: (name) => `/skill:${name}`,
     modelArgs: (model) => ["--model", model],
+    codeModeArgs: piCodeModeArgs,
     // WARNING: pi reads a path here as file contents, so the persona file is passed directly.
     personaArgs: (file) => ["--append-system-prompt", file],
     effortArgs: (effort) => ["--thinking", effort],

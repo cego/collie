@@ -938,13 +938,13 @@ const program = Effect.gen(function* () {
       if (at >= 0) {
         yield* fs.makeDirectory(`${dir}/work`);
         const name = process.argv[at + 1] ?? "";
-        yield* (
-          name === "opencode"
-            ? opencode(socket, dir, !process.argv.includes("--no-reporter"))
-            : name === "pi-question"
-              ? piQuestion(socket, dir)
-              : harness(socket, `${dir}/work`, name)
-        ).pipe(Effect.scoped);
+        if (name === "opencode") {
+          yield* opencode(socket, dir, !process.argv.includes("--no-reporter")).pipe(Effect.scoped);
+        } else if (name === "pi-question") {
+          yield* piQuestion(socket, dir).pipe(Effect.scoped);
+        } else {
+          yield* harness(socket, `${dir}/work`, name).pipe(Effect.scoped);
+        }
         return;
       }
       yield* plain(socket, dir).pipe(Effect.scoped);

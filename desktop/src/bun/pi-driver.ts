@@ -18,6 +18,7 @@ import { noticedContext, placementContext, systemPrompt } from "./session";
 import type { UserMcpServers } from "./session";
 import { PiServer, piConnections, piServers } from "./pi-servers";
 import { standingDirectionContext } from "../../../src/standing-direction";
+import { piChatCodeMode } from "../../../src/code-mode";
 
 const TOKEN_ENV = "COLLIE_CHAT_MCP_TOKEN";
 const SERVERS_ENV = "COLLIE_CHAT_MCP_SERVERS";
@@ -98,6 +99,8 @@ export default function(pi) {
           }).pipe(Effect.orDie),
         ),
       );
+      const env = childEnv();
+      const codeMode = piChatCodeMode(env);
       const args = [
         ...(command ?? []),
         "--mode",
@@ -115,13 +118,14 @@ export default function(pi) {
         "builtin:tool-search",
         "-e",
         "builtin:mcp",
+        ...codeMode.extensions,
         "-e",
         extension,
         "--no-skills",
         "--no-prompt-templates",
         "--no-context-files",
         "--tools",
-        "read,bash,edit,write,grep,find,ls,tool_search,mcp__*",
+        "*",
       ];
       if (model !== "default") {
         args.push("--model", model);
@@ -132,7 +136,7 @@ export default function(pi) {
       const child = Bun.spawn(args, {
         cwd: context.cwd(),
         env: {
-          ...childEnv(),
+          ...env,
           [TOKEN_ENV]: token,
           [SERVERS_ENV]: yield* Schema.encodeEffect(
             Schema.fromJsonString(Schema.Record(Schema.String, PiServer)),

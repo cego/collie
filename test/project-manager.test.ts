@@ -139,7 +139,12 @@ test("the Manager's agent is manager.agent, a Project's override moves a live Ma
 
         const set = yield* act(
           world,
-          { kind: "manager_set", project, agent: "codex/gpt-5.5", effort: "low" },
+          {
+            kind: "manager_set",
+            project,
+            agent: "codex/gpt-5.5",
+            effort: "low",
+          },
           "set-1",
         );
         expect(set?.state).toBe("applied");
@@ -321,6 +326,7 @@ test("a Project's view carries its Manager once opened, in the state core report
         const projectWhen = yield* projectsDrawn(world);
         const before = yield* projectWhen((one) => one !== undefined, project);
         expect(before?.manager).toBeUndefined();
+        expect(before?.grants?.start).toBe("own");
 
         const terminal = (yield* open(world, project, "open-1"))?.manager?.terminal ?? "";
         yield* core.report(terminal, "working");
@@ -416,7 +422,10 @@ const asManager = (
   world: World,
   core: FakeHc,
   launch: Logged["params"],
-  input: { readonly actions: ReadonlyArray<Action>; readonly request_id: string },
+  input: {
+    readonly actions: ReadonlyArray<Action>;
+    readonly request_id: string;
+  },
 ) =>
   Effect.gen(function* () {
     const said = yield* collie(
@@ -498,7 +507,10 @@ test("the Manager cannot archive its Project, while a human archives it and ends
     [],
   ));
 
-const Opened = Schema.Struct({ terminal: Schema.String, attach: Schema.String });
+const Opened = Schema.Struct({
+  terminal: Schema.String,
+  attach: Schema.String,
+});
 const Listed = Schema.Struct({
   projects: Schema.Array(
     Schema.Struct({
@@ -559,8 +571,56 @@ test("collie project manager --set edits the Project's override", () =>
         const { projects } = yield* Schema.decodeUnknownEffect(Listed)(listed.envelope.data);
         expect(
           Option.getOrUndefined(Arr.findFirst(projects, (one) => one.id === project))?.manager,
-        ).toEqual({ agent: "codex/gpt-5.5", fallbacks: ["claude/sonnet", "pi"] });
+        ).toEqual({
+          agent: "codex/gpt-5.5",
+          fallbacks: ["claude/sonnet", "pi"],
+        });
         yield* projectWhen((one) => one?.manager?.overridden === true, project);
+      }),
+    [],
+  ));
+
+test("collie project manager --grant sets a grant and answers with every one", () =>
+  proves(
+    "collie-manager-cli-grant-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const project = yield* projectNamed(world, "Granted from a shell");
+        const granted = yield* collie(
+          world,
+          ["project", "manager", project, "--grant", "heal=ask", "--grant", "answer=ask"],
+          hostEnv,
+        );
+        expect(granted.envelope.ok).toBe(true);
+        expect(granted.envelope.data).toMatchObject({
+          project,
+          grants: {
+            start: "own",
+            follow_up: "own",
+            heal: "ask",
+            answer: "ask",
+            past_usage: "own",
+          },
+        });
+        const read = yield* collie(world, ["project", "manager", project], hostEnv);
+        expect(read.envelope.ok).toBe(true);
+        expect(read.envelope.data).toMatchObject({
+          project,
+          grants: {
+            heal: "ask",
+            answer: "ask",
+            start: "own",
+            release: "locked",
+          },
+        });
+        const wrong = yield* collie(
+          world,
+          ["project", "manager", project, "--grant", "heal=maybe"],
+          hostEnv,
+        );
+        expect(wrong.envelope.ok).toBe(false);
       }),
     [],
   ));

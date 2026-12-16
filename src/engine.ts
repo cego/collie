@@ -333,7 +333,7 @@ import type {
   StillArchived,
   StoreApi,
 } from "./store";
-import { HostRefused, RequestConflict, RequestedBy, RunReport } from "./board-model";
+import { HostRefused, RequestConflict, RequestedBy, RunReport, namedOption } from "./board-model";
 import { lastPushOf, recordPush } from "./pushes";
 import type { Disposition, TaskApproval } from "./board-model";
 import {
@@ -895,9 +895,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "Moved"; readonly head: string; readonly environments?: ReadonlyArray<string> }
     | { readonly _tag: "Failed"; readonly why: string; readonly environments?: ReadonlyArray<string> };
   export const StageReadSchema: Schema.Codec<StageRead, unknown, never, never>;
-  /** A merge request as its forge reads it now: its state and the branches it merges, and its plan's wave where a fan-out's Change run opened it. */
+  /** A merge request as its forge reads it now: its state, title, address and the branches it merges, and its plan's wave where a fan-out's Change run opened it. */
   export type MergeRequestRead =
-    | { readonly _tag: "Read"; readonly state: string; readonly source: string; readonly target: string; readonly fork?: boolean; readonly merged?: string; readonly checkout?: string; readonly wave?: { readonly plan: string; readonly at: number } }
+    | { readonly _tag: "Read"; readonly state: string; readonly title: string; readonly source: string; readonly target: string; readonly url: string; readonly fork?: boolean; readonly merged?: string; readonly checkout?: string; readonly wave?: { readonly plan: string; readonly at: number } }
     | { readonly _tag: "Unreadable"; readonly why: string };
   export const MergeRequestReadSchema: Schema.Codec<MergeRequestRead, unknown, never, never>;
   /** A set's merge requests, blockers first, each with those of the set it waits on, by branch and by its plan's earlier waves; or those waiting on each other. */
@@ -1733,6 +1733,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
+    /** Its start can ship with no further Go: which of the human's grants it falls under, so no Manager starts it on its own. */
+    readonly shipsOnStart?: "merge_default" | "release" | "stage";
     /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
     readonly releaseSet?: string;
@@ -1789,6 +1791,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly title: string;
     readonly detail?: string;
     readonly recommended?: boolean;
+    /** Picking it ships: no Manager picks it on its own. */
+    readonly shipping?: "merge" | "stage" | "deploy";
+    /** Picking it is the human's say, under this grant: no Manager picks it on its own. */
+    readonly humansSay?: "merge_default" | "release" | "stage";
   }
 
   /** A question as the host records it: its identity, what it asks, what it takes. */
@@ -1796,8 +1802,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly action: "merge" | "stage" | "deploy"; readonly head: string }
     | { readonly action: "deploy"; readonly tag: string };
 
+  /** The human's grants a declaration falls under: merging into the default branch, releasing, staging. */
+  export type ShipGrant = "merge_default" | "release" | "stage";
+
   export interface DecisionSpec {
     readonly shipping?: ShippingGo;
+    readonly humansSay?: "merge_default" | "release" | "stage";
     readonly name: string;
     readonly prompt: string;
     readonly options: ReadonlyArray<string | Solution>;
@@ -1814,6 +1824,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
         /** One line on why it matters or what it leads to. */
         readonly detail?: string;
         readonly recommended?: boolean;
+        /** Picking it ships: no Manager picks it on its own. */
+        readonly shipping?: "merge" | "stage" | "deploy";
+        /** Picking it is the human's say, under this grant: no Manager picks it on its own. */
+        readonly humansSay?: "merge_default" | "release" | "stage";
       };
 
   /**
@@ -1823,6 +1837,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
    */
   export function ask(question: {
     readonly shipping?: ShippingGo;
+    /** Every answer to it is the human's say, under this grant: no Manager answers it on its own. */
+    readonly humansSay?: "merge_default" | "release" | "stage";
     readonly name: string;
     readonly prompt?: string;
     /** The answers it takes; none is a question answered in the operator's own words. */
@@ -3135,8 +3151,18 @@ const isWritten = (exported: unknown): exported is WrittenDefinition =>
   Schema.is(DefinitionContract)(exported);
 
 const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) => {
-  const { outcome, checkout, closes, heals, slices, followUps, actions, connections, follows } =
-    definition;
+  const {
+    outcome,
+    checkout,
+    closes,
+    heals,
+    shipsOnStart,
+    slices,
+    followUps,
+    actions,
+    connections,
+    follows,
+  } = definition;
   const path = Option.getOrUndefined(
     Option.map(Option.fromNullishOr(definition.path), (present) =>
       Arr.map(present, (one) => one.meta),
@@ -3159,6 +3185,7 @@ const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) 
         checkout,
         closes,
         heals,
+        shipsOnStart,
         slices,
         releaseSet: definition.releaseSet,
         followUps,
@@ -6156,6 +6183,7 @@ export const hostLayer: (options: {
               asker,
               shortfall: question.shortfall,
               shipping: question.shipping,
+              humansSay: question.humansSay,
             })
             .pipe(
               Effect.andThen(
@@ -7940,20 +7968,27 @@ export const hostLayer: (options: {
           Effect.gen(function* () {
             const at = yield* watched(runId);
             // WARNING: bounded, or a hung approved command holds the Run's ending forever.
-            for (const name of yield* under(grantedToRun(at))) {
-              const outcome = yield* check({ runId, name, cwd: at.cwd }, { pass: "finish" }).pipe(
-                Effect.map((one) => `${one.result} (exit ${one.exit})`),
-                Effect.catch((cause) => Effect.succeed(`refused — ${cause.reason}`)),
-                // oxlint-disable-next-line collie/no-host-clock -- bounds each granted check once; the list is finite
-                Effect.timeoutOption(Duration.minutes(10)),
-              );
-              yield* under(
-                said(
-                  at,
-                  `verification ${name}: ${Option.getOrElse(outcome, () => "gave up after 10 minutes")}`,
-                ),
-              );
-            }
+            yield* Effect.forEach(
+              yield* under(grantedToRun(at)),
+              (name) =>
+                Effect.gen(function* () {
+                  const outcome = yield* check(
+                    { runId, name, cwd: at.cwd },
+                    { pass: "finish" },
+                  ).pipe(
+                    Effect.map((one) => `${one.result} (exit ${one.exit})`),
+                    Effect.catch((cause) => Effect.succeed(`refused — ${cause.reason}`)),
+                    Effect.timeoutOption(Duration.minutes(10)),
+                  );
+                  yield* under(
+                    said(
+                      at,
+                      `verification ${name}: ${Option.getOrElse(outcome, () => "gave up after 10 minutes")}`,
+                    ),
+                  );
+                }),
+              { discard: true },
+            );
             yield* drift(runId, "finish", "finish");
             const settled = yield* watched(runId);
             const proposed = yield* settleAtFinish(settled).pipe(Effect.provideContext(bun));
@@ -13463,14 +13498,7 @@ const makeRegistry: (
           reason: `run "${options.runId}" is not waiting on a decision called "${name}"`,
         });
       }
-      const said = Str.toLowerCase(options.value);
-      const named = Option.getOrUndefined(
-        Arr.findFirst(question.options, (option) => Str.toLowerCase(option.id) === said).pipe(
-          Option.orElse(() =>
-            Arr.findFirst(question.options, (option) => Str.toLowerCase(option.title) === said),
-          ),
-        ),
-      );
+      const named = Option.getOrUndefined(namedOption(question.options, options.value));
       if (question.options.length > 0 && named === undefined) {
         return yield* new HostRefused({
           reason: `"${options.value}" is not one of ${Arr.join(
@@ -13580,7 +13608,7 @@ const makeRegistry: (
             reason: `Step ${options.before} has no work left in this finished Run`,
           });
         }
-        yield* pauseBefore(
+        const changed = yield* pauseBefore(
           runDir(dir, options.runId),
           options.before,
           options.by ?? "the CLI",
@@ -13594,6 +13622,7 @@ const makeRegistry: (
           left: [],
           applied: true,
           detail: "",
+          changed,
         };
       }
       if (options.control === HOLD && !options.set) {
@@ -13614,14 +13643,22 @@ const makeRegistry: (
           closed: halted.stopped,
           applied: true,
           detail: "",
+          changed: false,
         };
       }
+      const changed = (yield* controlsOf(options.runId)).includes(options.control) !== options.set;
       const found = yield* routed(options.runId).pipe(Effect.result);
       const left =
         options.control === STOP && options.set
           ? (yield* stopTree(options.runId, options.alone, options.reason)).left
           : yield* applyControl(options.runId, options.control, options.set).pipe(Effect.as([]));
-      const recorded = { runId: options.runId, control: options.control, set: options.set, left };
+      const recorded = {
+        runId: options.runId,
+        control: options.control,
+        set: options.set,
+        left,
+        changed,
+      };
       if (found._tag === "Failure") {
         return { ...recorded, applied: false, detail: found.failure.reason };
       }

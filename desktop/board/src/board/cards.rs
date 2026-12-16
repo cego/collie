@@ -718,6 +718,7 @@ pub fn merges_into(task: &Task) -> String {
         Some(Target {
             branch,
             shared: Some(name),
+            ..
         }) => format!("{branch} · shared branch “{name}”"),
         Some(target) => target.branch.clone(),
         None => "the default branch".into(),

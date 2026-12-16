@@ -20,6 +20,7 @@ import type { ChatDriver, ContentBlock, DriverContext, DriverSession, TurnCost }
 import type { FlockChat } from "./flock-tools";
 import { childEnv, which } from "./login-env";
 import { noticedContext, placementContext, systemPrompt } from "./session";
+import type { UserMcpServers } from "./session";
 
 const AgyUsage = Schema.Struct({
   input_tokens: Schema.optionalKey(Schema.Finite),
@@ -377,6 +378,16 @@ const URL = ${stringifyJson(url)};
 const TOKEN = ${stringifyJson(token)};
 let buf = "";
 process.stdin.setEncoding("utf8");
+const replyError = (trimmed, message) => {
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && "id" in parsed && parsed.id !== undefined) {
+      process.stdout.write(
+        JSON.stringify({ jsonrpc: "2.0", id: parsed.id, error: { code: -32000, message } }) + "\\n",
+      );
+    }
+  } catch {}
+};
 const send = async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
@@ -391,6 +402,10 @@ const send = async (line) => {
       body: trimmed,
     });
     const text = await res.text();
+    if (!res.ok) {
+      replyError(trimmed, "Collie MCP HTTP " + res.status + ": " + text.slice(0, 200));
+      return;
+    }
     if (text.trim()) {
       for (const part of text.split("\\n")) {
         const cleaned = part.startsWith("data:") ? part.slice(5).trim() : part.trim();
@@ -398,6 +413,7 @@ const send = async (line) => {
       }
     }
   } catch (err) {
+    replyError(trimmed, String(err));
     process.stderr.write(String(err) + "\\n");
   }
 };
@@ -408,7 +424,7 @@ const send = async (line) => {
     while ((nl = buf.indexOf("\\n")) !== -1) {
       const line = buf.slice(0, nl);
       buf = buf.slice(nl + 1);
-      await send(line);
+      void send(line);
     }
   }
 })();
@@ -447,6 +463,80 @@ export const readAntigravityModels = Effect.fn("Antigravity.models")(function* (
   );
 });
 
+const isAskUserQuestion = (name: string) =>
+  name === "AskUserQuestion" ||
+  pipe(name, Str.endsWith("__AskUserQuestion")) ||
+  pipe(name, Str.endsWith("_AskUserQuestion")) ||
+  pipe(name, Str.endsWith(":AskUserQuestion"));
+
+const decodeJsonObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
+
+const questionIn = (events: ReadonlyArray<AguiEvent>) => {
+  const started = new Set<string>();
+  for (const ev of events) {
+    if (ev.type === "TOOL_CALL_START" && isAskUserQuestion(ev.toolCallName)) {
+      started.add(ev.toolCallId);
+    }
+  }
+  if (started.size === 0) {
+    return null;
+  }
+  for (const ev of events) {
+    if (ev.type === "TOOL_CALL_ARGS" && started.has(ev.toolCallId)) {
+      const parsed = decodeJsonObject(ev.delta);
+      if (Option.isSome(parsed)) {
+        return { id: ev.toolCallId, input: parsed.value };
+      }
+    }
+  }
+  return null;
+};
+
+const decodeAgyMcpConfig = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      mcpServers: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    }),
+  ),
+);
+
+const agyOwnServers = Effect.fn("AntigravityDriver.ownServers")(function* (home: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const raw = yield* fs
+    .readFileString(`${home}/.gemini/config/mcp_config.json`)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (raw === null) {
+    return new Set<string>();
+  }
+  const decoded = decodeAgyMcpConfig(raw);
+  if (Option.isNone(decoded) || decoded.value.mcpServers === undefined) {
+    return new Set<string>();
+  }
+  return new Set(Rec.keys(decoded.value.mcpServers));
+});
+
+const agyConnections = (own: ReadonlySet<string>, claudeServers: UserMcpServers) => {
+  const ownNames = Arr.filter([...own], (name) => name !== "collie");
+  const missing = Arr.filter(
+    Rec.keys(claudeServers),
+    (name) => name !== "collie" && !own.has(name),
+  );
+  return Arr.join(
+    [
+      `Beside Collie's tools, Antigravity has the MCP servers configured in ~/.gemini/config/mcp_config.json (${
+        ownNames.length === 0 ? "none" : Arr.join(ownNames, ", ")
+      }).`,
+      ...(missing.length === 0
+        ? []
+        : [
+            `Configured in Claude Code only (not in Antigravity's mcp_config.json): ${Arr.join(missing, ", ")}.`,
+          ]),
+      "claude.ai's connectors, such as Slack, reach only this chat's Claude harness: say so when one is asked for rather than claim a tool you do not have.",
+    ],
+    " ",
+  );
+};
+
 export type AntigravityDriverContext = Omit<DriverContext, "flock"> & {
   readonly flock: Pick<FlockChat, "scope" | "standingDirection">;
 };
@@ -455,7 +545,13 @@ export const antigravityDriver: (
   context: AntigravityDriverContext,
   endpoint: ChatEndpoint,
   command?: ReadonlyArray<string> | null,
-) => ChatDriver = (context, endpoint, command = which("agy") === null ? null : [which("agy")!]) => {
+  userServers?: () => Promise<UserMcpServers>,
+) => ChatDriver = (
+  context,
+  endpoint,
+  command = which("agy") === null ? null : [which("agy")!],
+  userServers = () => Promise.resolve({}),
+) => {
   const mapFile = `${context.dir}/agy-sessions.json`;
   const emptySessions: SessionMapType = {};
   const readSessions = Effect.promise(() =>
@@ -495,16 +591,21 @@ export const antigravityDriver: (
     open: Effect.fnUntraced(function* (id, model, effort) {
       const { url, token } = yield* endpoint.start;
       const bridge = `${context.dir}/agy-mcp-bridge.js`;
-      yield* Effect.promise(() =>
+      const ownMcp = yield* Effect.promise(() =>
         context.run(
           Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem;
             yield* fs.makeDirectory(context.dir, { recursive: true });
             yield* fs.writeFileString(bridge, mcpBridgeScript(url, token), { mode: 0o700 });
             yield* ensureAgyMcpConfig(homedir());
-          }).pipe(Effect.ignore),
+            return yield* agyOwnServers(homedir());
+          }).pipe(Effect.orElseSucceed(() => new Set<string>())),
         ),
       );
+      const claudeMcp = yield* Effect.tryPromise(userServers).pipe(
+        Effect.orElseSucceed(() => ({})),
+      );
+      const connectionsNote = agyConnections(ownMcp, claudeMcp);
       const saved = yield* readSessions;
       const prior = saved[id]?.conversationId;
       const args = [
@@ -562,6 +663,10 @@ export const antigravityDriver: (
             if (state.conversationId !== undefined && state.conversationId !== beforeCid) {
               yield* saveSession(id, state.conversationId, firstTitle || "Antigravity chat");
             }
+            const asked = questionIn(events);
+            if (asked !== null) {
+              yield* endpoint.question(asked.id, asked.input);
+            }
             for (const ev of events) {
               if (ends(ev)) {
                 yield* endpoint.finish;
@@ -586,11 +691,11 @@ export const antigravityDriver: (
             const parts: Array<string> = [];
             if (firstTurn) {
               firstTurn = false;
-              parts.push(systemPrompt(hostname(), context.flock.scope));
-              const standing = standingDirectionContext(context.flock.standingDirection());
-              if (standing !== undefined && standing !== "") {
-                parts.push(standing);
-              }
+              parts.push(`${systemPrompt(hostname(), context.flock.scope)}\n\n${connectionsNote}`);
+            }
+            const standing = standingDirectionContext(context.flock.standingDirection());
+            if (standing !== undefined && standing !== "") {
+              parts.push(standing);
             }
             const noticed = context.noticed();
             if (noticed !== undefined) {

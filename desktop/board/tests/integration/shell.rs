@@ -757,6 +757,60 @@ fn below_1300_points_the_sidebar_is_a_rail_that_says_what_it_did_and_the_toggle_
 }
 
 #[test]
+fn a_three_digit_count_in_the_rail_stays_inside_it_and_off_its_icon() {
+    let task = |n: usize| {
+        json!({
+            "id": format!("t-{n}"), "name": format!("Task {n}"), "project": "content",
+            "state": "active", "steps": [], "sentence": "", "age": "5m", "drift": null,
+            "held": null, "heldBy": null, "decision": null, "agents": [], "children": [],
+            "mr": null, "branch": null, "disposition": null, "landed": false, "ended": null,
+            "mrState": null, "planReady": false, "offer": null, "run": format!("r-{n}"),
+            "runs": [format!("r-{n}")], "at": 1.0, "projectId": null, "phase": "building",
+            "needs": false,
+        })
+    };
+    let mut app = App::default();
+    app.apply(
+        serde_json::from_value(json!({
+            "machine": {"installation": "inst-pc", "profile": "local", "name": "mk-pc"},
+            "message": {"_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [{"id": "h1"}], "projects": [],
+                "tasks": (0..294).map(task).collect::<Vec<_>>(), "seq": 1}
+        }))
+        .unwrap(),
+    );
+    let runtime = sized(app, 960.0);
+    let rail = sidebar_width(&runtime) as f32;
+    let parts: Vec<_> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.contains("/nav-unsorted/"))
+        .collect();
+    let count = parts
+        .iter()
+        .find(|e| e.text.as_deref() == Some("294"))
+        .expect("the count is drawn");
+    let icon = parts
+        .iter()
+        .find(|e| e.rect[2] == 16.0 && e.rect[3] == 16.0)
+        .expect("the folder icon");
+    assert!(
+        count.rect[0] >= 0.0 && count.rect[0] + count.rect[2] <= rail,
+        "the count {:?} leaves the {rail}-point rail",
+        count.rect
+    );
+    let apart = |a: [f32; 4], b: [f32; 4]| {
+        a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
+    };
+    assert!(
+        apart(count.rect, icon.rect),
+        "the count {:?} covers the icon {:?}",
+        count.rect,
+        icon.rect
+    );
+}
+
+#[test]
 fn a_page_uses_the_width_of_a_wide_window() {
     let harness = Harness::<App>::new();
     let mut runtime = sized(support::flock_app(&harness), 1720.0);
@@ -1544,4 +1598,58 @@ fn a_popped_pane_and_one_drawn_in_the_record_are_each_focused_where_they_are() {
     );
     assert_eq!(runtime.state.pane(Side::Shown).map(|h| h.id), Some(chat));
     assert!(harness.fake.asked_of("taskChat").is_empty());
+}
+
+#[test]
+fn a_long_project_name_gives_way_so_the_place_stays_beside_it_in_a_narrow_window() {
+    let crumbs = |project: &str| -> Vec<[f32; 4]> {
+        let harness = Harness::<App>::new();
+        let mut app = live_app(&harness, &[]);
+        let mut board = board_of(vec![task_card(
+            "t1",
+            "Handle duplicate refunds",
+            in_payments(),
+        )]);
+        board["message"]["projects"][0]["name"] = json!(project);
+        app.apply(serde_json::from_value(board).unwrap());
+        let mut runtime = Runtime::new(
+            app,
+            view,
+            (960.0, 720.0),
+            Env {
+                system_dark: true,
+                scale: 1.0,
+            },
+        );
+        runtime.on_key = Some(collie_desktop_board::shell::on_key);
+        runtime.frame(0.0);
+        let rect = |runtime: &Runtime<App>, key: &str| {
+            element(runtime, key)
+                .unwrap_or_else(|| panic!("no {key}"))
+                .rect
+        };
+        tap(&mut runtime, "card-t1-name", 100.0);
+        let on_task = [
+            rect(&runtime, "trailing"),
+            rect(&runtime, "crumb-board"),
+            rect(&runtime, "crumb-task"),
+        ];
+        tap(&mut runtime, "crumb-project", 600.0);
+        tap(&mut runtime, "project-tab-about", 1200.0);
+        let mut all = on_task.to_vec();
+        all.extend([rect(&runtime, "trailing"), rect(&runtime, "crumb-here")]);
+        all
+    };
+    let short = crumbs("Payments");
+    let long = crumbs("CustomerAccountsAndPaymentsReconciliationPlatform");
+    let right = |r: [f32; 4]| r[0] + r[2];
+    for (controls, place) in [(long[0], long[2]), (long[3], long[4])] {
+        assert!(
+            right(place) <= controls[0],
+            "the place {place:?} ends before the toolbar's controls {controls:?}"
+        );
+    }
+    assert!(long[2][2] >= 80.0, "the Task keeps room: {:?}", long[2]);
+    assert_eq!(long[1][2], short[1][2], "Board is not cut");
+    assert_eq!(long[4][2], short[4][2], "About is not cut");
 }

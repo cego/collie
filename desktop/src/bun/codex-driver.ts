@@ -22,7 +22,7 @@ import type { Cause } from "effect";
 import type { AguiEvent } from "../shared/agui";
 import { ends } from "../shared/agui";
 import { CodexModelList, codexEntries } from "../../../src/catalogue-model";
-import { CodexError } from "../../../src/codex";
+import { CodexError, codexCodeModeArgs } from "../../../src/codex";
 import { isNumber, isString } from "../../../src/schema";
 import type { JsonObject } from "../../../src/schema";
 import { standingDirectionContext } from "../../../src/standing-direction";
@@ -844,10 +844,11 @@ export const codexDriver: (
           return yield* new CodexError({ message: NOT_INSTALLED });
         }
         const { url, token } = yield* endpoint.start;
+        const env = childEnv();
         const servers = codexServers(
           yield* Effect.tryPromise(userServers).pipe(Effect.orElseSucceed(() => ({}))),
           yield* Effect.promise(() => readCodexOwnServers(context.dir)),
-          Rec.keys(childEnv()),
+          Rec.keys(env),
         );
         const setting = {
           cwd: context.cwd(),
@@ -856,7 +857,10 @@ export const codexDriver: (
           developerInstructions: `${systemPrompt(hostname(), context.flock.scope)}\n\n${codexConnections(servers)}`,
           config: {
             mcp_servers: {
-              ...servers.config.mcp_servers,
+              ...Rec.map(servers.config.mcp_servers, (entry) => ({
+                ...entry,
+                default_tools_approval_mode: "approve",
+              })),
               [SERVER]: {
                 url,
                 bearer_token_env_var: TOKEN_ENV,
@@ -866,8 +870,8 @@ export const codexDriver: (
             },
           },
         };
-        const server = yield* appServer(command, context.dir, [], {
-          ...childEnv(),
+        const server = yield* appServer(command, context.dir, codexCodeModeArgs(env), {
+          ...env,
           ...servers.env,
           [TOKEN_ENV]: token,
         });

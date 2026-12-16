@@ -22,8 +22,8 @@ import { promptManager } from "./dispatcher";
 import type { PluginEnv } from "./env";
 import { Herdr } from "./herdr";
 import type { AgentStatus, ManagerTerminal } from "./herdr";
-import { HARNESSES } from "./harness";
-import { DEFAULT_MODEL, resolveWithRoom, said as saidChoice } from "./harness-choice";
+import { HARNESSES, personaPrefix } from "./harness";
+import { DEFAULT_MODEL, pinned, resolveWithRoom, said as saidChoice } from "./harness-choice";
 import type { AgentChoice, Chosen, Room } from "./harness-choice";
 import { appendJournal, readJournal } from "./journal";
 import { endManager, managerAgent, managerTerminal, openManager } from "./manager";
@@ -31,7 +31,7 @@ import { managerInbox } from "./manager-forward";
 import { append as appendNews, asText, newsPath, read as readNews, settle } from "./news";
 import { pending, uncertain } from "./news";
 import type { Item } from "./news";
-import { isArchived, readProject } from "./project";
+import { grantOf, isArchived, readProject } from "./project";
 import type { ProjectRecord, WakePolicy } from "./project";
 import { COMPACT_AT_TOKENS } from "./settings";
 import { machineHerd } from "./steering";
@@ -40,7 +40,7 @@ import { projectHandover } from "./tools";
 import { Usage } from "./usage";
 import { contextOf, readSource } from "./usage-ledger-model";
 import type { Format, Request, Source } from "./usage-ledger-model";
-import { roomFor } from "./usage-model";
+import { roomFor, usedFor } from "./usage-model";
 
 const URGENT: ReadonlySet<Significance> = new Set(["decision", "consequential"]);
 
@@ -137,6 +137,7 @@ export interface ManagerMemo {
   readonly rotated?: { readonly at: string; readonly cause: ManagerRotation };
   readonly fallback?: { readonly from: string; readonly why: string } | undefined;
   readonly pending?: ManagerRotation | undefined;
+  readonly outOfUsage?: { readonly until?: string } | undefined;
 }
 
 // WARNING: the board reads this, never the journal, so a board build does no file reads for its Managers.
@@ -274,6 +275,7 @@ interface Choice {
   readonly chain: ReadonlyArray<AgentChoice>;
   readonly room: Room;
   readonly effort: string;
+  readonly firstOut: { readonly until?: string } | null;
 }
 
 const runsOn = (choice: Choice, one: AgentChoice, live: ManagerTerminal) =>
@@ -290,7 +292,8 @@ const managerChoice = Effect.fn("ManagerWake.choice")(function* (
   const agent = yield* managerAgent(env, record);
   const usage = yield* Effect.serviceOption(Usage);
   const readings = Option.isSome(usage) ? yield* usage.value.readings : [];
-  const room = roomFor(readings, yield* Clock.currentTimeMillis);
+  const now = yield* Clock.currentTimeMillis;
+  const room = roomFor(readings, now);
   const bare = [{ harness: agent.harness, model: agent.model }];
   const layers = [{ ...bare[0], effort: agent.effort }];
   // WARNING: manager.effort is the Manager's default, so a harness that takes no effort is chosen without it.
@@ -315,6 +318,12 @@ const managerChoice = Effect.fn("ManagerWake.choice")(function* (
     chain: [primary, ...fallbacks],
     room,
     effort: agent.effort,
+    firstOut: room(pinned(primary), undefined).room
+      ? null
+      : Option.match(Option.fromNullishOr(usedFor(readings, primary, now)?.resetsAt), {
+          onNone: () => ({}),
+          onSome: (until) => ({ until }),
+        }),
   };
   return returned;
 });
@@ -351,6 +360,15 @@ export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy,
         const live = yield* herdr.manager(project).pipe(Effect.orElseSucceed(() => undefined));
         yield* remember(project, { held: held.items.length });
         const choice = yield* managerChoice(env, record).pipe(Effect.orElseSucceed(() => null));
+        const outOfUsage =
+          choice?.firstOut != null && grantOf(record, "past_usage") === "ask"
+            ? choice.firstOut
+            : undefined;
+        yield* remember(project, { outOfUsage });
+        if (outOfUsage !== undefined) {
+          const waits: WakeOutcome = "held";
+          return waits;
+        }
         const judged =
           live === undefined || choice === null ? undefined : judgedCause(choice, live);
         const pending = memos.get(project)?.pending;
@@ -453,7 +471,18 @@ const rotate = Effect.fn("ManagerWake.rotate")(function* (
     Effect.catchCause(() => Effect.succeed("It could not be read now; ask collie_handover.")),
   );
   const moved = fallback === undefined ? "" : `: moved from ${fallback.from}, ${fallback.why}`;
-  return `You start a fresh session as ${record.name}'s Manager, rotated (${cause}${moved}). Your Project's handover:\n${handover}`;
+  const intro = `You start a fresh session as ${record.name}'s Manager, rotated (${cause}${moved}). Your Project's handover:\n${handover}`;
+  const adapter = HARNESSES[opened.harness];
+  if (adapter === undefined || adapter.personaArgs !== undefined) {
+    return intro;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const promptText = yield* fs
+    .readFileString(path.join(env.stateDir, "projects", record.id, "manager", "system-prompt.md"))
+    .pipe(Effect.orElseSucceed(() => ""));
+  const prefix = personaPrefix(adapter, promptText);
+  return prefix === null || Str.trim(prefix) === "" ? intro : `${prefix}\n\n${intro}`;
 });
 
 const deliver = Effect.fn("ManagerWake.deliver")(function* (

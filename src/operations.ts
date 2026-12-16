@@ -15,7 +15,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import { nowIso } from "./time";
 import { attentionFor } from "./attention";
 import type { PluginEnv } from "./env";
-import { Answered, mrLabel, mrNounOf, ranOn, solutionTitle } from "./board-model";
+import { Answered, mrLabel, mrNounOf, optionLine, ranOn, solutionTitle } from "./board-model";
 import type { FrontDoor } from "./board-model";
 import { agentOfLaunch } from "./launches";
 import type { Launched } from "./launches";
@@ -57,8 +57,8 @@ import type { TaskChoice, TaskRecord } from "./task";
 import { freshTaskLabel } from "./tasknames";
 import type { StartAbout } from "./tasknames";
 import { readIntent } from "./intent";
-import { readTask } from "./task";
-import { readProject } from "./project";
+import { readTask, readTasks, sameProject } from "./task";
+import { hostInstallation, readProject } from "./project";
 import { DESCRIPTION_LIMIT } from "./project-model";
 import { fingerprint } from "./verify";
 import type { Authority } from "./intent";
@@ -75,9 +75,23 @@ import type { NewTurn } from "./conversation";
 import { evaluate, validate } from "./evaluator";
 import type { CallLimits as EvaluatorLimits, EvaluatorDeps, Validated } from "./evaluator";
 import { ActionSchema } from "./actions";
-import type { Action } from "./actions";
-import { actorName, record as recordProposal } from "./proposals";
-import type { Recorded, Actor, Voice } from "./proposals";
+import { isString } from "./schema";
+import type { Action, Escalate } from "./actions";
+import { logPut } from "./manager-log";
+import { append as appendNews, newsPath } from "./news";
+import {
+  actorName,
+  contentHash,
+  record as recordProposal,
+  voiceOf,
+  proposalLine,
+  append as appendProposal,
+  atomically,
+  escalationOf,
+  read as readProposals,
+  speaksForHuman,
+} from "./proposals";
+import type { ProposalRecord, Recorded, Actor, Voice } from "./proposals";
 import { openReports, readDrift } from "./drift";
 import { readCards } from "./cards";
 import { describeAction } from "./lines";
@@ -714,25 +728,66 @@ export const request = Effect.fn("operations.request")(function* (
     readonly actions: ReadonlyArray<Action>;
     // WARNING: stamped by the entrypoint, never read out of the request.
     readonly actor: Actor;
-    readonly escalate?: string | undefined;
+    readonly escalate?: Escalate | undefined;
   },
 ) {
-  if (options.actions.length === 0) {
+  const { escalate, actor } = options;
+  const guided = isString(escalate) ? undefined : escalate;
+  const task = isString(escalate) ? escalate : guided?.task;
+  const manager = actor.project !== undefined && !speaksForHuman(actor) ? actor.project : undefined;
+  const choices = guided?.options ?? [];
+  if (guided !== undefined) {
+    if (
+      manager === undefined ||
+      (task === undefined) === (guided.project === undefined) ||
+      (guided.project !== undefined && guided.project !== manager.id)
+    ) {
+      return err("invalid_input", "A Manager names one Task in its Project or its own Project.");
+    }
+    if (options.actions.length > 0) {
+      return err("invalid_input", "Put actions on the options only. Nothing was recorded.");
+    }
+    if (
+      Str.trim(guided.question) === "" ||
+      choices.length < 2 ||
+      choices.length > 4 ||
+      Arr.filter(choices, (one) => one.recommended === true).length !== 1 ||
+      new Set(Arr.map(choices, (one) => one.id)).size !== choices.length ||
+      new Set(Arr.map(choices, (one) => Str.trim(one.title))).size !== choices.length ||
+      Arr.some(
+        choices,
+        (one) =>
+          !/^\S+$/.test(one.id) ||
+          Str.trim(one.title) === "" ||
+          Str.endsWith("(Recommended)")(Str.trim(one.title)) ||
+          Str.trim(one.detail) === "" ||
+          /[\r\n]/.test(one.detail + one.title),
+      )
+    ) {
+      return err(
+        "invalid_input",
+        "Give a question and two to four options with distinct IDs, titles and one-line details. Recommend exactly one.",
+      );
+    }
+  }
+  const actions =
+    guided === undefined ? options.actions : Arr.flatMap(choices, (one) => one.actions ?? []);
+  if (guided === undefined && actions.length === 0) {
     return err("invalid_input", "A request with no actions changes nothing; say what to do.");
   }
-  if (Arr.some(options.actions, (action) => action.kind === "linear_complete")) {
+  if (Arr.some(actions, (action) => action.kind === "linear_complete")) {
     return err(
       "invalid_input",
       "Only the host suggests moving a finished Linear issue, from the Project's backlog; confirm its suggestion instead. Nothing was recorded.",
     );
   }
-  if (Arr.some(options.actions, (action) => action.kind === "guidance")) {
+  if (Arr.some(actions, (action) => action.kind === "guidance")) {
     return yield* proposeGuidance(herdKey, options);
   }
-  if (Arr.some(options.actions, (action) => action.kind === "project_description")) {
+  if (Arr.some(actions, (action) => action.kind === "project_description")) {
     return yield* proposeDescription(herdKey, options);
   }
-  const named = [...new Set(Arr.flatMap(options.actions, (a) => ("run" in a ? [a.run] : [])))];
+  const named = [...new Set(Arr.flatMap(actions, (a) => ("run" in a ? [a.run] : [])))];
   const known = yield* listRuns(env, { _tag: "runs", runs: named });
   const runs = new Map<string, RunFacts>();
   for (const id of named) {
@@ -762,7 +817,7 @@ export const request = Effect.fn("operations.request")(function* (
     {
       interpretation: options.interpretation,
       targets: Arr.map(named, (run) => ({ run })),
-      actions: [...options.actions],
+      actions: [...actions],
       confidence: 1,
     },
     {
@@ -774,48 +829,159 @@ export const request = Effect.fn("operations.request")(function* (
     },
   );
 
+  if (guided !== undefined) {
+    for (const { action } of checked) {
+      if (action.kind === "ask_human") {
+        return err("invalid_input", action.question);
+      }
+    }
+  }
   const file = herdKey;
   const addressed = yield* incarnationsFor(env, checked);
   const proposal: Recorded = {
     interpretation: options.interpretation,
     targets: Arr.map(named, (run) => ({ run })),
-    actions: Arr.map(checked, (entry) => entry.action),
+    actions: guided === undefined ? Arr.map(checked, (entry) => entry.action) : [],
     allowedNow: [],
     intentVersions: Rec.fromEntries(Arr.map([...intents], ([id, at]) => [id, at.version] as const)),
     by: actorName(options.actor),
-    ...(options.actor.origin === "agent" &&
-      options.actor.project !== undefined && { manager: options.actor.project.id }),
+    ...(manager !== undefined && { manager: manager.id }),
   };
   const bound =
     Struct.keys(addressed).length === 0 ? proposal : { ...proposal, incarnations: addressed };
-  const task = options.escalate;
-  if (task === undefined) {
+  if (escalate === undefined) {
     const recorded = yield* recordProposal(file, bound);
-    return yield* carryOutProposal(env, recorded.id, recorded.content_hash, options.actor, true);
+    return yield* carryOutProposal(env, recorded.id, recorded.content_hash, actor, true);
   }
-  if ((yield* readTask(task)) === null) {
+  const tasks = Arr.dedupe([
+    ...(task === undefined ? [] : [task]),
+    ...Arr.flatMap(known, (run) => (run.task === null ? [] : [run.task])),
+    ...Arr.flatMap(actions, (action) =>
+      action.kind === "task_file"
+        ? Arr.map(action.filings, (one) => one.task)
+        : "task" in action && action.task !== undefined
+          ? [action.task]
+          : [],
+    ),
+  ]);
+  const records = yield* readTasks(tasks);
+  const about = Option.getOrUndefined(Arr.findFirst(records, (one) => one.id === task));
+  if (task !== undefined && about === undefined) {
     return err("invalid_input", `No Task "${task}" here to escalate about; nothing was recorded.`, {
       task,
     });
+  }
+  if (
+    manager !== undefined &&
+    ((yield* hostInstallation(env.stateDir)) !== manager.installation ||
+      (yield* readProject(manager.id)) === null ||
+      records.length !== tasks.length ||
+      Arr.some(records, (one) => !sameProject(one.project ?? null, manager)) ||
+      Arr.some(known, (run) => run.task === null) ||
+      Arr.some(actions, (one) =>
+        one.kind === "task_file"
+          ? Arr.some(
+              one.filings,
+              (filing) =>
+                (filing.installation !== undefined &&
+                  filing.installation !== manager.installation) ||
+                (filing.project !== undefined && !sameProject(filing.project, manager)),
+            )
+          : "project" in one && one.project !== undefined && one.project !== manager.id,
+      ))
+  ) {
+    return err("invalid_input", "A Manager may escalate only for its own Project and its Tasks.");
   }
   const revisions: Record<string, string> = {};
   for (const [id, run] of runs) {
     const tree = yield* Effect.option(fingerprint(run.cwd));
     if (Option.isSome(tree)) {
       revisions[id] = revisionOf(tree.value);
+    } else if (guided !== undefined) {
+      return err(
+        "invalid_state",
+        `Cannot bind ${id} to its current revision. Nothing was recorded.`,
+      );
     }
   }
-  const escalated = yield* recordProposal(file, { ...bound, escalation: { task, revisions } });
+  const project = manager?.id ?? about?.project?.id;
+  const escalation = {
+    revisions,
+    ...(task !== undefined && { task }),
+    ...(project !== undefined && { project }),
+    ...(guided !== undefined && {
+      question: guided.question,
+      options: [...choices].sort(
+        (a, b) => Number(b.recommended === true) - Number(a.recommended === true),
+      ),
+    }),
+  };
+  const requestHash = contentHash(bound.targets, bound.actions, {
+    ...escalation,
+    revisions: {},
+  });
+  const id = `p-${Bun.hash(`${file}\n${actorName(options.actor)}\n${options.actor.requestId}\n${requestHash}`).toString(16)}`;
+  const recorded = yield* atomically(
+    Effect.gen(function* () {
+      const lines = yield* readProposals(file);
+      const existing = Option.getOrUndefined(
+        Arr.findFirst(
+          lines,
+          (line): line is ProposalRecord => line.kind === "proposal" && line.id === id,
+        ),
+      );
+      const raised = existing ?? (yield* proposalLine({ ...bound, escalation, id }));
+      const view = escalationOf(raised);
+      const key = `escalation:${raised.id}`;
+      const how = `collie confirm ${raised.id} --hash ${raised.content_hash}`;
+      const text = Arr.join(
+        [
+          `Escalation${project === undefined ? "" : ` for Project ${project}`}${task === undefined ? "" : ` on Task ${task}`}: ${view.question}`,
+          ...Arr.map(raised.actions, (action) => `  ? ${describeAction(action)}`),
+          ...Arr.map(view.options, optionLine),
+          guided === undefined ? how : `${how} --option <id>`,
+        ],
+        "\n",
+      );
+      const entry =
+        manager === undefined
+          ? undefined
+          : yield* logPut(manager.id, key, {
+              at: raised.created_at,
+              kind: "escalated",
+              escalation: view,
+              evidence: actor.evidence ?? [],
+              ...(task !== undefined && { task }),
+              ...(actor.why !== undefined && { why: actor.why }),
+            });
+      if (existing === undefined) {
+        yield* appendProposal(
+          file,
+          entry === undefined
+            ? raised
+            : { ...raised, escalation: { ...escalation, log: entry.id } },
+        );
+      }
+      const answered = Arr.some(
+        lines,
+        (line) => (line.kind === "confirmed" || line.kind === "declined") && line.id === raised.id,
+      );
+      if (!answered) {
+        yield* appendNews(yield* newsPath(env.stateDir, file), {
+          key,
+          run: "",
+          text,
+          significance: "decision",
+          escalation: view,
+        });
+      }
+      return { raised, view, text };
+    }),
+  );
+  const { raised, view, text } = recorded;
   return ok(
-    { proposal: { id: escalated.id, hash: escalated.content_hash, task } },
-    Arr.join(
-      [
-        `Waiting for the operator's yes on Task ${task}; nothing was done. It counts under Needs you until they answer.`,
-        ...Arr.map(escalated.actions, (action) => `  ? ${describeAction(action)}`),
-        `collie confirm ${escalated.id} --hash ${escalated.content_hash}`,
-      ],
-      "\n",
-    ),
+    { proposal: { id: raised.id, ...view } },
+    `${text}\nWaiting for the operator; nothing was done.`,
   );
 });
 
@@ -826,7 +992,7 @@ const proposeGuidance = Effect.fn("operations.proposeGuidance")(function* (
     readonly interpretation: string;
     readonly actions: ReadonlyArray<Action>;
     readonly actor: Actor;
-    readonly escalate?: string | undefined;
+    readonly escalate?: Escalate | undefined;
   },
 ) {
   const [asked] = options.actions;
@@ -886,7 +1052,7 @@ const proposeDescription = Effect.fn("operations.proposeDescription")(function* 
     readonly interpretation: string;
     readonly actions: ReadonlyArray<Action>;
     readonly actor: Actor;
-    readonly escalate?: string | undefined;
+    readonly escalate?: Escalate | undefined;
   },
 ) {
   const [asked] = options.actions;
@@ -961,7 +1127,7 @@ const incarnationsFor = Effect.fn("operations.incarnationsFor")(function* (
   return found;
 });
 
-function revisionOf(revision: { readonly head_sha: string; readonly fingerprint: string }) {
+export function revisionOf(revision: { readonly head_sha: string; readonly fingerprint: string }) {
   return `${revision.head_sha}:${revision.fingerprint}`;
 }
 
@@ -985,7 +1151,7 @@ export const steer = Effect.fn("operations.steer")(function* (
     readonly evaluator: EvaluatorDeps;
     readonly limits: EvaluatorLimits;
   },
-  options: {
+  options: Voice & {
     readonly text: string;
     readonly target?: string | null;
     readonly from?: string | null;
@@ -1106,7 +1272,11 @@ export const steer = Effect.fn("operations.steer")(function* (
       env,
       recorded.id,
       recorded.content_hash,
-      { origin: options.origin ?? "cli", requestId: options.requestId },
+      {
+        ...voiceOf(options),
+        origin: options.origin ?? "cli",
+        requestId: options.requestId,
+      },
       true,
     );
   }

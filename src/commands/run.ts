@@ -261,6 +261,12 @@ const runStart = Command.make(
       ),
       Flag.optional,
     ),
+    mr: Flag.String("mr").pipe(
+      Flag.withDescription(
+        "The merge request its work is about, for a Workflow that takes one: its URL or its id",
+      ),
+      Flag.optional,
+    ),
     verify: Flag.String("verify").pipe(
       Flag.withDescription(
         'A check Collie may run to prove this Run, repeatable: one verify.json entry, {"name","executable","argv","cwd"}',
@@ -299,6 +305,7 @@ const runStart = Command.make(
     severity,
     task: taskId,
     onto,
+    mr,
     verify,
     harness,
     model,
@@ -322,7 +329,11 @@ const runStart = Command.make(
             return withId(resolved.result);
           }
           const explicit = yield* parseInput(
-            Option.isSome(onto) ? [...input, `onto=${onto.value}`] : input,
+            [
+              ...input,
+              ...(Option.isSome(onto) ? [`onto=${onto.value}`] : []),
+              ...(Option.isSome(mr) ? [`mr=${mr.value}`] : []),
+            ],
             inputsJson,
           );
           if (!explicit.ok) {

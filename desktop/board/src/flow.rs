@@ -204,6 +204,12 @@ impl FlowMap {
         }
     }
 
+    pub fn inspected(&self) -> Option<Spot> {
+        self.selected
+            .clone()
+            .or_else(|| spot_of(&self.flow.current))
+    }
+
     /// Chooses the Run's active Step, its details shown and the Step scrolled into view.
     pub fn open_active(&mut self) {
         if let Some(spot) = active(&self.flow) {
@@ -321,7 +327,7 @@ fn turn(cols: usize, each: f32, to: &Node, k: &Kit) -> El {
 
 /// Where the app keeps its Flow map, and what it does once another Step is chosen.
 struct Lens<S> {
-    map: fn(&mut S) -> &mut FlowMap,
+    map: fn(&mut S) -> Option<&mut FlowMap>,
     chosen: fn(&mut S),
 }
 
@@ -336,7 +342,9 @@ impl<S> Copy for Lens<S> {}
 impl<S> Lens<S> {
     /// Chooses `spot`, telling the app if it is another Step.
     fn choose(self, s: &mut S, spot: Spot) {
-        let map = (self.map)(s);
+        let Some(map) = (self.map)(s) else {
+            return;
+        };
         let other = map.selected.as_ref() != Some(&spot);
         map.selected = Some(spot);
         if other {
@@ -422,7 +430,9 @@ fn step<S: 'static>(
         .border(if strong { 1.5 } else { 1.0 }, edge)
         .hover(k.c.surface_hover)
         .on_press(move |s: &mut S| {
-            (lens.map)(s).focus = Some(spot.clone());
+            if let Some(map) = (lens.map)(s) {
+                map.focus = Some(spot.clone());
+            }
             lens.choose(s, spot.clone());
         })
         .child(glyph::glyph(&node.state, 16.0, k))
@@ -430,7 +440,7 @@ fn step<S: 'static>(
     match revealed {
         // Once laid out, it is scrolled to, and only the once.
         Some(key) => step.on_layout_tx(move |s: &mut S, _, tx| {
-            if (lens.map)(s).reveal.take().is_some() {
+            if (lens.map)(s).and_then(|map| map.reveal.take()).is_some() {
                 tx.scroll_into_view(key.clone());
             }
         }),
@@ -526,7 +536,7 @@ fn lane<S: 'static>(
 /// Run; the lanes Steps of the `open` Run started are drawn under those Steps.
 pub fn flow_map<S: 'static>(
     map: &FlowMap,
-    lens: fn(&mut S) -> &mut FlowMap,
+    lens: fn(&mut S) -> Option<&mut FlowMap>,
     chosen: fn(&mut S),
     labels: &HashMap<String, String>,
     open: Option<&str>,
@@ -555,7 +565,9 @@ pub fn flow_map<S: 'static>(
         .collect();
     // Rune's own roving is linear; this runs first and moves the map's stop, which focus follows.
     let keys = move |s: &mut S, ev: &KeyEvent, _: &mut rune::Tx| {
-        let map = (lens.map)(s);
+        let Some(map) = (lens.map)(s) else {
+            return false;
+        };
         let Some(focus) = map.focus.clone().filter(|_| ev.mods == Mods::default()) else {
             return false;
         };
@@ -586,7 +598,9 @@ pub fn flow_map<S: 'static>(
         .w_full()
         // Inside a scroll this hears every frame of it; only a new width runs the view.
         .on_layout_tx(move |s: &mut S, [_, _, w, _], tx| {
-            let map = (lens.map)(s);
+            let Some(map) = (lens.map)(s) else {
+                return;
+            };
             if (map.width - w).abs() > 0.5 {
                 map.width = w;
             } else {

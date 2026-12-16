@@ -147,6 +147,7 @@ const UNRELATED = {
   "tune-up": "make-haste",
   heal: "mend-it",
   "shared-branch": "keep-in-step",
+  "revert-merge": "undo-the-merge",
 } as const;
 type Shipped = keyof typeof UNRELATED;
 
@@ -603,6 +604,7 @@ const undeclaredWork = () =>
           "tune-up",
           "heal",
           "shared-branch",
+          "revert-merge",
         ] as const,
         shipped,
       ),
@@ -6124,6 +6126,279 @@ scenario(
         const url = `https://${PROJECT.gitlab}/-/merge_requests/${finals[0]?.iid}`;
         expect(said(first)).toContain(url);
         expect(said(again)).toContain(url);
+      }),
+    ),
+);
+
+const REVERT_BRANCH = "feature/checkout-v2";
+const REVERT_MR_IID = "713";
+const revertMrUrl = `https://${PROJECT.gitlab}/-/merge_requests/${REVERT_MR_IID}`;
+
+const revertRepo = (options: { readonly kind: "merge" | "squash"; readonly conflict?: boolean }) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { git } = yield* withOrigin();
+    const origin = `${rig.root}/origin.git`;
+    const upstream = `${rig.root}/upstream`;
+    yield* git(rig.projectDir, "remote", "add", "upstream", `https://${PROJECT.gitlab}.git`);
+    yield* git(upstream, "checkout", "-q", "-b", REVERT_BRANCH);
+    yield* git(upstream, "checkout", "-q", "-b", "feature/checkout");
+    yield* fs.writeFileString(`${upstream}/checkout.txt`, "checkout\n");
+    yield* git(upstream, "add", "checkout.txt");
+    yield* git(upstream, "commit", "-qm", "Add checkout");
+    yield* fs.writeFileString(`${upstream}/extra.txt`, "extra\n");
+    yield* git(upstream, "add", "extra.txt");
+    yield* git(upstream, "commit", "-qm", "Add the extra file");
+    const sourceHead = yield* git(upstream, "rev-parse", "HEAD");
+    yield* git(upstream, "checkout", "-q", REVERT_BRANCH);
+    if (options.conflict !== true) {
+      yield* git(upstream, "checkout", "-q", "-b", "later");
+      yield* fs.writeFileString(`${upstream}/other.txt`, "other\n");
+      yield* git(upstream, "add", "other.txt");
+      yield* git(upstream, "commit", "-qm", "Later change");
+      yield* git(upstream, "checkout", "-q", REVERT_BRANCH);
+    }
+    if (options.kind === "merge") {
+      yield* git(upstream, "merge", "--no-ff", "--no-edit", "feature/checkout");
+    } else {
+      yield* git(upstream, "merge", "--squash", "feature/checkout");
+      yield* git(upstream, "commit", "-qm", "Add checkout");
+    }
+    const mergeSha = yield* git(upstream, "rev-parse", "HEAD");
+    if (options.conflict === true) {
+      yield* git(upstream, "checkout", "-q", "-b", "later");
+      yield* fs.writeFileString(`${upstream}/checkout.txt`, "later\n");
+      yield* git(upstream, "add", "checkout.txt");
+      yield* git(upstream, "commit", "-qm", "Later change");
+      yield* git(upstream, "checkout", "-q", REVERT_BRANCH);
+    }
+    yield* git(upstream, "merge", "--no-ff", "--no-edit", "later");
+    yield* git(upstream, "push", "-q", "origin", REVERT_BRANCH);
+    const before = yield* git(origin, "rev-parse", REVERT_BRANCH);
+    yield* git(rig.projectDir, "fetch", "-q", "origin");
+    yield* git(rig.projectDir, "checkout", "-q", "-B", "work", `origin/${REVERT_BRANCH}`);
+    yield* session(
+      writeProject({
+        id: "project-shop",
+        name: "Shop",
+        created_at: "2026-12-11T00:00:00.000Z",
+        repository: PROJECT.gitlab,
+        shared_branches: [
+          {
+            name: "Checkout v2",
+            branch: REVERT_BRANCH,
+            created_at: "2026-12-11T00:00:00.000Z",
+            by: "mk",
+          },
+        ],
+      }),
+    );
+    return { git, origin, sourceHead, mergeSha, before };
+  });
+
+const revertMr = (over: Partial<FakeMr> = {}) => {
+  const returned: ForgeModel = {
+    installed: true,
+    loggedIn: [FORGE_HOST.gitlab],
+    login: "tester",
+    mrs: [
+      {
+        project: PROJECT.gitlab,
+        iid: REVERT_MR_IID,
+        state: "merged",
+        title: "Add checkout",
+        sourceBranch: "feature/checkout",
+        targetBranch: REVERT_BRANCH,
+        mergedAt: "2026-12-11T00:00:00.000Z",
+        ...over,
+      },
+    ],
+  };
+  return returned;
+};
+
+for (const kind of ["merge", "squash"] as const) {
+  scenario(
+    `revert-merge opens "Revert !713: Add checkout" onto the shared branch for a ${kind} merge, undoing exactly that merge without moving origin's branch`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const runId = `r-revert-${kind}`;
+          const setup = yield* revertRepo({ kind });
+          const bin = yield* FakeBin.make(`${rig.root}/bin`);
+          const forge = yield* forgeOnPath(
+            bin,
+            "gitlab",
+            revertMr({
+              head: setup.sourceHead,
+              mergedSha: setup.mergeSha,
+            }),
+          );
+          yield* freeze(runId, [
+            { name: "unit", executable: "true", argv: [], cwd: rig.projectDir },
+          ]);
+          const rows = yield* parked({
+            entry: shipped("revert-merge"),
+            runId,
+            input: { mr: revertMrUrl },
+            decision: "next",
+          });
+          yield* bin.restore();
+
+          expect(optionsOf(rows, "next")).toEqual(["Merge", "Finish"]);
+          const opened = Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== REVERT_MR_IID);
+          expect(opened).toHaveLength(1);
+          const mr = opened[0]!;
+          expect(mr.title).toBe("Revert !713: Add checkout");
+          expect(mr.targetBranch).toBe(REVERT_BRANCH);
+          expect(mr.body).toContain(revertMrUrl);
+          expect(mr.body).toContain(setup.mergeSha);
+          expect(yield* setup.git(setup.origin, "rev-parse", REVERT_BRANCH)).toBe(setup.before);
+          const pushed = yield* setup.git(setup.origin, "rev-parse", mr.sourceBranch ?? "");
+          const changed = Str.split(
+            yield* setup.git(setup.origin, "diff", "--name-status", setup.before, pushed),
+            "\n",
+          ).sort();
+          expect(changed).toEqual(["D\tcheckout.txt", "D\textra.txt"]);
+          expect(yield* setup.git(setup.origin, "show", `${pushed}:other.txt`)).toBe("other");
+        }),
+      ),
+  );
+}
+
+scenario(
+  "revert-merge hands a conflicting revert to its builder, and opens the merge request only after the builder's resolution passes the Checks",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-revert-conflict";
+        const fs = yield* FileSystem.FileSystem;
+        const setup = yield* revertRepo({ kind: "merge", conflict: true });
+        const bin = yield* FakeBin.make(`${rig.root}/bin`);
+        const forge = yield* forgeOnPath(
+          bin,
+          "gitlab",
+          revertMr({ head: setup.sourceHead, mergedSha: setup.mergeSha }),
+        );
+        yield* freeze(runId, [
+          {
+            name: "unit",
+            executable: "grep",
+            argv: ["-q", "resolved", "checkout.txt"],
+            cwd: rig.projectDir,
+          },
+        ]);
+        const running = yield* Effect.forkChild(
+          parked({
+            entry: shipped("revert-merge"),
+            runId,
+            input: { mr: revertMrUrl },
+            decision: "next",
+          }),
+        );
+        const agents = `${dir}/agents/${runId}`;
+        yield* until(
+          () => fs.readFileString(`${agents}/agents.log`).pipe(Effect.orElseSucceed(() => "")),
+          (said) => pipe(said, Str.includes(": launched for revert\n")),
+        );
+        expect(yield* asked(runId, "revert")).toContain("conflicts in: checkout.txt");
+        expect(Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== REVERT_MR_IID)).toEqual(
+          [],
+        );
+        yield* fs.writeFileString(`${rig.projectDir}/checkout.txt`, "resolved\n");
+        yield* setup.git(rig.projectDir, "add", "checkout.txt");
+        yield* setup.git(rig.projectDir, "commit", "-q", "--no-edit");
+        yield* fs.writeFileString(
+          `${agents}/revert.json`,
+          asJson({ summary: "kept the later line" }),
+        );
+        const rows = yield* Fiber.join(running);
+        yield* bin.restore();
+
+        expect(optionsOf(rows, "next")).toEqual(["Merge", "Finish"]);
+        expect(
+          Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== REVERT_MR_IID),
+        ).toHaveLength(1);
+        expect(yield* setup.git(setup.origin, "rev-parse", REVERT_BRANCH)).toBe(setup.before);
+      }),
+    ),
+);
+
+scenario(
+  "revert-merge refuses an open merge request with why, and origin has no new branch afterwards",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const setup = yield* revertRepo({ kind: "merge" });
+        const bin = yield* FakeBin.make(`${rig.root}/bin`);
+        const forge = yield* forgeOnPath(
+          bin,
+          "gitlab",
+          revertMr({ state: "open", head: setup.sourceHead }),
+        );
+        const refs = () =>
+          setup.git(
+            setup.origin,
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+          );
+        const before = yield* refs();
+        const result = yield* ran({
+          entry: shipped("revert-merge"),
+          runId: "r-revert-open",
+          input: { mr: revertMrUrl },
+        });
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Failure");
+        expect(String(result._tag === "Failure" ? result.failure : "")).toContain("not merged");
+        expect(yield* refs()).toBe(before);
+        expect(Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== REVERT_MR_IID)).toEqual(
+          [],
+        );
+      }),
+    ),
+);
+
+scenario(
+  "revert-merge refuses a rebase merge of several commits with why, and origin has no new branch afterwards",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const setup = yield* revertRepo({ kind: "merge" });
+        const fs = yield* FileSystem.FileSystem;
+        yield* setup.git(rig.projectDir, "checkout", "-q", "-b", "rebased");
+        yield* fs.writeFileString(`${rig.projectDir}/rebased-1.txt`, "one\n");
+        yield* setup.git(rig.projectDir, "add", "rebased-1.txt");
+        yield* setup.git(rig.projectDir, "commit", "-qm", "First rebased commit");
+        yield* fs.writeFileString(`${rig.projectDir}/rebased-2.txt`, "two\n");
+        yield* setup.git(rig.projectDir, "add", "rebased-2.txt");
+        yield* setup.git(rig.projectDir, "commit", "-qm", "Second rebased commit");
+        const rebased = yield* setup.git(rig.projectDir, "rev-parse", "HEAD");
+        yield* setup.git(rig.projectDir, "checkout", "-q", "work");
+        const bin = yield* FakeBin.make(`${rig.root}/bin`);
+        yield* forgeOnPath(bin, "gitlab", revertMr({ head: setup.sourceHead, mergedSha: rebased }));
+        const refs = () =>
+          setup.git(
+            setup.origin,
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+          );
+        const before = yield* refs();
+        const result = yield* ran({
+          entry: shipped("revert-merge"),
+          runId: "r-revert-rebase",
+          input: { mr: revertMrUrl },
+        });
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Failure");
+        const said = String(result._tag === "Failure" ? result.failure : "");
+        expect(said).toContain("rebase");
+        expect(said).toContain("single commit");
+        expect(yield* refs()).toBe(before);
       }),
     ),
 );

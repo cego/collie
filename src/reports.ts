@@ -20,7 +20,7 @@ import { Artefacts } from "./artefacts";
 import { factsOfView } from "./runs";
 import { nextLinked } from "./syncers/peers";
 import { closeAgainAfter } from "./syncers/reports";
-import { newsOwed, offerOwed } from "./manager-forward";
+import { logsOwed, newsOwed, offerLogsOwed, offerOwed } from "./manager-forward";
 
 export const reportsLayer = (opts: {
   env: PluginEnv;
@@ -261,7 +261,8 @@ export const reportsLayer = (opts: {
             }
           }
           const news = yield* newsOwed(env.stateDir, peer.installation);
-          if (owed.length === 0 && news === 0) {
+          const logs = yield* logsOwed(env.stateDir, peer.installation);
+          if (owed.length === 0 && news === 0 && logs === 0) {
             yield* Effect.logInfo(`${peer.name} is linked: nothing is owed to it`);
             return true;
           }
@@ -285,6 +286,7 @@ export const reportsLayer = (opts: {
             }
           }
           sent += news - (yield* offerOwed(env, peer.installation, opts.installation));
+          sent += logs - (yield* offerLogsOwed(env, peer.installation, opts.installation));
           yield* Effect.logInfo(
             `${peer.name} is linked: ${sent} notices, reports and News items sent again`,
           );

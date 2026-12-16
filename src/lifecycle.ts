@@ -83,7 +83,7 @@ import type {
   NewsReceipt,
   Metrics,
 } from "./board-model";
-import type { Action } from "./actions";
+import type { Action, Escalate } from "./actions";
 import { HOLD, NEEDS_INPUT, REFUSED_INPUT, runDir, terminalStatus } from "./engine";
 import type { Given, OpenDecision, RunView } from "./engine";
 import type { OfferView, Declaration, StaleAct } from "./board-model";
@@ -238,6 +238,9 @@ const declaring: (door: Door, stamp?: string) => Declaration = (door, stamp?) =>
   }
   if (stamp !== undefined) {
     declared = { ...declared, stamp };
+  }
+  if (door.step !== undefined) {
+    declared = { ...declared, step: door.step };
   }
   return declared;
 };
@@ -1672,6 +1675,8 @@ export const invokeOffer: (
               run: answered.value.runId,
               from: options.runId,
               offer: options.offer,
+              fresh: answered.value.fresh,
+              ...(answered.value.followed !== undefined && { followed: answered.value.followed }),
               ...redactedField(answered.value.redacted),
             },
             human: withNotice(
@@ -1709,6 +1714,8 @@ export const confirmProposed: (
     readonly proposal: string;
     readonly hash: string;
     readonly request: string;
+    readonly option?: string | undefined;
+    readonly words?: string | undefined;
     readonly text?: string | undefined;
     readonly skip?: ReadonlyArray<number> | undefined;
   },
@@ -1720,6 +1727,8 @@ export const confirmProposed: (
         proposal: options.proposal,
         hash: options.hash,
         request: options.request,
+        ...(options.option !== undefined && { option: options.option }),
+        ...(options.words !== undefined && { words: options.words }),
       };
       if (options.text !== undefined) {
         asked = { ...asked, text: options.text };
@@ -1987,6 +1996,14 @@ const opResultOf: (said: SteerOutcome) => OpResult = (said) => {
     : err("operation_failed", said.human);
 };
 
+const reasonsOf = (given: {
+  readonly why?: string | undefined;
+  readonly evidence?: ReadonlyArray<string> | undefined;
+}) => ({
+  ...(given.why !== undefined && given.why !== "" && { why: given.why }),
+  ...(given.evidence !== undefined && given.evidence.length > 0 && { evidence: given.evidence }),
+});
+
 export const proposeActions: (
   env: PluginEnv,
   options: {
@@ -1995,7 +2012,9 @@ export const proposeActions: (
     readonly interpretation: string;
     readonly actions: ReadonlyArray<Action>;
     readonly request: string;
-    readonly escalate?: string | undefined;
+    readonly escalate?: Escalate | undefined;
+    readonly why?: string | undefined;
+    readonly evidence?: ReadonlyArray<string> | undefined;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
   asks(
@@ -2006,6 +2025,7 @@ export const proposeActions: (
         interpretation: options.interpretation,
         actions: options.actions,
         request: options.request,
+        ...reasonsOf(options),
       };
       return client.propose(
         options.escalate === undefined ? asked : { ...asked, escalate: options.escalate },
@@ -2042,6 +2062,8 @@ export const actAsked: (
     readonly door: Door;
     readonly actions: ReadonlyArray<Action>;
     readonly request: string;
+    readonly why?: string | undefined;
+    readonly evidence?: ReadonlyArray<string> | undefined;
   },
 ) => Effect.Effect<ReadonlyArray<ActionResult>, never, Client> = (env, options) =>
   (options.actions.length === 1 &&
@@ -2049,19 +2071,30 @@ export const actAsked: (
   options.actions[0].machine !== undefined
     ? asks(
         { ...env, machine: options.actions[0].machine },
-        (client) => client.act({ actions: options.actions, request: options.request }),
+        (client) =>
+          client.act({ actions: options.actions, request: options.request, ...reasonsOf(options) }),
         options.door,
       )
     : options.actions.length === 1 && "run" in options.actions[0]!
       ? asksRun(
           env,
           options.actions[0].run,
-          (client) => client.act({ actions: options.actions, request: options.request }),
+          (client) =>
+            client.act({
+              actions: options.actions,
+              request: options.request,
+              ...reasonsOf(options),
+            }),
           options.door,
         )
       : asks(
           env,
-          (client) => client.act({ actions: options.actions, request: options.request }),
+          (client) =>
+            client.act({
+              actions: options.actions,
+              request: options.request,
+              ...reasonsOf(options),
+            }),
           options.door,
         )
   ).pipe(
@@ -2172,6 +2205,8 @@ export const followUpRun: (
             data: {
               run: answered.value.runId,
               from: options.runId,
+              fresh: answered.value.fresh,
+              ...(answered.value.followed !== undefined && { followed: answered.value.followed }),
               ...redactedField(answered.value.redacted),
             },
             human: withNotice(

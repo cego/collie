@@ -395,7 +395,7 @@ test("a recorded comparison answers again without running; a new plan, a time li
     ["asks.workflow.ts"],
   ));
 
-test("one Measurement holds the Machine while the next waits on its card, a Stop ends a wait, and a wait for memory is recorded", () =>
+test("one Measurement holds the Machine while the next waits on its card, and a Stop ends a wait", () =>
   proves(
     "collie-measure-machine-",
     (world) =>
@@ -404,25 +404,19 @@ test("one Measurement holds the Machine while the next waits on its card, a Stop
         const proc = `${world.home}/proc`;
         yield* fs.makeDirectory(`${proc}/self`, { recursive: true });
         yield* fs.writeFileString(`${proc}/self/status`, "Cpus_allowed_list:\t0-23\n");
-        const memory = (availableGiB: number) =>
-          Effect.gen(function* () {
-            yield* fs.makeDirectory(proc, { recursive: true });
-            yield* fs.writeFileString(
-              `${proc}/meminfo`,
-              `MemTotal: ${100 * 1_048_576} kB\nMemAvailable: ${availableGiB * 1_048_576} kB\n`,
-            );
-          }).pipe(Effect.orDie);
-        yield* memory(50);
+        yield* fs.writeFileString(
+          `${proc}/meminfo`,
+          `MemTotal: ${100 * 1_048_576} kB\nMemAvailable: ${50 * 1_048_576} kB\n`,
+        );
         const extra = { COLLIE_PROC: proc, COLLIE_MEMORY_EVERY: "100 millis", GOMAXPROCS: "64" };
         const { base, harness } = yield* project(world);
         const ran = `${world.home}/ran`;
         const gate = `${world.home}/gate`;
         const gated = planOf(harness, "gate.sh", ran, {}, [gate]);
-        const [holder, waiter, stopped] = [
-          yield* asking(world, extra),
-          yield* asking(world, extra),
-          yield* asking(world, extra),
-        ];
+        const holder = yield* asking(world, extra);
+        const [waiter, stopped] = yield* Effect.all([asking(world, extra), asking(world, extra)], {
+          concurrency: "unbounded",
+        });
         const shown = (runId: string) =>
           collie(world, ["run", "show", runId], extra).pipe(
             Effect.map((one) =>
@@ -444,13 +438,17 @@ test("one Measurement holds the Machine while the next waits on its card, a Stop
         expect(sample).toMatchObject({ run: holder, threads: 3 });
         const waiting = yield* Effect.forkChild(measuring(world, extra, waiter, base, gated));
         const ending = yield* Effect.forkChild(measuring(world, extra, stopped, base, gated));
-        for (const runId of [waiter, stopped]) {
-          expect(
-            (yield* until(
+        const awaited = yield* Effect.all(
+          Arr.map([waiter, stopped], (runId) =>
+            until(
               () => shown(runId),
               (one) => one.run.awaiting !== null,
-            )).run.awaiting?.on,
-          ).toContain(`Measurement ${holder}-measurement-`);
+            ),
+          ),
+          { concurrency: "unbounded" },
+        );
+        for (const one of awaited) {
+          expect(one.run.awaiting?.on).toContain(`Measurement ${holder}-measurement-`);
         }
 
         yield* collie(world, ["run", "stop", stopped], extra);
@@ -468,6 +466,32 @@ test("one Measurement holds the Machine while the next waits on its card, a Stop
         expect(after?.waited.machine).toEqual([held!.id]);
         expect(epochMs(after!.started)).toBeGreaterThanOrEqual(epochMs(held!.at));
         expect((yield* shown(waiter)).run.awaiting).toBeNull();
+        yield* stopHost(world.state);
+      }),
+    ["asks.workflow.ts"],
+  ));
+
+test("a Measurement waits when memory is short and records the wait", () =>
+  proves(
+    "collie-measure-memory-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const proc = `${world.home}/proc`;
+        yield* fs.makeDirectory(`${proc}/self`, { recursive: true });
+        yield* fs.writeFileString(`${proc}/self/status`, "Cpus_allowed_list:\t0-23\n");
+        const memory = (availableGiB: number) =>
+          fs
+            .writeFileString(
+              `${proc}/meminfo`,
+              `MemTotal: ${100 * 1_048_576} kB\nMemAvailable: ${availableGiB * 1_048_576} kB\n`,
+            )
+            .pipe(Effect.orDie);
+        yield* memory(50);
+        const extra = { COLLIE_PROC: proc, COLLIE_MEMORY_EVERY: "100 millis", GOMAXPROCS: "64" };
+        const { base, harness } = yield* project(world);
+        const ran = `${world.home}/ran`;
+        const waiter = yield* asking(world, extra);
 
         yield* memory(2);
         const short = yield* Effect.forkChild(
@@ -486,7 +510,7 @@ test("one Measurement holds the Machine while the next waits on its card, a Stop
             hostRecords(world.state, memoryWaitOf(waiter)).pipe(Effect.orElseSucceed(() => null)),
           (one) => one !== null,
         );
-        expect((yield* recorded(world, waiter)).length).toBe(1);
+        expect((yield* recorded(world, waiter)).length).toBe(0);
         yield* memory(50);
         expect((yield* Fiber.join(short)).envelope.ok).toBe(true);
         expect((yield* recorded(world, waiter)).at(-1)?.waited.memory).toBe(true);

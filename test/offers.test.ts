@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { SELF, inputsFor, offersFrom, taskOffers } from "../src/offers";
+import { SELF, inputsFor, offersFrom, takenOffer, taskOffers } from "../src/offers";
 import type { Declared } from "../src/offers";
 import type { ActionFacts } from "../src/sdk";
 import reviewWorkflow from "../workflows/review.workflow";
@@ -144,6 +144,30 @@ test("a Task of several merge requests offers each owning Run's own, by its merg
   ]);
   expect(Arr.filter(listed, (one) => one.primary)).toHaveLength(1);
   expect(Arr.map(listed, (one) => one.run)).toEqual([undefined, "app", "api"]);
+});
+
+test("an offer taken on one owning Run is its own, never the same id on another merge request's Run", () => {
+  const ships = (over: Partial<Declared>) =>
+    offersFrom(
+      [offer({ id: "release", ...over }), offer({ id: "again", kind: "follow-up", ...over })],
+      facts(),
+    );
+  const listed = taskOffers("api", ships({}), [
+    { run: "app", named: "app!12", offers: ships({ workflow: "release" }) },
+    { run: "api", named: "api!7", offers: ships({}) },
+  ]);
+  expect(Arr.map(listed, (one) => [one.id, one.run])).toEqual([
+    ["release", "app"],
+    ["again", "app"],
+    ["release", undefined],
+    ["again", undefined],
+  ]);
+  expect(Option.map(takenOffer(listed, "release"), (one) => [one.run, one.workflow])).toEqual(
+    Option.some([undefined, "implement"]),
+  );
+  expect(Option.map(takenOffer(listed, null), (one) => [one.run, one.workflow])).toEqual(
+    Option.some([undefined, "implement"]),
+  );
 });
 
 test("an owning Run asked for a Task's offers lists its own once, by its merge request", () => {

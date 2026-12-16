@@ -512,6 +512,60 @@ fn a_session_used_faster_than_its_window_passes_reads_ahead_of_pace_and_a_slower
 }
 
 #[test]
+fn usage_leaves_room_for_the_page_title_with_the_sidebar_unfolded() {
+    let accounts = json!([machine("vm", vec![reading(json!({})), chatgpt(json!({}))])]);
+    check_toolbar(960.0, 224.0, accounts.clone());
+    for width in [960.0, 1199.0, 1200.0, 1201.0] {
+        check_toolbar(width, 360.0, accounts.clone());
+    }
+}
+
+#[test]
+fn two_named_accounts_leave_the_usage_title_clear_of_new_task() {
+    let mut local = machine("mk-pc", vec![reading(json!({}))]);
+    local["profile"] = json!("local");
+    let office = reading(json!({"account": "org:office", "accountLabel": "office@example.com"}));
+    let accounts = json!([local, machine("vm", vec![office])]);
+    check_toolbar(960.0, 224.0, accounts.clone());
+    check_toolbar(960.0, 360.0, accounts);
+}
+
+fn check_toolbar(width: f32, sidebar: f32, accounts: Value) {
+    let harness = Harness::new();
+    let mut runtime = usage_runtime(&harness);
+    runtime.state.nav.rail = Some(false);
+    runtime.state.nav.sidebar.set_width(sidebar);
+    runtime.set_viewport((width, 720.0), 1.0);
+    harness.fake.answer("usage", Ok(accounts));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let ([x, _, w, _], _) = runtime.presented("crumb-here").unwrap();
+    let ([start, _, _, _], _) = runtime.presented("new-task").unwrap();
+    assert!(
+        x + w <= start,
+        "At {width} with sidebar {sidebar}, Usage ends at {}, New Task starts at {start}",
+        x + w
+    );
+    let ([left, _, width, _], _) = runtime.presented("status").unwrap();
+    let labels: Vec<_> = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("toolbar-usage-"))
+        })
+        .collect();
+    assert_eq!(labels.len(), 2);
+    for label in labels {
+        let [x, _, w, _] = label.rect;
+        assert!(x >= left && w > 0.0 && x + w <= left + width);
+    }
+}
+
+#[test]
 fn a_window_of_kind_other_reads_no_pace() {
     let harness = Harness::<App>::new();
     let mut runtime = usage_runtime(&harness);

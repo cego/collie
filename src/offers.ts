@@ -254,6 +254,18 @@ export function inputsFor(
   return { ...given, ...offer.given };
 }
 
+export const takenOffer = <
+  O extends { readonly id: string; readonly kind: string; readonly run?: string },
+>(
+  listed: ReadonlyArray<O>,
+  offer: string | null,
+) =>
+  Arr.findFirst(
+    listed,
+    (one) =>
+      one.run === undefined && (offer === null ? one.kind === "follow-up" : one.id === offer),
+  );
+
 export function taskOffers<
   O extends {
     readonly primary: boolean;

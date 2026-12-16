@@ -19,10 +19,11 @@ import { hostDatabase, recordsReadLayer } from "./records";
 import { backlogText as linearText, linearBacklog, linearCredentials } from "./linear";
 import { backlogText, projectBacklog } from "./backlog";
 import type { TaskRuns } from "./backlog";
-import { hostInstallation, readProject } from "./project";
+import { grantsLine, hostInstallation, readProject } from "./project";
 import { managerDoor } from "./manager";
 import { commitmentsOf, handoverText } from "./commitments";
 import type { HandoverAsked } from "./commitments";
+import { logPage, logText } from "./manager-log";
 import { TaskContext } from "./task-context";
 import { taskChangesText } from "./task-changes";
 import { changeDiffText } from "./change-diff";
@@ -88,6 +89,7 @@ import { memoryWaitOf, waitLine } from "./memory-wait";
 import { machineHerd } from "./steering";
 import { loadDefinitions, layers } from "./definitions";
 import { chatHarnessOf, chatPath, heardVoice, pushable, readChat, whyUnavailable } from "./chat";
+import { harnessBinary } from "./harness";
 import { doctor } from "./doctor";
 import { compareRuns } from "./trial-compare";
 import { trialLines } from "./trial-model";
@@ -129,6 +131,7 @@ export const projectHandover = (
   env: PluginEnv,
   project: string,
   asked: Omit<HandoverAsked, "now" | "posts" | "elsewhere"> = {},
+  logBefore?: string,
 ) =>
   Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -160,12 +163,17 @@ export const projectHandover = (
         Arr.filter([...tasks], (task) => !elsewhere.has(task)),
         (task) => TaskContext.use((context) => context.posts(task, 50, null)),
       );
-      return { all, posts: Arr.flatten(posts), elsewhere };
+      const record = yield* readProject(project);
+      const log = yield* logPage(project, logBefore);
+      return { all, posts: Arr.flatten(posts), elsewhere, record, log };
     });
-    const { all, posts, elsewhere } = yield* read.pipe(
+    const { all, posts, elsewhere, record, log } = yield* read.pipe(
       Effect.provide(recordsReadLayer(env.stateDir)),
     );
-    return handoverText(all, { ...asked, now, posts, elsewhere });
+    const handover = `${handoverText(all, { ...asked, now, posts, elsewhere })}\n${logText(project, log)}`;
+    return record === null
+      ? handover
+      : `Grants (what its Manager does on its own): ${grantsLine(record)}.\n${handover}`;
   });
 
 // WARNING: a tool call cannot fail into the conversation: an unreadable record is an answer the model can act on.
@@ -398,13 +406,13 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           said(receiptFacts(env, run.id)),
         ),
       ),
-    collie_handover: ({ project, ...asked }) =>
+    collie_handover: ({ project, log_before, ...asked }) =>
       answer(
         project === undefined
           ? Effect.succeed(
               refused("collie_handover", "it needs the Project", TAKES.collie_handover),
             )
-          : said(projectHandover(env, project, asked)),
+          : said(projectHandover(env, project, asked, log_before)),
       ),
     collie_linear: ({ project, after }) =>
       answer(
@@ -515,6 +523,8 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             actions: input.actions,
             request: requestId,
             escalate: input.escalate,
+            why: input.why,
+            evidence: input.evidence,
           }).pipe(Effect.map((result) => (result.ok ? result.human : result.error.message)));
           return `Request: ${requestId}\n${done}`;
         }),
@@ -668,6 +678,7 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "manager_open",
     "manager_set",
     "manager_tell",
+    "manager_undo",
     "manager_reply",
     "task_start",
     "task_edit_spec",
@@ -695,9 +706,13 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
   for (const [index, action] of actions.entries()) {
     const done = yield* isSettle(action)
       ? settle(env, door, action, `${requestId}-${index}`)
-      : actAsked(env, { door, actions: [action], request: `${requestId}-${index}` }).pipe(
-          Effect.map((results) => results[0]!),
-        );
+      : actAsked(env, {
+          door,
+          actions: [action],
+          request: `${requestId}-${index}`,
+          why: decoded.success.why,
+          evidence: decoded.success.evidence,
+        }).pipe(Effect.map((results) => results[0]!));
     said.push(`${done.kind}: ${done.state}${done.note ? ` — ${done.note}` : ""}`);
     // WARNING: what follows a failure was asked on the assumption it did not happen.
     if (done.state === "failed") {
@@ -800,6 +815,8 @@ const settle = Effect.fn("Tools.settle")(function* (
           hash: action.hash,
           request,
           text: action.text,
+          option: action.option,
+          words: action.words,
           skip: action.skip,
         })
       : yield* declineProposed(env, {
@@ -1441,7 +1458,7 @@ const installationFacts = Effect.fn("Tools.installation")(function* (env: Plugin
       "every new Run begins with, by the directory of each open Task:",
       ...(defaults.length > 0 ? defaults : ["- (no open Tasks)"]),
       "",
-      `chat: ${harness}${whyUnavailable(harness, Bun.which(harness)) ?? " installed"}, running ${chat?.harness ?? "nothing"}`,
+      `chat: ${harness}${whyUnavailable(harness, Bun.which(harnessBinary(harness))) ?? " installed"}, running ${chat?.harness ?? "nothing"}`,
       `delivery: ${pushable(harness).how}`,
       ...(standing === undefined ? [] : ["", standing]),
     ],

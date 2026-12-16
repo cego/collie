@@ -41,7 +41,7 @@ import type { SdkMessage } from "../desktop/src/bun/agui";
 import { callFlockTool } from "../desktop/src/bun/flock-tools";
 import type { ChatDoor } from "../desktop/src/bun/flock-tools";
 import { listing } from "../desktop/src/shared/attachments";
-import { aboutNote, DESKTOP_SAID } from "../desktop/src/shared/chat-view";
+import { aboutNote, DESKTOP_SAID, questionsOf } from "../desktop/src/shared/chat-view";
 import type { ChatMessage } from "../desktop/src/shared/chat-view";
 import type { TaskContextRead, TaskRunsRead } from "../src/task-context-model";
 import { task } from "./support/task";
@@ -124,6 +124,7 @@ const withChat = <A, E>(
     readonly holds?: (text: string) => boolean;
     readonly rule?: string;
     readonly declared?: Array<Declaration>;
+    readonly confirmed?: Array<Parameters<ChatDoor["confirm"]>[0]>;
     readonly failedStarts?: number;
     readonly settings?: { current: DesktopSettings };
     readonly pi?: (context: DriverContext) => ChatDriver;
@@ -184,7 +185,7 @@ const withChat = <A, E>(
         },
         dir,
         conversation: "flock@mk-pc",
-        machines: () => [machine(opts.items, read, opts.declared)],
+        machines: () => [machine(opts.items, read, opts.declared, opts.confirmed)],
         proactive: () => opts.proactive,
         machineRule: () => opts.rule ?? "Everything is on the vm",
         setMachineRule: () => Effect.void,
@@ -1350,7 +1351,10 @@ test("a Project's chat shares the Flock's servers and write and shell tools but 
   };
   const asking = Deferred.makeUnsafe<void>();
   const base = scripted(seen, answered);
-  const opened: Array<{ readonly cwd: string; readonly tools: ReadonlyArray<string> }> = [];
+  const opened: Array<{
+    readonly cwd: string;
+    readonly tools: { readonly type: "preset"; readonly preset: "claude_code" };
+  }> = [];
   const claude: ClaudeCode<string> = {
     ...base,
     query: (params) => {
@@ -1393,7 +1397,7 @@ test("a Project's chat shares the Flock's servers and write and shell tools but 
         yield* Fiber.join(waiting);
         expect(opened).toHaveLength(2);
         for (const { tools } of opened) {
-          expect(tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
+          expect(tools).toEqual({ type: "preset", preset: "claude_code" });
         }
         expect(seen.servers[0]).toEqual(seen.servers[1]);
         expect(opened).toContainEqual(
@@ -1473,7 +1477,13 @@ test("the Flock asks two Managers in their own chats and hears only each one's a
           projects: ["vm-mk:project-2"],
           question: "And yours?",
         }),
-      ).toContain("Only the Flock chat asks Managers");
+      ).toContain(LEDGER_SAYS);
+      expect(
+        yield* callFlockTool(Option.getOrThrow(fromManager), "collie_ask_managers", {
+          projects: ["vm-mk:project-1"],
+          question: "Self?",
+        }),
+      ).toContain("This chat is already that Project's Manager.");
       expect(
         yield* callFlockTool(Option.getOrThrow(own), "collie_ask_managers", {
           projects: ["nowhere:project-9"],
@@ -1604,7 +1614,10 @@ test("a Task's chat is a fresh agent each time it opens, keeps what the human sa
     transcripts: new Map([["task-old", []]]),
   };
   const base = scripted(seen, answered);
-  const opened: Array<{ readonly cwd: string; readonly tools: ReadonlyArray<string> }> = [];
+  const opened: Array<{
+    readonly cwd: string;
+    readonly tools: { readonly type: "preset"; readonly preset: "claude_code" };
+  }> = [];
   const claude: ClaudeCode<string> = {
     ...base,
     query: (params) => {
@@ -1686,7 +1699,7 @@ test("a Task's chat is a fresh agent each time it opens, keeps what the human sa
 
       expect(opened).toHaveLength(3);
       expect(opened[1]!.cwd).toBe(`${dir}/task-chats/inst-a/t-1`);
-      expect(opened[1]!.tools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
+      expect(opened[1]!.tools).toEqual({ type: "preset", preset: "claude_code" });
       expect(seen.servers[1]).toEqual(seen.servers[0]);
       expect(seen.sessions[1]).not.toMatchObject({ resume: "task-old" });
       expect(seen.sessions[1]).not.toMatchObject({ sessionId: "task-old" });
@@ -1820,5 +1833,64 @@ test("a Task's chat runs in the Task's own checkout on this Machine, and in its 
         `${dir}/task-chats/inst-a/t-2`,
       ]);
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  );
+});
+
+test("ownerless Escalation News offers the Manager's recommendation in the Flock transcript between turns", () => {
+  const declared: Array<Declaration> = [];
+  const confirmed: Array<Parameters<ChatDoor["confirm"]>[0]> = [];
+  return withChat(
+    {
+      declared,
+      confirmed,
+      items: [
+        {
+          ...item("escalation:p-7", "decision"),
+          run: "",
+          escalation: {
+            proposal: "p-7",
+            hash: "bound",
+            project: "payments",
+            task: "refunds",
+            question: "Ship now?",
+            recommended: "review",
+            options: [
+              { id: "review", title: "Review", detail: "Get a second opinion.", recommended: true },
+              {
+                id: "ship",
+                title: "Ship",
+                detail: "Release it.",
+                actions: [{ kind: "take_offer", run: "r7", offer: "release" }],
+              },
+            ],
+          },
+        },
+      ],
+      proactive: true,
+    },
+    answered,
+    ({ conversation, seen }) =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("3 seconds");
+        const messages = yield* conversation.transcript;
+        const call = messages.at(-1)?.parts.at(-1);
+        expect(call).toMatchObject({ name: "AskUserQuestion", type: "tool-call" });
+        const [asked] = questionsOf(call?.type === "tool-call" ? call.arguments : "");
+        expect(asked?.question).toContain("Ship now?");
+        expect(asked?.options).toMatchObject([
+          { label: "Review (Recommended)", description: "Get a second opinion." },
+          { label: "Ship" },
+        ]);
+        expect(asked?.options[1]?.description).toContain("r7");
+        yield* conversation.answer(call?.type === "tool-call" ? call.id : "", {
+          "Ship now?": "Ship",
+        });
+        expect(confirmed).toMatchObject([{ proposal: "p-7", hash: "bound", option: "ship" }]);
+        expect(declared).toContainEqual(
+          expect.objectContaining({ frontDoor: "chat", said: "Ship" }),
+        );
+        expect(yield* conversation.transcript).toEqual([]);
+        expect(seen.prompts).toEqual([]);
+      }),
   );
 });

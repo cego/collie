@@ -3027,7 +3027,7 @@ const makeAgents: (
             window.passed,
           )
         : operators;
-    const mcp = adapter.mcp({
+    const served = adapter.mcp({
       command,
       env: serverEnv,
       config: configFile,
@@ -3036,6 +3036,10 @@ const makeAgents: (
       effort: ask.effort,
       model: ask.model ?? host.model,
     });
+    const mcp = {
+      ...served,
+      args: [...served.args, ...(adapter.codeModeArgs?.(profileEnv) ?? [])],
+    };
     return yield* withControlLock(
       host.env.stateDir,
       agent,

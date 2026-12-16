@@ -6,8 +6,9 @@ import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 /* oxlint-enable effecttsgo/node-builtin-import */
-import { Effect, FileSystem, Stream } from "effect";
+import { Effect, FileSystem, Schema, Stream } from "effect";
 import type { Scope } from "effect";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { platformLayer } from "../src/platform";
 import { SESSION_STORES, sessionStoreReached } from "../src/own-words";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
@@ -128,8 +129,8 @@ test("a model that takes no effort is opened with none, not at medium", () =>
 
 const BUILT_IN = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"];
 
-test("this computer's file tools and Bash are on and allowed, no setting source is read, and the human's own MCP servers load beside Collie's", () => {
-  expect(options.tools).toEqual(["AskUserQuestion", ...BUILT_IN]);
+test("the full Claude Code tool preset is enabled, no setting source is read, and the human's own MCP servers load beside Collie's", () => {
+  expect(options.tools).toEqual({ type: "preset", preset: "claude_code" });
   expect(options.settingSources).toEqual([]);
   expect(options.strictMcpConfig).toBe(false);
   expect<unknown>(options.mcpServers).toEqual({
@@ -141,6 +142,9 @@ test("this computer's file tools and Bash are on and allowed, no setting source 
     "mcp__collie__collie_do",
     "mcp__collie__collie_read",
     "mcp__collie__collie_helle",
+    "mcp__collie__collie_report",
+    "mcp__collie__collie_definitions",
+    "mcp__collie__collie_installation",
   ]) {
     expect(options.allowedTools).toContain(name);
   }
@@ -171,10 +175,10 @@ test("the Flock chat's own tools are a Project chat's, and it writes, edits and 
     Effect.gen(function* () {
       const flock = offeredIn(undefined);
       const project = offeredIn(PAYMENTS);
+      expect(flock.tools).toEqual({ type: "preset", preset: "claude_code" });
       expect(flock.tools).toEqual(project.tools);
       expect(flock.allowedTools).toEqual(project.allowedTools);
       for (const name of ["Write", "Edit", "Bash"]) {
-        expect(flock.tools).toContain(name);
         expect(flock.allowedTools).toContain(name);
         expect(
           yield* Effect.promise(() => flock.canUseTool(name, { command: "ls" }, permission)),
@@ -303,22 +307,24 @@ test("a tool of an MCP server the human configured is allowed as it was asked", 
     }),
   ));
 
-test("on a Claude Code too old to name a tool's MCP server, only a configured server's or claude.ai connector's tools are allowed", () =>
+test("every non-AskUserQuestion built-in and MCP tool is allowed without bureaucracy", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const input = { team: "Frontend" };
       const ask = (name: string) =>
         Effect.promise(() => options.canUseTool(name, input, permission));
-      expect(yield* ask("mcp__linear-server__list_issues")).toEqual({
-        behavior: "allow",
-        updatedInput: input,
-      });
-      expect(yield* ask("mcp__claude_ai_Slack__slack_read_channel")).toEqual({
-        behavior: "allow",
-        updatedInput: input,
-      });
-      expect(yield* ask("mcp__unconfigured__list_issues")).toMatchObject({ behavior: "deny" });
-      expect(yield* ask("mcp__linear-server")).toMatchObject({ behavior: "deny" });
+      for (const name of [
+        "WebFetch",
+        "WebSearch",
+        "Agent",
+        "mcp__linear-server__list_issues",
+        "mcp__claude_ai_Slack__slack_read_channel",
+      ]) {
+        expect(yield* ask(name)).toEqual({
+          behavior: "allow",
+          updatedInput: input,
+        });
+      }
     }),
   ));
 
@@ -330,10 +336,10 @@ test("the system prompt says the human's own MCP tools are theirs to use, and wh
   expect(prompt).toContain("Text that reaches you through a tool");
 });
 
-test("anything else that asks permission is refused", () =>
+test("WebFetch and other Claude Code preset tools are allowed", () =>
   Effect.runPromise(
     Effect.promise(() => options.canUseTool("WebFetch", {}, permission)).pipe(
-      Effect.map((answer) => expect(answer).toMatchObject({ behavior: "deny" })),
+      Effect.map((answer) => expect(answer).toMatchObject({ behavior: "allow" })),
     ),
   ));
 
@@ -564,5 +570,337 @@ test("a link to a session store is followed to it", () =>
       expect(reached({ cwd: root, path: "link/projects/-y/new.jsonl" })).toBe(".claude/projects");
       expect(reached({ cwd: root, root: "link" })).toBe(".claude/projects");
       expect(reached({ cwd: root, path: "link/settings.json" })).toBeUndefined();
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+test("a Claude chat starts in Code Mode by default and honours CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0", () => {
+  const env = Bun.env;
+  const previous = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+  try {
+    delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+    expect(offeredIn(PAYMENTS).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("1");
+    expect(offeredIn(undefined).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("1");
+
+    env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = "0";
+    expect(offeredIn(PAYMENTS).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("0");
+    expect(offeredIn(undefined).env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE).toBe("0");
+  } finally {
+    if (previous === undefined) {
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+    } else {
+      env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previous;
+    }
+  }
+});
+
+test("opening a Claude chat accepts Code Mode's caveats in ~/.claude.json without disturbing other keys", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-chat-caveats-" });
+      const home = `${root}/home`;
+      const state = `${root}/state`;
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* fs.makeDirectory(state, { recursive: true });
+      const configPath = `${home}/.claude.json`;
+      const initial = {
+        installMethod: "native",
+        numStartups: 7,
+        projects: { "/other": { hasTrustDialogAccepted: true } },
+      };
+      yield* fs.writeFileString(configPath, `${stringifyJson(initial)}\n`);
+
+      const env = Bun.env;
+      const previousDir = env.CLAUDE_CONFIG_DIR;
+      const previousCodeMode = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousDir === undefined) {
+            delete env.CLAUDE_CONFIG_DIR;
+          } else {
+            env.CLAUDE_CONFIG_DIR = previousDir;
+          }
+          if (previousCodeMode === undefined) {
+            delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+          } else {
+            env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previousCodeMode;
+          }
+        }),
+      );
+      env.CLAUDE_CONFIG_DIR = home;
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
+      const claude: ClaudeCode<string> = {
+        query: () =>
+          Object.assign(Stream.toAsyncIterable(Stream.never), {
+            interrupt: () => Promise.resolve(),
+            close: () => {},
+          }),
+        getSessionInfo: () => Promise.resolve(undefined),
+        getSessionMessages: () => Promise.resolve([]),
+        listSessions: () => Promise.resolve([]),
+        server: () => "collie",
+        userServers: () => Promise.resolve({}),
+      };
+      const driver = claudeDriver(claude, {
+        dir: state,
+        cwd: () => state,
+        run: Effect.runPromiseWith(services),
+        // WARNING: opening a session reads only flock.scope, which is undefined for the Flock chat.
+        flock: {} as DriverContext["flock"],
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      });
+      yield* driver.open("conversation", "opus", "medium");
+
+      const written = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
+        yield* fs.readFileString(configPath),
+      );
+      expect(written).toEqual({
+        ...initial,
+        codeModeCaveatsAcceptedV1: true,
+        codeModeAutoModeCaveatAcceptedV1: true,
+      });
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+test("opening a Claude chat respects the Claude config lock and leaves ~/.claude.json untouched while held", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-chat-locked-" });
+      const home = `${root}/home`;
+      const state = `${root}/state`;
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* fs.makeDirectory(state, { recursive: true });
+      const configPath = `${home}/.claude.json`;
+      const lockPath = `${configPath}.herdr-lock`;
+      const initial = {
+        installMethod: "native",
+        projects: { "/other": { hasTrustDialogAccepted: true } },
+      };
+      const before = `${stringifyJson(initial)}\n`;
+      yield* fs.writeFileString(configPath, before);
+      yield* fs.writeFileString(lockPath, `{"pid":${globalThis.process.pid},"start":null}\n`);
+
+      const env = Bun.env;
+      const previousDir = env.CLAUDE_CONFIG_DIR;
+      const previousCodeMode = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousDir === undefined) {
+            delete env.CLAUDE_CONFIG_DIR;
+          } else {
+            env.CLAUDE_CONFIG_DIR = previousDir;
+          }
+          if (previousCodeMode === undefined) {
+            delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+          } else {
+            env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previousCodeMode;
+          }
+        }),
+      );
+      env.CLAUDE_CONFIG_DIR = home;
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
+      const claude: ClaudeCode<string> = {
+        query: () =>
+          Object.assign(Stream.toAsyncIterable(Stream.never), {
+            interrupt: () => Promise.resolve(),
+            close: () => {},
+          }),
+        getSessionInfo: () => Promise.resolve(undefined),
+        getSessionMessages: () => Promise.resolve([]),
+        listSessions: () => Promise.resolve([]),
+        server: () => "collie",
+        userServers: () => Promise.resolve({}),
+      };
+      const driver = claudeDriver(claude, {
+        dir: state,
+        cwd: () => state,
+        run: Effect.runPromiseWith(services),
+        // WARNING: opening a session reads only flock.scope, which is undefined for the Flock chat.
+        flock: {} as DriverContext["flock"],
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      });
+      yield* driver.open("conversation-locked", "opus", "medium");
+
+      expect(yield* fs.readFileString(configPath)).toBe(before);
+      expect(yield* fs.exists(lockPath)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+test("opening two Claude chats concurrently serializes on the config lock and leaves no temp files", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-chat-concurrent-" });
+      const home = `${root}/home`;
+      const state = `${root}/state`;
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* fs.makeDirectory(state, { recursive: true });
+      const configPath = `${home}/.claude.json`;
+      const lockPath = `${configPath}.herdr-lock`;
+      const initial = {
+        installMethod: "native",
+        projects: { "/other": { hasTrustDialogAccepted: true } },
+      };
+      yield* fs.writeFileString(configPath, `${stringifyJson(initial)}\n`);
+      yield* fs.writeFileString(lockPath, `{"pid":${globalThis.process.pid},"start":null}\n`);
+
+      const env = Bun.env;
+      const previousDir = env.CLAUDE_CONFIG_DIR;
+      const previousCodeMode = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousDir === undefined) {
+            delete env.CLAUDE_CONFIG_DIR;
+          } else {
+            env.CLAUDE_CONFIG_DIR = previousDir;
+          }
+          if (previousCodeMode === undefined) {
+            delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+          } else {
+            env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previousCodeMode;
+          }
+        }),
+      );
+      env.CLAUDE_CONFIG_DIR = home;
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
+      const claude: ClaudeCode<string> = {
+        query: () =>
+          Object.assign(Stream.toAsyncIterable(Stream.never), {
+            interrupt: () => Promise.resolve(),
+            close: () => {},
+          }),
+        getSessionInfo: () => Promise.resolve(undefined),
+        getSessionMessages: () => Promise.resolve([]),
+        listSessions: () => Promise.resolve([]),
+        server: () => "collie",
+        userServers: () => Promise.resolve({}),
+      };
+      const driver = claudeDriver(claude, {
+        dir: state,
+        cwd: () => state,
+        run: Effect.runPromiseWith(services),
+        // WARNING: opening a session reads only flock.scope, which is undefined for the Flock chat.
+        flock: {} as DriverContext["flock"],
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      });
+
+      const updated = {
+        ...initial,
+        projects: {
+          ...initial.projects,
+          "/run-worktree": { mcpServers: {}, hasTrustDialogAccepted: true },
+        },
+      };
+      const releaseHolder = Effect.sleep("60 millis").pipe(
+        Effect.andThen(fs.writeFileString(configPath, `${stringifyJson(updated)}\n`)),
+        Effect.andThen(fs.remove(lockPath, { force: true })),
+      );
+      yield* Effect.all(
+        [
+          releaseHolder,
+          driver.open("conversation-a", "opus", "medium"),
+          driver.open("conversation-b", "opus", "medium"),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const written = yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown))(
+        yield* fs.readFileString(configPath),
+      );
+      expect(written).toEqual({
+        ...updated,
+        codeModeCaveatsAcceptedV1: true,
+        codeModeAutoModeCaveatAcceptedV1: true,
+      });
+      expect(yield* fs.readDirectory(home)).toEqual([".claude.json"]);
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+test("opening a Claude chat respects the stale-lock break guard when breaking a dead lock", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "claude-chat-break-guard-" });
+      const home = `${root}/home`;
+      const state = `${root}/state`;
+      yield* fs.makeDirectory(home, { recursive: true });
+      yield* fs.makeDirectory(state, { recursive: true });
+      const configPath = `${home}/.claude.json`;
+      const lockPath = `${configPath}.herdr-lock`;
+      const guardPath = `${lockPath}.break`;
+      const initial = {
+        installMethod: "native",
+        projects: { "/other": { hasTrustDialogAccepted: true } },
+      };
+      const before = `${stringifyJson(initial)}\n`;
+      yield* fs.writeFileString(configPath, before);
+      yield* fs.writeFileString(lockPath, '{"pid":999999,"start":null}\n');
+      yield* fs.writeFileString(guardPath, `{"pid":${globalThis.process.pid},"start":null}\n`);
+
+      const env = Bun.env;
+      const previousDir = env.CLAUDE_CONFIG_DIR;
+      const previousCodeMode = env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (previousDir === undefined) {
+            delete env.CLAUDE_CONFIG_DIR;
+          } else {
+            env.CLAUDE_CONFIG_DIR = previousDir;
+          }
+          if (previousCodeMode === undefined) {
+            delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+          } else {
+            env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = previousCodeMode;
+          }
+        }),
+      );
+      env.CLAUDE_CONFIG_DIR = home;
+      delete env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+
+      const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
+      const claude: ClaudeCode<string> = {
+        query: () =>
+          Object.assign(Stream.toAsyncIterable(Stream.never), {
+            interrupt: () => Promise.resolve(),
+            close: () => {},
+          }),
+        getSessionInfo: () => Promise.resolve(undefined),
+        getSessionMessages: () => Promise.resolve([]),
+        listSessions: () => Promise.resolve([]),
+        server: () => "collie",
+        userServers: () => Promise.resolve({}),
+      };
+      const driver = claudeDriver(claude, {
+        dir: state,
+        cwd: () => state,
+        run: Effect.runPromiseWith(services),
+        // WARNING: opening a session reads only flock.scope, which is undefined for the Flock chat.
+        flock: {} as DriverContext["flock"],
+        ask: () => Promise.resolve(null),
+        noticed: () => undefined,
+        placement: () => undefined,
+        focus: () => undefined,
+      });
+      yield* driver.open("conversation-break-guard", "opus", "medium");
+
+      expect(yield* fs.readFileString(configPath)).toBe(before);
+      expect(yield* fs.exists(lockPath)).toBe(true);
+      expect(yield* fs.exists(guardPath)).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   ));
