@@ -33,7 +33,7 @@ import type { FakeHc } from "./support/fake-hc";
 const encode = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 const Board = Schema.Struct({ tasks: Schema.Array(TaskView) });
 
-export const SHARES = 2;
+export const SHARES = 6;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

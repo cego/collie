@@ -1,0 +1,58 @@
+# Asynchronous Apple notarization for published macOS Desktop releases.
+# Dispatched by release.yml after publishing so releases stay sub-minute while macOS bundles
+# still receive stapled Apple notarization tickets and updated release signatures.
+name: notarize-macos
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to notarize
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  notarize:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: ./.github/actions/bun-setup
+      - run: |
+          [ -n "$API_KEY" ] || exit 0
+          printf '%s\n' "$API_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+          echo "COLLIE_APPLEAPIKEYPATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+        env:
+          API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+      - run: |
+          mkdir -p "$RUNNER_TEMP/in"
+          gh release download "${{ inputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "stable-macos-arm64-collie-desktop.app.tar.zst" \
+            --dir "$RUNNER_TEMP/in"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: bun run desktop/scripts/notarize-release.ts "$RUNNER_TEMP/in/stable-macos-arm64-collie-desktop.app.tar.zst" desktop/dist
+        env:
+          COLLIE_DEVELOPER_ID: ${{ secrets.ELECTROBUN_DEVELOPER_ID || '-' }}
+          COLLIE_APPLEID: ${{ secrets.ELECTROBUN_APPLEID }}
+          COLLIE_APPLEIDPASS: ${{ secrets.ELECTROBUN_APPLEIDPASS }}
+          COLLIE_TEAMID: ${{ secrets.ELECTROBUN_TEAMID }}
+          COLLIE_APPLEAPIKEY: ${{ secrets.ELECTROBUN_APPLEAPIKEY }}
+          COLLIE_APPLEAPIISSUER: ${{ secrets.ELECTROBUN_APPLEAPIISSUER }}
+      - run: sh tools/verify-mac-app.sh desktop/dist
+      - run: |
+          shopt -s nullglob
+          bun run tools/sign.ts desktop/dist/artifacts/stable-macos-arm64-collie-desktop.app.tar.zst desktop/dist/artifacts/macos-arm64-collie-desktop.dmg
+        env:
+          COLLIE_SIGNING_KEY: ${{ secrets.COLLIE_SIGNING_KEY }}
+          COLLIE_SIGNING_KEY_P256: ${{ secrets.COLLIE_SIGNING_KEY_P256 }}
+      - run: |
+          shopt -s nullglob
+          files=(desktop/dist/artifacts/stable-macos-arm64-collie-desktop.app.tar* desktop/dist/artifacts/macos-arm64-collie-desktop.dmg*)
+          printf '%s\0' "${files[@]}" | xargs -0 -n 1 -P 4 gh release upload "${{ inputs.tag }}" --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
