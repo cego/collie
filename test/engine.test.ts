@@ -372,6 +372,8 @@ test("the provisioned toolchain typechecks every module against the declarations
         "heal.md",
         "shared-branch.workflow.ts",
         "shared-branch.md",
+        "revert-merge.workflow.ts",
+        "revert-merge.md",
       ]) {
         yield* fs.copyFile(`${root}workflows/${name}`, `${wf}/${name}`).pipe(Effect.orDie);
       }
@@ -425,6 +427,7 @@ test("the provisioned toolchain typechecks every module against the declarations
         "tune-up",
         "heal",
         "shared-branch",
+        "revert-merge",
       ];
       const checked = yield* host.ask({
         op: "checks",

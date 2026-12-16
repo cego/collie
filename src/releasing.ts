@@ -311,8 +311,10 @@ type PlanWave = typeof PlanWaveSchema.Type;
 export const MergeRequestReadSchema = Schema.Union([
   Schema.TaggedStruct("Read", {
     state: Schema.String,
+    title: Schema.String,
     source: Schema.String,
     target: Schema.String,
+    url: Schema.String,
     merged: Schema.optionalKey(Schema.String),
     checkout: Schema.optionalKey(Schema.String),
     wave: Schema.optionalKey(PlanWaveSchema),
@@ -334,8 +336,10 @@ export const readMergeRequest = Effect.fn("Releasing.readMergeRequest")(function
   const returned: MergeRequestRead = {
     _tag: "Read",
     state: panel.state,
+    title: panel.title,
     source: panel.sourceBranch,
     target: panel.targetBranch,
+    url: panel.url,
     merged: panel.mergedSha,
   };
   return returned;
