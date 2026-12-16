@@ -103,6 +103,8 @@ export const enter = (world: World, extra: Record<string, string> = {}) => {
     COLLIE_CWD: world.project,
     COLLIE_HOST: stringifyJson([binary]),
     COLLIE_HOST_WATCH_PID: String(process.pid),
+    COLLIE_HOST_STOP_GRACE: "100 millis",
+    COLLIE_HOST_LOG_FLUSH: "20 millis",
     HC_SOCKET: world.core,
     COLLIE_RELEASES: "http://127.0.0.1:9",
     PATH: `${world.bin}:${Bun.env.PATH ?? ""}`,

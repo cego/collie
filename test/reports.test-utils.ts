@@ -18,7 +18,7 @@ import { stopHost, until } from "./support/host";
 import { twoMachines } from "./support/peers";
 import { recordIn } from "../src/board-model";
 
-export const SHARES = 3;
+export const SHARES = 6;
 
 export const register = (share: number) => {
   const test = shardedTest(share, SHARES);

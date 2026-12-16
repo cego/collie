@@ -617,6 +617,7 @@ test("the names the host settles are published beside the ones a module declares
         "harness",
         "model",
         "effort",
+        "domain",
       ]);
 
       const human = yield* cli(["workflow", "show", "implement"]);

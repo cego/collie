@@ -1290,6 +1290,7 @@ const repositories = (
   tickets: ReadonlyArray<{
     readonly file: string;
     readonly repo: string;
+    readonly domain?: string;
     readonly blockedBy?: string;
   }>,
 ) =>
@@ -1302,7 +1303,7 @@ const repositories = (
       yield* fs.makeDirectory(`${rig.projectDir}/${ticket.repo}/.git`, { recursive: true });
       yield* fs.writeFileString(
         `${issues}/${ticket.file}`,
-        `# ${ticket.file}\n\n**Repo:** ${ticket.repo}\n\n**Blocked by:** ${ticket.blockedBy ?? "None"}\n`,
+        `# ${ticket.file}\n\n**Repo:** ${ticket.repo}\n\n**Domain:** ${ticket.domain ?? "general"}\n\n**Blocked by:** ${ticket.blockedBy ?? "None"}\n`,
       );
     }
   });
@@ -1733,6 +1734,7 @@ const ticketed = (
           `# ${title}`,
           "",
           "**Blocked by:** None",
+          `**Domain:** ${benchmark === undefined ? "general" : "performance"}`,
           ...(benchmark === undefined ? [] : ["", `**Benchmark:** ${named}`]),
           "",
           "**Checks:** unit",
@@ -6539,6 +6541,7 @@ const plannedAs = (
     title: string;
     blockedBy: string;
     repo?: string;
+    domain?: string;
     criteria?: ReadonlyArray<string>;
   }>,
   spec = "# The spec\n",
@@ -6547,7 +6550,7 @@ const plannedAs = (
     { path: `${runDir(dir, runId)}/plan/SPEC.md`, text: spec },
     ...Arr.map(tickets, (one) => ({
       path: `${runDir(dir, runId)}/plan/issues/${one.file}`,
-      text: `# ${one.title}\n\n**Repo:** ${one.repo ?? "."}\n\n**Blocked by:** ${one.blockedBy}\n\n**Checks:** unit\n${Arr.join(
+      text: `# ${one.title}\n\n**Repo:** ${one.repo ?? "."}\n\n**Domain:** ${one.domain ?? "general"}\n\n**Blocked by:** ${one.blockedBy}\n\n**Checks:** unit\n${Arr.join(
         Arr.map(one.criteria ?? [], (criterion) => `\n- [ ] ${criterion}`),
         "",
       )}\n`,
@@ -23981,7 +23984,7 @@ const withForges = (body: () => Promise<void>) =>
     }),
   );
 
-export const SHARES = 48;
+export const SHARES = 64;
 
 // WARNING: Hashing each name means adding one moves no other share.
 export const split = (names: ReadonlyArray<string>, of: number) => {

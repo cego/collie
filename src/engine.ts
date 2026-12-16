@@ -80,6 +80,7 @@ import {
   Children,
   Host,
   RESERVED_INPUTS,
+  WORK_DOMAINS,
   AgentScopes,
   Run,
   WorkflowAgents,
@@ -87,6 +88,7 @@ import {
   checkEntry,
   definitionOf,
   describeMetadata,
+  isWorkDomain,
   jsonSchemaFor,
 } from "./sdk";
 import type {
@@ -2811,8 +2813,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       | "duplicate-ticket"
       | "bad-change"
       | "bad-prerequisite"
-      | "bad-domain";
+      | "bad-domain"
+      | "missing-domain";
     readonly message: string;
+  }
+
+  export interface PlanReposOptions {
+    readonly requireDomain?: boolean;
   }
 
   export interface PlanRepos {
@@ -2826,12 +2833,14 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function readPlanRepos(
     tickets: ReadonlyArray<{ readonly file: string; readonly text: string }>,
     checkouts: ReadonlySet<string>,
+    options?: PlanReposOptions,
   ): PlanRepos;
 
   /** The same reading, against a plan directory and the checkouts under a root. */
   export function planReposOf(
     planDir: string,
     root: string,
+    options?: PlanReposOptions,
   ): Effect.Effect<PlanRepos, PlatformError, FileSystem.FileSystem | Path.Path>;
 
   /** Whether this plan is one repository and that repository is the run's own root. */
@@ -8314,6 +8323,16 @@ const refuseOptions: (
       )}: ` + `the host's own are ${Arr.join(Struct.keys(RESERVED_INPUTS), ", ")}`,
     );
   }
+  const askedDomain = Option.getOrUndefined(
+    Option.map(Option.fromNullishOr(options.domain), (present) =>
+      Str.toLowerCase(Str.trim(present)),
+    ),
+  );
+  if (askedDomain !== undefined && askedDomain !== "" && !isWorkDomain(askedDomain)) {
+    return refusedInput(
+      `"${askedDomain}" is not a work domain a Run can be asked for; one of ${Arr.join(WORK_DOMAINS, ", ")}`,
+    );
+  }
   const asked = Option.getOrUndefined(
     Option.map(Option.fromNullishOr(options.outcome), (present___) => Str.trim(present___)),
   );
@@ -12998,6 +13017,9 @@ const makeRegistry: (
           );
           if (previous.risks !== undefined) {
             launch.risks ??= previous.risks;
+          }
+          if (previous.domain !== undefined) {
+            launch.domain ??= previous.domain;
           }
         }
       }
