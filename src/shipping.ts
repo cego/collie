@@ -3,6 +3,14 @@ import { Effect, FileSystem, Schema } from "effect";
 export const MERGE_POLL_MS = 5 * 60_000;
 export const ShippingAction = Schema.Literals(["merge", "stage", "deploy"]);
 export type ShippingAction = typeof ShippingAction.Type;
+export const SHIP_GRANTS = ["merge_default", "release", "stage"] as const;
+export const ShipGrant = Schema.Literals(SHIP_GRANTS);
+export type ShipGrant = typeof ShipGrant.Type;
+export const shipGrantOf = (action: ShippingAction) => {
+  const grant: ShipGrant =
+    action === "merge" ? "merge_default" : action === "stage" ? "stage" : "release";
+  return grant;
+};
 
 export const ShippingGo = Schema.Union([
   Schema.Struct({ action: ShippingAction, head: Schema.NonEmptyString }),

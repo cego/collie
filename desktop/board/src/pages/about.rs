@@ -486,6 +486,8 @@ impl App {
                 tag: ConfirmTag::Confirm,
                 proposal,
                 hash,
+                option: None,
+                words: None,
                 text: Some(text),
                 skip: None,
             }),
@@ -510,6 +512,8 @@ impl App {
                 tag: ConfirmTag::Confirm,
                 proposal: id,
                 hash,
+                option: None,
+                words: None,
                 text: None,
                 skip: None,
             })

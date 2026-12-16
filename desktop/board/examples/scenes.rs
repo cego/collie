@@ -1314,6 +1314,8 @@ const SCENES: &[Scene] = &[
     ("project-backlog-linear", project_backlog_linear),
     ("project-backlog-unreadable", project_backlog_unreadable),
     ("project-manager", project_manager),
+    ("project-manager-log", project_manager_log),
+    ("project-manager-grants", project_manager_grants),
     ("project-manager-fallback", project_manager_fallback),
     ("project-rail", project_rail),
     ("settings-board", settings_board),
@@ -1897,6 +1899,94 @@ fn project_manager(app: &mut App) {
             "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"}}),
         manager_read(wakes, agent, held),
         collie_desktop_board::pages::manager::Tab::News,
+    );
+}
+
+fn project_manager_log(app: &mut App) {
+    let mut read = manager_read(
+        json!([]),
+        json!([{"harness": "claude", "model": "opus", "effort": "high", "running": true}]),
+        json!([]),
+    );
+    read["log"] = json!({
+        "entries": [
+            {
+                "id": "log-3",
+                "at": "2026-12-09T11:50:00.000Z",
+                "kind": "escalated",
+                "task": "t-1",
+                "why": "Release is locked to you",
+                "evidence": ["#746", "9 of 10 checks proved"],
+                "escalation": {
+                    "proposal": "p-scene-1",
+                    "hash": "h-scene-1",
+                    "project": "p-1",
+                    "task": "t-1",
+                    "question": "Release #746 now?",
+                    "options": [
+                        { "id": "release", "title": "Release now", "detail": "Start Release as your Go.", "recommended": true },
+                        { "id": "wait", "title": "Wait", "detail": "Leave the MR open for now." }
+                    ],
+                    "recommended": "release"
+                }
+            },
+            {
+                "id": "log-2",
+                "at": "2026-12-09T11:30:00.000Z",
+                "kind": "acted",
+                "act": { "kind": "start" },
+                "grant": "start",
+                "task": "t-1",
+                "why": "Plan approved, starting implement",
+                "evidence": ["#746", "run-1"],
+                "receipt": { "request": "req-2", "state": "applied", "note": "Started run-2" },
+                "undo": { "label": "Stop the Run", "action": { "kind": "stop" } }
+            },
+            {
+                "id": "log-1",
+                "at": "2026-12-09T11:00:00.000Z",
+                "kind": "acted",
+                "act": { "kind": "answer" },
+                "grant": "answer",
+                "why": "Settled by SPEC.md",
+                "evidence": ["SPEC.md"],
+                "receipt": { "request": "req-1", "state": "applied", "note": "Answered question" }
+            }
+        ],
+        "count": 3
+    });
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "claude", "model": "opus",
+            "effort": "high", "state": "waiting", "overridden": false, "held": 0.0,
+            "paused": false, "lastTurnEnded": "2026-12-09T11:58:00.000Z",
+            "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"},
+            "grants": {"start": "own", "follow_up": "own", "heal": "own", "answer": "own",
+                "past_usage": "own", "locked": ["merge_default", "release", "stage"]},
+            "log": {"latest": "log-3", "count": 3, "revision": 3}}),
+        read,
+        collie_desktop_board::pages::manager::Tab::Log,
+    );
+}
+
+fn project_manager_grants(app: &mut App) {
+    let read = manager_read(
+        json!([]),
+        json!([{"harness": "claude", "model": "opus", "effort": "high", "running": true}]),
+        json!([]),
+    );
+    manager_scene(
+        app,
+        json!({"terminal": "collie-manager-collie", "harness": "claude", "model": "opus",
+            "effort": "high", "state": "asleep", "overridden": false, "held": 0.0,
+            "paused": false, "lastTurnEnded": "2026-12-09T11:58:00.000Z",
+            "woke": {"at": "2026-12-09T11:56:00.000Z", "by": "news"},
+            "grants": {"start": "own", "follow_up": "ask", "heal": "own", "answer": "own",
+                "past_usage": "ask", "locked": ["merge_default", "release", "stage"]},
+            "outOfUsage": {"until": "2026-12-09T14:00:00.000Z"},
+            "log": {"latest": "log-1", "count": 1, "revision": 1}}),
+        read,
+        collie_desktop_board::pages::manager::Tab::Grants,
     );
 }
 

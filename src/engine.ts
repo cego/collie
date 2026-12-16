@@ -328,7 +328,7 @@ import type {
   StillArchived,
   StoreApi,
 } from "./store";
-import { HostRefused, RequestedBy, RunReport } from "./board-model";
+import { HostRefused, RequestedBy, RunReport, namedOption } from "./board-model";
 import { lastPushOf, recordPush } from "./pushes";
 import type { Disposition, TaskApproval } from "./board-model";
 import {
@@ -1727,6 +1727,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
+    /** Its start can ship with no further Go: which of the human's grants it falls under, so no Manager starts it on its own. */
+    readonly shipsOnStart?: "merge_default" | "release" | "stage";
     /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
     readonly releaseSet?: string;
@@ -1783,6 +1785,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly title: string;
     readonly detail?: string;
     readonly recommended?: boolean;
+    /** Picking it ships: no Manager picks it on its own. */
+    readonly shipping?: "merge" | "stage" | "deploy";
+    /** Picking it is the human's say, under this grant: no Manager picks it on its own. */
+    readonly humansSay?: "merge_default" | "release" | "stage";
   }
 
   /** A question as the host records it: its identity, what it asks, what it takes. */
@@ -1790,8 +1796,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly action: "merge" | "stage" | "deploy"; readonly head: string }
     | { readonly action: "deploy"; readonly tag: string };
 
+  /** The human's grants a declaration falls under: merging into the default branch, releasing, staging. */
+  export type ShipGrant = "merge_default" | "release" | "stage";
+
   export interface DecisionSpec {
     readonly shipping?: ShippingGo;
+    readonly humansSay?: "merge_default" | "release" | "stage";
     readonly name: string;
     readonly prompt: string;
     readonly options: ReadonlyArray<string | Solution>;
@@ -1808,6 +1818,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
         /** One line on why it matters or what it leads to. */
         readonly detail?: string;
         readonly recommended?: boolean;
+        /** Picking it ships: no Manager picks it on its own. */
+        readonly shipping?: "merge" | "stage" | "deploy";
+        /** Picking it is the human's say, under this grant: no Manager picks it on its own. */
+        readonly humansSay?: "merge_default" | "release" | "stage";
       };
 
   /**
@@ -1817,6 +1831,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
    */
   export function ask(question: {
     readonly shipping?: ShippingGo;
+    /** Every answer to it is the human's say, under this grant: no Manager answers it on its own. */
+    readonly humansSay?: "merge_default" | "release" | "stage";
     readonly name: string;
     readonly prompt?: string;
     /** The answers it takes; none is a question answered in the operator's own words. */
@@ -3118,8 +3134,18 @@ const isWritten = (exported: unknown): exported is WrittenDefinition =>
   Schema.is(DefinitionContract)(exported);
 
 const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) => {
-  const { outcome, checkout, closes, heals, slices, followUps, actions, connections, follows } =
-    definition;
+  const {
+    outcome,
+    checkout,
+    closes,
+    heals,
+    shipsOnStart,
+    slices,
+    followUps,
+    actions,
+    connections,
+    follows,
+  } = definition;
   const path = Option.getOrUndefined(
     Option.map(Option.fromNullishOr(definition.path), (present) =>
       Arr.map(present, (one) => one.meta),
@@ -3142,6 +3168,7 @@ const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) 
         checkout,
         closes,
         heals,
+        shipsOnStart,
         slices,
         releaseSet: definition.releaseSet,
         followUps,
@@ -6130,6 +6157,7 @@ export const hostLayer: (options: {
               asker,
               shortfall: question.shortfall,
               shipping: question.shipping,
+              humansSay: question.humansSay,
             })
             .pipe(
               Effect.andThen(
@@ -13102,14 +13130,7 @@ const makeRegistry: (
           reason: `run "${options.runId}" is not waiting on a decision called "${name}"`,
         });
       }
-      const said = Str.toLowerCase(options.value);
-      const named = Option.getOrUndefined(
-        Arr.findFirst(question.options, (option) => Str.toLowerCase(option.id) === said).pipe(
-          Option.orElse(() =>
-            Arr.findFirst(question.options, (option) => Str.toLowerCase(option.title) === said),
-          ),
-        ),
-      );
+      const named = Option.getOrUndefined(namedOption(question.options, options.value));
       if (question.options.length > 0 && named === undefined) {
         return yield* new HostRefused({
           reason: `"${options.value}" is not one of ${Arr.join(
@@ -13219,7 +13240,7 @@ const makeRegistry: (
             reason: `Step ${options.before} has no work left in this finished Run`,
           });
         }
-        yield* pauseBefore(
+        const changed = yield* pauseBefore(
           runDir(dir, options.runId),
           options.before,
           options.by ?? "the CLI",
@@ -13233,6 +13254,7 @@ const makeRegistry: (
           left: [],
           applied: true,
           detail: "",
+          changed,
         };
       }
       if (options.control === HOLD && !options.set) {
@@ -13253,14 +13275,22 @@ const makeRegistry: (
           closed: halted.stopped,
           applied: true,
           detail: "",
+          changed: false,
         };
       }
+      const changed = (yield* controlsOf(options.runId)).includes(options.control) !== options.set;
       const found = yield* routed(options.runId).pipe(Effect.result);
       const left =
         options.control === STOP && options.set
           ? (yield* stopTree(options.runId, options.alone, options.reason)).left
           : yield* applyControl(options.runId, options.control, options.set).pipe(Effect.as([]));
-      const recorded = { runId: options.runId, control: options.control, set: options.set, left };
+      const recorded = {
+        runId: options.runId,
+        control: options.control,
+        set: options.set,
+        left,
+        changed,
+      };
       if (found._tag === "Failure") {
         return { ...recorded, applied: false, detail: found.failure.reason };
       }

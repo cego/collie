@@ -54,8 +54,8 @@ import {
 } from "./outcome";
 import type { Outcome } from "./outcome";
 import type { Source } from "./offers";
-import { ShippingGo } from "./shipping";
-export type { ShippingGo } from "./shipping";
+import { ShipGrant, ShippingGo } from "./shipping";
+export type { ShipGrant, ShippingGo } from "./shipping";
 import { CurrentStep, runKey } from "./steps";
 import type { Produces, StepKind, StepMeta, StepNote } from "./steps";
 import type { Asker } from "./proposals";
@@ -645,6 +645,8 @@ export interface Declarations {
   readonly closes?: "reported";
   /** The healer: what the host starts for a park its own recovery could not clear. */
   readonly heals?: true;
+  /** Its start can ship with no further Go: which of the human's grants it falls under, so no Manager starts it on its own. */
+  readonly shipsOnStart?: ShipGrant;
   /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
   /** The input that accepts a space-separated set of merge requests with separately reviewed heads. */
@@ -1693,6 +1695,7 @@ export interface DecisionSpec {
   /** What keeps it short of standard, flagged wherever it is shown. */
   readonly shortfall?: string;
   readonly shipping?: ShippingGo;
+  readonly humansSay?: ShipGrant;
 }
 
 /** One answer an `ask` takes: a bare string is its id and title. */
@@ -1729,6 +1732,8 @@ interface Question {
   readonly name: string;
   readonly prompt?: string;
   readonly shipping?: ShippingGo;
+  /** Every answer to it is the human's say, under this grant: no Manager answers it on its own. */
+  readonly humansSay?: ShipGrant;
   /**
    * The answers it takes, exactly one of them recommended; none is a question answered in
    * the operator's own words.
@@ -1751,9 +1756,10 @@ const opened = (question: Question) =>
         execute: host.step(runId, { kind: "question", key: at.key, name: question.name }),
       });
     }
-    const solutions = yield* Schema.decodeEffect(Schema.Array(AuthoredSolution))(
+    const authored = yield* Schema.decodeEffect(Schema.Array(AuthoredSolution))(
       question.options ?? [],
     ).pipe(Effect.orDie);
+    const solutions = authored;
     const shortfall = recommendationShortfall(solutions);
     if (shortfall !== null) {
       yield* Activity.make({
@@ -1767,6 +1773,7 @@ const opened = (question: Question) =>
       options: shortfall === null ? solutions : Arr.map(solutions, Struct.omit(["recommended"])),
       shortfall: shortfall ?? undefined,
       shipping,
+      ...(question.humansSay !== undefined && { humansSay: question.humansSay }),
     });
   });
 
@@ -2132,6 +2139,7 @@ export interface WorkflowMetadata {
   readonly checkout?: typeof DeclaredCheckout.Type;
   readonly closes?: "reported";
   readonly heals?: true;
+  readonly shipsOnStart?: ShipGrant;
   readonly slices?: true;
   readonly releaseSet?: string;
   readonly followUps?: ReadonlyArray<FollowUp>;
@@ -2281,6 +2289,7 @@ const DeclaredMetadata = Schema.Struct({
   hints: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   closes: Schema.optionalKey(Schema.Literal("reported")),
   heals: Schema.optionalKey(Schema.Literal(true)),
+  shipsOnStart: Schema.optionalKey(ShipGrant),
   slices: Schema.optionalKey(Schema.Literal(true)),
   releaseSet: Schema.optionalKey(Schema.NonEmptyString),
   outcome: Schema.optionalKey(

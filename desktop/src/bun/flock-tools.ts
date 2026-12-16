@@ -28,6 +28,7 @@ import {
   PROTOCOL,
   VOICE_HEADER,
   newsItemText,
+  optionDetail,
   voiceHeader,
 } from "../../../src/board-model";
 import * as RpcClient from "effect/rpc/RpcClient";
@@ -47,6 +48,7 @@ import { scheduleLines } from "../../../src/schedule-model";
 import { modelsLines } from "../../../src/catalogue-model";
 import { connectionsLines } from "../../../src/connection-model";
 import { DEFAULT_MODEL } from "../../../src/harness-choice";
+import { Escalate } from "../../../src/actions";
 import type { HoldInput, RunInput } from "../../../src/toolkit";
 import {
   answerWith,
@@ -155,7 +157,7 @@ export interface FlockChat {
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
   // WARNING: absent is no Project known, so every Project's News is the Flock's.
   readonly projects?: () => ReadonlyArray<
-    Pick<ProjectView, "installation" | "id" | "archived" | "manager">
+    Pick<ProjectView, "installation" | "id" | "archived" | "manager" | "outOfUsage">
   >;
   // WARNING: absent where Desktop keeps no Project chats, as in a test or the CLI.
   readonly consult?: (scope: ChatScope, question: string) => Effect.Effect<Consulted>;
@@ -570,7 +572,10 @@ const turnVoice = (flock: FlockChat) => {
     conversation: flock.conversation,
   };
   if (flock.scope !== undefined && flock.scope.kind === undefined) {
-    voice = { ...voice, project: { installation: flock.scope.installation, id: flock.scope.id } };
+    voice = {
+      ...voice,
+      project: { installation: flock.scope.installation, id: flock.scope.id },
+    };
   }
   if (said !== undefined) {
     voice = { ...voice, said };
@@ -588,7 +593,9 @@ export const declareVoice = (flock: FlockChat, machine: Reached) =>
 export const inVoice =
   (flock: FlockChat) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    RpcClient.withHeaders(effect, { [VOICE_HEADER]: voiceHeader(flock.conversation) });
+    RpcClient.withHeaders(effect, {
+      [VOICE_HEADER]: voiceHeader(flock.conversation),
+    });
 
 export const writable = (machine: ChatMachine) =>
   reach(machine).pipe(
@@ -679,7 +686,10 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
   const lost = Arr.flatMap(known, ({ unread }) => (unread === null ? [] : [`- (${unread})`]));
   const suggested = suggestionLines(
     Arr.flatMap(known, ({ machine, board }) =>
-      Arr.map(board?.suggestions ?? [], (suggestion) => ({ machine: machine.name, suggestion })),
+      Arr.map(board?.suggestions ?? [], (suggestion) => ({
+        machine: machine.name,
+        suggestion,
+      })),
     ),
   );
   const offered = suggested === "" ? [] : [suggested];
@@ -713,7 +723,10 @@ const projectOwner = (flock: FlockChat, named: string | undefined) => {
     const machine = Arr.findFirst(machines, (one) => one.name === name);
     return Option.isNone(machine)
       ? Result.fail(`No Machine "${name}". Nothing was done.`)
-      : Result.succeed({ machine: machine.value, project: pipe(named, Str.slice(colon + 1)) });
+      : Result.succeed({
+          machine: machine.value,
+          project: pipe(named, Str.slice(colon + 1)),
+        });
   }
   const project = named ?? scope?.id;
   const owner =
@@ -829,7 +842,10 @@ const onProjectOwner = (
   const owner = projectOwner(flock, input.project);
   return Result.isFailure(owner)
     ? Effect.succeed(owner.failure)
-    : readOn(owner.success.machine, tool, { ...input, project: owner.success.project });
+    : readOn(owner.success.machine, tool, {
+        ...input,
+        project: owner.success.project,
+      });
 };
 
 // WARNING: with no Project, every Machine's, since an archived Project's pending proposals must still be found.
@@ -854,7 +870,9 @@ const guidance = Effect.fn("FlockTools.guidance")(function* (
   const owner = projectOwner(flock, input.project);
   return Result.isFailure(owner)
     ? owner.failure
-    : yield* readOn(owner.success.machine, "collie_guidance", { project: owner.success.project });
+    : yield* readOn(owner.success.machine, "collie_guidance", {
+        project: owner.success.project,
+      });
 });
 
 // WARNING: one per conversation: what it last carried is what its model has already read.
@@ -1060,7 +1078,9 @@ const taskChanges = Effect.fn("FlockTools.taskChanges")(function* (
   );
   return Result.isFailure(placed)
     ? placed.failure
-    : yield* readOn(placed.success.machine, "collie_task_changes", { task: placed.success.id });
+    : yield* readOn(placed.success.machine, "collie_task_changes", {
+        task: placed.success.id,
+      });
 });
 
 const workspaces = Effect.fn("FlockTools.workspaces")(function* (flock: FlockChat) {
@@ -1209,18 +1229,23 @@ const bySignificance = (newestFirst: boolean) => (a: PlacedNews, b: PlacedNews) 
         : pipe(a.item.at, Str.localeCompare(b.item.at))),
   );
 
+const asksWithOptions = (item: HeardItem) => (item.escalation?.options.length ?? 0) > 0;
+
 export const flockBatch = (heard: ReadonlyArray<Heard>) => {
   const all = Arr.flatMap(heard, ({ machine, herd, items }) =>
     Arr.map(items, (item) => ({ machine, herd, item })),
   );
-  const pressing = Arr.sortWith(all, (value) => value, bySignificance(true));
+  const asked = Arr.filter(all, ({ item }) => asksWithOptions(item));
+  const news = Arr.filter(all, ({ item }) => !asksWithOptions(item));
+  const pressing = Arr.sortWith(news, (value) => value, bySignificance(true));
+  const pressingAsked = Arr.sortWith(asked, (value) => value, bySignificance(true));
   const items = Arr.sortWith(
-    pressing.slice(0, NEWS_BATCH),
+    [...pressing.slice(0, NEWS_BATCH), ...pressingAsked.slice(0, NEWS_BATCH)],
     (value) => value,
     bySignificance(false),
   );
   const omitted = new Map<string, number>();
-  for (const { machine } of pressing.slice(NEWS_BATCH)) {
+  for (const { machine } of [...pressing.slice(NEWS_BATCH), ...pressingAsked.slice(NEWS_BATCH)]) {
     omitted.set(machine, (omitted.get(machine) ?? 0) + 1);
   }
   return { items, omitted };
@@ -1235,7 +1260,7 @@ export const flockNewsText = (batch: FlockBatch) =>
           [item.task === undefined ? undefined : `Task "${item.task}"`, item.why],
           isString,
         );
-        return `- [${item.significance}] ${machine}:${item.run}: ${newsItemText(item)}${
+        return `- [${item.significance}] ${machine}:${item.escalation?.proposal ?? item.run}: ${newsItemText(item)}${
           notes.length === 0 ? "" : ` (${Arr.join(notes, "; ")})`
         }`;
       }),
@@ -1247,10 +1272,86 @@ export const flockNewsText = (batch: FlockBatch) =>
     "\n",
   );
 
+export const guidedQuestions = (batch: FlockBatch) =>
+  Arr.flatMap(batch.items, ({ machine, item }) => {
+    const escalation = item.escalation;
+    if (escalation === undefined || escalation.options.length === 0) {
+      return [];
+    }
+    const { question, options, project, task, proposal, hash } = escalation;
+    const id = `escalation:${machine}:${proposal}:${hash}`;
+    const labels = Arr.map(options, (one) => ({
+      label: one.recommended ? `${one.title} (Recommended)` : one.title,
+      description: optionDetail(one),
+    }));
+    const args = stringifyJson({
+      questions: [{ question, header: "Escalation", options: labels }],
+    });
+    const message = {
+      id,
+      role: "assistant" as const,
+      parts: [
+        {
+          type: "text" as const,
+          content: `Escalated by ${machine}:${project}${task === undefined ? "" : ` on ${task}`}`,
+        },
+        {
+          type: "tool-call" as const,
+          id,
+          name: "AskUserQuestion",
+          state: "complete" as const,
+          arguments: args,
+        },
+      ],
+    };
+    return [{ message, machine, escalation, labels }];
+  });
+
+export const answerEscalation = Effect.fn("FlockTools.answerEscalation")(function* (
+  flock: FlockChat,
+  asked: ReturnType<typeof guidedQuestions>[number],
+  label: string | undefined,
+) {
+  const { proposal, hash, options } = asked.escalation;
+  const index = Option.getOrElse(
+    Arr.findFirstIndex(asked.labels, (one) => one.label === label),
+    () => -1,
+  );
+  const option = options[index];
+  const machine = Option.getOrUndefined(
+    Arr.findFirst(flock.machines(), (one) => one.name === asked.machine),
+  );
+  if (machine === undefined || option === undefined || label === undefined) {
+    return yield* new HostRefused({
+      reason: "This Escalation needs one of its listed choices on its own Machine.",
+    });
+  }
+  const voice = { ...flock, said: () => label };
+  const action = { proposal, hash, option: option.id };
+  const request = yield* newRequest;
+  const { results } = yield* sentOn(
+    voice,
+    machine,
+    request,
+    "confirm",
+    proposal,
+    action,
+    (reached) => reached.door.confirm({ ...action, request }),
+  ).pipe(inVoice(voice));
+  for (const step of results) {
+    if (step.state !== "applied") {
+      return yield* new HostRefused({
+        reason: `Choice recorded. ${step.kind} ${step.state}: ${step.note}`,
+      });
+    }
+  }
+});
+
 export const worthSpeaking = (batch: FlockBatch, spoken: ReadonlySet<string>, warm = false) => {
   const items = Arr.filter(
     batch.items,
     (placed) =>
+      !placed.item.escalation?.options.length &&
       (warm || RANK[placed.item.significance] >= RANK.consequential) &&
       !spoken.has(newsKey(placed)),
   );
@@ -1265,13 +1366,21 @@ const whyInFlock = (flock: FlockChat, { project }: NewsItem) => {
     flock.projects?.() ?? [],
     ({ installation, id }) => installation === project.installation && id === project.id,
   );
-  return Option.isNone(known)
-    ? "its Project is not reachable from here"
-    : known.value.archived
-      ? "its Project is archived"
-      : known.value.manager?.paused === true
-        ? "its Project's Manager is paused"
-        : undefined;
+  if (Option.isNone(known)) {
+    return "its Project is not reachable from here";
+  }
+  if (known.value.archived) {
+    return "its Project is archived";
+  }
+  if (known.value.manager?.paused === true) {
+    return "its Project's Manager is paused";
+  }
+  const tired = known.value.outOfUsage;
+  return tired === undefined
+    ? undefined
+    : tired.until === undefined
+      ? "its Manager is out of usage"
+      : `its Manager is out of usage until ${tired.until}`;
 };
 
 // WARNING: a Project whose host serves a Manager is talked to there, so Desktop opens no chat of its own for it.
@@ -1349,6 +1458,9 @@ const managerListens = (flock: FlockChat, { project }: NewsItem) =>
   );
 
 const heardHere = (flock: FlockChat, board: LiveBoard, item: NewsItem) => {
+  if (item.escalation !== undefined) {
+    return flock.scope === undefined ? Option.some<HeardItem>(item) : Option.none<HeardItem>();
+  }
   const why = whyInFlock(flock, item);
   const here =
     flock.scope === undefined
@@ -1429,7 +1541,10 @@ export const delivered = Effect.fn("FlockTools.delivered")(function* (
   batch: FlockBatch,
 ) {
   const byMachine = new Map(Arr.map(flock.machines(), (machine) => [machine.name, machine]));
-  const herds = Map.groupBy(batch.items, ({ machine, herd }) => `${machine}\u0000${herd}`);
+  const herds = Map.groupBy(
+    Arr.filter(batch.items, ({ item }) => !item.escalation?.options.length),
+    ({ machine, herd }) => `${machine}\u0000${herd}`,
+  );
   for (const items of herds.values()) {
     // WARNING: `groupBy` makes no empty group.
     const { machine: name, herd } = items[0]!;
@@ -1540,6 +1655,7 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
   const kind = textAt(action, "kind");
   if (
     pipe(kind, Str.startsWith("commitment_")) ||
+    (pipe(kind, Str.startsWith("manager_")) && kind !== "manager_reply") ||
     kind === "guidance" ||
     kind === "project_describe" ||
     kind === "project_description" ||
@@ -1706,7 +1822,14 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
       local,
       (reached) =>
         withFiles(flock, reached, local).pipe(
-          Effect.flatMap((sent) => doOne(reached, kind, sent, step)),
+          Effect.flatMap((sent) =>
+            doOne(reached, kind, sent, step, {
+              ...(decoded.success.why !== undefined && { why: decoded.success.why }),
+              ...(decoded.success.evidence !== undefined && {
+                evidence: decoded.success.evidence,
+              }),
+            }),
+          ),
           Effect.filterOrFail(
             (done) => done.state !== "failed",
             (done) =>
@@ -1811,7 +1934,13 @@ const withFiles = (flock: FlockChat, machine: Reached, action: JsonObject) => {
   );
 };
 
-const doOne = (machine: Reached, kind: string, action: JsonObject, request: string) => {
+const doOne = (
+  machine: Reached,
+  kind: string,
+  action: JsonObject,
+  request: string,
+  reasons: { readonly why?: string; readonly evidence?: ReadonlyArray<string> } = {},
+) => {
   const door = machine.door;
   const text = (key: string) => textAt(action, key);
   switch (kind) {
@@ -1825,7 +1954,13 @@ const doOne = (machine: Reached, kind: string, action: JsonObject, request: stri
         Effect.map((done) => ({ state: "applied", note: stringifyJson(done) })),
       );
     case "confirm": {
-      const asked = { proposal: text("proposal"), hash: text("hash"), request };
+      const asked = {
+        proposal: text("proposal"),
+        hash: text("hash"),
+        request,
+        ...(isString(action.option) && { option: action.option }),
+        ...(isString(action.words) && { words: action.words }),
+      };
       return door.confirm(isString(action.text) ? { ...asked, text: action.text } : asked).pipe(
         Effect.map(({ results }) => ({
           state: Arr.every(results, (one) => one.state !== "failed") ? "applied" : "failed",
@@ -1886,7 +2021,7 @@ const doOne = (machine: Reached, kind: string, action: JsonObject, request: stri
           })),
         );
     default:
-      return door.act({ actions: [action], request }).pipe(
+      return door.act({ actions: [action], request, ...reasons }).pipe(
         Effect.map((results) => results[0] ?? { state: "failed", note: "the host said nothing" }),
         // WARNING: chat names no revision, so no act of its is stale.
         Effect.catchTag("StaleAct", (stale) =>
@@ -1900,33 +2035,45 @@ const ProposeLoose = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
   request_id: Schema.optionalKey(Schema.String),
-  escalate: Schema.optionalKey(Schema.String),
+  escalate: Schema.optionalKey(Escalate),
+  why: Schema.optionalKey(Schema.String),
+  evidence: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 const propose = Effect.fn("FlockTools.propose")(
   function* (flock: FlockChat, input: JsonObject) {
-    const { interpretation, actions, request_id, escalate } = yield* Schema.decodeUnknownEffect(
-      ProposeLoose,
-    )(input).pipe(Effect.orDie);
+    const { interpretation, actions, request_id, escalate, why, evidence } =
+      yield* Schema.decodeUnknownEffect(ProposeLoose)(input).pipe(Effect.orDie);
     const known = yield* boards(flock);
     const placed: Array<Localized> = [];
-    for (const action of actions) {
+    const guided = isString(escalate) ? undefined : escalate;
+    const task = isString(escalate) ? escalate : guided?.task;
+    for (const action of [
+      ...actions,
+      ...Arr.flatMap(guided?.options ?? [], (one) => one.actions ?? []),
+    ]) {
       const one = yield* placeOne(action, known, flock);
       if (Result.isFailure(one)) {
         return one.failure;
       }
       placed.push(one.success);
     }
-    const about = escalate === undefined ? null : placeTask(escalate, known);
+    const about = task === undefined ? null : placeTask(task, known);
+    const owner = guided?.project === undefined ? null : projectOwner(flock, guided.project);
+    if (owner !== null && Result.isFailure(owner)) {
+      return owner.failure;
+    }
     if (about !== null && Result.isFailure(about)) {
       return about.failure;
     }
-    const named = [
-      ...new Set([
+    const named = Arr.dedupeWith(
+      [
         ...Arr.flatMap(placed, ({ machine }) => (machine === null ? [] : [machine])),
         ...(about === null ? [] : [about.success.machine]),
-      ]),
-    ];
+        ...(owner === null ? [] : [owner.success.machine]),
+      ],
+      (a: ChatMachine, b: ChatMachine) => a.name === b.name,
+    );
     const [machine, ...others] = named.length === 0 ? flock.machines() : named;
     if (machine === undefined || others.length > 0) {
       return named.length > 1
@@ -1941,12 +2088,33 @@ const propose = Effect.fn("FlockTools.propose")(
     const carrying = yield* Effect.forEach(placed, ({ action }) =>
       withFiles(flock, reached, action),
     );
+    let offset = actions.length;
+    const local =
+      guided === undefined
+        ? about?.success.id
+        : {
+            ...guided,
+            ...(about !== null && { task: about.success.id }),
+            ...(owner !== null && { project: owner.success.project }),
+            options: Arr.map(guided.options, (one) => {
+              if (one.actions === undefined) {
+                return one;
+              }
+              const start = offset;
+              offset += one.actions.length;
+              return { ...one, actions: carrying.slice(start, offset) };
+            }),
+          };
     const done = yield* sentOn(flock, machine, request, "propose", "", input, (reached) =>
-      reached.door.propose(
-        about === null
-          ? { herd: null, interpretation, actions: carrying, request }
-          : { herd: null, interpretation, actions: carrying, request, escalate: about.success.id },
-      ),
+      reached.door.propose({
+        herd: null,
+        interpretation,
+        actions: carrying.slice(0, actions.length),
+        request,
+        why,
+        evidence,
+        ...(local !== undefined && { escalate: local }),
+      }),
     ).pipe(Effect.result);
     if (Result.isFailure(done)) {
       return `Request: ${request}\ncollie_propose: ${endedAs(done.failure).state} — ${reasonOf(done.failure)}`;

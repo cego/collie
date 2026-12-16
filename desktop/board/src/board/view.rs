@@ -12,13 +12,14 @@ use crate::{App, flow, icons};
 use collie_desktop_chat::attachments::iso_of;
 use collie_desktop_chat::glide::smooth;
 use collie_desktop_protocol::generated::{
-    Decision, GlyphState, LostState, ProjectId, Proposal, State, Task,
+    Decision, Escalation, EscalationOption, GlyphState, LostState, ProjectId, Proposal, State, Task,
 };
 use rune::{Color, El, Icon, Key, LiveRegion, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Loader, Menu, MenuItem,
     StateColors, Toast, ToastRegion,
 };
+use serde_json::json;
 use std::collections::HashMap;
 
 const LANE_MIN: f32 = 248.0;
@@ -1248,7 +1249,146 @@ pub(crate) fn recovery_list(k: &Kit, key: String, lines: Vec<String>) -> El {
         }))
 }
 
+pub(crate) fn escalation_options(
+    escalation: &Escalation,
+    installation: Option<String>,
+    card_key: Option<String>,
+    key_prefix: &str,
+    live: bool,
+    k: &Kit,
+) -> El {
+    let c = &k.c;
+    let is_recommended = |opt: &EscalationOption| {
+        opt.recommended == Some(true) || escalation.recommended.as_deref() == Some(opt.id.as_str())
+    };
+    let mut ordered: Vec<&EscalationOption> = escalation
+        .options
+        .iter()
+        .filter(|opt| is_recommended(opt))
+        .collect();
+    ordered.extend(escalation.options.iter().filter(|opt| !is_recommended(opt)));
+    let proposal_id = escalation.proposal.clone();
+    let hash = escalation.hash.clone();
+    let option_rows: Vec<El> = ordered
+        .into_iter()
+        .map(|opt| {
+            let recommended = is_recommended(opt);
+            let button_text = if recommended {
+                format!("{} (Recommended)", opt.title)
+            } else {
+                opt.title.clone()
+            };
+            let accessible = if recommended {
+                format!("{} (Recommended): {}", opt.title, opt.detail)
+            } else {
+                format!("{}: {}", opt.title, opt.detail)
+            };
+            let inst = installation.clone();
+            let ck = card_key.clone();
+            let prop = proposal_id.clone();
+            let h = hash.clone();
+            let opt_id = opt.id.clone();
+            let variant = if recommended {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Outline
+            };
+            col()
+                .gap(2.0)
+                .w_full()
+                .child(
+                    small_button(button_text, variant)
+                        .disabled(!live)
+                        .on_press(move |app: &mut App| {
+                            let target = inst.clone().or_else(|| {
+                                ck.as_deref().and_then(|k| {
+                                    app.placed_by(k).map(|p| p.installation.to_string())
+                                })
+                            });
+                            if let Some(target) = target {
+                                app.act(
+                                    &target,
+                                    json!({
+                                        "_tag": "Confirm",
+                                        "proposal": prop,
+                                        "hash": h,
+                                        "option": opt_id,
+                                    }),
+                                    None,
+                                );
+                            }
+                        })
+                        .build(k)
+                        .key(format!(
+                            "{key_prefix}-opt-{}-{}",
+                            escalation.proposal, opt.id
+                        ))
+                        .label(accessible),
+                )
+                .child(
+                    text(opt.detail.clone())
+                        .font(k.ty.small)
+                        .color(c.text_muted)
+                        .wrap()
+                        .w_full(),
+                )
+        })
+        .collect();
+    let decl_inst = installation;
+    let decl_ck = card_key;
+    let decl_prop = proposal_id;
+    let decl_hash = hash;
+    col()
+        .key(format!("{key_prefix}-{}", escalation.proposal))
+        .role("group")
+        .label(escalation.question.clone())
+        .gap(8.0)
+        .w_full()
+        .child(
+            text(escalation.question.clone())
+                .font(k.ty.ui_medium)
+                .color(c.text_base)
+                .wrap()
+                .w_full(),
+        )
+        .children(option_rows)
+        .child(
+            row().child(
+                small_button("Decline".into(), ButtonVariant::Ghost)
+                    .disabled(!live)
+                    .on_press(move |app: &mut App| {
+                        let target = decl_inst.clone().or_else(|| {
+                            decl_ck
+                                .as_deref()
+                                .and_then(|k| app.placed_by(k).map(|p| p.installation.to_string()))
+                        });
+                        if let Some(target) = target {
+                            app.act(
+                                &target,
+                                json!({
+                                    "_tag": "Decline",
+                                    "proposal": decl_prop,
+                                    "hash": decl_hash,
+                                }),
+                                None,
+                            );
+                        }
+                    })
+                    .build(k)
+                    .key(format!("{key_prefix}-decline-{}", escalation.proposal))
+                    .label(format!("Decline: {}", escalation.question)),
+            ),
+        )
+}
+
 pub(crate) fn proposed(proposal: &Proposal, key: String, id: &str, live: bool, k: &Kit) -> El {
+    if let Some(escalation) = proposal
+        .escalation
+        .as_ref()
+        .filter(|esc| !esc.options.is_empty() && esc.answered.is_none())
+    {
+        return escalation_options(escalation, None, Some(key), "esc", live, k);
+    }
     let c = &k.c;
     let actions = proposal.actions.iter().enumerate().map(|(at, action)| {
         let said = format!("{} {}", if action.allowed { "✓" } else { "?" }, action.text);

@@ -18,6 +18,11 @@ import { tasksMrs } from "../src/board";
 import { runEffect } from "./support/effect";
 import { isVersionProbe, issued } from "./support/records";
 import { pushedBy } from "../src/pushes";
+import { ManagerLog, managerLogLayer } from "../src/manager-log";
+import { Tasks, tasksLayer, writeTask } from "../src/task";
+import { projectsLayer, writeProject } from "../src/project";
+import { applyInverse, claimActs, logManagerAct } from "../src/run-actions";
+import { readEnv } from "../src/env";
 
 interface PlanRow {
   readonly id: number;
@@ -687,6 +692,264 @@ test("a backlog read takes the Runs and the branch rows of all its Tasks in one 
         expect((yield* issued(store.inTasks(["task-1", "task-2", "task-3"]))).statements).toBe(1);
         expect(yield* issued(store.inTasks([]))).toMatchObject({ statements: 0 });
         expect((yield* issued(tasksMrs([[], [], []]))).statements).toBe(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("a Manager log page reads by act time through its index, claims are read in one statement, and a warm board reads no log", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-manager-log-reads-" });
+      const layer = managerLogLayer.pipe(
+        Layer.provideMerge(storeLayer(dir)),
+        Layer.provideMerge(SqliteClient.layer({ filename: `${dir}/host.db` })),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const log = yield* ManagerLog;
+        assertIndexed(
+          "ManagerLog.page",
+          yield* explain(
+            sql,
+            `SELECT seq, at, record FROM collie_manager_log WHERE project = ? AND (at, seq) < (?, ?) ORDER BY at DESC, seq DESC LIMIT ?`,
+            ["p", "~", 10, 21],
+          ),
+          { requireSubstrings: ["collie_manager_log_at"] },
+        );
+        assertIndexed(
+          "ManagerLog.put",
+          yield* explain(
+            sql,
+            `SELECT seq, record FROM collie_manager_log WHERE project = ? AND request = ?`,
+            ["p", "r"],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.claim",
+          yield* explain(
+            sql,
+            `SELECT c.request, c.act, c.result, c.holder, p.result AS pending FROM collie_manager_claims c
+             LEFT JOIN collie_manager_pending p USING (project, request, asker)
+             WHERE c.project = ? AND c.asker = ? AND c.request IN (?, ?, ?)`,
+            ["p", "manager:inst-1/p", "m-1:0", "m-1:1", "m-1:2"],
+          ),
+        );
+        for (const at of [1, 2, 3]) {
+          yield* log.put("p", `r-${at}`, {
+            at: `2026-12-14T00:00:0${at}.000Z`,
+            kind: "acted",
+            evidence: [],
+          });
+        }
+        const page = yield* issued(log.page("p", undefined, 2));
+        expect(page.statements).toBe(2);
+        expect(page.value).toMatchObject({ count: 3, next: "log-2", older: 1 });
+        expect((yield* log.page("p", page.value.next, 2)).older).toBeUndefined();
+        const warm = yield* issued(log.markers);
+        expect(warm.statements).toBe(0);
+        expect(warm.value.get("p")).toEqual({ latest: "log-3", count: 3, revision: 3 });
+
+        yield* fs.writeFileString(`${dir}/installation`, "inst-1");
+        const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" });
+        const actor = {
+          origin: "agent",
+          requestId: "m-1",
+          project: { installation: "inst-1", id: "p" },
+          why: "Waiting on the API.",
+        } as const;
+        const asks = Arr.map(["run-1", "run-2", "run-3"], (run, index) => ({
+          request: `m-1:${index}`,
+          act: { kind: "hold", run } as const,
+        }));
+        const claimed = yield* issued(claimActs(actor, asks));
+        expect(claimed.statements).toBe(2);
+        const recorded = ({ request, act }: (typeof asks)[number]) =>
+          logManagerAct(env, act, actor, request, { state: "applied", note: "held" });
+        const one = yield* issued(recorded(asks[0]!));
+        expect(one.statements).toBe(2);
+        const rest = yield* issued(Effect.forEach(asks.slice(1), recorded));
+        expect(rest.statements).toBe(2 * one.statements);
+        const replayed = yield* issued(claimActs(actor, asks));
+        expect(replayed.statements).toBe(1);
+        expect(Arr.map(asks, ({ request }) => replayed.value?.claimed.get(request)?.state)).toEqual(
+          ["done", "done", "done"],
+        );
+        expect((yield* log.markers).get("p")).toMatchObject({ count: 6 });
+        const lost = { ...asks[0]!, request: "lost" };
+        const pending = yield* claimActs(actor, [lost]);
+        yield* sql`CREATE TRIGGER ignore_claim BEFORE UPDATE ON collie_manager_claims BEGIN SELECT RAISE(IGNORE); END`;
+        const refused = yield* issued(Effect.exit(recorded(lost)));
+        expect(refused.value._tag).toBe("Failure");
+        expect(refused.statements).toBe(2);
+        yield* pending!.release;
+        yield* sql`DROP TRIGGER ignore_claim`;
+        expect((yield* log.markers).get("p")?.count).toBe(6);
+        const recovered = yield* issued(claimActs(actor, [lost]));
+        expect(recovered.value?.claimed.get("lost")?.state).toBe("done");
+        expect(recovered.statements).toBe(4);
+        expect((yield* issued(claimActs(actor, [lost]))).statements).toBe(1);
+        const hold = { ...asks[1]!, request: "hold-again" };
+        const first = yield* claimActs(actor, [hold]);
+        yield* logManagerAct(env, hold.act, actor, hold.request, { state: "failed", note: "busy" });
+        yield* first!.release;
+        const failed = Arr.filter(
+          (yield* log.page("p", undefined, 20)).entries,
+          (entry) => entry.receipt?.request === hold.request,
+        )[0]!;
+        expect(failed.receipt?.state).toBe("failed");
+        const before = (yield* log.markers).get("p");
+        const unused = yield* issued(claimActs(actor, [hold]));
+        expect(unused.statements).toBe(2);
+        expect((yield* issued(unused.value!.release)).statements).toBe(1);
+        const retry = yield* claimActs(actor, [hold]);
+        expect(retry?.claimed.get(hold.request)?.state).toBe("fresh");
+        yield* sql`CREATE TRIGGER ignore_rewrite BEFORE UPDATE ON collie_manager_log BEGIN SELECT RAISE(IGNORE); END`;
+        const missed = yield* Effect.exit(recorded(hold));
+        yield* retry!.release;
+        expect(missed._tag).toBe("Failure");
+        expect((yield* Effect.exit(claimActs(actor, [hold])))._tag).toBe("Failure");
+        expect(yield* log.entry("p", failed.id)).toEqual(failed);
+        expect((yield* log.markers).get("p")).toEqual(before);
+        yield* sql`DROP TRIGGER ignore_rewrite`;
+        const fixed = yield* issued(claimActs(actor, [hold]));
+        expect(fixed.value?.claimed.get(hold.request)).toMatchObject({
+          state: "done",
+          result: { state: "applied" },
+        });
+        expect(fixed.statements).toBe(6);
+        expect(yield* log.entry("p", failed.id)).toMatchObject({
+          receipt: { state: "applied", note: "held" },
+          undo: { label: "Lift the hold", action: { kind: "release", run: "run-2" } },
+        });
+        assertIndexed(
+          "ManagerLog.rewrite",
+          yield* explain(
+            sql,
+            `UPDATE collie_manager_log SET record = ?, revised = ? WHERE seq = ? AND project = ? RETURNING 1`,
+            ["{}", 1, 1, "p"],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.releaseRetry",
+          yield* explain(
+            sql,
+            `UPDATE collie_manager_claims SET holder = '' WHERE project = ? AND asker = ? AND request IN (?, ?) AND result IS NOT NULL`,
+            ["p", "manager:inst-1/p", "m-1:0", "m-1:1"],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.record",
+          yield* explain(
+            sql,
+            `UPDATE collie_manager_claims SET result = ?, holder = '' WHERE project = ? AND request = ? AND asker = ? AND result IS ? RETURNING 1`,
+            ["{}", "p", "m-1:0", "manager:inst-1/p", null],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.pending",
+          yield* explain(
+            sql,
+            `INSERT INTO collie_manager_pending (project, request, asker, result)
+             SELECT project, request, asker, ? FROM collie_manager_claims
+             WHERE project = ? AND request = ? AND asker = ? AND result IS ? RETURNING 1`,
+            ["{}", "p", "m-1:0", "manager:inst-1/p", null],
+          ),
+        );
+        assertIndexed(
+          "ManagerLog.clearPending",
+          yield* explain(
+            sql,
+            `DELETE FROM collie_manager_pending WHERE project = ? AND request = ? AND asker = ? RETURNING 1`,
+            ["p", "m-1:0", "manager:inst-1/p"],
+          ),
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("Tasks filed back together are read and written in one statement each, and none is written unless all are", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-file-back-" });
+      yield* fs.writeFileString(`${dir}/installation`, "inst-1");
+      const layer = Layer.mergeAll(tasksLayer, projectsLayer).pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+        Layer.provide(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const tasks = yield* Tasks;
+        const books = { installation: "inst-1", id: "project-books" };
+        const payments = { installation: "inst-1", id: "project-payments" };
+        assertIndexed(
+          "Tasks.getMany",
+          yield* explain(
+            sql,
+            `SELECT record, collie_archive.archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id WHERE id IN (?, ?, ?)`,
+            ["task-1", "task-2", "task-3"],
+          ),
+        );
+        const ids = ["task-1", "task-2", "task-3"];
+        for (const id of ids) {
+          yield* writeTask({
+            id,
+            workspace: null,
+            label: id,
+            cwd: "/project",
+            herd: null,
+            created_at: "2026-12-14T08:00:00Z",
+            project: books,
+            membership_seq: 2,
+          });
+        }
+        yield* writeProject({
+          id: payments.id,
+          name: "Payments",
+          created_at: "2026-12-14T08:00:00Z",
+        });
+        const where = Effect.map(
+          tasks.getMany(ids),
+          Arr.map((task) => task.project?.id),
+        );
+        const stale = yield* issued(
+          tasks.fileTogether(
+            Arr.map(ids, (id, at) => ({ id, project: payments, expected: at === 2 ? 1 : 2 })),
+          ),
+        );
+        expect(stale.value).toMatchObject({
+          written: false,
+          filed: [{ task: "task-3", result: "stale" }],
+        });
+        yield* sql`
+          CREATE TRIGGER refuse_second BEFORE UPDATE ON collie_tasks WHEN NEW.id = 'task-2'
+          BEGIN SELECT RAISE(ABORT, 'refused'); END
+        `;
+        const refused = yield* Effect.exit(
+          tasks.fileTogether(Arr.map(ids, (id) => ({ id, project: payments, expected: 2 }))),
+        );
+        expect(refused._tag).toBe("Failure");
+        expect(yield* where).toEqual([books.id, books.id, books.id]);
+        yield* sql`DROP TRIGGER refuse_second`;
+        const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" });
+        const undone = yield* issued(
+          applyInverse(
+            env,
+            {
+              kind: "task_file",
+              filings: Arr.map(ids, (task) => ({ task, project: payments, expected: 2 })),
+            },
+            undefined,
+            { origin: "desktop", requestId: "u-1" },
+          ),
+        );
+        expect(undone.value).toMatchObject({ state: "applied", note: "3 filed back" });
+        expect(stale.statements).toBe(1);
+        expect(undone.statements).toBe(3);
+        expect(yield* where).toEqual([payments.id, payments.id, payments.id]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

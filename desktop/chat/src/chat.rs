@@ -590,12 +590,8 @@ impl Chat {
             .any(|u| u.n == n && self.open_question().is_some_and(|(open, _)| open == u.id))
     }
 
-    /// The question the live turn is waiting on an answer to, as its tool call's id and
-    /// arguments; one a stopped turn left unanswered is not.
+    /// A live turn's question or an Escalation still waiting between turns.
     pub fn open_question(&self) -> Option<(String, String)> {
-        if !self.transcript.running {
-            return None;
-        }
         let messages = &self.transcript.messages;
         let turn = messages
             .iter()
@@ -612,6 +608,7 @@ impl Chat {
                     arguments,
                     output: None,
                 } if name == "AskUserQuestion"
+                    && (self.transcript.running || id.starts_with("escalation:"))
                     && !self.answered.contains(id)
                     && !questions_of(arguments).is_empty() =>
                 {
@@ -812,7 +809,9 @@ fn next_queued<S: Host>(s: &mut S) {
 pub fn send<S: Host>(s: &mut S, now: bool) {
     let chat = s.chat_mut();
     let draft = chat.draft();
-    if let Some((id, args)) = chat.open_question() {
+    if let Some((id, args)) = chat.open_question()
+        && (!id.starts_with("escalation:") || (draft.text.is_empty() && draft.files.is_empty()))
+    {
         if !draft.text.is_empty() {
             chat.composer.clear();
             let answers = questions_of(&args)

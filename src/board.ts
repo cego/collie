@@ -29,7 +29,7 @@ import { latest, readDispositions, refRuns } from "./disposition";
 import { readSeen, seenSince } from "./seen";
 import { runTitle } from "./naming";
 import { changeKey, planIssuesIn, planReposOf } from "./plan";
-import { escalationsFor, everyProposal, pendingFor } from "./proposals";
+import { escalationOf, escalationsFor, everyProposal, pendingFor } from "./proposals";
 import type { ProposalLine, ProposalRecord } from "./proposals";
 import { registeredForRuns } from "./registry";
 import type { AgentEntry } from "./registry";
@@ -1288,7 +1288,8 @@ function asProposal(line: Extract<ProposalLine, { kind: "proposal" }>) {
     kind: "proposal",
     id: line.id,
     hash: line.content_hash,
-    text: line.interpretation,
+    text: line.escalation?.question ?? line.interpretation,
+    ...(line.escalation?.question !== undefined && { escalation: escalationOf(line) }),
     actions: Arr.map(line.actions, (action, at) => ({
       text: describeAction(action),
       allowed: line.allowed_now.includes(at),

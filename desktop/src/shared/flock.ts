@@ -35,7 +35,7 @@ import { MachineUsage } from "./usage";
 import { MachineCatalogue } from "./settings-agents";
 import { MachineConnections } from "./connections";
 import { SlackChannel } from "../../../src/slack";
-import { CHECK_INS, ProjectRef, QuietHours } from "../../../src/project";
+import { CHECK_INS, Grant, ProjectRef, QuietHours } from "../../../src/project";
 import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
@@ -293,6 +293,8 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("Confirm", {
     proposal: Schema.String,
     hash: Schema.String,
+    option: Schema.optionalKey(Schema.String),
+    words: Schema.optionalKey(Schema.String),
     // WARNING: guidance or a project_description only: the operator's own wording, accepted instead of the proposed one.
     text: Schema.optionalKey(Schema.String),
     skip: Schema.optionalKey(Schema.Array(Schema.Int)),
@@ -405,7 +407,9 @@ export const DesktopAction = Schema.Union([
       }).annotate({ identifier: "ManagerWakeSet" }),
     ),
     paused: Schema.optionalKey(Schema.Boolean),
+    grants: Schema.optionalKey(Schema.Record(Schema.String, Grant)),
   }),
+  Schema.TaggedStruct("ManagerUndo", { project: Schema.String, entry: Schema.String }),
   Schema.TaggedStruct("ManagerRotate", { project: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
@@ -981,6 +985,7 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("answer", {
+    error: ActionFailed,
     payload: { toolCallId: Schema.String, answers: Answers, scope: Schema.optionalKey(ChatScope) },
   }),
   Rpc.make("transcript", {
@@ -1074,7 +1079,12 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("manager", {
-    payload: { installation: Schema.String, project: Schema.String },
+    payload: {
+      installation: Schema.String,
+      project: Schema.String,
+      before: Schema.optionalKey(Schema.String),
+      limit: Schema.optionalKey(Schema.Int),
+    },
     success: ManagerReport,
     error: ActionFailed,
   }),

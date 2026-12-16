@@ -8,6 +8,7 @@ import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import * as Predicate from "effect/Predicate";
+import type { ExecutionResult } from "./executors";
 import { branchMovement } from "./recovery";
 import { descriptionSources } from "./project-sources";
 import * as Str from "effect/String";
@@ -237,7 +238,16 @@ import {
 import type { FinishedSince, IdleSince, SweptBy } from "./cleanup";
 import { startedOf } from "./automode";
 import { startedOf as processStarted } from "./processes";
-import { once, readAudit, recordAudit, startedBy, trimAudit, whoActed, actorOf } from "./audit";
+import {
+  askerKey,
+  once,
+  readAudit,
+  recordAudit,
+  startedBy,
+  trimAudit,
+  whoActed,
+  actorOf,
+} from "./audit";
 import { usagePhrase } from "./usage-model";
 import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
@@ -246,6 +256,9 @@ import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
 import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
+import { canonical } from "./canonical";
+import type { DoorReply } from "./manager-log";
+import { MANAGER_LOG, logMarkers, logPage, logPut } from "./manager-log";
 import { takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
@@ -265,6 +278,8 @@ import {
   RunAgent,
   Flow,
   Controlled,
+  Declaration,
+  leftSaid,
   Disposition,
   CarriedWork,
   mrIdProject,
@@ -291,6 +306,7 @@ import {
   projectViews,
   conversationIn,
   VOICE_HEADER,
+  ManagerLogEntry,
 } from "./board-model";
 import type {
   RunRevision,
@@ -327,7 +343,8 @@ import {
   settle as settleNews,
 } from "./news";
 import { evaluationDeps } from "./evaluator";
-import { ActionSchema, refusedAction } from "./actions";
+import { ActionSchema, decodeEscalation, refusedAction } from "./actions";
+import type { Action } from "./actions";
 import { clearOverride, err, request, steer } from "./operations";
 import type { OpResult } from "./operations";
 import { REJECTED } from "./envelope";
@@ -354,6 +371,7 @@ import {
   Proposals,
   proposalsOf,
   raisedByManagers,
+  speaksForHuman,
   everyProposal,
   read as readProposals,
   RecordSchema,
@@ -361,12 +379,19 @@ import {
   stepResults,
   voiceOf,
 } from "./proposals";
-import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
+import type { ProposalLine, ProposalRecord, Asker, Voice, Picked } from "./proposals";
 import {
   archiveRefusal,
   projectArchiveRefusal,
   carryOut,
   carryOutAsked,
+  answerClaimed,
+  claimActs,
+  managerAdmission,
+  activeStep,
+  applyInverse,
+  logManagerAct,
+  completeEscalationAnswer,
   createSuggested,
   declineEscalation,
   followUpField,
@@ -392,15 +417,19 @@ import {
 } from "./registry";
 import { listTasks, readTask, TASKS, TaskSchema } from "./task";
 import {
+  grantsOf,
   hostInstallation,
   isArchived,
   isStarred,
   listProjects,
+  ProjectGrants,
   ProjectSchema,
+  projectGrants,
   readProject,
   PROJECTS,
 } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
+import { isString } from "./schema";
 import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
@@ -566,7 +595,11 @@ const outcomeSaying: (removed: ReadonlyArray<string>, outcome: SteerOutcome) => 
   const notice = removedNotice(removed);
   return notice === null
     ? outcome
-    : { ...outcome, human: `${outcome.human}\n${notice}`, redacted: [...removed] };
+    : {
+        ...outcome,
+        human: `${outcome.human}\n${notice}`,
+        redacted: [...removed],
+      };
 };
 
 const checkedOut = (cwd: string) =>
@@ -615,6 +648,31 @@ export const HostRpcs = RpcGroup.make(
     success: Schema.Finite,
     error: HostRefused,
   }),
+  // WARNING: a peer's Run asks a Project kept here what its Manager may do on its own.
+  Rpc.make("managerGrants", {
+    payload: { project: Schema.String },
+    success: Schema.NullOr(ProjectGrants),
+    error: HostRefused,
+  }),
+  Rpc.make("managerLog", {
+    payload: { project: Schema.String, request: Schema.String, entry: ManagerLogEntry },
+    success: Schema.Boolean,
+    error: HostRefused,
+  }),
+  Rpc.make("managerInverse", {
+    payload: {
+      action: ActionSchema,
+      request: Schema.String,
+      expect: Schema.optionalKey(Schema.String),
+      by: Schema.optionalKey(Declaration),
+    },
+    success: Schema.Struct({
+      state: Schema.Literals(["applied", "failed", "skipped"]),
+      note: Schema.optionalKey(Schema.String),
+      run: Schema.optionalKey(Schema.String),
+    }),
+    error: HostRefused,
+  }),
   Rpc.make("load", {
     payload: { entry: Schema.String },
     success: Loaded,
@@ -622,14 +680,20 @@ export const HostRpcs = RpcGroup.make(
   }),
   Rpc.make("registrations", { success: Registrations }),
   // WARNING: Asked per project: an override is one project's, and one host serves them all.
-  Rpc.make("discover", { payload: { project: Schema.String }, success: Catalogue }),
+  Rpc.make("discover", {
+    payload: { project: Schema.String },
+    success: Catalogue,
+  }),
   Rpc.make("status", {
     payload: { runId: Schema.String },
     success: RunStatus,
     error: HostRefused,
   }),
   // WARNING: A run whose module is missing is still returned, with its file to repair named, not an error.
-  Rpc.make("run", { payload: { runId: Schema.String }, success: Schema.NullOr(RunView) }),
+  Rpc.make("run", {
+    payload: { runId: Schema.String },
+    success: Schema.NullOr(RunView),
+  }),
   Rpc.make("runHead", {
     payload: { runId: Schema.String },
     success: Schema.NullOr(Schema.Struct({ head: Schema.String, branch: Schema.String })),
@@ -637,7 +701,11 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("runWork", {
     payload: { runId: Schema.String },
     success: Schema.NullOr(
-      Schema.Struct({ run: Schema.String, task: Schema.NullOr(Schema.String), work: CarriedWork }),
+      Schema.Struct({
+        run: Schema.String,
+        task: Schema.NullOr(Schema.String),
+        work: CarriedWork,
+      }),
     ),
   }),
   Rpc.make("runMetrics", {
@@ -725,9 +793,15 @@ export const HostRpcs = RpcGroup.make(
     payload: { run: Schema.String },
     success: Schema.Array(ProposalLineSchema),
   }),
-  Rpc.make("proposal", { payload: { id: Schema.String }, success: Schema.NullOr(RecordSchema) }),
+  Rpc.make("proposal", {
+    payload: { id: Schema.String },
+    success: Schema.NullOr(RecordSchema),
+  }),
   Rpc.make("registered", { success: Schema.Array(AgentEntrySchema) }),
-  Rpc.make("launches", { payload: { run: Schema.String }, success: Schema.Array(Launched) }),
+  Rpc.make("launches", {
+    payload: { run: Schema.String },
+    success: Schema.Array(Launched),
+  }),
   Rpc.make("runs", { payload: RunsAsked, success: Schema.Array(RunView) }),
   Rpc.make("runPage", { payload: RunPageAsked, success: RunPageAnswer }),
   Rpc.make("watch", {
@@ -762,13 +836,24 @@ export const HostRpcs = RpcGroup.make(
     success: Steered,
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
-  Rpc.make("shown", { payload: { runId: Schema.String }, success: Schema.NullOr(RunShown) }),
+  Rpc.make("shown", {
+    payload: { runId: Schema.String },
+    success: Schema.NullOr(RunShown),
+  }),
   Rpc.make("invite", {
-    payload: { for: Schema.String, name: Schema.String, address: Schema.NullOr(Schema.String) },
+    payload: {
+      for: Schema.String,
+      name: Schema.String,
+      address: Schema.NullOr(Schema.String),
+    },
     success: Invited,
     error: HostRefused,
   }),
-  Rpc.make("pair", { payload: { peer: Peer }, success: Schema.Void, error: HostRefused }),
+  Rpc.make("pair", {
+    payload: { peer: Peer },
+    success: Schema.Void,
+    error: HostRefused,
+  }),
   Rpc.make("forget", { success: Schema.Void, error: HostRefused }),
   Rpc.make("peers", { success: Schema.Array(PeerView) }),
   ProfileRpc,
@@ -1030,6 +1115,216 @@ const healerBound =
         ) as H,
     );
 
+const DoorAsked = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  task: Schema.optional(Schema.String),
+  runId: Schema.optional(Schema.String),
+  decision: Schema.optional(Schema.NullOr(Schema.String)),
+  value: Schema.optional(Schema.String),
+  control: Schema.optional(Schema.Literals(["hold", "stop"])),
+  reason: Schema.optional(Schema.String),
+  set: Schema.optional(Schema.Boolean),
+  before: Schema.optional(Schema.String),
+  text: Schema.optional(Schema.Unknown),
+  offer: Schema.optional(Schema.String),
+  project: Schema.optional(Schema.String),
+  request: Schema.optional(Schema.String),
+  input: Schema.optional(Schema.Unknown),
+});
+const decodeDoorAsked = Schema.decodeUnknownOption(DoorAsked);
+
+const startInputs = (asked: typeof DoorAsked.Type) => {
+  const given = [
+    ...Rec.toEntries(Predicate.isObject(asked.input) ? { ...asked.input } : {}),
+    ...Rec.toEntries(Predicate.isObject(asked.text) ? { ...asked.text } : {}),
+  ];
+  return Rec.fromEntries(
+    Arr.map(given, ([name, value]) => [
+      name,
+      scrub(Predicate.isString(value) ? value : stringifyJson(value)).text,
+    ]),
+  );
+};
+
+const isControlled = Schema.is(Controlled);
+const doorOutcome = (name: string, answered: DoorReply["answer"]) => {
+  const controlled = isControlled(answered) ? answered : undefined;
+  const failedNow = controlled !== undefined && (!controlled.applied || controlled.left.length > 0);
+  const outcome: ExecutionResult = {
+    state: failedNow ? "failed" : "applied",
+    note:
+      controlled === undefined
+        ? ""
+        : controlled.applied
+          ? (leftSaid(controlled) ?? "")
+          : controlled.detail,
+    ...(name !== "control" && "runId" in answered && { run: answered.runId }),
+    ...(!failedNow &&
+      (controlled?.changed === false ||
+        ("fresh" in answered && !answered.fresh) ||
+        ("followed" in answered && answered.followed !== undefined)) && {
+        unchanged: true as const,
+      }),
+  };
+  return outcome;
+};
+
+const doorAction = (name: string, asked: typeof DoorAsked.Type) => {
+  const run = asked.runId ?? "";
+  const action: Action | null =
+    name === "start" && asked.id !== undefined
+      ? {
+          kind: "start",
+          workflow: asked.id,
+          inputs: startInputs(asked),
+          ...(asked.task !== undefined && { task: asked.task }),
+        }
+      : asked.runId === undefined
+        ? null
+        : name === "answer"
+          ? {
+              kind: "answer",
+              run,
+              choiceId: asked.decision ?? "",
+              answer: asked.value ?? "",
+            }
+          : name === "control"
+            ? {
+                kind: asked.control === "stop" ? "stop" : asked.set === false ? "release" : "hold",
+                run,
+                ...(asked.control === "hold" &&
+                  asked.set &&
+                  asked.reason !== undefined && {
+                    reason: asked.reason,
+                  }),
+                ...(asked.control !== "stop" &&
+                  asked.before !== undefined && { before: asked.before }),
+              }
+            : name === "resume"
+              ? { kind: "resume", run }
+              : name === "steer"
+                ? {
+                    kind: "deliver",
+                    run,
+                    text: isString(asked.text) ? asked.text : "",
+                    mode: "now",
+                  }
+                : name === "followUp"
+                  ? {
+                      kind: "followup",
+                      run,
+                      text: isString(asked.text) ? asked.text : "",
+                    }
+                  : name === "invoke"
+                    ? { kind: "take_offer", run, offer: asked.offer ?? "" }
+                    : null;
+  return action;
+};
+const DOOR_ACTS = new Set(["start", "answer", "control", "resume", "steer", "followUp", "invoke"]);
+
+// WARNING: act, propose, confirm and steerAbout reach the same admission through carryOutAsked and carryOut.
+const managerBound =
+  (declared: Declared, dir: string) =>
+  <H extends Record<string, (...args: ReadonlyArray<never>) => object>>(handlers: H) =>
+    Effect.map(
+      Effect.all([
+        Effect.context<PlatformServices | Records>(),
+        Effect.map(currentEnv.pipe(Effect.orDie), (env) => ({
+          ...env,
+          stateDir: dir,
+        })),
+      ]),
+      ([bun, env]) =>
+        // WARNING: each handler is replaced by one taking its arguments and answering its type.
+        Rec.map(handlers, (handler, name) =>
+          !DOOR_ACTS.has(name)
+            ? handler
+            : (payload: never, options: never) =>
+                Effect.gen(function* () {
+                  const client = servedAs(declared, options).client;
+                  const actor = {
+                    origin: stampIn(declared, client).origin,
+                    ...voiceIn(declared, client),
+                  };
+                  // WARNING: DOOR_ACTS contains only unary RPCs with these success and error schemas.
+                  const perform = () =>
+                    handler(payload, options) as Effect.Effect<
+                      DoorReply["answer"],
+                      HostRefused | RequestConflict | StaleAct
+                    >;
+                  if (actor.project === undefined) {
+                    return yield* perform();
+                  }
+                  const asked = Option.getOrUndefined(decodeDoorAsked(payload));
+                  const action = asked === undefined ? null : doorAction(name, asked);
+                  if (asked?.request === undefined || action === null) {
+                    return yield* new HostRefused({
+                      reason: `${name} could not be read for its Project's grants. Nothing was done.`,
+                    });
+                  }
+                  const request = asked.request;
+                  const step = activeStep(request, stepIn(declared, client));
+                  const key = sha256Hex(canonical([name, payload]));
+                  return yield* Effect.acquireUseRelease(
+                    step === undefined
+                      ? claimActs(actor, [{ request, act: action, key }])
+                      : Effect.succeed(null),
+                    (claims) =>
+                      Effect.gen(function* () {
+                        const claimed = claims?.claimed.get(request);
+                        if (claimed?.state === "done") {
+                          const reply = claimed.result.reply;
+                          if (reply !== undefined) {
+                            return reply.answer;
+                          }
+                          return yield* new HostRefused({
+                            reason: `request ${request} has no saved response for this call`,
+                          });
+                        }
+                        const again = answerClaimed(claimed, request);
+                        if (again !== undefined) {
+                          return yield* new HostRefused({ reason: again.note ?? "" });
+                        }
+                        const refused = yield* managerAdmission(
+                          env,
+                          action,
+                          actor,
+                          step?.held ?? new Map(),
+                          name === "start" ? asked.project : undefined,
+                        ).pipe(Effect.orDie);
+                        if (refused !== null) {
+                          return yield* new HostRefused({ reason: refused });
+                        }
+                        const log = (outcome: ExecutionResult, reply?: DoorReply) =>
+                          logManagerAct(
+                            env,
+                            action,
+                            { ...actor, requestId: request },
+                            request,
+                            outcome,
+                            reply,
+                          ).pipe(Effect.orDie);
+                        const answer = yield* perform().pipe(
+                          Effect.tapError((cause) =>
+                            claims === null
+                              ? Effect.void
+                              : log({ state: "failed", note: cause.reason }),
+                          ),
+                        );
+                        const reply = { key, answer };
+                        if (step !== undefined) {
+                          step.reply = reply;
+                        } else if (claims !== null) {
+                          yield* log(doorOutcome(name, answer), reply);
+                        }
+                        return answer;
+                      }),
+                    (claims) => claims?.release ?? Effect.void,
+                  );
+                }).pipe(Effect.provideContext(bun)),
+        ) as H,
+    );
+
 export type HostClient = RpcClient.RpcClient<
   RpcGroup.Rpcs<typeof AllRpcs>,
   RpcClientError.RpcClientError
@@ -1046,6 +1341,7 @@ type Declared = Map<
     readonly voice?: Voice;
     // WARNING: one per conversation declared on the channel, for as long as it is open.
     readonly voices?: ReadonlyMap<string, Voice>;
+    readonly step?: string;
   }
 >;
 
@@ -1064,30 +1360,41 @@ const voiceIn = (declared: Declared, client: { readonly id: number }) =>
 type Served = Parameters<Rpc.ToHandlerFn<Rpc.Any>>[1];
 
 // WARNING: a chat channel's voice is its last declaration; a request naming its own is credited to that.
+const servedAs = (declared: Declared, options: Served) => {
+  const named = options.headers[VOICE_HEADER];
+  const channel = declared.get(options.client.id);
+  const voice =
+    named === undefined || channel?.frontDoor !== "chat"
+      ? Option.none()
+      : Option.flatMap(conversationIn(named), (conversation) =>
+          Option.fromNullishOr(channel.voices?.get(conversation)),
+        );
+  const served: Served = Option.isNone(voice)
+    ? options
+    : { ...options, client: new Voiced(options.client.id, voice.value) };
+  return served;
+};
+
+// WARNING: each handler keeps its own type; only its options are rewritten.
 const voicing =
   (declared: Declared) =>
   <H extends Record<string, (...args: ReadonlyArray<never>) => object>>(handlers: H) =>
     Rec.map(handlers, (handler) => (payload: never, given: never) => {
-      const options: Served = given;
-      const named = options.headers[VOICE_HEADER];
-      const channel = declared.get(options.client.id);
-      const voice =
-        named === undefined || channel?.frontDoor !== "chat"
-          ? Option.none()
-          : Option.flatMap(conversationIn(named), (conversation) =>
-              Option.fromNullishOr(channel.voices?.get(conversation)),
-            );
-      const served: Served = Option.isNone(voice)
-        ? options
-        : { ...options, client: new Voiced(options.client.id, voice.value) };
+      const served = servedAs(declared, given);
       // WARNING: Served differs from each handler's options only in `rpc`, which it passes on unchanged.
       return handler(payload, served as never);
     }) as H;
 
 const stampIn = (declared: Declared, client: { readonly id: number }) => {
   const channel = declared.get(client.id);
-  return { origin: channel?.frontDoor ?? ("cli" as const), from: channel?.from };
+  return {
+    origin: channel?.frontDoor ?? ("cli" as const),
+    from: channel?.from,
+  };
 };
+
+const stepIn = (declared: Declared, client: { readonly id: number }) =>
+  declared.get(client.id)?.step;
 
 type Development = { readonly development?: string };
 
@@ -1097,6 +1404,7 @@ const handlers = (
   development: Development,
   declared: Declared,
   peers: Peers,
+  hostStamp: string,
 ) =>
   ServedHostRpcs.toLayer(
     Effect.gen(function* () {
@@ -1115,7 +1423,13 @@ const handlers = (
       const env = yield* currentEnv.pipe(Effect.orDie);
       const catalogue = (project: string) =>
         onSyncedRevisions(
-          discover(searchPath({ pluginRoot: env.pluginRoot, userDir: env.userDir, project })),
+          discover(
+            searchPath({
+              pluginRoot: env.pluginRoot,
+              userDir: env.userDir,
+              project,
+            }),
+          ),
         );
 
       const record = <A, E, R>(runId: string, read: Effect.Effect<A, E, R>) =>
@@ -1226,6 +1540,19 @@ const handlers = (
               ),
             );
           }).pipe(Effect.provideContext(bun)),
+        managerGrants: ({ project }, { client }) =>
+          Effect.gen(function* () {
+            const sender = stampIn(declared, client).from?.machine;
+            const paired =
+              sender !== undefined &&
+              Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation);
+            if (!paired) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can ask a Project's grants",
+              });
+            }
+            return projectGrants(yield* readProject(project));
+          }).pipe(Effect.provideContext(bun)),
         managerNews: ({ project, items }, { client }) =>
           Effect.gen(function* () {
             const sender = stampIn(declared, client).from?.machine;
@@ -1248,6 +1575,56 @@ const handlers = (
               yield* Effect.forkDetach(wakeManager({ ...env, stateDir: dir }, project, "news"));
             }
             return added;
+          }).pipe(Effect.provideContext(bun)),
+        managerLog: ({ project, request, entry }, { client }) =>
+          Effect.gen(function* () {
+            const sender = stampIn(declared, client).from?.machine;
+            const paired =
+              sender !== undefined &&
+              Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation);
+            if (!paired) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can add to a Project's Manager log",
+              });
+            }
+            if ((yield* readProject(project)) === null) {
+              return false;
+            }
+            yield* logPut(project, `${sender.installation}:${request}`, entry);
+            return true;
+          }).pipe(Effect.provideContext(bun)),
+        managerInverse: ({ action, request, expect, by }, { client }) =>
+          Effect.gen(function* () {
+            const stamp = stampIn(declared, client);
+            const sender = stamp.from?.machine;
+            if (
+              sender === undefined ||
+              !Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation)
+            ) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can undo a Manager's act here",
+              });
+            }
+            const asker: Asker =
+              by === undefined
+                ? {
+                    origin: stamp.origin,
+                    ...voiceIn(declared, client),
+                    ...(stamp.from !== undefined && { from: stamp.from }),
+                  }
+                : {
+                    origin: by.frontDoor,
+                    ...voiceOf(by),
+                    ...(by.from !== undefined && { from: by.from }),
+                  };
+            return yield* applyInverse({ ...env, stateDir: dir, hostStamp }, action, expect, {
+              ...asker,
+              requestId: request,
+            }).pipe(
+              Effect.catch((cause) =>
+                Effect.succeed({ state: "failed" as const, note: reason(cause) }),
+              ),
+            );
           }).pipe(Effect.provideContext(bun)),
         identity: () =>
           Effect.succeed({
@@ -1378,7 +1755,10 @@ const handlers = (
               }
               return Stream.callback<typeof CheckEvent.Type>((emit) =>
                 Effect.gen(function* () {
-                  yield* Queue.offer(emit, { _tag: "Output", text: `${running.sentence}\n` });
+                  yield* Queue.offer(emit, {
+                    _tag: "Output",
+                    text: `${running.sentence}\n`,
+                  });
                   const ended = yield* followLog(run, running.log!, (text) =>
                     Queue.offer(emit, { _tag: "Output", text }).pipe(Effect.orDie),
                   );
@@ -1450,8 +1830,14 @@ const handlers = (
               stringifyJson(asked),
               revision,
               Effect.gen(function* () {
-                const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs() });
-                const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
+                const live = Option.match(built, {
+                  onNone: () => [],
+                  onSome: (one) => one.runs(),
+                });
+                const cards = Option.match(built, {
+                  onNone: () => [],
+                  onSome: (one) => one.views,
+                });
                 const marked = (facts: RunFacts) => ({
                   facts,
                   revision: model?.inputsAt([facts.id]) ?? 0,
@@ -1497,7 +1883,13 @@ const handlers = (
                       },
                     )
                   : null;
-                return { epoch, cursor: model?.inputsAt(ids) ?? 0, runs, views, omitted };
+                return {
+                  epoch,
+                  cursor: model?.inputsAt(ids) ?? 0,
+                  runs,
+                  views,
+                  omitted,
+                };
               }),
             );
           }),
@@ -1510,7 +1902,10 @@ const handlers = (
               const none: Wired = { wire: "null" };
               return none;
             }
-            const related = yield* registry.scoped({ _tag: "related", run: runId });
+            const related = yield* registry.scoped({
+              _tag: "related",
+              run: runId,
+            });
             const hosted = yield* Effect.context<HostServices>();
             return shownKept(runId, {
               view,
@@ -1558,12 +1953,20 @@ const handlers = (
             });
           }).pipe(Effect.provideContext(bun)),
         invite: (asked) =>
-          peers.invite({ installation: asked.for, name: asked.name, address: asked.address }),
+          peers.invite({
+            installation: asked.for,
+            name: asked.name,
+            address: asked.address,
+          }),
         pair: ({ peer }) => peers.add(peer),
         forget: (_, { client }) => {
           const machine = stampIn(declared, client).from?.machine;
           return machine === undefined
-            ? Effect.fail(new HostRefused({ reason: "only a paired Machine's link can forget it" }))
+            ? Effect.fail(
+                new HostRefused({
+                  reason: "only a paired Machine's link can forget it",
+                }),
+              )
             : peers.forget(machine.installation);
         },
         peers: () => peers.list,
@@ -1594,7 +1997,10 @@ const handlers = (
         ) => {
           const { text, removed } = scrub(given);
           const into = attachmentsDir(runDir(dir, runId));
-          const actor = { ...stampIn(declared, client), ...voiceIn(declared, client) };
+          const actor = {
+            ...stampIn(declared, client),
+            ...voiceIn(declared, client),
+          };
           const known =
             (attachments ?? []).length === 0
               ? Str.trim(text) === ""
@@ -1609,7 +2015,11 @@ const handlers = (
                   Effect.flatMap((exists) =>
                     exists && !/[/\\]/.test(runId) && runId !== ".." && runId !== "."
                       ? Effect.void
-                      : Effect.fail(new HostRefused({ reason: `There is no Run ${runId} here.` })),
+                      : Effect.fail(
+                          new HostRefused({
+                            reason: `There is no Run ${runId} here.`,
+                          }),
+                        ),
                   ),
                 );
           return known.pipe(
@@ -1699,6 +2109,7 @@ const handlers = (
       Effect.map(voicing(declared)),
       Effect.map(timingFirstValues),
       Effect.flatMap(healerBound(declared, dir)),
+      Effect.flatMap(managerBound(declared, dir)),
     ),
   );
 
@@ -1721,7 +2132,10 @@ const attachedAs = (into: string | null, paths: ReadonlyArray<string> | undefine
     if (refused !== null) {
       return yield* new HostRefused({ reason: `${REFUSED_INPUT}: ${refused}` });
     }
-    return Arr.map(yield* namesIn(into, paths), ({ name, from }) => ({ name, from }));
+    return Arr.map(yield* namesIn(into, paths), ({ name, from }) => ({
+      name,
+      from,
+    }));
   }).pipe(
     Effect.mapError((cause) =>
       Schema.is(HostRefused)(cause) ? cause : new HostRefused({ reason: reason(cause) }),
@@ -1768,6 +2182,7 @@ const ACTED_KINDS = new Set<string>([
   "manager_set",
   "manager_tell",
   "manager_rotate",
+  "manager_undo",
   "manager_reply",
   "task_start",
   "task_edit_spec",
@@ -1785,7 +2200,12 @@ const ACT_REVISIONS_KEPT = 1024;
 
 const outcomeOf: (result: OpResult) => SteerOutcome = (result) =>
   result.ok
-    ? { ok: true, code: null, human: result.human, data: fromText(toText(result.data)) }
+    ? {
+        ok: true,
+        code: null,
+        human: result.human,
+        data: fromText(toText(result.data)),
+      }
     : {
         ok: false,
         code: result.error.code,
@@ -1823,7 +2243,13 @@ const historyPage = <A extends { readonly facts: RunFacts; readonly revision: nu
         batchOf,
         asked.task === null ? {} : { task: asked.task },
       );
-      matched.push(...pageOf(Arr.map(batch, markOf), { ...asked, after: null, limit: null }).page);
+      matched.push(
+        ...pageOf(Arr.map(batch, markOf), {
+          ...asked,
+          after: null,
+          limit: null,
+        }).page,
+      );
       const last = batch.at(-1);
       if (matched.length > asked.limit || last === undefined || batch.length < batchOf) {
         return {
@@ -1999,6 +2425,7 @@ const hostBoard = (dir: string) =>
           return [];
         }
         const projects = yield* listProjects;
+        const logs = yield* logMarkers;
         const raised =
           managersRead.size === 0
             ? new Set<string>()
@@ -2026,6 +2453,9 @@ const hostBoard = (dir: string) =>
               managerMemo(one.id),
               raised.has(one.id),
             ),
+            grants: grantsOf(one),
+            outOfUsage: managerMemo(one.id)?.outOfUsage,
+            log: logs.get(one.id),
           })),
           views,
         });
@@ -2070,7 +2500,13 @@ const hostBoard = (dir: string) =>
     let projected: ReadonlyArray<TaskView> | null =
       cards === undefined || rows.length === 0
         ? null
-        : sortBoard(Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })));
+        : sortBoard(
+            Arr.map(rows, (row) => ({
+              ...row.view,
+              confirmed: false,
+              asOf: row.at,
+            })),
+          );
     const project = (views: ReadonlyArray<TaskView>, moved: number, turns: number) =>
       (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved, turns)).pipe(
         Effect.provideContext(bun),
@@ -2318,7 +2754,11 @@ const hostBoard = (dir: string) =>
           runnersSweeper(`${env.stateDir}/runners`, BUILD),
           runnersSweeper(`${collieCache()}/runners`, BUILD),
           checksSweeper(checks),
-          agentLeftoversSweeper({ stateDir: env.stateDir, runs: all, sessions: herds }),
+          agentLeftoversSweeper({
+            stateDir: env.stateDir,
+            runs: all,
+            sessions: herds,
+          }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
           runCheckoutsSweeper({ runs: all, sessions: herds, kept }),
@@ -2393,7 +2833,13 @@ const hostBoard = (dir: string) =>
           asked: { reason },
           result: Controlled,
         },
-        registry.control({ runId, control: STOP, set: true, alone: true, reason }),
+        registry.control({
+          runId,
+          control: STOP,
+          set: true,
+          alone: true,
+          reason,
+        }),
       ).pipe(
         Effect.provideContext(hosted),
         Effect.provideContext(bun),
@@ -2483,6 +2929,7 @@ class SharedBoard extends Context.Service<
 >()("collie/SharedBoard") {}
 
 const BOARD_TABLES = [
+  MANAGER_LOG,
   SETTINGS_MOVED,
   DELIVERIES,
   LAUNCHES,
@@ -2660,7 +3107,14 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
       const { boards, kept, factsOf, offered, unlisted, bun, agentsSeen, alive } =
         yield* SharedBoard;
       const agents = (alive: ReadonlyArray<AgentInfo>) =>
-        door.post({ _tag: "Listed", runs: [], gone: [], order: null, alive, offers: [] });
+        door.post({
+          _tag: "Listed",
+          runs: [],
+          gone: [],
+          order: null,
+          alive,
+          offers: [],
+        });
       yield* Effect.acquireRelease(
         Effect.sync(() => agentsSeen.add(agents)),
         () => Effect.sync(() => agentsSeen.delete(agents)),
@@ -2758,7 +3212,10 @@ const sideJobsLayer = (
         sideJobs({
           env: { ...env, hostStamp: stamp },
           herdr,
-          board: Effect.map(board, (built) => ({ views: built.views, runs: built.runs() })),
+          board: Effect.map(board, (built) => ({
+            views: built.views,
+            runs: built.runs(),
+          })),
           boards: Stream.map(boards, (built) => ({
             views: built.views,
             run: built.run,
@@ -2780,9 +3237,11 @@ const sideJobsLayer = (
             peers: peers.list,
             ask: (peer, claim) =>
               Effect.scoped(
-                connectPeer(dir, peer, { as: "host", client: machineName(), stamp }).pipe(
-                  Effect.flatMap((client) => client.reviewIntake({ claim })),
-                ),
+                connectPeer(dir, peer, {
+                  as: "host",
+                  client: machineName(),
+                  stamp,
+                }).pipe(Effect.flatMap((client) => client.reviewIntake({ claim }))),
               ).pipe(
                 Effect.timeout(ASK_TIMEOUT),
                 Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
@@ -3147,9 +3606,10 @@ export const frontDoorHandlers = (
       type Carrying = ReturnType<typeof carryOut>;
       type Carried = Exit.Exit<Effect.Success<Carrying>, Effect.Error<Carrying>>;
       const carrying = new Map<string, Deferred.Deferred<Carried>>();
-      const carryingKey = (proposal: string, request: string) => stringifyJson([proposal, request]);
-      const carriedBy = (proposal: string, request: string) => {
-        const running = carrying.get(carryingKey(proposal, request));
+      const carryingKey = (proposal: string, request: string, pick: Picked) =>
+        stringifyJson([proposal, request, pick.option ?? null, pick.words ?? null]);
+      const carriedBy = (proposal: string, request: string, pick: Picked) => {
+        const running = carrying.get(carryingKey(proposal, request, pick));
         return running === undefined ? null : Effect.flatten(Deferred.await(running));
       };
       // WARNING: In the host's scope: a caller that stops waiting leaves the control running.
@@ -3219,7 +3679,9 @@ export const frontDoorHandlers = (
         const { runId, project } = asked;
         if ((runId === undefined) === (project === undefined)) {
           return Effect.fail(
-            new HostRefused({ reason: "Name either a Run or a Project, not both or neither" }),
+            new HostRefused({
+              reason: "Name either a Run or a Project, not both or neither",
+            }),
           );
         }
         if (runId !== undefined) {
@@ -3270,7 +3732,11 @@ export const frontDoorHandlers = (
               const returned: ReadonlyArray<Offer> = [];
               return returned;
             }),
-            Effect.map((offers) => ({ run: one.owner, named: one.short, offers })),
+            Effect.map((offers) => ({
+              run: one.owner,
+              named: one.short,
+              offers,
+            })),
           ),
         );
         return taskOffers(runId, own, owned);
@@ -3316,7 +3782,9 @@ export const frontDoorHandlers = (
           return undefined;
         }
         if (refs.length !== 1) {
-          return yield* new HostRefused({ reason: "a handoff must name one successor" });
+          return yield* new HostRefused({
+            reason: "a handoff must name one successor",
+          });
         }
         const named = refs[0]!;
         const matches = Arr.filter(
@@ -3331,7 +3799,11 @@ export const frontDoorHandlers = (
         const peer = matches[0]!;
         return yield* Effect.scoped(
           Effect.gen(function* () {
-            const remote = yield* connectPeer(dir, peer.name, { as: "host", client: here, stamp });
+            const remote = yield* connectPeer(dir, peer.name, {
+              as: "host",
+              client: here,
+              stamp,
+            });
             const identity = yield* remote.identity();
             if (
               identity.installation !== peer.installation ||
@@ -3343,7 +3815,9 @@ export const frontDoorHandlers = (
             }
             const target = yield* remote.runWork({ runId: named.run });
             if (target === null) {
-              return yield* new HostRefused({ reason: `successor ${ref} does not exist` });
+              return yield* new HostRefused({
+                reason: `successor ${ref} does not exist`,
+              });
             }
             const owning = Arr.findFirst(
               yield* mrsOfTask(view),
@@ -3418,7 +3892,7 @@ export const frontDoorHandlers = (
             ),
           ).pipe(Effect.provideContext(hosted));
           const key = stringifyJson([runId, request]);
-          const asked = stringifyJson([operation, reason ?? null]);
+          const asked = stringifyJson([operation, reason ?? null, askerKey(who)]);
           return Effect.suspend(() => {
             const running = controlling.get(key);
             if (running !== undefined) {
@@ -3427,7 +3901,7 @@ export const frontDoorHandlers = (
                 : Effect.fail(
                     new RequestConflict({
                       request,
-                      reason: `request "${request}" is already running ${running.operation} for something else`,
+                      reason: `request "${request}" is already running ${running.operation} for another asker or something else`,
                     }),
                   );
             }
@@ -3483,6 +3957,8 @@ export const frontDoorHandlers = (
         hash: string,
         request: string,
         kind: "confirmed" | "declined",
+        actor: Asker,
+        answer: Picked,
         act: (
           file: string,
           lines: ReadonlyArray<ProposalLine> | null,
@@ -3509,11 +3985,22 @@ export const frontDoorHandlers = (
               detail: `"${proposal}" is ${found?.content_hash}, not ${hash}`,
             });
           }
+          if (found.escalation !== undefined && !speaksForHuman(actor)) {
+            return yield* new ProposalRefused({
+              refused: "operator_only",
+              detail: "Only the human or chat carrying their words can answer an Escalation.",
+            });
+          }
           const prior = answeredBy(lines, request);
           if (prior === undefined) {
             return yield* act(file, null);
           }
-          if (prior.kind !== kind || prior.id !== proposal) {
+          if (
+            prior.kind !== kind ||
+            prior.id !== proposal ||
+            prior.option !== answer.option ||
+            prior.words !== answer.words
+          ) {
             return yield* new RequestConflict({
               request,
               reason: `request "${request}" already ${prior.kind} ${prior.id}`,
@@ -3535,7 +4022,9 @@ export const frontDoorHandlers = (
             return yield* new HostRefused({ reason: `no Run ${runId}` });
           }
           if (ref === null || !Arr.some(changes, same)) {
-            return yield* new HostRefused({ reason: `${mr} is not a change of ${runId}` });
+            return yield* new HostRefused({
+              reason: `${mr} is not a change of ${runId}`,
+            });
           }
           return ref;
         });
@@ -3598,7 +4087,10 @@ export const frontDoorHandlers = (
           start: (view, healer, request, park) =>
             Effect.gen(function* () {
               const admitted = yield* registry.start({
-                generation: yield* registry.resolve({ project: view.project, id: healer }),
+                generation: yield* registry.resolve({
+                  project: view.project,
+                  id: healer,
+                }),
                 request,
                 project: view.project,
                 input: { run: view.runId, park },
@@ -3634,13 +4126,15 @@ export const frontDoorHandlers = (
       );
       return ServedFrontDoorRpcs.of({
         declare: (
-          { frontDoor, session: _herdrSession, from, stamp: stamped, ...voice },
+          { frontDoor, session: _herdrSession, from, stamp: stamped, step, ...voice },
           { client },
         ) => {
           // WARNING: Which Machine a channel came from is said by this host's own link, never by the channel.
           if (from?.machine !== undefined && stamped !== stamp) {
             return Effect.fail(
-              new HostRefused({ reason: "a channel cannot say which Machine it came from" }),
+              new HostRefused({
+                reason: "a channel cannot say which Machine it came from",
+              }),
             );
           }
           if (frontDoor === "host" && stamped !== stamp) {
@@ -3649,17 +4143,23 @@ export const frontDoorHandlers = (
           const already = declared.get(client.id);
           if (frontDoor === "schedule") {
             return Effect.fail(
-              new HostRefused({ reason: "only the host starts a Run as a Schedule" }),
+              new HostRefused({
+                reason: "only the host starts a Run as a Schedule",
+              }),
             );
           }
           if (frontDoor === "collie") {
             return Effect.fail(
-              new HostRefused({ reason: "only the host acts as Collie on its own" }),
+              new HostRefused({
+                reason: "only the host acts as Collie on its own",
+              }),
             );
           }
           if (already !== undefined && already.frontDoor !== frontDoor) {
             return Effect.fail(
-              new HostRefused({ reason: `this channel is already ${already.frontDoor}` }),
+              new HostRefused({
+                reason: `this channel is already ${already.frontDoor}`,
+              }),
             );
           }
           return Effect.gen(function* () {
@@ -3693,7 +4193,12 @@ export const frontDoorHandlers = (
               declared.set(client.id, { ...already, ...voiced });
               return;
             }
-            declared.set(client.id, { frontDoor, from: where, ...voiced });
+            declared.set(client.id, {
+              frontDoor,
+              from: where,
+              ...voiced,
+              ...(step !== undefined && { step }),
+            });
           }).pipe(
             Effect.mapError((cause) =>
               Schema.is(HostRefused)(cause) ? cause : new HostRefused({ reason: reason(cause) }),
@@ -3722,7 +4227,13 @@ export const frontDoorHandlers = (
           return attachedFor(attachments, (asked) =>
             fresh(
               (started) => started.runId,
-              { operation: "start", request, ...whoOf(client), asked, result: Started },
+              {
+                operation: "start",
+                request,
+                ...whoOf(client),
+                asked,
+                result: Started,
+              },
               startCheckout(
                 env,
                 project,
@@ -3734,7 +4245,11 @@ export const frontDoorHandlers = (
                 Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
                 Effect.flatMap((placed) =>
                   "error" in placed
-                    ? Effect.fail(new HostRefused({ reason: `${REFUSED_INPUT}: ${placed.error}` }))
+                    ? Effect.fail(
+                        new HostRefused({
+                          reason: `${REFUSED_INPUT}: ${placed.error}`,
+                        }),
+                      )
                     : Effect.all([
                         registry.resolve({ project: placed.project, id }),
                         Effect.succeed(task),
@@ -3802,7 +4317,12 @@ export const frontDoorHandlers = (
           return serve(
             fresh(
               () => runId,
-              { operation: "answer", request, ...whoOf(client), result: Answered },
+              {
+                operation: "answer",
+                request,
+                ...whoOf(client),
+                result: Answered,
+              },
               registry
                 .answer({ runId, decision, value, request, by: whoOf(client) })
                 .pipe(Effect.map(saying(removed))),
@@ -3861,7 +4381,9 @@ export const frontDoorHandlers = (
               });
             }
             if (head !== undefined && !(yield* isCommitIn(cwd, head))) {
-              return yield* new HostRefused({ reason: `${head} is not a full commit id` });
+              return yield* new HostRefused({
+                reason: `${head} is not a full commit id`,
+              });
             }
             const asked = {
               title,
@@ -3983,7 +4505,11 @@ export const frontDoorHandlers = (
               : (where?.found.cwd ?? env.cwd);
             return yield* onSyncedRevisions(
               discover(
-                searchPath({ pluginRoot: env.pluginRoot, userDir: env.userDir, project: at }),
+                searchPath({
+                  pluginRoot: env.pluginRoot,
+                  userDir: env.userDir,
+                  project: at,
+                }),
               ),
             ).pipe(
               Effect.map(({ entries }) =>
@@ -4144,7 +4670,12 @@ export const frontDoorHandlers = (
         refresh: ({ request }, { client }) =>
           once(
             `${env.stateDir}/host`,
-            { operation: "refresh", request, ...whoOf(client), result: Schema.Boolean },
+            {
+              operation: "refresh",
+              request,
+              ...whoOf(client),
+              result: Schema.Boolean,
+            },
             Effect.gen(function* () {
               const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
               const child = yield* spawner.spawn(
@@ -4174,7 +4705,10 @@ export const frontDoorHandlers = (
                     operation: "shell",
                     request,
                     ...whoOf(client),
-                    asked: { script, stdinHash: stdin === undefined ? null : sha256Hex(stdin) },
+                    asked: {
+                      script,
+                      stdinHash: stdin === undefined ? null : sha256Hex(stdin),
+                    },
                     result: ShellResult,
                   },
                   runShell(script, stdin),
@@ -4185,7 +4719,9 @@ export const frontDoorHandlers = (
                   duration: "10 minutes",
                   orElse: () =>
                     Effect.fail(
-                      new HostRefused({ reason: "the shell did not finish within 10 minutes" }),
+                      new HostRefused({
+                        reason: "the shell did not finish within 10 minutes",
+                      }),
                     ),
                 }),
               ),
@@ -4499,7 +5035,11 @@ export const frontDoorHandlers = (
                   operation: "upload",
                   request: part.sha256,
                   ...whoOf(client),
-                  asked: { name: part.name, size: part.size, sha256: part.sha256 },
+                  asked: {
+                    name: part.name,
+                    size: part.size,
+                    sha256: part.sha256,
+                  },
                   result: Schema.String,
                   value: got.path,
                 }).pipe(
@@ -4541,23 +5081,28 @@ export const frontDoorHandlers = (
                 operation: "edit",
                 request,
                 ...whoOf(client),
-                asked: { path, oldString, newString, replaceAll: replaceAll ?? false },
+                asked: {
+                  path,
+                  oldString,
+                  newString,
+                  replaceAll: replaceAll ?? false,
+                },
                 result: Edited,
               },
               editString({ path, oldString, newString, replaceAll }, env.stateDir),
             ),
           ),
-        confirm: ({ proposal, hash, request, text, skip }, { client }) =>
-          answeredOnce(proposal, hash, request, "confirmed", (file, lines) =>
+        confirm: ({ proposal, hash, request, text, skip, ...pick }, { client }) =>
+          answeredOnce(proposal, hash, request, "confirmed", whoOf(client), pick, (file, lines) =>
             lines === null
               ? Effect.uninterruptible(
                   Effect.gen(function* () {
-                    const running = carriedBy(proposal, request);
+                    const running = carriedBy(proposal, request, pick);
                     if (running !== null) {
                       return yield* running;
                     }
                     const done = yield* Deferred.make<Carried>();
-                    carrying.set(carryingKey(proposal, request), done);
+                    carrying.set(carryingKey(proposal, request, pick), done);
                     const exit = yield* Effect.exit(
                       carryOut(
                         askerEnv(client),
@@ -4568,19 +5113,33 @@ export const frontDoorHandlers = (
                         text,
                         skip,
                         taskRuns,
+                        pick,
                       ),
                     );
-                    carrying.delete(carryingKey(proposal, request));
+                    carrying.delete(carryingKey(proposal, request, pick));
                     yield* Deferred.succeed(done, exit);
                     return yield* exit;
                   }),
                 )
               : Effect.suspend(
                   () =>
-                    carriedBy(proposal, request) ??
-                    readProposals(file).pipe(
-                      Effect.map((now) => ({ proposal, results: stepResults(now, proposal) })),
-                    ),
+                    carriedBy(proposal, request, pick) ??
+                    Effect.gen(function* () {
+                      const now = yield* readProposals(file);
+                      const results = stepResults(now, proposal);
+                      const found = Option.getOrUndefined(
+                        Arr.findFirst(
+                          now,
+                          (line): line is ProposalRecord =>
+                            line.kind === "proposal" && line.id === proposal,
+                        ),
+                      );
+                      const prior = answeredBy(now, request);
+                      if (found !== undefined && prior !== undefined) {
+                        yield* completeEscalationAnswer(env, file, found, prior, results);
+                      }
+                      return { proposal, results };
+                    }),
                 ),
           ),
         guidance: ({ project }) => guidanceListing(project),
@@ -4602,28 +5161,57 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         decline: ({ proposal, hash, request }, { client }) =>
-          answeredOnce(proposal, hash, request, "declined", (file, lines) =>
+          answeredOnce(proposal, hash, request, "declined", whoOf(client), {}, (file, lines) =>
             lines === null
-              ? declineEscalation(file, proposal, { ...whoOf(client), requestId: request }).pipe(
+              ? declineEscalation(env, file, proposal, {
+                  ...whoOf(client),
+                  requestId: request,
+                }).pipe(
                   Effect.flatMap((done) =>
                     done.refused === null
                       ? Effect.succeed({ proposal })
                       : Effect.fail(
-                          new ProposalRefused({ refused: done.refused, detail: done.detail }),
+                          new ProposalRefused({
+                            refused: done.refused,
+                            detail: done.detail,
+                          }),
                         ),
                   ),
                 )
-              : Effect.succeed({ proposal }),
+              : Effect.gen(function* () {
+                  const now = yield* readProposals(file);
+                  const found = Option.getOrUndefined(
+                    Arr.findFirst(
+                      now,
+                      (line): line is ProposalRecord =>
+                        line.kind === "proposal" && line.id === proposal,
+                    ),
+                  );
+                  const prior = answeredBy(now, request);
+                  if (found !== undefined && prior !== undefined) {
+                    yield* completeEscalationAnswer(env, file, found, prior, []);
+                  }
+                  return { proposal };
+                }),
           ),
         propose: ({ herd, request: requestId, ...given }, { client }) => {
           const scrubbed = scrubJson(given);
-          const { interpretation, actions, escalate } = scrubbed.value;
+          const { interpretation, actions, escalate, why, evidence } = scrubbed.value;
           const removed = scrubbed.removed;
           return Effect.gen(function* () {
             const asker = askerEnv(client);
             const decoded = Schema.decodeUnknownOption(Schema.Array(ActionSchema))(actions);
             if (Option.isNone(decoded)) {
               return outcomeOf(err("invalid_input", `${refusedAction(actions)}.`));
+            }
+            const waiting = escalate === undefined ? undefined : decodeEscalation(escalate);
+            if (waiting !== undefined && Option.isNone(waiting)) {
+              return outcomeOf(
+                err(
+                  "invalid_input",
+                  "Name a Task or give an Escalation with a question and options with valid actions.",
+                ),
+              );
             }
             if (herd !== null && !isHerdName(herd)) {
               return outcomeOf(err("invalid_input", `"${herd}" is not a Herd.`));
@@ -4632,13 +5220,14 @@ export const frontDoorHandlers = (
             if (key === null) {
               return outcomeOf(err("invalid_state", "No Herd to keep the request in."));
             }
-            const actor = { ...whoOf(client), requestId };
+            const actor = { ...whoOf(client), requestId, why, evidence };
             return yield* once(
               yield* herdDir(env.stateDir, key),
               {
                 operation: "propose",
                 request: requestId,
                 ...whoOf(client),
+                reason: why,
                 asked:
                   escalate === undefined
                     ? { interpretation, actions }
@@ -4646,7 +5235,12 @@ export const frontDoorHandlers = (
                 result: SteerOutcome,
               },
               // WARNING: A refusal is not kept against its request, so it can be asked again corrected.
-              request(asker, key, { interpretation, actions: decoded.value, actor, escalate }).pipe(
+              request(asker, key, {
+                interpretation,
+                actions: decoded.value,
+                actor,
+                escalate: waiting?.value,
+              }).pipe(
                 Effect.flatMap((result) =>
                   !result.ok && REJECTED.includes(result.error.code)
                     ? Effect.fail(new SteerUnanswered({ outcome: outcomeOf(result) }))
@@ -4670,7 +5264,7 @@ export const frontDoorHandlers = (
             Effect.provideContext(hosted),
           );
         },
-        act: ({ actions: given, request, shown }, { client }) => {
+        act: ({ actions: given, request, shown, why, evidence }, { client }) => {
           const scrubbed = Arr.map(given, (one) => scrubJson(one));
           const actions = Arr.map(scrubbed, (one) => one.value);
           const targets = Arr.map(actions, (one) => Option.getOrUndefined(targetOf(one)));
@@ -4689,7 +5283,9 @@ export const frontDoorHandlers = (
                   Schema.decodeUnknownEffect(Schema.Array(ActionSchema))(actions).pipe(
                     Effect.mapError(
                       () =>
-                        new HostRefused({ reason: `${REFUSED_INPUT}: ${refusedAction(actions)}` }),
+                        new HostRefused({
+                          reason: `${REFUSED_INPUT}: ${refusedAction(actions)}`,
+                        }),
                     ),
                     Effect.tap((decoded) =>
                       Effect.forEach(decoded, (action) =>
@@ -4726,7 +5322,9 @@ export const frontDoorHandlers = (
                               ? archiveRefusal(whoOf(client), action.task)
                               : projectArchiveRefusal(whoOf(client));
                             if (refused !== null) {
-                              return yield* new HostRefused({ reason: refused });
+                              return yield* new HostRefused({
+                                reason: refused,
+                              });
                             }
                           }
                         }),
@@ -4743,10 +5341,40 @@ export const frontDoorHandlers = (
                               reason: `${REFUSED_INPUT}: ${Arr.join([...new Set(Arr.map(proposed, (a) => a.kind))], ", ")} is carried out through propose, so it is on the record as asked for`,
                             }),
                           )
-                        : carryOutAsked(askerEnv(client), decoded, {
-                            ...whoOf(client),
-                            requestId: request,
-                          }).pipe(
+                        : carryOutAsked(
+                            askerEnv(client),
+                            decoded,
+                            {
+                              ...whoOf(client),
+                              requestId: request,
+                              why,
+                              evidence,
+                            },
+                            (index, result) => {
+                              const notice = removedNotice(scrubbed[index]?.removed ?? []);
+                              const run = targets[index]?.run;
+                              const revised =
+                                record === undefined || run === undefined
+                                  ? result
+                                  : {
+                                      ...result,
+                                      revision: revisionOfAct(
+                                        request,
+                                        index,
+                                        record.model.revision(run),
+                                      ),
+                                    };
+                              return notice === null
+                                ? revised
+                                : {
+                                    ...revised,
+                                    note: Arr.join(
+                                      Arr.filter([result.note ?? "", notice], Boolean),
+                                      "; ",
+                                    ),
+                                  };
+                            },
+                          ).pipe(
                             Effect.flatMap((results) =>
                               Option.match(
                                 Arr.findFirstIndex(
@@ -4776,32 +5404,6 @@ export const frontDoorHandlers = (
                                     ),
                                 },
                               ),
-                            ),
-                            Effect.map((results) =>
-                              Arr.map(results, (result, index) => {
-                                const notice = removedNotice(scrubbed[index]?.removed ?? []);
-                                const run = targets[index]?.run;
-                                const revised =
-                                  record === undefined || run === undefined
-                                    ? result
-                                    : {
-                                        ...result,
-                                        revision: revisionOfAct(
-                                          request,
-                                          index,
-                                          record.model.revision(run),
-                                        ),
-                                      };
-                                return notice === null
-                                  ? revised
-                                  : {
-                                      ...revised,
-                                      note: Arr.join(
-                                        Arr.filter([result.note, notice], Boolean),
-                                        "; ",
-                                      ),
-                                    };
-                              }),
                             ),
                           );
                     }),
@@ -4873,7 +5475,11 @@ export const frontDoorHandlers = (
                     reason: `${REFUSED_INPUT}: "${where}" is not inside run ${runId}; a verification names the tree it ran on.`,
                   });
                 }
-                const check = yield* reliance.relied(runId, { executable, argv, cwd: where });
+                const check = yield* reliance.relied(runId, {
+                  executable,
+                  argv,
+                  cwd: where,
+                });
                 if (check !== null) {
                   const { record } = check;
                   if (record === null) {
@@ -4888,7 +5494,11 @@ export const frontDoorHandlers = (
                       stream: "stderr" as const,
                       text: `not run again: verification ${record.id} of "${check.check}" ${record.result === "pass" ? "passed" : "failed"} on this tree${log}\n`,
                     },
-                    { _tag: "Result" as const, verification: record, ran: false },
+                    {
+                      _tag: "Result" as const,
+                      verification: record,
+                      ran: false,
+                    },
                   );
                 }
                 const found =
@@ -4911,14 +5521,22 @@ export const frontDoorHandlers = (
                       stream: "stderr" as const,
                       text: `not run again: verification ${recorded.id} of "${name}" ${recorded.result === "pass" ? "passed" : "failed"} on this tree${log}; --again runs it anyway\n`,
                     },
-                    { _tag: "Result" as const, verification: recorded, ran: false },
+                    {
+                      _tag: "Result" as const,
+                      verification: recorded,
+                      ran: false,
+                    },
                   );
                 }
                 return Stream.callback<typeof VerifyEvent.Type, HostRefused>(
                   (queue) =>
                     Effect.gen(function* () {
                       const echo = (stream: "stdout" | "stderr") => (text: string) =>
-                        Queue.offer(queue, { _tag: "Output", stream, text }).pipe(Effect.asVoid);
+                        Queue.offer(queue, {
+                          _tag: "Output",
+                          stream,
+                          text,
+                        }).pipe(Effect.asVoid);
                       if (found?.miss) {
                         yield* echo("stderr")(`running it: ${missSaid(found.miss)}\n`);
                       }
@@ -4943,7 +5561,10 @@ export const frontDoorHandlers = (
                       // WARNING: the slot needs a scope of its own: the stream's outlives the verify, so it would never be freed.
                       const collected = yield* Effect.scoped(
                         Effect.gen(function* () {
-                          const slot: CheckSlot = { recorded: null, admit: null };
+                          const slot: CheckSlot = {
+                            recorded: null,
+                            admit: null,
+                          };
                           const memory = yield* waitForMemory({
                             env,
                             stateDir: env.stateDir,
@@ -4990,9 +5611,10 @@ export const frontDoorHandlers = (
                                 stdout: echo("stdout"),
                                 stderr: echo("stderr"),
                                 started: (check) =>
-                                  Queue.offer(queue, { _tag: "Started", check }).pipe(
-                                    Effect.asVoid,
-                                  ),
+                                  Queue.offer(queue, {
+                                    _tag: "Started",
+                                    check,
+                                  }).pipe(Effect.asVoid),
                                 said: (line) =>
                                   echo("stderr")(`${line}\n`).pipe(
                                     Effect.andThen(appendLog(runDir(env.stateDir, runId), line)),
@@ -5117,7 +5739,10 @@ export const frontDoorHandlers = (
                           Queue.offer(queue, { _tag: "Said", text }).pipe(Effect.asVoid),
                       }).pipe(
                         Effect.mapError(
-                          (cause) => new HostRefused({ reason: `${REFUSED_INPUT}: ${cause.why}` }),
+                          (cause) =>
+                            new HostRefused({
+                              reason: `${REFUSED_INPUT}: ${cause.why}`,
+                            }),
                         ),
                         Effect.result,
                       );
@@ -5146,10 +5771,17 @@ export const frontDoorHandlers = (
                             ...(reason !== undefined && { reason }),
                           },
                           result: Schema.Json,
-                          value: { measurement: measurement.id, result: measurement.result._tag },
+                          value: {
+                            measurement: measurement.id,
+                            result: measurement.result._tag,
+                          },
                         }).pipe(Effect.orDie);
                       }
-                      yield* Queue.offer(queue, { _tag: "Result", measurement, ran });
+                      yield* Queue.offer(queue, {
+                        _tag: "Result",
+                        measurement,
+                        ran,
+                      });
                       yield* Queue.end(queue);
                     }).pipe(Effect.provideContext(hosted)),
                   { bufferSize: 16 },
@@ -5223,7 +5855,9 @@ export const frontDoorHandlers = (
               const edit = Effect.gen(function* () {
                 const view = yield* registry.view(runId);
                 if (view === null) {
-                  return yield* new HostRefused({ reason: `No Run "${runId}".` });
+                  return yield* new HostRefused({
+                    reason: `No Run "${runId}".`,
+                  });
                 }
                 if (change.kind === "set-outcome") {
                   const asked = change.outcome;
@@ -5252,10 +5886,17 @@ export const frontDoorHandlers = (
                           operation: "grant",
                           request,
                           ...whoOf(client),
-                          asked: { name: change.name, command: fromText(toText(change.command)) },
+                          asked: {
+                            name: change.name,
+                            command: fromText(toText(change.command)),
+                          },
                           result: Schema.Array(VerifySpecSchema),
                         },
-                        registry.grant({ runId, name: change.name, command: change.command }),
+                        registry.grant({
+                          runId,
+                          name: change.name,
+                          command: change.command,
+                        }),
                       )
                     : undefined;
                 const updated = yield* updateIntent(runDir(env.stateDir, runId), (current) =>
@@ -5387,14 +6028,22 @@ export const frontDoorHandlers = (
                   yield* nowIso,
                 );
                 if ("error" in settled) {
-                  return yield* new HostRefused({ reason: `${REFUSED_INPUT}: ${settled.error}` });
+                  return yield* new HostRefused({
+                    reason: `${REFUSED_INPUT}: ${settled.error}`,
+                  });
                 }
                 yield* appendLine(settled);
                 return fromText(toText(settled));
               }),
             ),
           ),
-        manager: ({ project }) => plainly(managerReport(env, project)),
+        manager: ({ project, before, limit }) =>
+          plainly(
+            Effect.map(
+              Effect.all([managerReport(env, project), logPage(project, before, limit)]),
+              ([report, log]) => ({ ...report, log }),
+            ),
+          ),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {
@@ -5440,9 +6089,11 @@ export const frontDoorHandlers = (
               );
               yield* trimAudit(trail, NEWS_TRAIL).pipe(Effect.orDie);
               const items = yield* Effect.forEach(batch.items, (item) =>
-                Effect.map(newsOwner(item.run), (project) =>
-                  project === null ? item : { ...item, project },
-                ),
+                item.escalation !== undefined
+                  ? Effect.succeed(item)
+                  : Effect.map(newsOwner(item.run), (project) =>
+                      project === null ? item : { ...item, project },
+                    ),
               );
               return { ...batch, items };
             }),
@@ -5496,7 +6147,13 @@ export const frontDoorHandlers = (
               seeing.withPermits(1)(
                 once(
                   trail(runId),
-                  { operation: "seen", request, ...whoOf(client), asked: {}, result: Seen },
+                  {
+                    operation: "seen",
+                    request,
+                    ...whoOf(client),
+                    asked: {},
+                    result: Seen,
+                  },
                   Effect.gen(function* () {
                     const [first] = yield* readSeen(trail(runId));
                     if (first !== undefined) {
@@ -5535,7 +6192,10 @@ export const frontDoorHandlers = (
                 focusPane(sessions, agents).pipe(
                   Effect.filterOrFail(
                     (at) => at !== null,
-                    () => new HostRefused({ reason: `${runId} has no live agent on core` }),
+                    () =>
+                      new HostRefused({
+                        reason: `${runId} has no live agent on core`,
+                      }),
                   ),
                 ),
               );
@@ -5546,7 +6206,12 @@ export const frontDoorHandlers = (
           return Effect.gen(function* () {
             const view = yield* registry.view(runId);
             if (view === null) {
-              return { ok: false, code: "run_not_found", human: `No Run "${runId}".`, data: {} };
+              return {
+                ok: false,
+                code: "run_not_found",
+                human: `No Run "${runId}".`,
+                data: {},
+              };
             }
             const task = view.task === null ? null : yield* readTask(view.task);
             return yield* once(
@@ -5597,7 +6262,12 @@ export const frontDoorHandlers = (
                 Schema.is(SteerUnanswered)(cause)
                   ? outcomeSaying(removed, cause.outcome)
                   : Schema.is(RequestConflict)(cause)
-                    ? { ok: false, code: "invalid_input", human: cause.reason, data: {} }
+                    ? {
+                        ok: false,
+                        code: "invalid_input",
+                        human: cause.reason,
+                        data: {},
+                      }
                     : {
                         ok: false,
                         code: "operation_failed",
@@ -5614,7 +6284,13 @@ export const frontDoorHandlers = (
           return attachedFor(attachments, (asked) =>
             fresh(
               () => runId,
-              { operation: "followup", request, ...whoOf(client), asked, result: Started },
+              {
+                operation: "followup",
+                request,
+                ...whoOf(client),
+                asked,
+                result: Started,
+              },
               Effect.gen(function* () {
                 const view = yield* known(runId);
                 if (!settled(factsOfView(env.stateDir, view))) {
@@ -5671,7 +6347,10 @@ export const frontDoorHandlers = (
                           ...record.model.planned(runId),
                           ...descendantsOf(
                             Arr.flatMap([...record.model.indexes().byParent], ([parent, runs]) =>
-                              Arr.map([...runs], (child) => ({ runId: child, parent })),
+                              Arr.map([...runs], (child) => ({
+                                runId: child,
+                                parent,
+                              })),
                             ),
                             runId,
                           ),
@@ -5830,7 +6509,9 @@ export const frontDoorHandlers = (
                 Effect.provideContext(bun),
               )
             : Effect.fail(
-                new HostRefused({ reason: `Only an agent of ${runId} submits its Output.` }),
+                new HostRefused({
+                  reason: `Only an agent of ${runId} submits its Output.`,
+                }),
               );
         },
         artefactRegister: ({ runId, project, request, ...input }, { client }) =>
@@ -5860,7 +6541,11 @@ export const frontDoorHandlers = (
                   Effect.map(({ item }) => ({
                     address: { installation, ...owner.address, id: item.id },
                     item,
-                    retained: { revision: item.revision, digest: item.digest, size: item.size },
+                    retained: {
+                      revision: item.revision,
+                      digest: item.digest,
+                      size: item.size,
+                    },
                   })),
                 ),
             ),
@@ -5928,7 +6613,10 @@ export const frontDoorHandlers = (
             Effect.sync(() => {
               if (fromHook === true) {
                 factMoved("notice");
-                facts?.tell({ runs: [], agents: agentsWriting(env.stateDir, paths) });
+                facts?.tell({
+                  runs: [],
+                  agents: agentsWriting(env.stateDir, paths),
+                });
               }
             }),
             told(paths),
@@ -5955,6 +6643,7 @@ export const frontDoorHandlers = (
       Effect.map(voicing(declared)),
       Effect.map(timingFirstValues),
       Effect.flatMap(healerBound(declared, dir)),
+      Effect.flatMap(managerBound(declared, dir)),
     ),
   );
 
@@ -6104,7 +6793,9 @@ export const serve: (
             threads: (yield* checkThreads).threads,
             // WARNING: Only a host of the build it was handed to takes the checks over.
             ...(Option.isSome(handedOver) &&
-              handedOver.value.build === BUILD && { handedOver: handedOver.value }),
+              handedOver.value.build === BUILD && {
+                handedOver: handedOver.value,
+              }),
           },
           writer,
           model === undefined ? () => undefined : Context.get(model, StoreWrites),
@@ -6214,9 +6905,15 @@ const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
     const grace = yield* stopGrace;
     const flush = yield* logFlush;
     const stopping = yield* Deferred.make<StopReason>();
-    const host = { pid: process.pid, started: (yield* processStarted(process.pid)) ?? "" };
+    const host = {
+      pid: process.pid,
+      started: (yield* processStarted(process.pid)) ?? "",
+    };
     const context = yield* Effect.context<never>();
-    let handed: { readonly build: string; readonly checks: ReadonlyArray<string> } | null = null;
+    let handed: {
+      readonly build: string;
+      readonly checks: ReadonlyArray<string>;
+    } | null = null;
     // WARNING: In the outer scope, which closes only once the shutdown it bounds has finished.
     yield* Deferred.await(stopping).pipe(
       Effect.flatMap((why) => Effect.logInfo(stopSaid(why))),
@@ -6265,7 +6962,10 @@ const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
       // WARNING: Decided as the signal lands, before an interrupted check's Scope can end it.
       const asked = handOverAsked(dir);
       if (asked !== null && asked.pid === process.pid && atLeast(asked.build, BUILD)) {
-        handed = { build: asked.build, checks: Effect.runSyncWith(context)(checks.handOver) };
+        handed = {
+          build: asked.build,
+          checks: Effect.runSyncWith(context)(checks.handOver),
+        };
       }
       Deferred.doneUnsafe(stopping, Effect.succeed(StopReason.Asked()));
     };
@@ -6329,7 +7029,10 @@ const locateIn: (install: { readonly pluginRoot: string; readonly userDir: strin
       Effect.flatMap((found) => {
         const entry = Option.getOrUndefined(Arr.findFirst(found.entries, (one) => one.id === id));
         if (entry !== undefined) {
-          return Effect.succeed({ entry: entry.path, revision: entry.revision });
+          return Effect.succeed({
+            entry: entry.path,
+            revision: entry.revision,
+          });
         }
         const problem = Option.getOrUndefined(
           Arr.findFirst(found.problems, (one) => one.id === id),
@@ -6394,7 +7097,13 @@ const own = (
     const record = (herd: string | null) =>
       fs.writeFileString(
         recordOf(dir),
-        encodeRecord({ pid, build: BUILD, root: env.pluginRoot, herd, started }),
+        encodeRecord({
+          pid,
+          build: BUILD,
+          root: env.pluginRoot,
+          herd,
+          started,
+        }),
       );
     const herdSocket = yield* coreSocket(env.raw);
     yield* record(herdSocket).pipe(Effect.orDie);
@@ -6438,7 +7147,11 @@ const own = (
         build: BUILD,
         ...development,
         connect: (peer) =>
-          connectPeer(dir, peer.name, { as: "host", client: machineName(), stamp }).pipe(
+          connectPeer(dir, peer.name, {
+            as: "host",
+            client: machineName(),
+            stamp,
+          }).pipe(
             Effect.map((client) => ({
               ...client,
               identity: client.identity(),
@@ -6460,9 +7173,11 @@ const own = (
         linked: (peer) => Queue.offer(linked, peer).pipe(Effect.asVoid),
         tell: (peer) =>
           Effect.scoped(
-            connectPeer(dir, peer.name, { as: "host", client: machineName(), stamp }).pipe(
-              Effect.flatMap((client) => client.forget()),
-            ),
+            connectPeer(dir, peer.name, {
+              as: "host",
+              client: machineName(),
+              stamp,
+            }).pipe(Effect.flatMap((client) => client.forget())),
           ).pipe(
             Effect.catch((cause) =>
               Effect.logWarning(`could not tell ${peer.name} it was forgotten: ${reason(cause)}`),
@@ -6480,7 +7195,7 @@ const own = (
           rpcServer(ServedRpcs.middleware(SlowRpcs)).pipe(
             Layer.provide(
               Layer.mergeAll(
-                handlers(dir, installation, development, declared, peers),
+                handlers(dir, installation, development, declared, peers, stamp),
                 frontDoorHandlers(
                   dir,
                   installation,
@@ -6536,7 +7251,10 @@ const own = (
                           keep:
                             runModel === undefined
                               ? undefined
-                              : { revision: runModel.factsAt, reading: runModel.reading },
+                              : {
+                                  revision: runModel.factsAt,
+                                  reading: runModel.reading,
+                                },
                         }),
                       ),
                     ),
@@ -6555,8 +7273,16 @@ const own = (
                       dir,
                       userDir: env.userDir,
                       toast: (title, body, sound, runId) =>
-                        PubSub.publish(toasted, { runId, title, body, sound }).pipe(Effect.asVoid),
-                      herd: { socketPath: herdSocket, pluginRoot: env.pluginRoot },
+                        PubSub.publish(toasted, {
+                          runId,
+                          title,
+                          body,
+                          sound,
+                        }).pipe(Effect.asVoid),
+                      herd: {
+                        socketPath: herdSocket,
+                        pluginRoot: env.pluginRoot,
+                      },
                       readings: usage.readings,
                       messagePoll: seconds ? "1 second" : undefined,
                     },
@@ -6725,7 +7451,10 @@ const startOwn = Effect.fn("Host.startOwn")(function* (
       return { spawned: host.pid, who };
     }),
   ).pipe(
-    Effect.timeoutOrElse({ duration: HOST_START_TIMEOUT, orElse: () => diagnose(dir) }),
+    Effect.timeoutOrElse({
+      duration: HOST_START_TIMEOUT,
+      orElse: () => diagnose(dir),
+    }),
     Effect.catch(() => diagnose(dir)),
   );
   if (who.pid !== spawned) {
@@ -6822,7 +7551,9 @@ export const followVerify: <E, R, D>(
 const openGroup = <Rpcs extends Rpc.Any>(
   socket: string,
   group: RpcGroup.RpcGroup<Rpcs>,
-  through: Layer.Layer<Socket.Socket, Socket.SocketError> = BunSocket.layerNet({ path: socket }),
+  through: Layer.Layer<Socket.Socket, Socket.SocketError> = BunSocket.layerNet({
+    path: socket,
+  }),
   pingTimeout?: Duration.Input,
 ) =>
   Effect.gen(function* () {
@@ -6872,8 +7603,15 @@ export const peerChannel = (stateDir: string, name: string, header: RelayHeader)
             return resume(
               Effect.fail(
                 waits === undefined
-                  ? new MachineUnreachable({ machine: name, seen: unreachable! })
-                  : new MachineUnreachable({ machine: name, seen: unreachable!, waits }),
+                  ? new MachineUnreachable({
+                      machine: name,
+                      seen: unreachable!,
+                    })
+                  : new MachineUnreachable({
+                      machine: name,
+                      seen: unreachable!,
+                      waits,
+                    }),
               ),
             );
           }
@@ -6929,7 +7667,10 @@ export const connectPeer: (
         duration: ASK_TIMEOUT,
         orElse: () =>
           Effect.fail(
-            new MachineUnreachable({ machine: name, seen: `no answer within ${ASK_TIMEOUT}` }),
+            new MachineUnreachable({
+              machine: name,
+              seen: `no answer within ${ASK_TIMEOUT}`,
+            }),
           ),
       }),
       Effect.mapError((cause) =>
@@ -7158,8 +7899,14 @@ const startRunning = Effect.fn("Host.startRunning")(function* (
     }),
   );
   return yield* started.pipe(
-    Effect.retry({ times: 2, while: () => Effect.map(liveOwner(dir), (owner) => owner === null) }),
-    Effect.timeoutOrElse({ duration: HOST_START_TIMEOUT, orElse: () => diagnose(dir) }),
+    Effect.retry({
+      times: 2,
+      while: () => Effect.map(liveOwner(dir), (owner) => owner === null),
+    }),
+    Effect.timeoutOrElse({
+      duration: HOST_START_TIMEOUT,
+      orElse: () => diagnose(dir),
+    }),
     Effect.catch(() => diagnose(dir)),
   );
 });

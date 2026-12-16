@@ -366,6 +366,14 @@ test("the board says when a description changed, and its reads and the CLI say w
           tasks: 0,
           needs: 0,
           described_at: at,
+          grants: {
+            start: "own",
+            follow_up: "own",
+            heal: "own",
+            answer: "own",
+            past_usage: "own",
+            locked: ["merge_default", "release", "stage"],
+          },
         });
 
         const read = yield* door.read({ tool: "collie_project", input: { project: payments } });

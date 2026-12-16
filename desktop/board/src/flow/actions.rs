@@ -170,6 +170,8 @@ pub fn confirm(proposal: &Proposal) -> ActPayloadAction {
         tag: ConfirmTag::Confirm,
         proposal: proposal.id.clone(),
         hash: proposal.hash.clone(),
+        option: None,
+        words: None,
         text: None,
         skip: None,
     })

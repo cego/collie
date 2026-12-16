@@ -31,6 +31,7 @@ export const ScheduleRecord = Schema.Struct({
   start: SavedStart,
   paused: Schema.Boolean,
   added: Schema.String,
+  toggled: Schema.optionalKey(Schema.String),
   epoch: Schema.String,
   pending: Schema.NullOr(Schema.String),
   last: Schema.NullOr(Schema.Struct({ occurrence: Schema.String, outcome: OccurrenceOutcome })),
@@ -66,6 +67,7 @@ export const ScheduleEntry = Schema.Struct({
   tz: Schema.String,
   paused: Schema.Boolean,
   start: SavedStart,
+  added: Schema.optionalKey(Schema.String),
   next: Schema.NullOr(Schema.String),
   last: Schema.NullOr(Schema.Struct({ occurrence: Schema.String, outcome: LastOutcome })),
 });
@@ -127,6 +129,8 @@ export const ScheduleChange = Schema.Union([
   Schema.Struct({
     change: Schema.Literals(["pause", "resume", "remove"]),
     name: Schema.String,
+    added: Schema.optionalKey(Schema.String),
+    toggled: Schema.optionalKey(Schema.String),
   }),
 ]);
 export type ScheduleChange = typeof ScheduleChange.Type;

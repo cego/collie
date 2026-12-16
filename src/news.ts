@@ -1,7 +1,7 @@
 // WARNING: a send is not a receipt: an item stays pending until the conversation itself says otherwise.
 import * as Arr from "effect/Array";
 import { Effect, FileSystem, Path, Schema, flow, Result } from "effect";
-import { NEWS_BATCH, NewsReceipt, Significance, newsItemText } from "./board-model";
+import { Escalation, NEWS_BATCH, NewsReceipt, Significance, newsItemText } from "./board-model";
 import type { NewsBatch } from "./board-model";
 import { appendJournal, readJournal } from "./journal";
 import { herdDir } from "./steering";
@@ -12,6 +12,7 @@ export const KEEP = 200;
 export const NATIVE = "native";
 
 export const NewsItem = Schema.Struct({
+  escalation: Schema.optionalKey(Escalation),
   key: Schema.String,
   run: Schema.String,
   text: Schema.String,
@@ -59,7 +60,12 @@ export function pending(lines: ReadonlyArray<Line>, conversation = NATIVE, bound
     Arr.filter(live(lines), (entry) => !entry.read.has(conversation)),
     (entry) => entry.item,
   );
-  const kept = all.length > bound ? all.slice(-bound) : all;
+  const asked = Arr.filter(all, (item) => (item.escalation?.options.length ?? 0) > 0);
+  const news = Arr.filter(all, (item) => (item.escalation?.options.length ?? 0) === 0);
+  const keptAsked = asked.length > bound ? asked.slice(-bound) : asked;
+  const keptNews = news.length > bound ? news.slice(-bound) : news;
+  const keptKeys = new Set([...keptAsked, ...keptNews]);
+  const kept = Arr.filter(all, (item) => keptKeys.has(item));
   return { items: kept, omitted: all.length - kept.length };
 }
 
@@ -73,8 +79,7 @@ function live(lines: ReadonlyArray<Line>) {
   const entries = new Map<string, Entry>();
   for (const line of lines) {
     if (line.kind === "item") {
-      const { key, run, text, at, significance } = line;
-      const item = { key, run, text, at, significance };
+      const { kind: _, ...item } = line;
       entries.delete(line.key);
       entries.set(line.key, { item, read: new Set(), uncertain: new Set() });
       continue;

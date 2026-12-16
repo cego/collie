@@ -53,7 +53,7 @@ import { factMoved } from "./costs";
 import { Observed, WatchCursor, Woke } from "./mr-watch-model";
 import { encodeBlob } from "./blob-codec";
 import { entryKeyOf, ledgerOf, UsageEntry } from "./usage-ledger-model";
-import { ShippingGo } from "./shipping";
+import { ShipGrant, ShippingGo } from "./shipping";
 import { PROOF_SQL } from "./verify-model";
 
 const Run = Schema.Struct({
@@ -116,6 +116,7 @@ const Decision = Schema.Struct({
   reached: Schema.NullOr(Schema.String),
   shortfall: Schema.NullOr(Schema.String),
   shipping: Schema.NullOr(Schema.fromJsonString(ShippingGo)),
+  humans_say: Schema.NullOr(ShipGrant),
 });
 export type DecisionRow = typeof Decision.Type;
 
@@ -221,6 +222,7 @@ export interface StoreApi {
     readonly revises?: string;
     readonly shortfall?: string;
     readonly shipping?: ShippingGo;
+    readonly humansSay?: ShipGrant | undefined;
   }) => Effect.Effect<void>;
   readonly asked: (run: string) => Effect.Effect<ReadonlyArray<DecisionRow>>;
   readonly askedOf: (
@@ -909,6 +911,67 @@ export const migrations = (imports: {
       CREATE INDEX IF NOT EXISTS collie_proposals_manager ON collie_proposals (manager)
       WHERE manager IS NOT NULL
     `;
+  }),
+  "65_manager_pending": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_manager_pending (
+        project TEXT NOT NULL,
+        request TEXT NOT NULL,
+        asker TEXT NOT NULL,
+        result TEXT NOT NULL,
+        PRIMARY KEY (project, request, asker)
+      )
+    `;
+  }),
+  "64_manager_claims": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_manager_log)`;
+    if (!Arr.some(cols, (col) => col.name === "at")) {
+      yield* sql`ALTER TABLE collie_manager_log ADD COLUMN at TEXT NOT NULL DEFAULT ''`;
+      yield* sql`UPDATE collie_manager_log SET at = json_extract(record, '$.at')`;
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_manager_log_at ON collie_manager_log (project, at, seq)
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_manager_claims (
+        project TEXT NOT NULL,
+        request TEXT NOT NULL,
+        asker TEXT NOT NULL,
+        act TEXT NOT NULL,
+        result TEXT,
+        holder TEXT NOT NULL,
+        PRIMARY KEY (project, request, asker)
+      )
+    `;
+  }),
+  "63_manager_log_revised": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_manager_log)`;
+    if (!Arr.some(cols, (col) => col.name === "revised")) {
+      yield* sql`ALTER TABLE collie_manager_log ADD COLUMN revised INTEGER NOT NULL DEFAULT 0`;
+    }
+  }),
+  "62_manager_log": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_manager_log (
+        seq INTEGER PRIMARY KEY,
+        project TEXT NOT NULL,
+        request TEXT NOT NULL,
+        record TEXT NOT NULL,
+        UNIQUE (project, request)
+      )
+    `;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_manager_log_newest ON collie_manager_log (project, seq)`;
+  }),
+  "61_decision_humans_say": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_decisions)`;
+    if (!Arr.some(cols, (col) => col.name === "humans_say")) {
+      yield* sql`ALTER TABLE collie_decisions ADD COLUMN humans_say TEXT`;
+    }
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
@@ -2002,7 +2065,7 @@ function makeStore(stateDir: string | undefined) {
       Result.getOrThrow,
     );
 
-    const decisionColumns = sql`run, decision, prompt, options, answer, request, asker, answerer, asked, answered, superseded, cause, superseder, messaged, revises, reached, shortfall, shipping`;
+    const decisionColumns = sql`run, decision, prompt, options, answer, request, asker, answerer, asked, answered, superseded, cause, superseder, messaged, revises, reached, shortfall, shipping, humans_say`;
 
     const decisionsOf = SqlSchema.findAll({
       Request: Schema.String,
@@ -2225,12 +2288,13 @@ function makeStore(stateDir: string | undefined) {
         Effect.gen(function* () {
           const at = yield* nowIso;
           yield* sql`
-              INSERT INTO collie_decisions (run, decision, prompt, options, asked, asker, revises, reached, shortfall, shipping)
+              INSERT INTO collie_decisions (run, decision, prompt, options, asked, asker, revises, reached, shortfall, shipping, humans_say)
               VALUES (
                 ${question.run}, ${question.decision}, ${question.prompt},
                 ${asJsonText([...question.options])}, ${at}, ${question.asker ?? null},
                 ${question.revises ?? null}, ${question.asker === undefined ? at : null},
-                ${question.shortfall ?? null}, ${question.shipping === undefined ? null : asJsonText(question.shipping)}
+                ${question.shortfall ?? null}, ${question.shipping === undefined ? null : asJsonText(question.shipping)},
+                ${question.humansSay ?? null}
               )
               ON CONFLICT(run, decision) DO UPDATE SET reached = excluded.reached
                 WHERE excluded.reached IS NOT NULL
@@ -2347,8 +2411,8 @@ function makeStore(stateDir: string | undefined) {
         const opened = yield* mutation(
           [revising.run],
           sql`
-            INSERT INTO collie_decisions (run, decision, prompt, options, asked, revises, shortfall, shipping)
-            SELECT run, ${revising.name}, prompt, options, ${at}, decision, shortfall, shipping
+            INSERT INTO collie_decisions (run, decision, prompt, options, asked, revises, shortfall, shipping, humans_say)
+            SELECT run, ${revising.name}, prompt, options, ${at}, decision, shortfall, shipping, humans_say
             FROM collie_decisions
             WHERE run = ${revising.run} AND decision = ${revising.decision}
               AND asker IS NULL AND answer IS NULL AND superseded IS NOT NULL

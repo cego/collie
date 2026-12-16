@@ -4,7 +4,13 @@ import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
 import { NEWS_BATCH } from "../src/board-model";
-import { flockBatch, flockNewsText, newsKey, worthSpeaking } from "../desktop/src/bun/flock-tools";
+import {
+  flockBatch,
+  flockNewsText,
+  guidedQuestions,
+  newsKey,
+  worthSpeaking,
+} from "../desktop/src/bun/flock-tools";
 
 const item = (
   key: string,
@@ -64,6 +70,29 @@ test("a batch is a screen's worth, and says per Machine what it left out", () =>
   expect(batch.items[0]!.item.key).toBe("rx:asking");
   expect(flockNewsText(batch)).toContain("and 8 older or less pressing items on vm-mk");
   expect(flockNewsText(batch)).not.toContain("on mk-pc");
+});
+
+test("waiting Escalations do not crowd other urgent News out of the batch or the spoken turn", () => {
+  const question = (n: number) => ({
+    ...item(`escalation:p-${n}`, "decision", "2026-10-05T12:00:00Z"),
+    run: "",
+    escalation: {
+      proposal: `p-${n}`,
+      hash: `h-${n}`,
+      question: `Question ${n}?`,
+      options: [
+        { id: "wait", title: "Wait", detail: "Leave it alone." },
+        { id: "go", title: "Go", detail: "Do it.", recommended: true },
+      ],
+    },
+  });
+  const questions = Array.from({ length: NEWS_BATCH }, (_, n) => question(n));
+  const halt = item("r9:halt", "consequential", "2026-10-05T09:00:00Z");
+  const batch = flockBatch([{ machine: "m", herd: "h", items: [...questions, halt] }]);
+  expect(Arr.map(worthSpeaking(batch, new Set())?.items ?? [], ({ item }) => item.key)).toEqual([
+    "r9:halt",
+  ]);
+  expect(guidedQuestions(batch)).toHaveLength(NEWS_BATCH);
 });
 
 test("a turn nobody asked for is about the decisions and consequential items not yet spoken of", () => {

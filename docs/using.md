@@ -1727,21 +1727,35 @@ News & wakes, any other wake that rotated keeps its cause with the rotation besi
 "by its resume, rotated (asked)". The strip also says today's turns, its cache ("warm, cools in N min" for 5 minutes
 after its last turn ended, then cold) and its context. **Wake now** sends `manager_tell`, and
 **Pause** and **Resume** send `manager_set`; what the host says of an action, a refusal
-included, shows on the tab. While the Manager runs on a fallback, a notice says what it moved
-to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran out". The tab reads the
-`manager` call again after each of its actions and each change to the face, and a failed
-read is shown there and read again rather than hiding the tab. A rotation attaches the new
-terminal, even under the same name. Files pasted or dropped on its
-terminal are placed on the Project's Machine.
+included, shows on the tab. While the Manager is stopped by its usage limit, the strip and rail
+show **Out of usage** with any return time the host knows. While the Manager runs on a fallback,
+a notice says what it moved to and why, such as "Moved to Codex · gpt-6.2-sol: Claude usage ran
+out". The tab reads the `manager` call again after each of its actions and each change to the
+face (including its log marker), and a failed read is shown there and read again rather than
+hiding the tab. A rotation attaches the new terminal, even under the same name. Files pasted or
+dropped on its terminal are placed on the Project's Machine.
 
-Beside the terminal, three tabs:
+Beside the terminal, up to five tabs (**Log** and **Grants** are hidden when the Project's host
+does not serve those fields):
 
 - **Handover**: what the Manager owes and waits on, as `collie_handover` reports it.
+- **Log**: acts the Manager carried out and Escalations it raised, newest first, with state,
+  title, time, reasoning ("No reason given" when absent), grant, evidence chips and receipt.
+  Entries naming a Task offer **Open the Task**. Undoable entries offer their stored inverse
+  through `manager_undo`; undone entries show **Undone by you**; acts with no inverse show
+  **Cannot be undone: it already happened**. Open Escalations show their guided options in place,
+  answered Escalations show the chosen option and any words on the same entry, and **Load older**
+  pages further back.
 - **News & wakes**: each recent wake with what it carried, what is held for the next one, the
   wake policy as the host applies it (urgent News waits for a working Manager's turn to end,
   routine News goes only while its cache is warm, or always waits under "Routine at the next
   wake", and a paused Manager takes no wakes), quiet hours, and the routine and check-in choices, each saved with
   `manager_set`.
+- **Grants**: five two-way switches (**On its own** / **Ask me**) for **Start work**, **Follow
+  up**, **Heal stuck Runs**, **Answer Run questions** and **Keep going past usage limits**, each
+  saved for this Project through `manager_set`. Below them, **Always yours** lists the locked
+  acts (**Merge into the default branch**, **Release**, **Stage** and **Archive a Project**) with
+  no switch.
 - **Agent** shows the agent chain. Only fallbacks are editable here. Edit the comma-separated
   list and choose **Override** to save it for this Project. An empty list turns off fallbacks.
   The list follows the host until you edit it. Usage, with the running agent's subscription window
@@ -1750,11 +1764,18 @@ Beside the terminal, three tabs:
   rotations and **Rotate now** (`manager_rotate`) are below.
 
 On the Project's **Board** tab the Manager's rail stands where the Project chat would: its
-state, what woke it, **N waiting on you** while Tasks need you (it opens the tab), the start of
-its handover, **Open**, and **Ask or tell the Project Manager…**, which sends your words with
-`manager_tell`. The words stay in the box until the host takes them, unless you edited them after
-sending. **Send** waits for the host's answer before it sends again, and so does a **Try
-again** of a failed ask. While the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock, wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
+state, what woke it, any **Out of usage** notice, **N waiting on you** while Tasks need you (it
+opens the tab), any open Project-only Escalations with their options, **N done for you today**
+(counting acts since local midnight across page boundaries, excluding Escalations; one click
+opens **Log**), the start of its handover, **Open**, and **Ask or tell the Project Manager…**,
+which sends your words with `manager_tell`. Guided Escalations that name a Task show their
+options directly on the Needs-you card and in the Task's decision area (recommended option first,
+each consequence underneath, and **Decline**); choosing an option sends `confirm` with that
+option's ID. Escalations without options keep the existing **Review…** yes/no dialog. The words
+stay in the box until the host takes them, unless you edited them after sending. **Send** waits
+for the host's answer before it sends again, and so does a **Try again** of a failed ask. While
+the Manager is paused, **Send** sends nothing. Waiting Tasks are counted across the Flock,
+wherever they run. The chat beside the board is then the Flock chat's, since the Project has no
 chat of its own. At 1440 points wide and up, the same harness, model and effort dropdowns and default
 controls appear under the rail's title. Both headers follow changes to the Project's override
 from other clients even while the Manager is paused. In a narrower window the rail folds to a strip above the
@@ -3975,12 +3996,147 @@ archive one.
 It runs on `manager.agent` at `manager.effort`, `claude/opus` at `high` unless you change
 them in Settings under Agents, with `manager.fallbacks` behind it. `collie project manager
 <project> --set agent=…` (or `effort=…`, `fallbacks=…`) overrides them for one Project, and
-`--set default` drops the override; a live Manager moves onto it as a rotation, below. While it is live, the Project
-on the board carries its terminal, harness, model, effort, whether it is overridden, and its
-state: `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
+`--set default` drops the override; a live Manager moves onto it as a rotation, below. The Project on
+the board always carries its Manager's `grants`, and `manager` once a Manager is live: whether it is
+overridden, its terminal, harness, model and effort, and its state, which is `woken` while the turn a wake started runs, `working`, `waiting` when it is blocked
 on you or idle with a proposal or escalation it raised still unanswered, or `asleep` when it
 is idle. It also carries when it last woke and why, how many News items are held for it, when
-its last turn ended, and whether it is paused.
+its last turn ended, whether it is paused, and the same `grants` and `outOfUsage` as its Project.
+
+#### What a Manager does on its own
+
+Each Project's grants say which of its Manager's acts it takes on its own (`own`, the
+default) and which it must ask you for (`ask`). The board's Project carries them as
+`grants`, `collie project manager <project>` and the Manager's `collie_handover`
+answer them, and `collie project manager <project> --grant <kind>=own|ask` or
+`manager_set {project, grants}` sets them, a few at a time. From the Flock's chat a
+`manager_set` goes to the Machine that keeps the Project:
+
+- `start`: starting a Run, creating a Task, taking an offer, a Linear intake, and editing a
+  Task's spec or adopting its plan.
+- `follow_up`: a follow-up on a Run, or delivering to one. A follow-up into a Workflow that ships
+  on start, or by an offer that ships, stays yours like the take of that offer.
+- `heal`: resuming, holding, releasing a hold on, or stopping a Run. This `release` lets a
+  held Run go on; it is not shipping.
+- `answer`: answering a Run's question.
+- `past_usage`: with `ask`, a Manager whose first choice is out of usage is not woken and
+  starts no fallback. The Project carries `outOfUsage`, with `until` when its window
+  resets, and Desktop sends the Project's News to the Flock's chat until it has room again.
+  With `own`, it moves to a fallback as below.
+
+A Manager refused for a grant at `ask` is told so, with nothing done, on every door: an act,
+a proposal, a control or a front-door call. It raises an Escalation with what it wanted as an
+option, and you pick. A Task kept on another Machine is judged by that Machine's grants for its
+Project, and when that Machine cannot be asked the act is refused. Merging into the default
+branch (`merge_default`), releasing (`release`) and staging (`stage`) are never a Manager's,
+and no grant changes that: it is refused a question's shipping Go, an option or a question
+marked with one of them, and the start of Release or Stage, whose definitions name the grant
+their start ships under. An agent, the Manager included, may set a grant to `ask`; only you, or
+chat carrying your words, set one back to `own`. A changed grant is told to a live Manager.
+
+#### Answering an Escalation
+
+When a Manager needs your decision, its question goes to the Flock chat as urgent News.
+A Task question also puts the Task under **Needs you**. A question about the Project
+alone puts the Manager in **Waiting on you** without opening a Task.
+
+The guided question shows what each choice would do. The recommendation comes first and
+is preselected. Click your choice or press Enter with an empty composer to accept the
+selection. You can also tell chat your choice in your own words. Only you or chat carrying
+your words can answer. Collie runs only the chosen actions, once, as you, with the usual
+checks. Choosing a Release offer gives that Release your Go.
+
+The Manager log also shows the proposal id, hash and option ids. At a terminal, run
+`collie confirm <id> --hash <hash> --option <option-id>`, adding `--words "…"` if you
+want to tell the Manager why. A yes from an older client without a choice leaves the
+question open and lists the options. For a destructive Escalation with no options, a
+plain `collie confirm <id> --hash <hash>` still means yes. In either case,
+`collie decline <id> --hash <hash>` settles it without running anything.
+
+The question clears from News when answered. The Manager gets your answer and any words
+you added, its original log entry records them, and a Task gets the answer as a Decision.
+
+#### The Manager log
+
+**Every act a Manager carries out on its own is one entry in its Project's Manager log**, kept
+in the database of the host that keeps the Project. An act that applied and one that failed
+are both kept, with its outcome; one refused for a grant is not, since nothing was done. Task
+posts, commitments and following a Task make no entry; a Task Decision makes one, and so does
+the Manager's own undo, which has no undo of its own. An act a Manager carries out on another
+Machine, such as on a Run there, is logged on the Machine that keeps its Project; until that
+Machine takes it, the entry waits on the Machine where it ran and is offered again when the
+link is back, and that host's log says each time it was not taken; an entry it cannot read is
+kept beside the others as `.unreadable`, never dropped. Each entry has an id (`log-<n>`), when, the act and what it asked, the grant it
+was taken under, the Task or Run it was about, the Manager's why and evidence (`No reason
+given` when it gave none), and its receipt: the request id, `applied` or `failed`, what
+the host said, the Run it started or followed, the Tasks it filed and the Run's revision the
+Manager was answered with. The why is also the reason on the Run's audit, over any reason
+the act gave. A Manager's request is claimed on the host that carries it out before it acts, so
+the same request asked again for the same act is answered with everything it answered the
+first time (the Run, Task, Tasks filed, revision) and is not carried out again, unless that
+attempt failed; one asked while the first is still being carried out, or already used for
+another act, is refused before it does anything, whether it comes as an act or straight to a
+Run's control. An exact retry of a successful act returns the saved answer even if the
+Manager's grant has since changed. A new request or a retry of a failed act uses the current
+grant. If that retry is refused, the request id still belongs to the failed act.
+The host claims the whole batch before carrying out its first act. It answers an act as done
+only after it settles the claim and writes the local entry together. If either write fails,
+the request stays reserved. The host saves the outcome and dated entry separately so that
+an exact retry, even after a restart, can finish writing the receipt and its original undo
+without repeating the act. If the database also rejects that pending record, only the live
+host has the outcome. After a restart a reservation with no recoverable result reports an
+unknown outcome and blocks replay. Check the target before using a new request id.
+Each act in a batch keeps its own time and entry even if a later act
+fails. The host releases unused claims however the batch ends. A request the human, another
+agent or the Manager of another Project already used on a Run is refused, so none takes over
+another's hold or stop; a filing refused this way is answered as `failed` with the reason.
+
+If an undo reports that it could not update the log, check the target before trying again.
+The inverse may already have run even though the entry still offers the undo.
+
+An entry whose act applied may carry an undo, which is what Collie carries out to reverse it:
+
+- a start, a taken offer or a follow-up that started a Run: **Stop the Run**;
+- a stop: **Resume it**; a hold: **Lift the hold**; a lifted hold: **Hold it again**, before
+  the same Step when it named one;
+- filing Tasks: filing each back, once, into the Project it was in before the Manager's first
+  filing of it; a Task filed away and back to where it was has nothing to file back;
+- adding a Schedule: removing it; pausing or resuming one: the other;
+- starring a Project: unstarring it; unstarring one: **Star it again**.
+
+Only what the Manager changed has an undo: a start that found its Run already going or
+following the merge request, or under a request the human already started it with, a star of a
+starred Project, an unstar of one not starred, or a hold, lift or stop of a Run already so has
+none.
+
+Anything else has no undo, such as an answer, a delivery, a new Task or a Decision: it has
+already happened. `collie project manager <project> --undo log-<n>`, or
+`manager_undo {project, entry}` from an agent or chat, carries out the undo as whoever asks,
+under the same checks and grants as if they had asked for it themselves. An act carried out on
+another Machine is undone there: the Machine that keeps the Project checks the grants, and
+the other carries it out for it. It applies once:
+asked again, or by two at once, the second is refused as already undone. The entry then
+says who undid it, when and the receipt, and the Manager is told as consequential News, so a
+paused or busy Manager reads it when it next can. An undo that does not apply leaves the
+entry as it was and says why, as does one whose target has moved on or that would change
+nothing: a Run already stopped or finished, which is refused before anything is closed; a Run
+stopped, resumed, held or released by anyone since the Manager did (a control that failed or
+changed nothing does not count); a Project unstarred or
+starred again since; a Schedule paused or resumed again, or removed and added again under the
+same name; or a Task filed again since, or a Project it would go back to that is archived, missing or
+cannot be asked now, in which case none of the Tasks is filed back; they are filed back
+together or not at all. Every edit
+of the log, an undo included, changes the board's `log` marker.
+
+`collie project manager <project> --log` reads 20 entries at a time, newest first by when
+each act was done. An entry offered late from another Machine takes its place by that time.
+With `--json`, `entries` holds the current page and `count` is the total across all pages.
+The optional fields `next` and `older` appear only when more entries remain. Pass the entry
+id in `next` to `--before <entry>` to read on. `older` counts the remaining entries. The host's
+`manager` front-door call answers the same pages, and the Manager reads them at the end of
+`collie_handover`, with `log_before`. The board's Project carries `log`: its newest entry's id,
+the count and a revision. A rotated Manager's first message carries its grants and the newest 20
+entries, with how many older ones were left out and which were undone.
 
 **The Manager wakes on its Project's News.** The host judges only when something happens: a
 News item about one of the Project's Runs is journaled, the Manager's turn ends, someone tells

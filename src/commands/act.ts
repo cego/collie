@@ -1,5 +1,6 @@
 import { Effect, Result, Schema } from "effect";
-import { Argument, Command } from "effect/cli";
+import { Option } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
 import { ActionSchema } from "../actions";
 import { actAsked } from "../lifecycle";
 import { err } from "../operations";
@@ -9,8 +10,19 @@ const decodeAction = Schema.decodeResult(Schema.fromJsonString(ActionSchema));
 
 export const act = Command.make(
   "act",
-  { json: Argument.String("action-json"), requestId: requestIdFlag },
-  ({ json, requestId }) =>
+  {
+    json: Argument.String("action-json"),
+    why: Flag.String("why").pipe(
+      Flag.withDescription("Why, in a sentence; a Manager's act keeps it in its Manager log"),
+      Flag.optional,
+    ),
+    evidence: Flag.String("evidence").pipe(
+      Flag.withDescription("What it is based on: a Run, Task, merge request or link. Repeatable"),
+      Flag.atLeast(0),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ json, why, evidence, requestId }) =>
     mutating({ operation: "act", run: null, args: { action: json } }, requestId, (env, request) =>
       Effect.gen(function* () {
         const action = decodeAction(json);
@@ -21,6 +33,8 @@ export const act = Command.make(
           door: yield* cliDoor(env),
           actions: [action.success],
           request,
+          why: Option.getOrUndefined(why),
+          evidence,
         });
         if (done?.state !== "applied") {
           return err("operation_failed", done?.note || "The host did not carry out the action.");

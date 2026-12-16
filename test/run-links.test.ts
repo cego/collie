@@ -458,7 +458,7 @@ test("a paired Machine's failed Run is linked, and one settled while its request
                 (client) =>
                   client.linkNotice({
                     notice: settledNotice,
-                    request: `link-${identity.installation}-${d}-settled`,
+                    request: "repeat-settled",
                   }),
                 fromD,
               ),
