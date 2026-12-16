@@ -13,7 +13,11 @@ export const shipGrantOf = (action: ShippingAction) => {
 };
 
 export const ShippingGo = Schema.Union([
-  Schema.Struct({ action: ShippingAction, head: Schema.NonEmptyString }),
+  Schema.Struct({
+    action: ShippingAction,
+    head: Schema.NonEmptyString,
+    target: Schema.optionalKey(Schema.NonEmptyString),
+  }),
   Schema.Struct({ action: Schema.Literal("deploy"), tag: Schema.NonEmptyString }),
 ]);
 export type ShippingGo = typeof ShippingGo.Type;

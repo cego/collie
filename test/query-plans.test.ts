@@ -953,3 +953,40 @@ test("Tasks filed back together are read and written in one statement each, and 
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));
+
+test("collie_release_claims lookups use indexed plans without table scans", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const layer = storeLayer(":memory:").pipe(
+        Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+        Layer.provide(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assertIndexed(
+          "Store.releaseClaims",
+          yield* explain(
+            sql,
+            `SELECT mr, project, task, request, run_id, policy, created_at FROM collie_release_claims WHERE mr IN (?, ?)`,
+            ["gitlab.example.com/mk/app!1", "gitlab.example.com/mk/app!2"],
+          ),
+        );
+        assertIndexed(
+          "Store.releaseClaimsByRun",
+          yield* explain(
+            sql,
+            `SELECT mr, project, task, request, run_id, policy, created_at FROM collie_release_claims WHERE run_id = ?`,
+            ["run-1"],
+          ),
+        );
+        assertIndexed(
+          "Store.bindReleaseClaim",
+          yield* explain(
+            sql,
+            `UPDATE collie_release_claims SET run_id = ? WHERE request = ? AND run_id IS NULL`,
+            ["run-1", "auto-release:task-1:mr-1"],
+          ),
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));

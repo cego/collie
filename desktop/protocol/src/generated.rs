@@ -122,6 +122,8 @@ pub struct Project {
     pub manager: Option<ProjectManager>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants: Option<ManagerGrants>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleasePolicy>,
     #[serde(rename = "outOfUsage", default, skip_serializing_if = "Option::is_none")]
     pub out_of_usage: Option<ManagerOutOfUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +291,14 @@ pub struct ManagerLogMarker {
     pub latest: String,
     pub count: i64,
     pub revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ReleasePolicy {
+    #[serde(rename = "manual")]
+    Manual,
+    #[serde(rename = "automatic")]
+    Automatic,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -655,6 +665,8 @@ pub enum Shipping {
 pub struct Shipping0 {
     pub action: Action,
     pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6551,6 +6563,8 @@ pub struct ManagerLogEntry {
     pub id: String,
     pub at: String,
     pub kind: ManagerLogEntryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalation: Option<Escalation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

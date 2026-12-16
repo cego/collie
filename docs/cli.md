@@ -962,6 +962,7 @@ collie project manager project-1a2b3c4d --set "fallbacks=claude/sonnet, pi"
 collie project manager project-1a2b3c4d --set effort=
 collie project manager project-1a2b3c4d --set default
 collie project manager project-1a2b3c4d --set routine=next --set quiet=22:00-07:00 --set check-in=2h
+collie project manager project-1a2b3c4d --set release=automatic
 collie project manager project-1a2b3c4d --pause
 collie project manager project-1a2b3c4d --rotate
 collie project manager project-1a2b3c4d --grant heal=ask --grant past_usage=ask
@@ -984,7 +985,9 @@ answers to is refused with nothing changed. The override is the Project's `manag
 fresh session seeded with its Project's handover, once its turn ends or at once if idle (if
 paused, once resumed), and is
 refused alongside `--set`, `--pause` or `--resume`. `routine=warm|next`,
-`quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, and `--pause` and
+`quiet=HH:MM-HH:MM|none` and `check-in=off|30m|2h` set when it wakes, `release=manual|automatic`
+sets the Project's Release policy (default `manual`; only you, or chat carrying your words,
+may set `automatic`, while anyone may set `manual`), and `--pause` and
 `--resume` stop and restart its wakes and check-in ([when it wakes](using.md#project-managers)).
 `--grant <kind>=own|ask`, repeatable, sets what the Manager does on its own for `start`,
 `follow_up`, `heal`, `answer` and `past_usage`, leaving the other grants as they are, and

@@ -1827,7 +1827,11 @@ const runRelease =
                 })
               : ask({
                   name: `go-${gos}`,
-                  shipping: { action: goes[0] === GO.test ? "stage" : "merge", head },
+                  shipping: {
+                    action: goes[0] === GO.test ? "stage" : "merge",
+                    head,
+                    target: ready.target,
+                  },
                   prompt: `${mergeAlone ? GO.merge : GO.release} ${mr} at ${short(head)} into ${ready.target}, approved by ${approvers}? ${offered} Finish leaves it open.`,
                   options: Arr.map([...goes, GO.finish], (id, at) => ({
                     id,

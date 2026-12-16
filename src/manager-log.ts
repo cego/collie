@@ -717,6 +717,7 @@ export const entryLines = (project: string, entry: ManagerLogEntry) => {
   const act = entry.act?.kind ?? entry.kind;
   const facts = [
     entry.at,
+    ...(entry.by === undefined ? [] : [`by ${entry.by}`]),
     entry.grant === undefined ? act : `${act} (${entry.grant} grant)`,
     ...(entry.task === undefined ? [] : [`task ${entry.task}`]),
     ...(entry.run === undefined ? [] : [`run ${entry.run}`]),

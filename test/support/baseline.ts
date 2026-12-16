@@ -11132,7 +11132,7 @@ const answeredEarly = (question: string, over: HostOverride) => {
           host
             .asking(runId, asked, asker)
             .pipe(
-              Effect.andThen(
+              Effect.tap(() =>
                 asked.name === question && !Deferred.isDoneUnsafe(held)
                   ? Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(reached)))
                   : Effect.void,

@@ -328,7 +328,7 @@ import type {
   StillArchived,
   StoreApi,
 } from "./store";
-import { HostRefused, RequestedBy, RunReport, namedOption } from "./board-model";
+import { HostRefused, RequestedBy, RunReport, mrIdProject, namedOption } from "./board-model";
 import { lastPushOf, recordPush } from "./pushes";
 import type { Disposition, TaskApproval } from "./board-model";
 import {
@@ -376,8 +376,9 @@ import {
 } from "./task";
 import { appendEvent, pinRun } from "./task-context";
 import type { TaskRecord } from "./task";
-import { listProjects } from "./project";
+import { listProjects, readProject, releasePolicyOf } from "./project";
 import { sharingProjectOf } from "./shared-branches";
+import { logPut } from "./manager-log";
 import { sharedNamed } from "./project-model";
 import { peersOf } from "./peers";
 import { nowIso, epochMs, isoAt } from "./time";
@@ -1107,7 +1108,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       cause?: ParkCause,
       eligible?: Effect.Effect<boolean>,
     ) => Effect.Effect<void>;
-    readonly asking: (runId: string, question: DecisionSpec, asker?: string) => Effect.Effect<void>;
+    readonly asking: (
+      runId: string,
+      question: DecisionSpec,
+      asker?: string,
+    ) => Effect.Effect<string | null>;
     /** Every question this run has been asked, oldest first, with its answer once it has one. */
     readonly asked: (
       runId: string,
@@ -6148,8 +6153,8 @@ export const hostLayer: (options: {
           ).pipe(Effect.withSpan("Engine.parked"));
         },
         asking: (runId, question, asker) =>
-          store
-            .asking({
+          Effect.gen(function* () {
+            yield* store.asking({
               run: runId,
               decision: question.name,
               prompt: question.prompt,
@@ -6158,14 +6163,163 @@ export const hostLayer: (options: {
               shortfall: question.shortfall,
               shipping: question.shipping,
               humansSay: question.humansSay,
-            })
-            .pipe(
-              Effect.andThen(
-                notify(runId, "needs-you", `${question.name}: ${question.prompt}`, {
-                  key: `ask:${question.name}`,
-                }),
+            });
+            const existing = Option.getOrUndefined(
+              Arr.findFirst(
+                yield* store.asked(runId),
+                (one) => one.decision === question.name && one.answer !== null,
               ),
-            ),
+            );
+            if (existing?.answer != null && existing.answerer?.origin === "host") {
+              return existing.answer;
+            }
+            const shipping = question.shipping;
+            if (
+              shipping !== undefined &&
+              shipping.action === "merge" &&
+              "head" in shipping &&
+              question.options.length > 0
+            ) {
+              const autoAnswered = yield* under(
+                Effect.gen(function* () {
+                  const current = yield* store.run(runId);
+                  if (current === null) {
+                    return null;
+                  }
+                  const root =
+                    current.parent === null
+                      ? current
+                      : ((yield* store.run(current.parent)) ?? current);
+                  const claims = yield* store.releaseClaimsByRun(root.run);
+                  if (
+                    claims.length === 0 ||
+                    !Arr.some(claims, (one) => one.policy === "automatic")
+                  ) {
+                    return null;
+                  }
+                  const taskId = current.task ?? root.task;
+                  const task =
+                    taskId == null
+                      ? null
+                      : yield* readTask(taskId).pipe(Effect.orElseSucceed(() => null));
+                  const project =
+                    task?.project == null
+                      ? null
+                      : yield* readProject(task.project.id).pipe(Effect.orElseSucceed(() => null));
+                  if (project === null || releasePolicyOf(project) !== "automatic") {
+                    return null;
+                  }
+                  const mr = yield* mergeRequestOf(runId);
+                  const ref = mr === null ? null : readMrRef(mr);
+                  const id = mr === null ? null : mrId(mr);
+                  if (mr === null || ref === null || id === null) {
+                    return null;
+                  }
+                  const { cwd } = yield* checkoutOf(current);
+                  const panel = yield* forgeOf(ref).details(ref, cwd, runShell);
+                  const panelState = panel._tag === "Details" ? Str.toLowerCase(panel.state) : "";
+                  if (
+                    panel._tag !== "Details" ||
+                    (panelState !== "open" && panelState !== "opened") ||
+                    panel.fork ||
+                    panel.autoMerge ||
+                    panel.head !== shipping.head ||
+                    !panel.targetBranch
+                  ) {
+                    return null;
+                  }
+                  if (shipping.target !== undefined && panel.targetBranch !== shipping.target) {
+                    return null;
+                  }
+                  const allProjects = yield* listProjects;
+                  if (sharedNamed(allProjects, mrIdProject(id), panel.targetBranch)) {
+                    return null;
+                  }
+                  const checked = yield* reviewRead({
+                    runId,
+                    cwd,
+                    proved: shipping.head,
+                    seen: [],
+                    returnConflicts: true,
+                    returnFailedCi: true,
+                  }).pipe(Effect.orElseSucceed(() => null));
+                  if (checked === null || checked.standing._tag !== "Ready") {
+                    return null;
+                  }
+                  const firstOption = question.options[0]!;
+                  const chosen = Predicate.isString(firstOption) ? firstOption : firstOption.id;
+                  const request = `auto-go:${runId}:${question.name}`;
+                  const actor = { origin: "host" as const, requestId: request };
+                  yield* store.settle({
+                    run: runId,
+                    decision: question.name,
+                    value: chosen,
+                    request,
+                    answerer: actor,
+                  });
+                  yield* recordAudit(runDir(dir, runId), {
+                    operation: "answer",
+                    request,
+                    origin: "host",
+                    reason: "given by the Project's Release policy (automatic)",
+                    result: Schema.Struct({
+                      runId: Schema.String,
+                      decision: Schema.String,
+                      value: Schema.String,
+                    }),
+                    value: { runId, decision: question.name, value: chosen },
+                  });
+                  yield* appendLog(
+                    runDir(dir, runId),
+                    `go ${question.name} (${chosen}): given by the Project's Release policy (automatic) at ${Str.slice(0, 8)(shipping.head)} into ${panel.targetBranch}`,
+                  );
+                  const now = yield* nowIso;
+                  const mrs = Arr.map(claims, (one) => one.mr);
+                  const approvers = Arr.join(checked.standing.approvers, ",") || "none";
+                  yield* logPut(project.id, request, {
+                    at: now,
+                    kind: "acted",
+                    by: "host",
+                    act: {
+                      kind: "release_go",
+                      policy: "automatic",
+                      mr: id,
+                      head: shipping.head,
+                      target: panel.targetBranch,
+                      option: chosen,
+                      mrs,
+                      stack: mrs,
+                    },
+                    ...(task !== null && { task: task.id }),
+                    run: runId,
+                    why: "Project Release policy is automatic; merge Go given with current head, target, approvals and review proof",
+                    evidence: [
+                      `mr:${id}@${shipping.head}`,
+                      `target:${panel.targetBranch}`,
+                      `approvers:${approvers}`,
+                      "mergeable:yes",
+                      "review:ready",
+                    ],
+                    receipt: {
+                      request,
+                      state: "applied",
+                      note: `gave ${chosen} for ${id}`,
+                      run: runId,
+                      ...(task !== null && { task: task.id }),
+                    },
+                  });
+                  return chosen;
+                }),
+              ).pipe(Effect.orElseSucceed(() => null));
+              if (autoAnswered !== null) {
+                return autoAnswered;
+              }
+            }
+            yield* notify(runId, "needs-you", `${question.name}: ${question.prompt}`, {
+              key: `ask:${question.name}`,
+            });
+            return null;
+          }),
         asked: (runId) =>
           Effect.gen(function* () {
             const rows = yield* store.asked(runId);
@@ -7508,6 +7662,21 @@ export const hostLayer: (options: {
               );
             }).pipe(Effect.provideService(RunRecords, runRecords)),
           ).pipe(Effect.orDie),
+        releasePolicy: (runId) =>
+          under(
+            Effect.gen(function* () {
+              const row = yield* store.run(runId);
+              const task =
+                row?.task == null
+                  ? null
+                  : yield* readTask(row.task).pipe(Effect.orElseSucceed(() => null));
+              const project =
+                task?.project == null
+                  ? null
+                  : yield* readProject(task.project.id).pipe(Effect.orElseSucceed(() => null));
+              return releasePolicyOf(project);
+            }),
+          ).pipe(Effect.orElseSucceed(() => "manual" as const)),
         startedChild: (runId, invocation) =>
           store
             .run(`${runId}.${invocation}`)
@@ -8948,6 +9117,7 @@ export interface Generation {
   readonly fixedOutcome: string | null;
   readonly checkout: CheckoutKind;
   readonly closes?: "reported";
+  readonly shipsOnStart?: "merge_default" | "release" | "stage";
   readonly follows?: string;
   readonly slices?: true;
   readonly releaseSet?: string;
@@ -9547,6 +9717,7 @@ const makeRegistry: (
       hints,
       fixedOutcome: entry.metadata?.outcome?.fixed ?? null,
       closes: entry.metadata?.closes,
+      shipsOnStart: entry.metadata?.shipsOnStart,
       follows: entry.metadata?.follows,
       slices: entry.metadata?.slices,
       releaseSet: entry.metadata?.releaseSet,
@@ -12599,6 +12770,38 @@ const makeRegistry: (
       parent: options.parent ?? null,
       attachments: options.attachments,
     });
+    if (
+      generation.shipsOnStart === "release" &&
+      Predicate.isString(settled.input.mr) &&
+      settled.input.mr !== ""
+    ) {
+      yield* store.bindReleaseClaim(claimed.row.request, claimed.row.run);
+      const mrs = Arr.flatMap(Arr.map(Str.split(settled.input.mr, /[\s,]+/), Str.trim), (one) => {
+        const id = one === "" ? null : mrId(one);
+        return id === null ? [] : [id];
+      });
+      if (mrs.length > 0) {
+        const now = yield* nowIso;
+        const taskRow =
+          claimed.row.task === null
+            ? null
+            : yield* readTask(claimed.row.task).pipe(
+                Effect.provideContext(bun),
+                Effect.orElseSucceed(() => null),
+              );
+        yield* store.reconcileReleaseClaim(
+          Arr.map(mrs, (mr) => ({
+            mr,
+            project: taskRow?.project?.id ?? "",
+            task: claimed.row.task ?? claimed.row.run,
+            request: claimed.row.request,
+            run_id: claimed.row.run,
+            policy: "manual",
+            created_at: now,
+          })),
+        );
+      }
+    }
     yield* freezeApproved({
       dir,
       runId: claimed.row.run,

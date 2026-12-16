@@ -337,6 +337,26 @@ export interface StoreApi {
   readonly wake: (run: string, name: string, woke: Woke) => Effect.Effect<boolean>;
   readonly readTasks: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly unwatch: (run: string, name?: string) => Effect.Effect<boolean>;
+  readonly releaseClaims: (
+    mrs: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<ReleaseClaimRow>>;
+  readonly releaseClaimsByRun: (runId: string) => Effect.Effect<ReadonlyArray<ReleaseClaimRow>>;
+  readonly pendingReleaseClaims: Effect.Effect<ReadonlyArray<ReleaseClaimRow>>;
+  readonly claimRelease: (
+    rows: ReadonlyArray<ReleaseClaimRow>,
+  ) => Effect.Effect<ReadonlyArray<string>>;
+  readonly bindReleaseClaim: (request: string, runId: string) => Effect.Effect<void>;
+  readonly reconcileReleaseClaim: (rows: ReadonlyArray<ReleaseClaimRow>) => Effect.Effect<void>;
+}
+
+export interface ReleaseClaimRow {
+  readonly mr: string;
+  readonly project: string;
+  readonly task: string;
+  readonly request: string;
+  readonly run_id: string | null;
+  readonly policy: string;
+  readonly created_at: string;
 }
 
 export class Store extends Context.Service<Store, StoreApi>()("collie/Store") {}
@@ -910,6 +930,30 @@ export const migrations = (imports: {
     yield* sql`
       CREATE INDEX IF NOT EXISTS collie_proposals_manager ON collie_proposals (manager)
       WHERE manager IS NOT NULL
+    `;
+  }),
+  "66_release_claims": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_release_claims (
+        mr TEXT PRIMARY KEY,
+        project TEXT NOT NULL,
+        task TEXT NOT NULL,
+        request TEXT NOT NULL,
+        run_id TEXT,
+        policy TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_release_claims_project ON collie_release_claims (project)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_release_claims_run ON collie_release_claims (run_id)
+      WHERE run_id IS NOT NULL
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_release_claims_request ON collie_release_claims (request)
     `;
   }),
   "65_manager_pending": Effect.gen(function* () {
@@ -2932,6 +2976,69 @@ function makeStore(stateDir: string | undefined) {
           Effect.map((rows) => rows.length > 0),
           Effect.orDie,
         ),
+      releaseClaims: (mrs) =>
+        mrs.length === 0
+          ? Effect.succeed([])
+          : sql<ReleaseClaimRow>`
+              SELECT mr, project, task, request, run_id, policy, created_at
+              FROM collie_release_claims
+              WHERE mr IN ${sql.in(Arr.dedupe(mrs))}
+            `.pipe(Effect.orDie),
+      releaseClaimsByRun: (runId) =>
+        sql<ReleaseClaimRow>`
+          SELECT mr, project, task, request, run_id, policy, created_at
+          FROM collie_release_claims
+          WHERE run_id = ${runId}
+        `.pipe(Effect.orDie),
+      pendingReleaseClaims: sql<ReleaseClaimRow>`
+        SELECT mr, project, task, request, run_id, policy, created_at
+        FROM collie_release_claims
+        WHERE run_id IS NULL
+      `.pipe(Effect.orDie),
+      claimRelease: (rows) =>
+        rows.length === 0
+          ? Effect.succeed([])
+          : sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  const claimed: Array<string> = [];
+                  for (const row of rows) {
+                    const inserted = yield* sql<{ readonly mr: string }>`
+                      INSERT OR IGNORE INTO collie_release_claims
+                        (mr, project, task, request, run_id, policy, created_at)
+                      VALUES
+                        (${row.mr}, ${row.project}, ${row.task}, ${row.request}, ${row.run_id}, ${row.policy}, ${row.created_at})
+                      RETURNING mr
+                    `;
+                    if (inserted.length > 0) {
+                      claimed.push(row.mr);
+                    }
+                  }
+                  return claimed;
+                }),
+              )
+              .pipe(Effect.orDie),
+      bindReleaseClaim: (request, runId) =>
+        sql`
+          UPDATE collie_release_claims
+          SET run_id = ${runId}
+          WHERE request = ${request} AND run_id IS NULL
+        `.pipe(Effect.asVoid, Effect.orDie),
+      reconcileReleaseClaim: (rows) =>
+        rows.length === 0
+          ? Effect.void
+          : sql
+              .withTransaction(
+                Effect.forEach(rows, (row) =>
+                  sql`
+                    INSERT OR IGNORE INTO collie_release_claims
+                      (mr, project, task, request, run_id, policy, created_at)
+                    VALUES
+                      (${row.mr}, ${row.project}, ${row.task}, ${row.request}, ${row.run_id}, ${row.policy}, ${row.created_at})
+                  `.pipe(Effect.asVoid),
+                ),
+              )
+              .pipe(Effect.asVoid, Effect.orDie),
     };
     return returned;
   });

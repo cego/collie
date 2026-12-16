@@ -1,6 +1,7 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
 import { Clock, Config, Data, Duration, Effect, FileSystem, Semaphore, Stream } from "effect";
 import type { Path } from "effect";
 import type { TaskView, MrState, Reopened } from "./board-model";
@@ -15,17 +16,21 @@ import type { LiveHerd } from "./herds";
 import { landingNow } from "./landing";
 import { settleMerges } from "./merges";
 import { recordAudit } from "./audit";
-import { Started } from "./board-model";
+import { Started, mrIdProject, mrRefOf } from "./board-model";
 import { runDir } from "./engine";
 import type { HostServices, RegistryApi } from "./engine";
 import type { Context } from "effect";
-import type { MrPanels, Repair } from "./merges";
+import type { AutoRelease, AutoReleaseCandidate, MrPanels, Repair } from "./merges";
+import { forgeOf } from "./forge/forge";
+import { stackOrder } from "./releasing";
+import { logPut } from "./manager-log";
+import { discover, searchPath } from "./discovery";
 import { settleWatches } from "./mr-watch";
 import type { Watches } from "./mr-watch";
 import { startRequested } from "./review-requests";
 import type { Intake, Requested } from "./review-requests";
 import { recordWatchEvent } from "./watch-journal";
-import type { WatchRow } from "./store";
+import type { ReleaseClaimRow, StoreApi, WatchRow } from "./store";
 import { shell } from "./mr";
 import { append as appendNews, newsPath, read as readNews, retired, supersede } from "./news";
 import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember } from "./proactive";
@@ -407,6 +412,243 @@ export const repairOver = (
   return repair;
 };
 
+export const autoReleaseOver = (
+  registry: RegistryApi,
+  store: StoreApi,
+  env: PluginEnv,
+  hosted: Context.Context<HostServices>,
+) => {
+  const releaseWorkflowsFor = (project: string) =>
+    Effect.gen(function* () {
+      const found = yield* discover(
+        searchPath({ pluginRoot: env.pluginRoot, userDir: env.userDir, project }),
+      ).pipe(Effect.orElseSucceed(() => ({ entries: [], problems: [] })));
+      return Arr.flatMap(found.entries, (one) => (one.shipsOnStart === "release" ? [one.id] : []));
+    });
+
+  const landsOnDefault = (
+    candidates: ReadonlyArray<AutoReleaseCandidate>,
+    defaults: ReadonlyMap<string, string>,
+  ) => {
+    const bySource = new Map<string, AutoReleaseCandidate>();
+    for (const one of candidates) {
+      bySource.set(`${mrIdProject(one.id)}:${one.sourceBranch}`, one);
+    }
+    return Arr.filter(candidates, (start) => {
+      const repo = mrIdProject(start.id);
+      const defaultBranch = defaults.get(repo);
+      if (defaultBranch === undefined) {
+        return false;
+      }
+      const visited = new Set<string>();
+      let target = start.targetBranch;
+      while (target !== defaultBranch) {
+        const key = `${repo}:${target}`;
+        if (visited.has(key)) {
+          return false;
+        }
+        visited.add(key);
+        const blocker = bySource.get(key);
+        if (blocker === undefined) {
+          return false;
+        }
+        target = blocker.targetBranch;
+      }
+      return true;
+    });
+  };
+
+  const autoRelease: AutoRelease = (candidates) =>
+    Effect.gen(function* () {
+      const pending = yield* store.pendingReleaseClaims;
+      if (pending.length > 0) {
+        const byRequest = Arr.groupBy(pending, (row) => row.request);
+        for (const [request, rows] of Rec.toEntries(byRequest)) {
+          const first = rows[0];
+          if (first === undefined) {
+            continue;
+          }
+          const existing = yield* store.requested(request);
+          if (existing !== null) {
+            yield* store.bindReleaseClaim(request, existing.run);
+          }
+        }
+      }
+      if (candidates.length === 0) {
+        return;
+      }
+      const byTask = Arr.groupBy(candidates, (one) => one.taskId);
+      for (const [taskId, group] of Rec.toEntries(byTask)) {
+        const firstInGroup = group[0];
+        if (firstInGroup === undefined) {
+          continue;
+        }
+        const releaseWorkflows = new Set(yield* releaseWorkflowsFor(firstInGroup.owner.project));
+        const ids = Arr.map(group, (one) => one.id);
+        const existingClaims = yield* store.releaseClaims(ids);
+        const claimedIds = new Set(Arr.map(existingClaims, (row) => row.mr));
+        const unclaimed = Arr.filter(group, (one) => !claimedIds.has(one.id));
+        if (unclaimed.length === 0) {
+          continue;
+        }
+        const carriedByRelease = new Set<string>();
+        const toReconcile: Array<ReleaseClaimRow> = [];
+        const now = yield* nowIso;
+        for (const candidate of unclaimed) {
+          const carriers = yield* store.onMergeRequest(candidate.id);
+          const releaseCarrier = Option.getOrUndefined(
+            Arr.findFirst(carriers, (row) => releaseWorkflows.has(row.workflow)),
+          );
+          if (releaseCarrier !== undefined) {
+            carriedByRelease.add(candidate.id);
+            toReconcile.push({
+              mr: candidate.id,
+              project: candidate.projectId,
+              task: taskId,
+              request: releaseCarrier.request,
+              run_id: releaseCarrier.run,
+              policy: "manual",
+              created_at: now,
+            });
+          }
+        }
+        if (toReconcile.length > 0) {
+          yield* store.reconcileReleaseClaim(toReconcile);
+        }
+        const fresh = Arr.filter(unclaimed, (one) => !carriedByRelease.has(one.id));
+        if (fresh.length === 0) {
+          continue;
+        }
+        const defaults = new Map<string, string>();
+        for (const one of fresh) {
+          const repo = mrIdProject(one.id);
+          if (defaults.has(repo)) {
+            continue;
+          }
+          const ref = mrRefOf(`mr:${one.id}`);
+          if (ref === null) {
+            continue;
+          }
+          const read = yield* forgeOf(ref)
+            .defaultBranch(ref, one.cwd)
+            .pipe(Effect.orElseSucceed(() => ({ ok: false as const, reason: "unreadable" })));
+          if (read.ok) {
+            defaults.set(repo, read.value);
+          }
+        }
+        const eligible = landsOnDefault(fresh, defaults);
+        if (eligible.length === 0) {
+          continue;
+        }
+        const stacked = stackOrder(
+          Arr.map(eligible, (one) => ({
+            id: one.id,
+            source: one.sourceBranch,
+            target: one.targetBranch,
+          })),
+        );
+        if (stacked._tag !== "Ordered") {
+          continue;
+        }
+        const byId = new Map(Arr.map(eligible, (one) => [one.id, one] as const));
+        const ordered = Arr.flatMap(stacked.order, (one) => {
+          const found = byId.get(one.id);
+          return found === undefined ? [] : [found];
+        });
+        if (ordered.length === 0) {
+          continue;
+        }
+        const first = ordered[0]!;
+        const workflowId = [...releaseWorkflows][0] ?? null;
+        if (workflowId === null) {
+          continue;
+        }
+        const request = `auto-release:${taskId}:${Arr.join(
+          Arr.map(ordered, (one) => one.id),
+          ",",
+        )}`;
+        const newlyClaimed = yield* store.claimRelease(
+          Arr.map(ordered, (one) => ({
+            mr: one.id,
+            project: one.projectId,
+            task: taskId,
+            request,
+            run_id: null,
+            policy: "automatic",
+            created_at: now,
+          })),
+        );
+        if (newlyClaimed.length === 0) {
+          continue;
+        }
+        const claimedSet = new Set(newlyClaimed);
+        const finalOrdered = Arr.filter(ordered, (one) => claimedSet.has(one.id));
+        const generation = yield* registry.resolve({
+          project: first.owner.project,
+          id: workflowId,
+        });
+        const admitted = yield* registry.start({
+          generation,
+          request,
+          project: first.owner.project,
+          task: taskId,
+          input: {
+            mr: Arr.join(
+              Arr.map(finalOrdered, (one) => `mr:${one.id}`),
+              "\n",
+            ),
+          },
+        });
+        yield* store.bindReleaseClaim(request, admitted.runId);
+        if (admitted.fresh) {
+          yield* recordAudit(runDir(env.stateDir, admitted.runId), {
+            operation: "start",
+            request,
+            origin: "host",
+            reason: `Project Release policy is automatic for ${Arr.join(
+              Arr.map(finalOrdered, (one) => one.id),
+              ", ",
+            )}`,
+            result: Started,
+            value: admitted,
+          });
+          const mrs = Arr.map(finalOrdered, (one) => one.id);
+          const finishedRuns = Arr.dedupe(Arr.map(finalOrdered, (one) => `run:${one.owner.id}`));
+          yield* logPut(first.projectId, request, {
+            at: now,
+            kind: "acted",
+            by: "host",
+            act: {
+              kind: "release_start",
+              policy: "automatic",
+              mrs,
+              stack: mrs,
+              run: admitted.runId,
+            },
+            task: taskId,
+            run: admitted.runId,
+            why: "Project Release policy is automatic; started Release Run for finished merge requests in stack order",
+            evidence: [
+              ...finishedRuns,
+              ...Arr.map(finalOrdered, (one) => `mr:${one.id}@${one.head}`),
+            ],
+            receipt: {
+              request,
+              state: "applied",
+              note: `started ${admitted.runId}`,
+              run: admitted.runId,
+              task: taskId,
+            },
+          });
+        }
+      }
+    }).pipe(
+      Effect.provideContext(hosted),
+      Effect.catchCause((cause) => Effect.logWarning("could not start automatic release", cause)),
+    );
+  return autoRelease;
+};
+
 export const mergeWatch = <E, R>(opts: {
   readonly env: PluginEnv;
   readonly board: Effect.Effect<
@@ -419,6 +661,7 @@ export const mergeWatch = <E, R>(opts: {
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
   readonly watches: Watches;
   readonly repair?: Repair;
+  readonly autoRelease?: AutoRelease;
   readonly requested: Requested;
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
@@ -457,6 +700,7 @@ export const mergeWatch = <E, R>(opts: {
       runs,
       record: opts.record,
       repair: opts.repair,
+      autoRelease: opts.autoRelease,
       stop: opts.stop,
       gitlabHost,
       now: yield* Clock.currentTimeMillis,
@@ -522,6 +766,7 @@ export const sideJobs = <E, R>(opts: {
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
   readonly watches: Watches;
   readonly repair?: Repair;
+  readonly autoRelease?: AutoRelease;
   readonly requested: Requested;
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;

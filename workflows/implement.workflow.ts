@@ -262,6 +262,15 @@ const releasing = (delivered: {
       return mr;
     }
     if (delivered.then === "") {
+      const policy = yield* Activity.make({
+        name: "release-policy",
+        success: Schema.Literals(["manual", "automatic"]),
+        execute: host.releasePolicy(runId),
+      });
+      if (policy === "automatic") {
+        yield* forecast(delivery);
+        return mr;
+      }
       const merging = yield* Activity.make({
         name: "auto-merging",
         success: Schema.NullOr(Schema.String),

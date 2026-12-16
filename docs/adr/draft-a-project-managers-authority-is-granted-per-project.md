@@ -9,7 +9,9 @@ fills the seam its D10 left for the Manager's own record and limits, and settles
 [ADR-draft-news-wakes-the-project-that-owns-it](draft-news-wakes-the-project-that-owns-it.md)
 left open. It keeps the human's Go of
 [ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md),
-and makes it hold against a Manager's answer. It amends D1 of
+and makes it hold against a Manager's answer. The host can give the merge Go under
+[the Project's Release policy](draft-a-projects-finished-work-is-released-by-its-release-policy.md).
+It amends D1 of
 [ADR-draft-an-open-merge-request-is-staged-by-a-run-of-its-own](draft-an-open-merge-request-is-staged-by-a-run-of-its-own.md),
 whose start is its own request with no Go, for a Manager alone.
 
@@ -289,9 +291,10 @@ that merge request. A merge into the default branch stays locked (D2).
 
 ## Rejected
 
-- **A grant for Release or Stage.** It would let a model's judgement publish to
-  production or take stage; the operator has not granted it (open with them since
-  2026-12-09).
+- **A grant for Release or Stage.** Release is the Project's
+  [Release policy](draft-a-projects-finished-work-is-released-by-its-release-policy.md),
+  carried out by Collie; the operator gives production and Stage Gos. The Manager's grants
+  confer no authority to make that decision, and its locks stay unchanged.
 - **Telling a Release or Stage by its Workflow's name.** ADR-0029: the `shipping` mark
   and the definition's declaration say what a question or a start does.
 - **Checking only the two carry-out paths.** Most of the CLI's run controls call the
