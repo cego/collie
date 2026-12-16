@@ -52,9 +52,13 @@ runs:
         fi
         if [ "$RUN_SCRIPTS" = "true" ]; then
           bun install "${flags[@]}" $INSTALL_ARGS
+        elif [ "$INSTALL_DESKTOP" = "true" ]; then
+          bun install "${flags[@]}" --ignore-scripts $INSTALL_ARGS &
+          p1=$!
+          bun install --cwd desktop "${flags[@]}" --ignore-scripts &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
         else
           bun install "${flags[@]}" --ignore-scripts $INSTALL_ARGS
-          if [ "$INSTALL_DESKTOP" = "true" ]; then
-            bun install --cwd desktop "${flags[@]}" --ignore-scripts
-          fi
         fi
