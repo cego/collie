@@ -455,6 +455,8 @@ export class EntryError extends Schema.TaggedError<EntryError, { readonly brand:
 export const REFUSED_INPUT = "invalid_input";
 export const NEEDS_INPUT = "needs_input";
 
+const decodeInvokeResult = Schema.decodeUnknownOption(Schema.Struct({ runId: Schema.String }));
+
 // WARNING: a placement may have changed things outside Collie, which nothing here can prove either way.
 class PlacementUncertain extends Schema.TaggedError<
   PlacementUncertain,
@@ -7038,7 +7040,8 @@ export const hostLayer: (options: {
           ),
         mergeGoGrant: (asked) =>
           Effect.gen(function* () {
-            const deny = (reason: string): MergeGoGrant => ({ _tag: "NotGranted", reason });
+            const deny = (reason: string) =>
+              ({ _tag: "NotGranted", reason }) satisfies MergeGoGrant;
             if (!asked.mergeOnly) {
               return deny("this Run does more than merge");
             }
@@ -7070,15 +7073,13 @@ export const hostLayer: (options: {
                   Effect.orElseSucceed(() => []),
                 );
                 const invoked = Option.getOrUndefined(
-                  Arr.findFirst(
-                    parentLines,
-                    (line) =>
-                      line.operation === "invoke" &&
-                      typeof line.result === "object" &&
-                      line.result !== null &&
-                      "runId" in line.result &&
-                      line.result.runId === id,
-                  ),
+                  Arr.findFirst(parentLines, (line) => {
+                    if (line.operation !== "invoke") {
+                      return false;
+                    }
+                    const result = decodeInvokeResult(line.result);
+                    return Option.isSome(result) && result.value.runId === id;
+                  }),
                 );
                 if (invoked !== undefined) {
                   return invoked.actor.project ?? null;

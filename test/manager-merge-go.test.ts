@@ -73,7 +73,7 @@ const pushBranch = (checkout: string, base: string, branch: string, file: string
     yield* git(checkout, "push", "-q", "origin", `${branch}:${branch}`);
     yield* git(checkout, "checkout", "-q", "master");
     return sha;
-  });
+  }).pipe(Effect.orDie);
 
 const APPROVED_REVIEW = [
   { id: 1, author: "alice", state: "APPROVED" as const, at: "2026-12-16T10:00:00Z" },
@@ -85,30 +85,31 @@ const readyMr = (
   sourceBranch: string,
   head: string,
   overrides: Partial<FakeMr> = {},
-): FakeMr => ({
-  project: "github.com/cego/shop",
-  iid,
-  state: "open",
-  targetBranch,
-  sourceBranch,
-  head,
-  title: `Change ${iid}`,
-  author: "mk",
-  approved: true,
-  approvers: ["alice"],
-  reviews: APPROVED_REVIEW,
-  required: 1,
-  mergeable: "yes",
-  checks: [{ name: "ci", state: "passed" }],
-  ...overrides,
-});
+) =>
+  ({
+    project: "github.com/cego/shop",
+    iid,
+    state: "open",
+    targetBranch,
+    sourceBranch,
+    head,
+    title: `Change ${iid}`,
+    author: "mk",
+    approved: true,
+    approvers: ["alice"],
+    reviews: APPROVED_REVIEW,
+    required: 1,
+    mergeable: "yes",
+    checks: [{ name: "ci", state: "passed" }],
+    ...overrides,
+  }) satisfies FakeMr;
 
 const mergeWorld = Effect.fn("test.mergeWorld")(function* (
   world: World,
   core: FakeHc,
   buildMrs: (
     checkout: string,
-  ) => Effect.Effect<ReadonlyArray<FakeMr>, unknown, FileSystem.FileSystem>,
+  ) => Effect.Effect<ReadonlyArray<FakeMr>, never, FileSystem.FileSystem>,
   modelOverrides: Partial<ForgeModel> = {},
 ) {
   const { checkout, origin } = yield* shop(world);
@@ -159,7 +160,7 @@ const mergeWorld = Effect.fn("test.mergeWorld")(function* (
         port: 0,
         fetch: (req) => {
           const pathname = new URL(req.url).pathname;
-          if (pathname.endsWith("/projects")) {
+          if (Str.endsWith("/projects")(pathname)) {
             return Response.json([]);
           }
           return Response.json({ user_id: "mk" });
@@ -525,31 +526,27 @@ test("retargeted to default branch, final MR, another Project's shared branch, a
         let hOther = "";
         let hAgent = "";
         let hChat = "";
-        const { checkout, forge, client, human, manager, project } = yield* mergeWorld(
-          world,
-          core,
-          (cwd) =>
-            Effect.gen(function* () {
-              hRetarget = yield* pushBranch(cwd, SHARED, "mk/720", "retarget.ts");
-              hFinal = yield* pushBranch(cwd, "master", "mk/721", "final.ts");
-              hOther = yield* pushBranch(cwd, "master", "mk/722", "other.ts");
-              hAgent = yield* pushBranch(cwd, SHARED, "mk/723", "agent.ts");
-              hChat = yield* pushBranch(cwd, SHARED, "mk/724", "chat.ts");
-              return [
-                readyMr("720", SHARED, "mk/720", hRetarget, {
-                  approved: false,
-                  approvers: [],
-                  reviews: [],
-                  required: 1,
-                }),
-                readyMr("721", "master", "mk/721", hFinal),
-                readyMr("722", OTHER_SHARED, "mk/722", hOther),
-                readyMr("723", SHARED, "mk/723", hAgent),
-                readyMr("724", SHARED, "mk/724", hChat),
-              ];
-            }),
+        const { checkout, forge, client, human, manager } = yield* mergeWorld(world, core, (cwd) =>
+          Effect.gen(function* () {
+            hRetarget = yield* pushBranch(cwd, SHARED, "mk/720", "retarget.ts");
+            hFinal = yield* pushBranch(cwd, "master", "mk/721", "final.ts");
+            hOther = yield* pushBranch(cwd, "master", "mk/722", "other.ts");
+            hAgent = yield* pushBranch(cwd, SHARED, "mk/723", "agent.ts");
+            hChat = yield* pushBranch(cwd, SHARED, "mk/724", "chat.ts");
+            return [
+              readyMr("720", SHARED, "mk/720", hRetarget, {
+                approved: false,
+                approvers: [],
+                reviews: [],
+                required: 1,
+              }),
+              readyMr("721", "master", "mk/721", hFinal),
+              readyMr("722", OTHER_SHARED, "mk/722", hOther),
+              readyMr("723", SHARED, "mk/723", hAgent),
+              readyMr("724", SHARED, "mk/724", hChat),
+            ];
+          }),
         );
-        // Create another Project owning OTHER_SHARED on the same repo
         const otherProject = yield* created(human, "Search Team", "github.com/cego/shop");
         expect(
           (yield* acted(
@@ -559,7 +556,6 @@ test("retargeted to default branch, final MR, another Project's shared branch, a
           ))?.state,
         ).toBe("applied");
 
-        // 1. Retargeted to master after start (starts on SHARED waiting for approval, then retargeted + approved)
         const rRetarget =
           (yield* actAs(
             manager,
@@ -592,7 +588,6 @@ test("retargeted to default branch, final MR, another Project's shared branch, a
           ),
         });
 
-        // 2. Final MR targeting master
         const rFinal =
           (yield* actAs(
             manager,
@@ -605,7 +600,6 @@ test("retargeted to default branch, final MR, another Project's shared branch, a
             "m-final",
           ))?.run ?? "";
 
-        // 3. Shared branch of another Project
         const rOther =
           (yield* actAs(
             manager,
@@ -618,7 +612,6 @@ test("retargeted to default branch, final MR, another Project's shared branch, a
             "m-other",
           ))?.run ?? "";
 
-        // 4. Started by a Run's agent
         yield* registerAgent(
           { session: null, workspaceId: null, cwd: checkout },
           {
@@ -647,7 +640,6 @@ test("retargeted to default branch, final MR, another Project's shared branch, a
             "a-merge",
           ))?.run ?? "";
 
-        // 5. Started by Flock chat without the human's words
         const chatDoor = yield* doorAs(world, {
           frontDoor: "chat",
           conversation: "flock-1",

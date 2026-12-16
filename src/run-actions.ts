@@ -4651,7 +4651,7 @@ const startShips = (
   env: PluginEnv,
   cwd: string,
   workflow: string,
-  inputs?: Readonly<Record<string, unknown>>,
+  inputs?: Extract<Action, { readonly kind: "start" }>["inputs"],
 ) =>
   Effect.map(moduleFor({ ...env, cwd }, workflow), (found) => {
     if (found === null || !("shipsOnStart" in found) || found.shipsOnStart === undefined) {
