@@ -140,9 +140,61 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
     const reactivity = yield* Reactivity.Reactivity;
     const writes = yield* Semaphore.make(1);
     const active = new Map<string, { prior: string | null; executed: boolean }>();
+    const unreleased = new Map<string, string | null>();
     const unsaved = new Map<string, string>();
     const claimKey = (project: string, asker: string, request: string) =>
       stringifyJson([project, asker, request]);
+    const clearUnused = (
+      project: string,
+      asker: string,
+      unused: ReadonlyArray<string>,
+      retries: ReadonlyArray<string>,
+    ) =>
+      unused.length === 0 && retries.length === 0
+        ? Effect.void
+        : sql
+            .withTransaction(
+              Effect.gen(function* () {
+                if (unused.length > 0) {
+                  const deleted = yield* sql`
+                    DELETE FROM collie_manager_claims
+                    WHERE project = ${project} AND asker = ${asker} AND result IS NULL
+                      AND request IN ${sql.in(unused)}
+                    RETURNING request
+                  `;
+                  if (deleted.length !== unused.length) {
+                    return yield* Effect.die(
+                      new Error("Could not delete every unused Manager claim"),
+                    );
+                  }
+                }
+                if (retries.length > 0) {
+                  const updated = yield* sql`
+                    UPDATE collie_manager_claims SET holder = ''
+                    WHERE project = ${project} AND asker = ${asker}
+                      AND request IN ${sql.in(retries)} AND result IS NOT NULL
+                    RETURNING request
+                  `;
+                  if (updated.length !== retries.length) {
+                    return yield* Effect.die(
+                      new Error("Could not release every retried Manager claim"),
+                    );
+                  }
+                }
+              }),
+            )
+            .pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  for (const request of unused) {
+                    unreleased.delete(claimKey(project, asker, request));
+                  }
+                  for (const request of retries) {
+                    unreleased.delete(claimKey(project, asker, request));
+                  }
+                }),
+              ),
+            );
     // WARNING: read once per host, then kept by the writes, so a board build and a new entry read no log.
     let known: {
       readonly markers: Map<string, ManagerLogMarker>;
@@ -408,6 +460,15 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
           : writes
               .withPermits(1)(
                 Effect.gen(function* () {
+                  const staleUnused: Array<string> = [];
+                  const staleRetries: Array<string> = [];
+                  for (const request of Arr.dedupe(Arr.map(asks, (ask) => ask.request))) {
+                    const key = claimKey(project, asker, request);
+                    if (unreleased.has(key)) {
+                      (unreleased.get(key) === null ? staleUnused : staleRetries).push(request);
+                    }
+                  }
+                  yield* clearUnused(project, asker, staleUnused, staleRetries);
                   const rows = yield* sql<{
                     readonly request: string;
                     readonly act: string;
@@ -491,28 +552,16 @@ export const managerLogLayer = Layer.effect(ManagerLog)(
                 Effect.gen(function* () {
                   const unused: Array<string> = [];
                   const retries: Array<string> = [];
-                  for (const request of requests) {
+                  for (const request of Arr.dedupe(requests)) {
                     const key = claimKey(project, asker, request);
                     const claim = active.get(key);
                     active.delete(key);
                     if (claim !== undefined && !claim.executed) {
+                      unreleased.set(key, claim.prior);
                       (claim.prior === null ? unused : retries).push(request);
                     }
                   }
-                  if (unused.length > 0) {
-                    yield* sql`
-                      DELETE FROM collie_manager_claims
-                      WHERE project = ${project} AND asker = ${asker} AND result IS NULL
-                        AND request IN ${sql.in(unused)}
-                    `;
-                  }
-                  if (retries.length > 0) {
-                    yield* sql`
-                      UPDATE collie_manager_claims SET holder = ''
-                      WHERE project = ${project} AND asker = ${asker}
-                        AND request IN ${sql.in(retries)} AND result IS NOT NULL
-                    `;
-                  }
+                  yield* clearUnused(project, asker, unused, retries);
                 }),
               )
               .pipe(Effect.orDie),

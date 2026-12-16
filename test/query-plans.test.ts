@@ -832,10 +832,18 @@ test("a Manager log page reads by act time through its index, claims are read in
           ),
         );
         assertIndexed(
+          "ManagerLog.releaseUnused",
+          yield* explain(
+            sql,
+            `DELETE FROM collie_manager_claims WHERE project = ? AND asker = ? AND result IS NULL AND request IN (?, ?) RETURNING request`,
+            ["p", "manager:inst-1/p", "m-1:0", "m-1:1"],
+          ),
+        );
+        assertIndexed(
           "ManagerLog.releaseRetry",
           yield* explain(
             sql,
-            `UPDATE collie_manager_claims SET holder = '' WHERE project = ? AND asker = ? AND request IN (?, ?) AND result IS NOT NULL`,
+            `UPDATE collie_manager_claims SET holder = '' WHERE project = ? AND asker = ? AND request IN (?, ?) AND result IS NOT NULL RETURNING request`,
             ["p", "manager:inst-1/p", "m-1:0", "m-1:1"],
           ),
         );

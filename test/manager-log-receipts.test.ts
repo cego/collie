@@ -279,3 +279,79 @@ test("a retry after a log write failure keeps the original start and star with b
       }),
     ["attended.workflow.ts"],
   ));
+
+test("an unused fresh reservation stays recoverable when SQLite ignores or rejects its cleanup delete", () =>
+  proves(
+    "collie-manager-release-unused-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, project, start } = yield* managed(world, core);
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "ask" } }, "ask");
+        using db = hostDb(world.state);
+        db.run(
+          "CREATE TRIGGER ignore_delete BEFORE DELETE ON collie_manager_claims BEGIN SELECT RAISE(IGNORE); END",
+        );
+        expect((yield* Effect.exit(start("u-ignore")))._tag).toBe("Failure");
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "own" } }, "own-1");
+        expect((yield* Effect.exit(start("u-ignore")))._tag).toBe("Failure");
+        expect((yield* logOf(human, project)).count).toBe(0);
+        db.run("DROP TRIGGER ignore_delete");
+
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "ask" } }, "ask-2");
+        db.run(
+          "CREATE TRIGGER abort_delete BEFORE DELETE ON collie_manager_claims BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        );
+        expect((yield* Effect.exit(start("u-abort")))._tag).toBe("Failure");
+        db.run("DROP TRIGGER abort_delete");
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "own" } }, "own-2");
+
+        expect((yield* start("u-ignore"))?.state).toBe("applied");
+        expect((yield* start("u-abort"))?.state).toBe("applied");
+        expect((yield* logOf(human, project)).count).toBe(2);
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("an unused retry reservation stays recoverable when SQLite ignores or rejects its cleanup update", () =>
+  proves(
+    "collie-manager-release-retry-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { human, manager, project, task } = yield* managed(world, core);
+        const askStart = (request: string) =>
+          actAs(
+            manager,
+            { kind: "start", workflow: "missing", inputs: {}, task, workspace: world.project },
+            request,
+          );
+        expect((yield* askStart("r-ignore"))?.state).toBe("failed");
+        expect((yield* askStart("r-abort"))?.state).toBe("failed");
+
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "ask" } }, "ask");
+        using db = hostDb(world.state);
+        db.run(
+          "CREATE TRIGGER ignore_release BEFORE UPDATE ON collie_manager_claims WHEN NEW.holder = '' BEGIN SELECT RAISE(IGNORE); END",
+        );
+        expect((yield* Effect.exit(askStart("r-ignore")))._tag).toBe("Failure");
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "own" } }, "own-1");
+        expect((yield* Effect.exit(askStart("r-ignore")))._tag).toBe("Failure");
+        db.run("DROP TRIGGER ignore_release");
+
+        const reused = yield* actAs(manager, { kind: "project_star", project }, "r-ignore");
+        expect(reused?.state).toBe("skipped");
+        expect(reused?.note).toContain("r-ignore:0");
+        expect(reused?.note).not.toContain("unknown");
+        expect((yield* askStart("r-ignore"))?.state).toBe("failed");
+
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "ask" } }, "ask-2");
+        db.run(
+          "CREATE TRIGGER abort_release BEFORE UPDATE ON collie_manager_claims WHEN NEW.holder = '' BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        );
+        expect((yield* Effect.exit(askStart("r-abort")))._tag).toBe("Failure");
+        db.run("DROP TRIGGER abort_release");
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "own" } }, "own-2");
+
+        expect((yield* askStart("r-abort"))?.state).toBe("failed");
+      }),
+    ["attended.workflow.ts"],
+  ));
