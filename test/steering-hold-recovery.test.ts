@@ -1,15 +1,18 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, FileSystem, Layer } from "effect";
+import { Effect, FileSystem, Layer, Schema } from "effect";
 import type { Scope } from "effect";
 import { Agents, agentsLayer } from "../src/agents";
+import { recordAudit } from "../src/audit";
 import { HOLD, STOP } from "../src/controls";
 import { cancelQueued, keepQueued, readQueue } from "../src/delivery-queue";
 import { Registry, foundationLayer, registryLayer, runDir } from "../src/engine";
-import type { HostServices } from "../src/engine";
+import type { HostServices, RemoteProjectLookup, RemoteProjectResult } from "../src/engine";
+import { Host } from "../src/sdk";
 import { Herdr } from "../src/herdr";
 import { launchDir, recordLaunch } from "../src/launches";
 import type { PlatformServices } from "../src/platform";
+import type { ProjectRecord } from "../src/project";
 import type { Records } from "../src/records";
 import { pauseBefore, readStepSteering, reachPause } from "../src/step-steering";
 import { installFakeSkills } from "./support/defs";
@@ -41,6 +44,7 @@ const runEffect = <A, E>(effect: Effect.Effect<A, E, PlatformServices | Records>
 
 const hosted = <A, E>(
   run: Effect.Effect<A, E, Registry | HostServices | PlatformServices | Records | Scope.Scope>,
+  remoteProject?: RemoteProjectLookup,
 ) =>
   run.pipe(
     Effect.provide(
@@ -60,7 +64,13 @@ const hosted = <A, E>(
             collectMs: 60_000,
           }),
         ),
-        Layer.provideMerge(foundationLayer({ dir: env().stateDir, userDir: rig.userDir })),
+        Layer.provideMerge(
+          foundationLayer({
+            dir: env().stateDir,
+            userDir: rig.userDir,
+            ...(remoteProject !== undefined && { remoteProject }),
+          }),
+        ),
       ),
     ),
     Effect.scoped,
@@ -201,4 +211,77 @@ test("delivery queue settles gone-agent entries, preserves FIFO order, and suppo
         expect(Arr.map(ordered, (one) => one.request)).toEqual(["req-gone", "req-m1", "req-m2"]);
       }),
     ),
+  ));
+
+test("mergeGoGrant queries remoteProject for a Flock peer's Project instead of unconditionally denying another Machine", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const peerOwner = { installation: "peer-machine-a", id: "proj-remote" } as const;
+      const baseProject: ProjectRecord = {
+        id: "proj-remote",
+        name: "Remote Shop",
+        created_at: "2026-12-16T00:00:00Z",
+        grants: { merge_shared: "ask" },
+      };
+      let nextRemote: Effect.Effect<RemoteProjectResult> = Effect.succeed({
+        _tag: "Denied",
+        reason: "its Project's Machine peer-machine-a is not paired here",
+      });
+      yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const host = yield* Host;
+          const plain = yield* registry.load(`${fixtures}/plain.workflow.ts`);
+          const { runId } = yield* registry.start({
+            generation: plain,
+            request: "remote-merge-go-1",
+            project: rig.projectDir,
+            input: { note: "remote" },
+            text: {},
+            task: null,
+          });
+          yield* recordAudit(runDir(env().stateDir, runId), {
+            operation: "start",
+            request: "remote-merge-go-1",
+            origin: "agent",
+            project: peerOwner,
+            result: Schema.String,
+            value: runId,
+          });
+          const ask = () =>
+            host.mergeGoGrant({
+              runId,
+              cwd: rig.projectDir,
+              mrs: ["https://github.com/cego/shop/pull/42"],
+              head: "abc1234",
+              mergeOnly: true,
+            });
+
+          expect(yield* ask()).toEqual({
+            _tag: "NotGranted",
+            reason: "its Project's Machine peer-machine-a is not paired here",
+          });
+
+          nextRemote = Effect.succeed({ _tag: "Found", project: baseProject });
+          expect(yield* ask()).toEqual({
+            _tag: "NotGranted",
+            reason: "Remote Shop's merge_shared grant is set to ask",
+          });
+
+          nextRemote = Effect.succeed({
+            _tag: "Found",
+            project: {
+              ...baseProject,
+              grants: { merge_shared: "own" },
+              archived_at: "2026-12-16T01:00:00Z",
+            },
+          });
+          expect(yield* ask()).toEqual({
+            _tag: "NotGranted",
+            reason: "the Manager's Project is unavailable",
+          });
+        }),
+        () => nextRemote,
+      );
+    }),
   ));

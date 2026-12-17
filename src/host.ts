@@ -260,7 +260,7 @@ import { managerMemo, managerReport, managersMoved, wakeManager } from "./manage
 import { canonical } from "./canonical";
 import type { DoorReply } from "./manager-log";
 import { MANAGER_LOG, logMarkers, logPage, logPut } from "./manager-log";
-import { takeForwarded } from "./manager-forward";
+import { offerLogEntry, takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
@@ -362,6 +362,7 @@ import {
 } from "./steering";
 import {
   actorName,
+  AllowUnstartedProposalResume,
   answeredBy,
   guidanceListing,
   guidanceWaiting,
@@ -3626,12 +3627,44 @@ export const frontDoorHandlers = (
       type Carrying = ReturnType<typeof carryOut>;
       type Carried = Exit.Exit<Effect.Success<Carrying>, Effect.Error<Carrying>>;
       const carrying = new Map<string, Deferred.Deferred<Carried>>();
+      const carryingProposals = new Map<string, number>();
       const carryingKey = (proposal: string, request: string, pick: Picked) =>
         stringifyJson([proposal, request, pick.option ?? null, pick.words ?? null]);
       const carriedBy = (proposal: string, request: string, pick: Picked) => {
         const running = carrying.get(carryingKey(proposal, request, pick));
         return running === undefined ? null : Effect.flatten(Deferred.await(running));
       };
+      const carryProposal = (
+        proposal: string,
+        request: string,
+        pick: Picked,
+        run: () => Carrying,
+      ) =>
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const running = carriedBy(proposal, request, pick);
+            if (running !== null) {
+              return yield* running;
+            }
+            const active = carryingProposals.get(proposal) ?? 0;
+            const allowUnstarted = active === 0;
+            carryingProposals.set(proposal, active + 1);
+            const done = yield* Deferred.make<Carried>();
+            carrying.set(carryingKey(proposal, request, pick), done);
+            const exit = yield* Effect.exit(
+              run().pipe(Effect.provideService(AllowUnstartedProposalResume, allowUnstarted)),
+            );
+            const remaining = (carryingProposals.get(proposal) ?? 1) - 1;
+            if (remaining <= 0) {
+              carryingProposals.delete(proposal);
+            } else {
+              carryingProposals.set(proposal, remaining);
+            }
+            carrying.delete(carryingKey(proposal, request, pick));
+            yield* Deferred.succeed(done, exit);
+            return yield* exit;
+          }),
+        );
       // WARNING: In the host's scope: a caller that stops waiting leaves the control running.
       const controls = yield* Effect.scope;
       const controlling = new Map<
@@ -5185,31 +5218,18 @@ export const frontDoorHandlers = (
         confirm: ({ proposal, hash, request, text, skip, ...pick }, { client }) =>
           answeredOnce(proposal, hash, request, "confirmed", whoOf(client), pick, (file, lines) =>
             lines === null
-              ? Effect.uninterruptible(
-                  Effect.gen(function* () {
-                    const running = carriedBy(proposal, request, pick);
-                    if (running !== null) {
-                      return yield* running;
-                    }
-                    const done = yield* Deferred.make<Carried>();
-                    carrying.set(carryingKey(proposal, request, pick), done);
-                    const exit = yield* Effect.exit(
-                      carryOut(
-                        askerEnv(client),
-                        proposal,
-                        hash,
-                        { ...whoOf(client), requestId: request },
-                        false,
-                        text,
-                        skip,
-                        taskRuns,
-                        pick,
-                      ),
-                    );
-                    carrying.delete(carryingKey(proposal, request, pick));
-                    yield* Deferred.succeed(done, exit);
-                    return yield* exit;
-                  }),
+              ? carryProposal(proposal, request, pick, () =>
+                  carryOut(
+                    askerEnv(client),
+                    proposal,
+                    hash,
+                    { ...whoOf(client), requestId: request },
+                    false,
+                    text,
+                    skip,
+                    taskRuns,
+                    pick,
+                  ),
                 )
               : Effect.suspend(
                   () =>
@@ -5222,27 +5242,18 @@ export const frontDoorHandlers = (
                         (step) => step.state === "unknown" || step.note === "not_run",
                       );
                       if (hasIncomplete) {
-                        return yield* Effect.uninterruptible(
-                          Effect.gen(function* () {
-                            const done = yield* Deferred.make<Carried>();
-                            carrying.set(carryingKey(proposal, request, pick), done);
-                            const exit = yield* Effect.exit(
-                              carryOut(
-                                askerEnv(client),
-                                proposal,
-                                hash,
-                                { ...whoOf(client), requestId: request },
-                                false,
-                                text,
-                                skip,
-                                taskRuns,
-                                pick,
-                              ),
-                            );
-                            carrying.delete(carryingKey(proposal, request, pick));
-                            yield* Deferred.succeed(done, exit);
-                            return yield* exit;
-                          }),
+                        return yield* carryProposal(proposal, request, pick, () =>
+                          carryOut(
+                            askerEnv(client),
+                            proposal,
+                            hash,
+                            { ...whoOf(client), requestId: request },
+                            false,
+                            text,
+                            skip,
+                            taskRuns,
+                            pick,
+                          ),
                         );
                       }
                       const found = Option.getOrUndefined(
@@ -7439,6 +7450,78 @@ const own = (
                       },
                       readings: usage.readings,
                       messagePoll: seconds ? "1 second" : undefined,
+                      remoteProject: (owner) =>
+                        Effect.gen(function* () {
+                          const peer = Arr.findFirst(
+                            yield* peersOf(dir),
+                            (one) => one.installation === owner.installation,
+                          );
+                          if (Option.isNone(peer)) {
+                            return {
+                              _tag: "Denied" as const,
+                              reason: `its Project's Machine ${owner.installation} is not paired here`,
+                            };
+                          }
+                          const read = yield* Effect.scoped(
+                            connectPeer(dir, peer.value.name, {
+                              as: "host",
+                              client: machineName(),
+                              stamp,
+                            }).pipe(
+                              Effect.flatMap((remote) =>
+                                Effect.gen(function* () {
+                                  const identity = yield* remote.identity();
+                                  if (
+                                    identity.installation !== peer.value.installation ||
+                                    identity.installation === installation
+                                  ) {
+                                    const denied = {
+                                      _tag: "Denied" as const,
+                                      reason: `${peer.value.name} did not answer as its paired Machine`,
+                                    };
+                                    return denied;
+                                  }
+                                  const listed = yield* remote.projects();
+                                  const found = Option.getOrUndefined(
+                                    Arr.findFirst(listed, (one) => one.id === owner.id),
+                                  );
+                                  if (found === undefined) {
+                                    const missing = {
+                                      _tag: "Denied" as const,
+                                      reason: "the Manager's Project is unavailable",
+                                    };
+                                    return missing;
+                                  }
+                                  return { _tag: "Found" as const, project: found };
+                                }),
+                              ),
+                            ),
+                          ).pipe(
+                            Effect.timeoutOption("15 seconds"),
+                            Effect.map((got) =>
+                              Option.getOrElse(got, () => ({
+                                _tag: "Denied" as const,
+                                reason: `${peer.value.name} did not answer within 15 seconds`,
+                              })),
+                            ),
+                            Effect.catch((cause) =>
+                              Effect.succeed({
+                                _tag: "Denied" as const,
+                                reason: `${peer.value.name} could not be asked for its Project (${reason(cause)})`,
+                              }),
+                            ),
+                            Effect.provideContext(bun),
+                          );
+                          return read;
+                        }).pipe(Effect.provideContext(bun)),
+                      remoteManagerLog: (owner, request, entry) =>
+                        offerLogEntry(
+                          { ...env, stateDir: dir },
+                          installation,
+                          owner,
+                          request,
+                          entry,
+                        ).pipe(Effect.provideContext(bun), Effect.ignore),
                     },
                     writer,
                     checks,

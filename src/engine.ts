@@ -9,6 +9,7 @@ import {
   readProject,
   releasePolicyOf,
 } from "./project";
+import type { ProjectRecord, ProjectRef } from "./project";
 import { logPut } from "./manager-log";
 import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
@@ -237,7 +238,14 @@ import {
   recoveryLine,
 } from "./park-cause";
 import { healOn, healRequest, healerFor, passedOver } from "./heal";
-import type { Metrics, Solution, Answered, Controlled, MrRef } from "./board-model";
+import type {
+  Metrics,
+  Solution,
+  Answered,
+  Controlled,
+  ManagerLogEntry,
+  MrRef,
+} from "./board-model";
 import {
   forgeOfRef,
   mrId,
@@ -4677,6 +4685,18 @@ export const PinnedPublishHead = Context.Reference<string | undefined>("collie/P
   defaultValue: () => undefined,
 });
 
+export type RemoteProjectResult =
+  | { readonly _tag: "Found"; readonly project: ProjectRecord }
+  | { readonly _tag: "Denied"; readonly reason: string };
+
+export type RemoteProjectLookup = (ref: ProjectRef) => Effect.Effect<RemoteProjectResult>;
+
+export type RemoteManagerLogger = (
+  ref: ProjectRef,
+  request: string,
+  entry: Omit<ManagerLogEntry, "id">,
+) => Effect.Effect<void>;
+
 export const hostLayer: (options: {
   readonly dir: string;
   readonly userDir?: string;
@@ -4689,6 +4709,8 @@ export const hostLayer: (options: {
   readonly issuePrivacyBudget?: Duration.Input;
   readonly reviewPoll?: Duration.Input;
   readonly collectMs?: Duration.Input;
+  readonly remoteProject?: RemoteProjectLookup;
+  readonly remoteManagerLog?: RemoteManagerLogger;
 }) => Layer.Layer<
   Host | Notifier | Oversight | Reliance,
   never,
@@ -7403,18 +7425,18 @@ export const hostLayer: (options: {
                 const at = yield* nowIso;
                 const task = row?.task ?? undefined;
                 const workspace = row?.project ?? undefined;
-                const written = yield* logPut(granted.project.id, request, {
+                const entry = {
                   at,
-                  kind: "acted",
+                  kind: "acted" as const,
                   title: `Merged ${label} into ${grantedBranch}`,
-                  grant: "merge_shared",
+                  grant: "merge_shared" as const,
                   ...(task !== undefined && { task }),
                   run: asked.runId,
                   why: `The forge allowed the merge into ${grantedBranch}: ${approvals}; ${pipeline}`,
                   evidence: [mr, approvals, pipeline],
                   receipt: {
                     request,
-                    state: "applied",
+                    state: "applied" as const,
                     note: `Merged ${label} into ${grantedBranch} at ${Str.slice(0, 7)(outcome.sha)}`,
                     run: asked.runId,
                     ...(task !== undefined && { task }),
@@ -7425,20 +7447,25 @@ export const hostLayer: (options: {
                   undo: {
                     label: "Revert the merge",
                     action: {
-                      kind: "start",
+                      kind: "start" as const,
                       workflow: "revert-merge",
                       inputs: { mr },
                       ...(workspace !== undefined && { workspace }),
                       ...(task !== undefined && { task }),
                     },
                   },
-                });
-                const landed = yield* readLanding(runDir(dir, asked.runId));
-                if (landed !== null && landed.state === "landed") {
-                  yield* writeLanding(runDir(dir, asked.runId), {
-                    ...landed,
-                    manager: { entry: written.id, at: written.at },
-                  });
+                };
+                if (here !== undefined && granted.project.installation === here) {
+                  const written = yield* logPut(granted.project.id, request, entry);
+                  const landed = yield* readLanding(runDir(dir, asked.runId));
+                  if (landed !== null && landed.state === "landed") {
+                    yield* writeLanding(runDir(dir, asked.runId), {
+                      ...landed,
+                      manager: { entry: written.id, at: written.at },
+                    });
+                  }
+                } else if (options.remoteManagerLog !== undefined) {
+                  yield* options.remoteManagerLog(granted.project, request, entry);
                 }
               }
             }
@@ -7593,10 +7620,18 @@ export const hostLayer: (options: {
               );
             }
             const here = yield* hostInstallation(dir);
-            if (here === null || owner.installation !== here) {
+            let project: ProjectRecord | null;
+            if (here !== null && owner.installation === here) {
+              project = yield* readProject(owner.id);
+            } else if (options.remoteProject !== undefined) {
+              const remote = yield* options.remoteProject(owner);
+              if (remote._tag === "Denied") {
+                return deny(remote.reason);
+              }
+              project = remote.project;
+            } else {
               return deny("the Manager belongs to another Machine");
             }
-            const project = yield* readProject(owner.id);
             if (project === null || isArchived(project)) {
               return deny("the Manager's Project is unavailable");
             }
@@ -10074,6 +10109,8 @@ export const foundationLayer: (options: {
   readonly productionPoll?: Duration.Input;
   readonly issuePrivacyBudget?: Duration.Input;
   readonly reviewPoll?: Duration.Input;
+  readonly remoteProject?: RemoteProjectLookup;
+  readonly remoteManagerLog?: RemoteManagerLogger;
   readonly writer?: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>;
 }) => Layer.Layer<
   | Host

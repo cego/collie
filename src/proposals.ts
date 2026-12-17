@@ -386,10 +386,16 @@ const settledStepsOf = (lines: ReadonlyArray<ProposalLine>, id: string) => {
   return settled;
 };
 
+export const AllowUnstartedProposalResume = Context.Reference<boolean>(
+  "collie/AllowUnstartedProposalResume",
+  { defaultValue: () => false },
+);
+
 const remainingAfterCrash = (
   lines: ReadonlyArray<ProposalLine>,
   found: ProposalRecord,
   answer: Schema.Schema.Type<typeof SettledSchema>,
+  allowUnstarted = false,
 ) => {
   if (answer.kind !== "confirmed") {
     return false;
@@ -399,8 +405,11 @@ const remainingAfterCrash = (
   );
   const steps = selected === undefined ? found.actions : (selected.actions ?? []);
   const settled = settledStepsOf(lines, found.id);
-  if (settled.size === 0 || settled.size >= steps.length) {
+  if (steps.length === 0 || settled.size >= steps.length) {
     return false;
+  }
+  if (settled.size === 0) {
+    return allowUnstarted;
   }
   // WARNING: an ask_human or refusal stops carry-out cleanly and is never a crash to resume past.
   for (let index = 0; index < steps.length; index += 1) {
@@ -560,6 +569,7 @@ export function judgeConfirmation(
   currentVersions: ReadonlyMap<string, number>,
   edited?: string,
   pick: Picked = {},
+  allowUnstarted = false,
 ) {
   const found = Option.getOrUndefined(
     Arr.findFirst(
@@ -602,7 +612,8 @@ export function judgeConfirmation(
     doorIn(settled.by) !== "host" &&
     Option.isSome(latestSuggestion) &&
     latestSuggestion.value.id === id;
-  const resuming = settled !== undefined && remainingAfterCrash(lines, found, settled);
+  const resuming =
+    settled !== undefined && remainingAfterCrash(lines, found, settled, allowUnstarted);
   if (settled && !putOff && !resuming) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "not_pending",
@@ -632,7 +643,7 @@ export function judgeConfirmation(
     };
     return returned;
   }
-  if (lapsed(found, nowMs)) {
+  if (!resuming && lapsed(found, nowMs)) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "expired",
       detail: `"${id}" expired at ${found.expires_at}`,
@@ -697,8 +708,10 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
   currentVersions: ReadonlyMap<string, number>,
   edited?: string,
   pick: Picked = {},
+  allowUnstarted?: boolean,
 ) {
   const at = yield* nowIso;
+  const resumeUnstarted = allowUnstarted ?? (yield* AllowUnstartedProposalResume);
   return yield* atomically(
     Effect.gen(function* () {
       const judged = judgeConfirmation(
@@ -710,6 +723,7 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
         currentVersions,
         edited,
         pick,
+        resumeUnstarted,
       );
       if ("refused" in judged) {
         return judged;
