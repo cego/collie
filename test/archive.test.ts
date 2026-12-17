@@ -11,9 +11,11 @@ import * as Scheduler from "effect/Scheduler";
 import { CardRows, cardWrites } from "../src/card-rows";
 import type { Written } from "../src/card-rows";
 import { readEnv } from "../src/env";
+import { append as appendProposal, everyProposal } from "../src/proposals";
 import type { ProposalLine } from "../src/proposals";
 import { recordsLayer } from "../src/records";
-import { RUNNING_CHECK, RunRecords } from "../src/run-records";
+import { RUNNING_CHECK, RunRecords, STEPS } from "../src/run-records";
+import { recordLaunch } from "../src/launches";
 import type { Records } from "../src/records";
 import type { PlatformServices } from "../src/platform";
 import type { RunFacts } from "../src/runs";
@@ -694,3 +696,317 @@ test("a board pass reads the archive rows of its own Tasks, not every archived T
       expect(rowsReadSoFar() - before).toBeLessThan(500);
     }),
   ));
+
+const archivedBy = Effect.fn("archive.archivedBy")(function* (
+  dir: string,
+  env: ReturnType<typeof readEnv>,
+  by: "age" | "hand",
+  task = "task-1",
+  runId = "r1",
+) {
+  yield* writeTask({
+    id: task,
+    workspace: null,
+    label: "Handle duplicate refunds",
+    cwd: "/project",
+    herd: null,
+    created_at: "2026-09-14T08:00:00Z",
+    project: null,
+  });
+  const run = yield* finishedRun(dir, { id: runId, task });
+  const board = projector(env);
+  if (by === "age") {
+    yield* board.pass([run], A_DAY_LATER);
+  } else {
+    yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+    yield* registerRunExecutors();
+    expect(
+      yield* executorFor("task_archive")!(
+        { kind: "task_archive", task },
+        { origin: "cli", requestId: `q-archive-${task}-${by}` },
+        env,
+      ),
+    ).toMatchObject({ state: "applied" });
+  }
+  expect((yield* archivedNow).get(task)?.archived).not.toBeNull();
+  return { run, board };
+});
+
+for (const by of ["age", "hand"] as const) {
+  test(`a Run asking a decision unarchives its ${by}-archived Task onto the board`, () =>
+    runEffect(
+      inStore(
+        Effect.gen(function* () {
+          const { dir, env } = yield* scratch();
+          const store = yield* Store;
+          yield* store.admit(admission({}));
+          const { run, board } = yield* archivedBy(dir, env, by);
+          expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual([]);
+
+          yield* store.asking({
+            run: "r1",
+            decision: "ship",
+            prompt: "Ship this change?",
+            options: ["yes", "no"],
+          });
+
+          const revived = (yield* archivedNow).get("task-1");
+          expect(revived?.archived).toBeNull();
+          expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual(["r1"]);
+          const asking = Arr.map(yield* store.asked("r1"), (row) => ({
+            name: row.decision,
+            prompt: row.prompt,
+            options: [
+              { id: "yes", title: "Yes" },
+              { id: "no", title: "No" },
+            ],
+            asker: row.asker,
+          }));
+          const views = yield* board.pass(
+            [{ ...run, asking }],
+            Math.max(A_DAY_LATER, revived?.revived ?? 0) + HOUR_MS,
+          );
+          expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+          expect(views[0]?.decision?.text).toBe("Ship this change?");
+        }),
+      ),
+    ));
+
+  test(`a Run reopening a revised decision unarchives its ${by}-archived Task onto the board`, () =>
+    runEffect(
+      inStore(
+        Effect.gen(function* () {
+          const { dir, env } = yield* scratch();
+          const store = yield* Store;
+          yield* store.admit(admission({}));
+          yield* store.asking({
+            run: "r1",
+            decision: "ship",
+            prompt: "Ship this change?",
+            options: ["yes", "no"],
+          });
+          const superseded = yield* store.supersede({
+            run: "r1",
+            decision: "ship",
+            cause: "steered",
+            actor: { origin: "cli", requestId: `q-sup-${by}` },
+            agent: "builder",
+          });
+          expect(superseded._tag).toBe("accepted");
+          const messaged =
+            superseded._tag === "accepted" && superseded.row.messaged !== null
+              ? superseded.row.messaged
+              : [];
+          const { run, board } = yield* archivedBy(dir, env, by);
+          expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual([]);
+
+          expect(
+            yield* store.revise({
+              run: "r1",
+              decision: "ship",
+              name: "ship-r2",
+              messaged,
+            }),
+          ).toBe(true);
+
+          const revived = (yield* archivedNow).get("task-1");
+          expect(revived?.archived).toBeNull();
+          expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual(["r1"]);
+          const asking = Arr.flatMap(yield* store.asked("r1"), (row) =>
+            row.superseded === null && row.answer === null
+              ? [
+                  {
+                    name: row.decision,
+                    prompt: row.prompt,
+                    options: [
+                      { id: "yes", title: "Yes" },
+                      { id: "no", title: "No" },
+                    ],
+                    asker: row.asker,
+                  },
+                ]
+              : [],
+          );
+          const views = yield* board.pass(
+            [{ ...run, asking }],
+            Math.max(A_DAY_LATER, revived?.revived ?? 0) + HOUR_MS,
+          );
+          expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+          expect(views[0]?.decision?.text).toBe("Ship this change?");
+        }),
+      ),
+    ));
+
+  test(`a pending proposal targeting a Run unarchives its ${by}-archived Task; settling or declining does not`, () =>
+    runEffect(
+      inStore(
+        Effect.gen(function* () {
+          const { dir, env } = yield* scratch();
+          const store = yield* Store;
+          yield* store.admit(admission({}));
+          const { run, board } = yield* archivedBy(dir, env, by);
+
+          yield* appendProposal("j-1", {
+            kind: "confirmed",
+            id: "p-old",
+            at: "2026-09-15T11:00:00Z",
+            by: "mk",
+          });
+          yield* appendProposal("j-1", {
+            kind: "declined",
+            id: "p-old-2",
+            at: "2026-09-15T11:01:00Z",
+            by: "mk",
+          });
+          expect((yield* archivedNow).get("task-1")?.archived).not.toBeNull();
+
+          yield* appendProposal("j-1", { ...pending, id: `p-${by}` });
+
+          const revived = (yield* archivedNow).get("task-1");
+          expect(revived?.archived).toBeNull();
+          const views = yield* board.pass(
+            [run],
+            Math.max(A_DAY_LATER, revived?.revived ?? 0) + HOUR_MS,
+            { proposals: yield* everyProposal },
+          );
+          expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+        }),
+      ),
+    ));
+
+  test(`an escalation naming a Task unarchives its ${by}-archived Task onto the board`, () =>
+    runEffect(
+      inStore(
+        Effect.gen(function* () {
+          const { dir, env } = yield* scratch();
+          const store = yield* Store;
+          yield* store.admit(admission({}));
+          const { run, board } = yield* archivedBy(dir, env, by);
+
+          yield* appendProposal("j-esc", {
+            kind: "proposal",
+            id: `esc-${by}`,
+            created_at: "2026-09-15T11:00:00Z",
+            expires_at: "2026-09-20T11:00:00Z",
+            interpretation: "needs a human decision",
+            targets: [],
+            actions: [],
+            allowed_now: [],
+            intent_versions: {},
+            content_hash: "esc-hash",
+            by: "manager:m1",
+            state: "pending",
+            escalation: {
+              task: "task-1",
+              question: "Retry the migration?",
+              options: [{ id: "retry", title: "Retry", detail: "run it again" }],
+              revisions: {},
+            },
+          });
+
+          const revived = (yield* archivedNow).get("task-1");
+          expect(revived?.archived).toBeNull();
+          const views = yield* board.pass(
+            [run],
+            Math.max(A_DAY_LATER, revived?.revived ?? 0) + HOUR_MS,
+            { proposals: yield* everyProposal },
+          );
+          expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+        }),
+      ),
+    ));
+
+  test(`recording an agent launch unarchives its ${by}-archived Task onto the board`, () =>
+    runEffect(
+      inStore(
+        Effect.gen(function* () {
+          const { dir, env } = yield* scratch();
+          const store = yield* Store;
+          yield* store.admit(admission({}));
+          const { run, board } = yield* archivedBy(dir, env, by);
+
+          yield* recordLaunch({
+            agent: "builder-2",
+            output: "builder-2.json",
+            reused: false,
+            runId: "r1",
+            operation: "build",
+            role: "builder",
+            workflow: "implement",
+            harness: "claude",
+          });
+
+          const revived = (yield* archivedNow).get("task-1");
+          expect(revived?.archived).toBeNull();
+          const views = yield* board.pass(
+            [run],
+            Math.max(A_DAY_LATER, revived?.revived ?? 0) + HOUR_MS,
+          );
+          expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+        }),
+      ),
+    ));
+
+  test(`entering a workflow step unarchives its ${by}-archived Task onto the board`, () =>
+    runEffect(
+      inStore(
+        Effect.gen(function* () {
+          const { dir, env } = yield* scratch();
+          const store = yield* Store;
+          yield* store.admit(admission({}));
+          const { run, board } = yield* archivedBy(dir, env, by);
+
+          yield* RunRecords.use((records) =>
+            records.append("r1", STEPS, [
+              stringifyJson({
+                kind: "enter",
+                key: "build-2",
+                step: { id: "build" },
+                at: "2026-09-15T11:30:00.000Z",
+              }),
+            ]),
+          );
+
+          const revived = (yield* archivedNow).get("task-1");
+          expect(revived?.archived).toBeNull();
+          const views = yield* board.pass(
+            [run],
+            Math.max(A_DAY_LATER, revived?.revived ?? 0) + HOUR_MS,
+          );
+          expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+        }),
+      ),
+    ));
+
+  test(`starting a check unarchives its ${by}-archived Task; clearing a check does not`, () =>
+    runEffect(
+      inStore(
+        Effect.gen(function* () {
+          const { dir, env } = yield* scratch();
+          const store = yield* Store;
+          yield* store.admit(admission({}));
+          yield* RunRecords.use((records) =>
+            records.setControl(RUNNING_CHECK, "", "{}", "stale-check", "r1"),
+          );
+          const { run, board } = yield* archivedBy(dir, env, by);
+
+          yield* RunRecords.use((records) =>
+            records.setControl(RUNNING_CHECK, "", null, "stale-check", "r1"),
+          );
+          expect((yield* archivedNow).get("task-1")?.archived).not.toBeNull();
+
+          yield* RunRecords.use((records) =>
+            records.setControl(RUNNING_CHECK, "", "{}", "fresh-check", "r1"),
+          );
+
+          const revived = (yield* archivedNow).get("task-1");
+          expect(revived?.archived).toBeNull();
+          const views = yield* board.pass(
+            [run],
+            Math.max(A_DAY_LATER, revived?.revived ?? 0) + HOUR_MS,
+          );
+          expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+        }),
+      ),
+    ));
+}

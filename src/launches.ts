@@ -21,6 +21,7 @@ import { StepPlace } from "./steps";
 import { ClaudeSubagents } from "./subagents";
 import { HeldRecords, StoreWrites } from "./store-writes";
 import { markWorked } from "./run-records";
+import { reviveCardsOf } from "./archive";
 
 export const LaunchedIn = Schema.Struct({
   step: Schema.String,
@@ -221,8 +222,10 @@ export const launchesLayer = Layer.effect(Launches)(
           ON CONFLICT (run, stem) DO UPDATE SET record = excluded.record
         `.pipe(
           Effect.andThen(markWorked(launched.runId)),
+          Effect.andThen(reviveCardsOf([launched.runId])),
           sql.withTransaction,
           Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.provideService(Reactivity.Reactivity, reactivity),
           Effect.andThen(moved(launched.runId)),
           Effect.orDie,
         ),

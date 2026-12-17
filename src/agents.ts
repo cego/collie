@@ -3853,19 +3853,22 @@ const makeAgents: (
             yield* submitted(queued, sent);
           }
         }
-        const liveAgents = new Set(
-          Arr.flatMap([...(yield* launchesOfRuns(live)).values()], (launches) =>
-            Arr.map(launches, (one) => one.agent),
-          ),
-        );
-        const named = Arr.filter(
+        const named =
           agents === undefined
-            ? yield* fs
-                .readDirectory(yield* controlDir(host.env.stateDir, ""))
-                .pipe(Effect.orElseSucceed(() => []))
-            : [...agents],
-          (agent) => liveAgents.has(agent),
-        );
+            ? yield* Effect.gen(function* () {
+                const liveAgents = new Set(
+                  Arr.flatMap([...(yield* launchesOfRuns(live)).values()], (launches) =>
+                    Arr.map(launches, (one) => one.agent),
+                  ),
+                );
+                return Arr.filter(
+                  yield* fs
+                    .readDirectory(yield* controlDir(host.env.stateDir, ""))
+                    .pipe(Effect.orElseSucceed(() => [])),
+                  (agent) => liveAgents.has(agent),
+                );
+              })
+            : [...agents];
         yield* Effect.forEach(named, (agent) =>
           takeHarnessQuestions(host.env.stateDir, ports, agent).pipe(
             withQuestionPass(agent),

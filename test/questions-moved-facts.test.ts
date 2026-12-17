@@ -9,7 +9,8 @@ import { Herdr } from "../src/herdr";
 import { agentsLayer } from "../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../src/engine";
 import type { HostServices } from "../src/engine";
-import type { Store } from "../src/store";
+import { Store } from "../src/store";
+import { CardRows } from "../src/card-rows";
 import { launchDir, recordLaunch } from "../src/launches";
 import {
   AskedCall,
@@ -423,3 +424,29 @@ test("a hook's question reaches the host by its notice, and one the host could n
       }).pipe(Effect.ensuring(stopHost(world.state))),
     ["told.workflow.ts"],
   ));
+
+for (const by of ["age", "hand"] as const) {
+  test(`an agent of a ${by}-archived Task asking a harness question records it and unarchives the Task without reading unrelated Runs`, () =>
+    hosted(
+      Effect.gen(function* () {
+        const registry = yield* Registry;
+        const store = yield* Store;
+        const a = yield* liveRun(`archived-${by}`, ["a-1"]);
+        const b = yield* liveRun(`other-${by}`, ["b-1"]);
+        yield* asks("b-1", `toolu_b_${by}`, "Unrelated question?");
+        yield* CardRows.use((rows) =>
+          rows.write([], [], [{ task: a, at: 1000, ...(by === "hand" ? { by: "hand" } : {}) }]),
+        );
+        expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual([b]);
+
+        yield* asks("a-1", `toolu_a_${by}`, "Which database after archive?");
+        yield* registry.tendQuestions({ runs: [], agents: ["a-1"] });
+
+        expect(yield* tendedFor(a, "Which database after archive?")).toBe(true);
+        const card = (yield* CardRows.use((rows) => rows.archiveOf([a]))).get(a);
+        expect(card?.archived).toBeNull();
+        expect(Arr.map(yield* store.runs, (row) => row.run)).toContain(a);
+        expect(yield* tendedFor(b, "Unrelated question?")).toBe(false);
+      }),
+    ));
+}
