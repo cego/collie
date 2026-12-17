@@ -1018,6 +1018,28 @@ const syncedBranch = (run: RunFacts, wanted = false) =>
 const mrIdAt = (mr: string, run: RunFacts) =>
   Effect.map(syncedBranch(run, needsProject(mr)), (row) => mrIdWith(mr, row?.project ?? null));
 
+const repoOf = Effect.fnUntraced(function* (run: RunFacts, id: string | null = null) {
+  const row = yield* syncedBranch(run);
+  if (row?.project) {
+    return row.project;
+  }
+  if (id !== null) {
+    return mrIdProject(id);
+  }
+  const carried = yield* mrIdOf(run);
+  return carried === null ? null : mrIdProject(carried);
+});
+
+const sameRepo = (
+  a: Pick<RunFacts, "cwd" | "project">,
+  aRepo: string | null,
+  b: Pick<RunFacts, "cwd" | "project">,
+  bRepo: string | null,
+) =>
+  aRepo !== null && bRepo !== null
+    ? aRepo === bRepo
+    : (a.cwd !== "" && a.cwd === b.cwd) || (a.project !== "" && a.project === b.project);
+
 type CarriedMr = { run: RunFacts; id: string | null; mr: string | null };
 
 // WARNING: one entry per merge request a Run opened or targeted, so none it recorded is dropped.
@@ -1211,16 +1233,22 @@ const ledgerOf = Effect.fn("Board.ledgerOf")(function* (
         refRuns(line.ref, machine),
         Effect.fnUntraced(function* (word) {
           const target = runs.get(word);
-          if (target === undefined || cardOf.get(word) === card) {
+          if (target === undefined || target.id === run.id) {
             return false;
           }
           const other = yield* mrIdOf(target);
+          if (cardOf.get(word) === card) {
+            // WARNING: within one Task, only a branch-only Run hands its obligation on to a Run that carries a merge request; an MR stays owed by the Task.
+            return mrOf(run) === null && other !== null;
+          }
           if (carried !== null && other !== null) {
             return carried === other;
           }
           if (other === null) {
             return (
-              run.branch !== null && run.branch === target.branch && run.project === target.project
+              run.branch !== null &&
+              run.branch === target.branch &&
+              sameRepo(run, yield* repoOf(run, carried), target, yield* repoOf(target, null))
             );
           }
           // WARNING: `carried` is null for a branch-only Run and for one whose merge request has no id; mrOf tells them apart.
@@ -2088,27 +2116,50 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             effectiveStates.set(one.id, one.state);
           }
         }
-        const branchKey = (run: RunFacts) => `${run.project}\n${run.branch}`;
-        const withMr = new Set(
-          Arr.map(
-            Arr.filter(carried, (one) => one.mr !== null),
-            (one) => branchKey(one.run),
-          ),
+        const carriedWithRepo = yield* Effect.forEach(
+          carried,
+          Effect.fnUntraced(function* (one) {
+            return { ...one, repo: yield* repoOf(one.run, one.id) };
+          }),
         );
-        const branches = new Map<string, Array<string>>();
-        for (const one of carried) {
-          const key = branchKey(one.run);
+        const withMr = Arr.filter(carriedWithRepo, (one) => one.mr !== null);
+        const hasMr = (entry: (typeof carriedWithRepo)[number]) =>
+          entry.run.branch !== null &&
+          Arr.some(
+            withMr,
+            (other) =>
+              other.run.branch === entry.run.branch &&
+              sameRepo(entry.run, entry.repo, other.run, other.repo),
+          );
+        const branchGroups: Array<{
+          readonly members: Array<(typeof carriedWithRepo)[number]>;
+          readonly runs: Array<string>;
+        }> = [];
+        for (const one of carriedWithRepo) {
           if (
-            ((yield* branchOwed(one.run)) === null || withMr.has(key)) &&
+            ((yield* branchOwed(one.run)) === null || hasMr(one)) &&
             (one.mr === null || one.id !== null)
           ) {
             continue;
           }
-          const runs = branches.get(key) ?? [];
-          runs.push(one.run.id);
-          branches.set(key, runs);
+          const group = Arr.findFirst(
+            branchGroups,
+            (existing) =>
+              existing.members[0]!.run.branch === one.run.branch &&
+              Arr.some(existing.members, (member) =>
+                sameRepo(member.run, member.repo, one.run, one.repo),
+              ),
+          );
+          if (Option.isSome(group)) {
+            group.value.members.push(one);
+            if (!group.value.runs.includes(one.run.id)) {
+              group.value.runs.push(one.run.id);
+            }
+          } else {
+            branchGroups.push({ members: [one], runs: [one.run.id] });
+          }
         }
-        const unnamed = Arr.map([...branches.values()], (runs) =>
+        const unnamed = Arr.map(branchGroups, ({ runs }) =>
           settlementOf({ id: null, runs, forge: null, read: null, revived }, recorded, leader.id),
         );
         const settlements = [...Arr.map(fates, (one) => one.settlement), ...unnamed];
@@ -2134,11 +2185,13 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const owing =
           Arr.some(settlements, (one) => one.by === null) ||
           !Arr.every(everyRun, (run) => over(run, everyRun));
+        const mergedSettlements = Arr.filter(settlements, (one) => one.by === "merged");
+        const toldFrom = mergedSettlements.length > 0 ? mergedSettlements : settlements;
         const told =
           settlements.length === 0
             ? disposition
             : (Arr.filter(
-                Arr.map(settlements, (one) => one.line),
+                Arr.map(toldFrom, (one) => one.line),
                 (line) => line !== null,
               )
                 .sort((a, b) => epochMs(a.at) - epochMs(b.at))
