@@ -257,7 +257,11 @@ export const boardLookup = <A extends BoardRun>(runs: ReadonlyArray<A>) => {
 };
 
 interface BranchBoard extends BranchLookup {
-  readonly views: ReadonlyArray<Pick<TaskView, "id" | "revision" | "runs">>;
+  readonly views: ReadonlyArray<
+    Pick<TaskView, "id" | "revision" | "runs"> & {
+      readonly children?: TaskView["children"];
+    }
+  >;
 }
 
 export const gitSync = <E, R>(
@@ -295,7 +299,11 @@ export const gitSync = <E, R>(
         if (at !== null) {
           seen.set(view.id, at);
         }
-        for (const id of view.runs) {
+        const runIds = [
+          ...view.runs,
+          ...Arr.flatMap(view.children ?? [], (child) => (child.run === null ? [] : [child.run])),
+        ];
+        for (const id of runIds) {
           const run = board.run(id);
           if (run === undefined) {
             continue;

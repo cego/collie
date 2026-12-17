@@ -574,6 +574,7 @@ const branchPath = (branch: string) => Str.split(branch, "/");
 interface Listed {
   path: string;
   branch: string | null;
+  prunable?: boolean;
 }
 
 const gitWorktrees = Effect.fn("worktree.gitWorktrees")(function* (
@@ -603,6 +604,7 @@ const gitWorktrees = Effect.fn("worktree.gitWorktrees")(function* (
         ),
       ),
     );
+    const prunable = /^prunable(?:\s|$)/m.test(block);
     checkouts.push({
       path: at,
       branch:
@@ -611,12 +613,34 @@ const gitWorktrees = Effect.fn("worktree.gitWorktrees")(function* (
             pipe_(present_________, Str.replace(/^refs\/heads\//, "")),
           ),
         ) ?? null,
+      ...(prunable && { prunable: true }),
     });
   }
   // WARNING: git lists the main worktree first, the one repository command that survives removing a checkout.
   const repo = checkouts[0]?.path;
   return repo === undefined ? null : { repo, checkouts };
 });
+
+const liveCheckout = (
+  checkout: Listed,
+  run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
+  repo: string,
+) =>
+  Effect.gen(function* () {
+    if (checkout.prunable === true) {
+      return false;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    if (yield* fs.exists(checkout.path).pipe(Effect.orElseSucceed(() => true))) {
+      return true;
+    }
+    // WARNING: a synthetic test checkout may not exist on disk while real git marks a missing worktree prunable or fails rev-parse inside it.
+    const real = yield* run("git", ["rev-parse", "--git-dir"], repo).pipe(
+      Effect.map((res) => res.code === 0 && Str.trim(res.stdout) !== ""),
+      Effect.orElseSucceed(() => false),
+    );
+    return !real;
+  });
 
 // WARNING: a checkout's basename is its branch or nothing, never the repository's name.
 export const repositoryName = Effect.fn("worktree.repositoryName")(function* (
@@ -686,7 +710,7 @@ const cutBranchCheckout = Effect.fn("worktree.cutBranchCheckout")(function* (opt
   run: Runner<ChildProcessSpawner.ChildProcessSpawner>;
 }) {
   const { run, branch } = opts;
-  const listing = yield* gitWorktrees(run, opts.repo);
+  let listing = yield* gitWorktrees(run, opts.repo);
   if (!listing) {
     return { refused: `${opts.repo} is not a git checkout` };
   }
@@ -694,7 +718,18 @@ const cutBranchCheckout = Effect.fn("worktree.cutBranchCheckout")(function* (opt
     Arr.findFirst(listing.checkouts, (checkout) => checkout.branch === branch),
   );
   if (existing) {
-    return { path: existing.path, created: false, passed: [] };
+    if (yield* liveCheckout(existing, run, opts.repo)) {
+      return { path: existing.path, created: false, passed: [] };
+    }
+    // WARNING: git still registers a vanished/moved worktree as owning the branch until pruned.
+    yield* run("git", ["worktree", "prune"], opts.repo);
+    listing = (yield* gitWorktrees(run, opts.repo)) ?? listing;
+    const afterPrune = Option.getOrUndefined(
+      Arr.findFirst(listing.checkouts, (checkout) => checkout.branch === branch),
+    );
+    if (afterPrune && (yield* liveCheckout(afterPrune, run, opts.repo))) {
+      return { path: afterPrune.path, created: false, passed: [] };
+    }
   }
 
   const slot = yield* freeSlot({ ...opts, listing });
@@ -1258,7 +1293,10 @@ export const checkoutRefusal = Effect.fn("worktree.checkoutRefusal")(function* (
   if (!listing) {
     return `no worktree for ${plan.branch}: ${opts.cwd} is not a git checkout`;
   }
-  if (Arr.some(listing.checkouts, (checkout) => checkout.branch === plan.branch)) {
+  const existing = Option.getOrUndefined(
+    Arr.findFirst(listing.checkouts, (checkout) => checkout.branch === plan.branch),
+  );
+  if (existing !== undefined && (yield* liveCheckout(existing, shell, listing.repo))) {
     return null;
   }
   const first = path.join(
@@ -1303,6 +1341,32 @@ export interface Settling {
 
 // WARNING: keyed by project and branch: a branch name means nothing outside its repository.
 export const onBranch = (project: string, branch: string) => `${project}\n${branch}`;
+
+const branchKeysOf = (keys: ReadonlyArray<string>, branch: string) =>
+  Arr.map(Arr.dedupe(Arr.filter(keys, (key) => key !== "")), (key) => onBranch(key, branch));
+
+const anyOwedOn = (settling: Settling, keys: ReadonlyArray<string>, branch: string) =>
+  Arr.some(branchKeysOf(keys, branch), (key) => settling.owedOn.has(key));
+
+const firstLandedOn = (settling: Settling, keys: ReadonlyArray<string>, branch: string) => {
+  for (const key of branchKeysOf(keys, branch)) {
+    const found = settling.landedOn.get(key);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+};
+
+const firstOpenOn = (settling: Settling, keys: ReadonlyArray<string>, branch: string) => {
+  for (const key of branchKeysOf(keys, branch)) {
+    const found = settling.openOn.get(key);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+};
 
 export const NOTHING_SETTLING: Settling = {
   owedAt: new Set(),
@@ -1446,13 +1510,12 @@ const settled = Effect.fn("worktree.settled")(function* (
     run: Runner<ChildProcessSpawner.ChildProcessSpawner>;
     settling: Settling;
     project: string;
+    repos?: ReadonlyArray<string>;
   },
 ) {
   const { run, settling } = opts;
-  if (
-    settling.owedAt.has(worktree.path) ||
-    settling.owedOn.has(onBranch(opts.project, worktree.branch))
-  ) {
+  const repoKeys = [opts.project, ...(opts.repos ?? [])];
+  if (settling.owedAt.has(worktree.path) || anyOwedOn(settling, repoKeys, worktree.branch)) {
     return keepIt("its Task still owes work");
   }
   const dirty = yield* run("git", ["status", "--porcelain"], worktree.path);
@@ -1464,8 +1527,7 @@ const settled = Effect.fn("worktree.settled")(function* (
   }
 
   const landed =
-    settling.landedAt.get(worktree.path) ??
-    settling.landedOn.get(onBranch(opts.project, worktree.branch));
+    settling.landedAt.get(worktree.path) ?? firstLandedOn(settling, repoKeys, worktree.branch);
   const upstream = yield* upstreamRemote(worktree, run);
   const unpushed = yield* unpushedWork(worktree, run, upstream, landed?.heads ?? []);
   if (unpushed) {
@@ -1499,15 +1561,17 @@ const landedBy = Effect.fn("worktree.landedBy")(function* (
     run: Runner<ChildProcessSpawner.ChildProcessSpawner>;
     settling: Settling;
     project: string;
+    repos?: ReadonlyArray<string>;
   },
 ) {
-  if (opts.settling.owedOn.has(onBranch(opts.project, worktree.branch))) {
+  const repoKeys = [opts.project, ...(opts.repos ?? [])];
+  if (anyOwedOn(opts.settling, repoKeys, worktree.branch)) {
     return keepIt("its Task still owes work");
   }
   if (landed !== undefined) {
     return settledBecause(landed.why);
   }
-  const open = opts.settling.openOn.get(onBranch(opts.project, worktree.branch));
+  const open = firstOpenOn(opts.settling, repoKeys, worktree.branch);
   if (open !== undefined) {
     return keepIt(`${open} is still open`);
   }
@@ -1606,9 +1670,10 @@ function fromRuns(
       worktree?.path ??
       Option.getOrUndefined(Arr.findFirst(roaming, (path) => inside(path, run.cwd)));
     // WARNING: a stopped or failed Run can resume in its checkout until its work lands.
+    const branch = run.branch ?? run.worktree?.branch ?? "";
     const landed =
       (run.worktree !== null && settling.landedAt.has(run.worktree.path)) ||
-      settling.landedOn.has(onBranch(run.project, run.branch ?? run.worktree?.branch ?? ""));
+      firstLandedOn(settling, [run.project, run.cwd], branch) !== undefined;
     const resumable =
       (run.state === "stopped" || (run.state === "failed" && !roaming.includes(at ?? ""))) &&
       !landed;
@@ -1766,6 +1831,14 @@ const prune = Effect.fn("worktree.prune")(function* (
     };
   }
 
+  const remoteSlug = yield* projectHere(repo, run).pipe(
+    Effect.map((slug) => (slug === null ? null : Str.toLowerCase(slug))),
+    Effect.orElseSucceed(() => null),
+  );
+  const repoKeys = Arr.filter(
+    [repo, remoteSlug],
+    (key): key is string => key !== null && key !== "",
+  );
   for (const worktree of due) {
     const name = nameOf(worktree);
     const verdict = yield* settled(worktree, {
@@ -1774,6 +1847,7 @@ const prune = Effect.fn("worktree.prune")(function* (
       run,
       settling,
       project: projects.get(worktree.path) ?? "",
+      repos: repoKeys,
     });
     if (opts.dryRun === true && verdict.keep === undefined) {
       judged.push({ path: worktree.path, why: verdict.why, removed: false });
