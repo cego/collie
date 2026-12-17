@@ -2277,6 +2277,27 @@ test("GitHub liveTier and deployed classify compound production and staging envi
     }),
   ));
 
+test("hostless GitLab projects preserve their owner/name path in threadRepo / descends", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fake = fakeForge(
+        "gitlab",
+        model("gitlab", {
+          loggedIn: ["gitlab.com"],
+          mrs: [mr("gitlab", { project: "gitlab.com/group/app", head: HEAD })],
+          ancestry: { [HEAD]: ["ancestor-sha"] },
+        }),
+      );
+      const result = yield* gitlab
+        .descends({ project: "group/app", iid: "30" }, "ancestor-sha", HEAD, "/w", fake.run)
+        .pipe(Effect.provide(fake.layer));
+      expect(result).toEqual({ ok: true, value: true });
+      expect(
+        Arr.some(fake.requests, (req) => pipe(req.url, Str.includes("/projects/group%2Fapp/"))),
+      ).toBe(true);
+    }),
+  ));
+
 test("each fake answers the same on PATH, logs what it got, and keeps what was posted", () =>
   runEffect(
     Effect.gen(function* () {

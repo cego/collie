@@ -2775,6 +2775,7 @@ const MR_TARGET = /^mr:(?:([^\s,]*)([!#]))?(\d+)$/;
 const MR_URL =
   /^(?:https?:\/\/)?(?:(github\.com\/[^/\s]+\/[^/\s]+)\/pull|([^/\s]+\/.+?)\/-\/merge_requests)\/(\d+)(?:[/?#]|$)/i;
 const MR_SHORT = /^([\w.-]+\/[\w.-]+)#(\d+)$/;
+const MR_QUALIFIED = /^([^/\s]+\.[^/\s]+\/[^\s,]+?)([!#])(\d+)$/;
 
 export function readMrRef(text: string, typedIn?: { readonly project: string | null }) {
   const said = Str.trim(text);
@@ -2790,6 +2791,12 @@ export function readMrRef(text: string, typedIn?: { readonly project: string | n
   const url = readMrUrl(said);
   if (url) {
     return url;
+  }
+  const qualified = MR_QUALIFIED.exec(said);
+  if (qualified) {
+    const [, project, sign, iid] = qualified;
+    const ref = { project: project!, iid: iid! };
+    return (sign === "#") === (forgeOfRef(ref) === "github") ? ref : null;
   }
   const short = MR_SHORT.exec(said);
   if (short) {
