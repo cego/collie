@@ -1492,3 +1492,91 @@ test("a job missing while the forge has not said whether it can merge is waited 
       1000,
     ),
   ));
+
+test("ciJob exits immediately when the MR moved forward past head or ended instead of hanging for 2 hours", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const NEWER = "ffffffffffffffffffffffffffffffffffffffff";
+      const { asked, at } = yield* waiting("passed", MR, NEWER);
+      const movedForge = fakeForge("gitlab", {
+        installed: true,
+        loggedIn: [FORGE_HOST.gitlab],
+        login: "me",
+        mrs: [
+          {
+            project: PROJECT.gitlab,
+            iid: "31",
+            state: "open",
+            head: NEWER,
+            targetBranch: "main",
+            jobs: [{ name: "nuxi-typecheck", state: "passed" }],
+          },
+        ],
+        ancestry: { [NEWER]: [at] },
+      });
+      const moved = yield* read({ ...asked, run: movedForge.run }, movedForge);
+      expect(moved).toMatchObject({
+        unproved: expect.stringContaining(`moved to ${pipe_(NEWER, Str.slice(0, 12))}`),
+      });
+
+      const { asked: closedAsked, forge: closedForge } = yield* waiting(
+        "passed",
+        MR,
+        "an-older-head",
+        { state: "closed" },
+      );
+      const closed = yield* read(closedAsked, closedForge);
+      expect(closed).toMatchObject({
+        unproved: expect.stringContaining("merge request is closed"),
+      });
+    }),
+  ));
+
+test("ci-job-absent park clears when a new commit moves the MR head or the MR ends", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const NEWER = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+      const { asked, at, root, forge } = yield* waiting("pending", MR, NEWER, { jobs: [] });
+      yield* rememberCiTarget(`${root}/runs/r1`, {
+        head: at,
+        job: "nuxi-typecheck",
+        mr: MR,
+        cwd: asked.cwd,
+      });
+      const moved = yield* recheckPark(
+        {
+          runId: "r1",
+          cwd: asked.cwd,
+          branch: "main",
+          mr: MR,
+          park: { cause: "ci-job-absent", kind: "rechecks" },
+        },
+        root,
+        { agentList: () => Effect.die("CI rechecks must not ask core") },
+      ).pipe(Effect.provide(forgeHttpTest(asked.run, forge.fetch)));
+      expect(moved).toMatchObject({ cleared: true, error: false });
+      expect(moved.note).toContain(NEWER);
+
+      const { asked: closedAsked, at: closedAt, root: closedRoot, forge: closedForge } =
+        yield* waiting("pending", MR, undefined, { state: "merged", jobs: [] });
+      yield* rememberCiTarget(`${closedRoot}/runs/r2`, {
+        head: closedAt,
+        job: "nuxi-typecheck",
+        mr: MR,
+        cwd: closedAsked.cwd,
+      });
+      const merged = yield* recheckPark(
+        {
+          runId: "r2",
+          cwd: closedAsked.cwd,
+          branch: "main",
+          mr: MR,
+          park: { cause: "ci-job-absent", kind: "rechecks" },
+        },
+        closedRoot,
+        { agentList: () => Effect.die("CI rechecks must not ask core") },
+      ).pipe(Effect.provide(forgeHttpTest(closedAsked.run, closedForge.fetch)));
+      expect(merged).toMatchObject({ cleared: true, error: false });
+      expect(merged.note).toContain("merged");
+    }),
+  ));

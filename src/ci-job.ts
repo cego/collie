@@ -22,6 +22,7 @@ import type { VerifySpec } from "./verify-spec";
 import type { Control } from "./controls";
 
 export const CI_POLL = Duration.seconds(30);
+export const HEAD_LAG_BOUND = Duration.minutes(2);
 // WARNING: matches the default Output budget; change them together.
 export const CI_BOUND = Duration.hours(2);
 
@@ -244,6 +245,18 @@ export const ciJob = Effect.fn("CiJob.read")(function* <R>(asked: {
       if (!read.ok) {
         return unproved(`could not be read: ${read.reason}`);
       }
+      if (read.head !== head) {
+        const review = yield* forge.readReview(ref, cwd, asked.run);
+        if (review.ok && review.state !== "open") {
+          return unproved(`the merge request is ${review.state}`);
+        }
+        if (read.head !== "") {
+          const moved = yield* forge.descends(ref, head, read.head, cwd, asked.run);
+          if (moved.ok && moved.value) {
+            return unproved(`the merge request moved to ${pipe_(read.head, Str.slice(0, 12))}`);
+          }
+        }
+      }
       // WARNING: pending may mean the forge has not seen the push or retry yet, or the MR moved on without this checkout.
       let state =
         read.head !== head ||
@@ -395,7 +408,16 @@ export const ciJob = Effect.fn("CiJob.read")(function* <R>(asked: {
       if (!asked.wait && retried === null) {
         return unproved(`is ${state}`, state, read.url, log);
       }
-      if ((yield* Clock.currentTimeMillis) - began >= Duration.toMillis(CI_BOUND)) {
+      const elapsed = (yield* Clock.currentTimeMillis) - began;
+      if (read.head !== head && elapsed >= Duration.toMillis(HEAD_LAG_BOUND)) {
+        return unproved(
+          `the merge request is still at ${pipe_(read.head, Str.slice(0, 12)) || "another commit"} after 2 minutes`,
+          state,
+          read.url,
+          log,
+        );
+      }
+      if (elapsed >= Duration.toMillis(CI_BOUND)) {
         return unproved(`is still ${state} after 2 hours`, state, read.url, log);
       }
       if (!waiting) {
