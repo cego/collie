@@ -8,6 +8,48 @@ import { hostInstallation } from "../src/project";
 import { until } from "./support/host";
 import { proves } from "./support/world";
 import type { World } from "./support/world";
+import { acted, created, shop } from "./shared-branches.test-utils";
+
+const SHIPPING_GO = `import { ask, defineWorkflow } from "collie";
+import { Effect, Schema } from "effect";
+
+export default defineWorkflow({
+  id: "shipping-go",
+  input: Schema.Struct({ declaration: Schema.String }),
+  hints: { declaration: "goal" },
+  output: Schema.String,
+  run: ({ input }) =>
+    Effect.gen(function* () {
+      const shipping: unknown = JSON.parse(input.declaration);
+      return yield* ask({
+        name: "ship",
+        options: [{ id: "go", recommended: true }, "stop"],
+        // @ts-expect-error Exercise validation of declarations arriving from untyped modules.
+        shipping,
+      });
+    }),
+});
+`;
+
+const TWO_ASKS = `import { ask, defineWorkflow } from "collie";
+import { Effect, Schema } from "effect";
+
+export default defineWorkflow({
+  id: "two-asks",
+  output: Schema.String,
+  run: () =>
+    Effect.map(
+      Effect.all(
+        [
+          ask({ name: "first", options: ["a"] }),
+          ask({ name: "second", options: ["b"] }),
+        ],
+        { concurrency: "unbounded" },
+      ),
+      ([first, second]) => \`\${first}:\${second}\`,
+    ),
+});
+`;
 
 const SHIPS_HERE = `import { defineWorkflow } from "collie";
 import { Effect, Schema } from "effect";
@@ -241,4 +283,149 @@ test("a Manager's implicit follow-up into a Workflow that ships on start is refu
         expect(door).toContain("ship with no further Go");
       }),
     ["ship-follow.workflow.ts"],
+  ));
+
+test("a Manager answering a merge shipping Go into a shared branch obeys merge_shared and keeps default branch locked", () =>
+  proves(
+    "collie-manager-merge-shared-go-",
+    (world) =>
+      Effect.gen(function* () {
+        const { checkout } = yield* shop(world);
+        const client = yield* connect(world.state);
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project = yield* created(human, "Shop", "github.com/cego/shop");
+        expect(
+          (yield* acted(
+            human,
+            { kind: "project_shared_branch", project, name: "Checkout v2" },
+            "sb-1",
+          ))?.state,
+        ).toBe("applied");
+        const task =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Merge into shared branch", project },
+            "t-1",
+          ))?.task ?? "";
+        const manager = yield* doorAs(world, {
+          frontDoor: "agent",
+          project: { installation, id: project },
+        });
+        const startShip = (declaration: string, request: string) =>
+          Effect.gen(function* () {
+            const run = (yield* human.start({
+              project: checkout,
+              id: "shipping-go",
+              request,
+              input: { declaration },
+              task,
+            })).runId;
+            yield* until(
+              () => client.run({ runId: run }).pipe(Effect.orDie),
+              (view) =>
+                Arr.some(view?.waiting ?? [], (one) => one.name === "ship" && one.answer === null),
+            );
+            return run;
+          });
+
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(`${checkout}/.collie/workflows`, { recursive: true });
+        yield* fs.writeFileString(
+          `${checkout}/.collie/workflows/shipping-go.workflow.ts`,
+          SHIPPING_GO,
+        );
+
+        const runShared = yield* startShip(
+          JSON.stringify({ action: "merge", head: "abc123", target: "feature/checkout-v2" }),
+          "s-shared-own",
+        );
+        const allowed = yield* actAs(
+          manager,
+          { kind: "answer", run: runShared, choiceId: "ship", answer: "go" },
+          "m-shared-own",
+        );
+        expect(allowed?.state).toBe("applied");
+
+        yield* actAs(
+          human,
+          { kind: "manager_set", project, grants: { merge_shared: "ask" } },
+          "h-ask",
+        );
+        const runSharedAsk = yield* startShip(
+          JSON.stringify({ action: "merge", head: "abc123", target: "feature/checkout-v2" }),
+          "s-shared-ask",
+        );
+        const refusedShared = yield* actAs(
+          manager,
+          { kind: "answer", run: runSharedAsk, choiceId: "ship", answer: "go" },
+          "m-shared-ask",
+        );
+        expect(refusedShared?.state).toBe("skipped");
+        expect(refusedShared?.note).toContain("merge_shared grant is set to Ask me");
+
+        yield* actAs(
+          human,
+          { kind: "manager_set", project, grants: { merge_shared: "own" } },
+          "h-own",
+        );
+        const runMaster = yield* startShip(
+          JSON.stringify({ action: "merge", head: "abc123", target: "master" }),
+          "s-master",
+        );
+        const refusedMaster = yield* actAs(
+          manager,
+          { kind: "answer", run: runMaster, choiceId: "ship", answer: "go" },
+          "m-master",
+        );
+        expect(refusedMaster?.state).toBe("skipped");
+        expect(refusedMaster?.note).toContain("merge_default");
+      }),
+    ["shipping-go.workflow.ts"],
+  ));
+
+test("act admits answering a second concurrent open question and empty choiceId when one question remains", () =>
+  proves(
+    "collie-answer-multi-choice-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(`${world.project}/.collie/workflows`, { recursive: true });
+        yield* fs.writeFileString(
+          `${world.project}/.collie/workflows/two-asks.workflow.ts`,
+          TWO_ASKS,
+        );
+        const client = yield* connect(world.state);
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const run = (yield* human.start({
+          project: world.project,
+          id: "two-asks",
+          request: "start-two",
+          input: {},
+        })).runId;
+        yield* until(
+          () => client.run({ runId: run }).pipe(Effect.orDie),
+          (view) => (view?.waiting?.filter((one) => one.answer === null).length ?? 0) === 2,
+        );
+
+        const second = yield* actAs(
+          human,
+          { kind: "answer", run, choiceId: "second", answer: "b" },
+          "a-second",
+        );
+        expect(second?.state).toBe("applied");
+
+        const first = yield* actAs(
+          human,
+          { kind: "answer", run, choiceId: "", answer: "a" },
+          "a-first-empty",
+        );
+        expect(first?.state).toBe("applied");
+
+        yield* until(
+          () => client.run({ runId: run }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete",
+        );
+      }),
+    [],
   ));

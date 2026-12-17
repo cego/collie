@@ -93,3 +93,39 @@ test("a former Manager's own follow-up cannot act on a Task moved out of its Pro
       }).pipe(Effect.orDie),
     ["attended.workflow.ts"],
   ));
+
+test("a Manager cannot act on another Project via project-bearing actions", () =>
+  proves(
+    "collie-authority-cross-project-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* connect(world.state);
+        const door = yield* frontDoor(socketOf(world.state));
+        type Door = typeof door;
+        const act = (via: Door, action: JsonObject, request: string) =>
+          via.act({ actions: [action], request }).pipe(Effect.map((done) => done[0]));
+        const payments =
+          (yield* act(door, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const ledger =
+          (yield* act(door, { kind: "project_create", name: "Ledger" }, "p-2"))?.project ?? "";
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const paymentsManager = yield* frontDoor(socketOf(world.state));
+        yield* paymentsManager.declare({
+          frontDoor: "agent",
+          project: { installation, id: payments },
+        });
+
+        for (const [index, action] of [
+          { kind: "manager_set", project: ledger, grants: { start: "ask" } },
+          { kind: "commitment_open", project: ledger, text: "Cross-project promise" },
+          { kind: "project_describe", project: ledger, text: "Hijacked" },
+          { kind: "create_task", project: ledger, instruction: "Hijacked task" },
+        ].entries()) {
+          const outcome = yield* act(paymentsManager, action, `cross-${index}`);
+          expect(outcome?.state).toBe("skipped");
+          expect(outcome?.note).toContain(`Project ${ledger} is not this Manager's Project`);
+        }
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    [],
+  ));
