@@ -178,7 +178,10 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
               WHERE i.workspace = ${workspace}
                 AND i.issue IN ${sql.in(issues)}
                 AND i.task NOT IN (SELECT task FROM collie_forgotten_tasks)
-              ORDER BY i.issue, (a.archived_at IS NULL) DESC, i.seq DESC
+              ORDER BY
+                i.issue,
+                (a.archived_at IS NULL) DESC,
+                CASE WHEN a.archived_at IS NULL THEN i.seq ELSE -i.seq END ASC
             `.pipe(
               Effect.map((rows) => {
                 const seen = new Set<string>();

@@ -587,6 +587,7 @@ export default defineWorkflow({
         );
         expect(started?.state).toBe("skipped");
         expect(started?.note).toContain("start grant");
+        expect(yield* fs.exists(`${world.state}/task-chats/${task}/plans/rev-1`)).toBe(false);
         const intaked = yield* actAs(
           manager,
           { kind: "issue_intake", project, issue: "42" },

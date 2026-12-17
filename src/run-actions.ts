@@ -2646,7 +2646,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       }
       const outcome = yield* rotateManager(env, project.id, "asked");
       if (outcome === "paused") {
-        return failed(`${project.name}'s Manager is paused; resume it to rotate`);
+        return {
+          state: "applied" as const,
+          note: `${project.name}'s Manager is paused; starts a fresh session when resumed`,
+          project: project.id,
+        };
       }
       if (outcome === "out_of_usage") {
         return failed(
@@ -4874,30 +4878,28 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
       question.shipping.target !== undefined &&
       manager !== undefined
     ) {
-      const here = yield* hostInstallation(env.stateDir);
-      if (here !== null && manager.installation === here) {
-        const project = yield* readProject(manager.id);
-        if (project !== null && !isArchived(project) && project.repository !== undefined) {
-          const run = yield* findRun(env, action.run);
-          const repoFromMr = run?.mr != null ? (mrRefOf(run.mr)?.project ?? null) : null;
-          const repoFromCheckout =
-            repoFromMr !== null || run === null
-              ? null
-              : yield* forgeIdentity(env, run.cwd).pipe(
-                  Effect.map((id) => ("error" in id ? null : id.repository)),
-                  Effect.orElseSucceed(() => null),
-                );
-          const repository = repoFromMr ?? repoFromCheckout ?? project.repository;
-          const def =
-            run === null
-              ? null
-              : yield* defaultBase(shell, run.cwd).pipe(Effect.orElseSucceed(() => null));
-          if (
-            (def === null || question.shipping.target !== def) &&
-            sharedNamed([project], repository, question.shipping.target) !== null
-          ) {
-            sharedMerge = true;
-          }
+      const found = yield* projectAt(env, manager);
+      const project = found !== null && found !== "unavailable" ? found.project : null;
+      if (project !== null && !isArchived(project) && project.repository !== undefined) {
+        const run = yield* findRun(env, action.run);
+        const repoFromMr = run?.mr != null ? (mrRefOf(run.mr)?.project ?? null) : null;
+        const repoFromCheckout =
+          repoFromMr !== null || run === null
+            ? null
+            : yield* forgeIdentity(env, run.cwd).pipe(
+                Effect.map((id) => ("error" in id ? null : id.repository)),
+                Effect.orElseSucceed(() => null),
+              );
+        const repository = repoFromMr ?? repoFromCheckout ?? project.repository;
+        const def =
+          run === null
+            ? null
+            : yield* defaultBase(shell, run.cwd).pipe(Effect.orElseSucceed(() => null));
+        if (
+          (def === null || question.shipping.target !== def) &&
+          sharedNamed([project], repository, question.shipping.target) !== null
+        ) {
+          sharedMerge = true;
         }
       }
     }
@@ -4939,14 +4941,14 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
   if ("project" in action && isString(action.project) && action.project !== manager.id) {
     return `Project ${action.project} is not this Manager's Project (${manager.id}), so its Manager cannot act on it on its own. Nothing was done.`;
   }
-  if (
-    action.kind === "task_file" &&
-    Arr.some(
+  if (action.kind === "task_file") {
+    const crossDestination = Arr.findFirst(
       action.filings,
-      (one) => one.installation !== undefined && one.installation !== manager.installation,
-    )
-  ) {
-    return `task_file targets another Machine, so this Manager cannot act on it on its own. Nothing was done.`;
+      (one) => one.project !== undefined && !sameProject(one.project, manager),
+    );
+    if (Option.isSome(crossDestination)) {
+      return `Project ${crossDestination.value.project!.id} is not this Manager's Project (${manager.id}), so its Manager cannot file Tasks into it on its own. Nothing was done.`;
+    }
   }
   const ran =
     "run" in action && isString(action.run)
@@ -5348,6 +5350,7 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
   const bound = proposal?.card?.revision ?? proposal?.escalation?.revisions[run.id];
   const here = bound === undefined ? null : yield* fingerprint(run.cwd);
   const now = here === null ? null : revisionOf(here);
+  const pendingChoices = Arr.map(run.asking, (one) => one.name);
   const pendingChoice =
     action.kind !== "answer"
       ? (run.asking[0]?.name ?? null)
@@ -5363,9 +5366,10 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
           ) ??
           run.asking[0]?.name ??
           null);
-  return admit(action, {
+  const ctx = {
     run: { id: run.id, status: run.state },
     pendingChoice,
+    pendingChoices,
     incarnation:
       agent === null
         ? null
@@ -5374,13 +5378,15 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
     intentVersion: intent?.version ?? null,
     proposedIntentVersion: proposal?.intent_versions[run.id] ?? null,
     revision: bound === undefined || now === null ? null : { card: bound, now },
-  });
+  };
+  return admit(action, ctx);
 });
 
 function emptyAdmission() {
   return {
     run: null,
     pendingChoice: null,
+    pendingChoices: Arr.empty<string>(),
     incarnation: null,
     proposedIncarnation: null,
     intentVersion: null,

@@ -1035,7 +1035,7 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("a forge read that fails keeps the pending suggestion the human may still confirm", () =>
+  test("a forge read that fails keeps the pending suggestion, refuses confirm while unreadable, and confirms once readable again", () =>
     hosting(mergedPull({ environments: production(MERGED) }), "github", (host, faked) =>
       Effect.gen(function* () {
         const { door, payments, proposal, hash } = yield* finishedIssues(host, false);
@@ -1045,6 +1045,16 @@ export const register = (share: number) => {
         );
         expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({ id: proposal, hash });
         const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+        const refused = yield* operator
+          .confirm({ proposal, hash, request: "move-while-down" })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({
+          refused: "not_current",
+          detail: expect.stringContaining("PAY-1 is no longer finished"),
+        });
+        expect(linearState(1)?.name).toBe("Todo");
+
+        yield* faked.set(mergedPull({ environments: production(MERGED) }));
         const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
         expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
       }),

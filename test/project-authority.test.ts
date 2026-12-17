@@ -126,6 +126,34 @@ test("a Manager cannot act on another Project via project-bearing actions", () =
           expect(outcome?.state).toBe("skipped");
           expect(outcome?.note).toContain(`Project ${ledger} is not this Manager's Project`);
         }
+
+        const ownTask =
+          (yield* act(
+            door,
+            { kind: "create_task", instruction: "Owned by Payments", project: payments },
+            "t-own",
+          ))?.task ?? "";
+        const moveToLedger = yield* act(
+          paymentsManager,
+          {
+            kind: "task_file",
+            filings: [{ task: ownTask, project: { installation, id: ledger } }],
+          },
+          "cross-file-same-machine",
+        );
+        expect(moveToLedger?.state).toBe("skipped");
+        expect(moveToLedger?.note).toContain(`Project ${ledger} is not this Manager's Project`);
+
+        const moveToRemote = yield* act(
+          paymentsManager,
+          {
+            kind: "task_file",
+            filings: [{ task: ownTask, project: { installation: "other-machine", id: payments } }],
+          },
+          "cross-file-remote-machine",
+        );
+        expect(moveToRemote?.state).toBe("skipped");
+        expect(moveToRemote?.note).toContain("cannot file Tasks into it on its own");
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     [],

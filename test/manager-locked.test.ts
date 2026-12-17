@@ -409,6 +409,13 @@ test("act admits answering a second concurrent open question and empty choiceId 
           (view) => Arr.filter(view?.waiting ?? [], (one) => one.answer === null).length === 2,
         );
 
+        const ambiguous = yield* actAs(
+          human,
+          { kind: "answer", run, choiceId: "", answer: "a" },
+          "a-ambiguous-empty",
+        );
+        expect(ambiguous?.state).toBe("skipped");
+
         const second = yield* actAs(
           human,
           { kind: "answer", run, choiceId: "second", answer: "b" },

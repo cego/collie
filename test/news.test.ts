@@ -344,6 +344,7 @@ test("trim preserves live unread items and dedup past KEEP lines and serializes 
         text: "Old unread escalation",
         significance: "decision",
       });
+      yield* settle(file, "escalation:p-old", "read", "flock@pc");
       for (let n = 0; n < KEEP + 25; n++) {
         const key = `r${n}:ended`;
         yield* append(file, { key, run: `r${n}`, text: `Run r${n} ended.` });
@@ -351,6 +352,9 @@ test("trim preserves live unread items and dedup past KEEP lines and serializes 
       }
       const lines = yield* read(file);
       expect(Arr.map(pending(lines, NATIVE, Infinity).items, (one) => one.key)).toContain(
+        "escalation:p-old",
+      );
+      expect(Arr.map(pending(lines, "flock@pc", Infinity).items, (one) => one.key)).not.toContain(
         "escalation:p-old",
       );
       expect(

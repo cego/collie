@@ -371,11 +371,15 @@ export const wakeManagerDetailed = (
             ? choice.firstOut
             : undefined;
         yield* remember(project, { outOfUsage });
+        if (policy.paused === true) {
+          const paused: DetailedWakeOutcome = "paused";
+          return paused;
+        }
         if (outOfUsage !== undefined) {
           const waits: DetailedWakeOutcome = "out_of_usage";
           return waits;
         }
-        if (by === "rotate" && live === undefined && policy.paused !== true) {
+        if (by === "rotate" && live === undefined) {
           yield* remember(project, { pending: undefined });
           const stopped: DetailedWakeOutcome = "not_running";
           return stopped;
@@ -393,7 +397,7 @@ export const wakeManagerDetailed = (
           yield* remember(project, { pending: undefined });
         }
         const outcome: DetailedWakeOutcome =
-          asked === undefined || policy.paused === true
+          asked === undefined
             ? yield* decide(project, by, policy, held.items, live)
             : busy(live?.status)
               ? "held"
@@ -609,8 +613,13 @@ export const rotateManager = Effect.fn("ManagerWake.rotateManager")(function* (
   cause: "asked" | "setting",
 ) {
   yield* recall(env.stateDir, project);
+  const previous = memos.get(project)?.pending;
   yield* remember(project, { pending: cause });
-  return yield* wakeManagerDetailed(env, project, "rotate");
+  const outcome = yield* wakeManagerDetailed(env, project, "rotate");
+  if (cause === "asked" && outcome === "out_of_usage") {
+    yield* remember(project, { pending: previous });
+  }
+  return outcome;
 });
 
 const DAY = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" });

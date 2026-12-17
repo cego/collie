@@ -181,7 +181,7 @@ test("a Task's journal on its issue is its own updates in the order they were ma
     }).pipe(Effect.provide(recordsAt(stateDir))),
   ));
 
-test("taken resolves the latest live intake row and admit never resurrects a forgotten seq=1 Task", () =>
+test("taken prefers live intake rows over archived ones, falls back to the latest archived row, and admit never resurrects a forgotten seq=1 Task", () =>
   runEffect(
     Effect.gen(function* () {
       const index = yield* LinearIndex;
@@ -192,12 +192,17 @@ test("taken resolves the latest live intake row and admit never resurrects a for
       expect(second).toMatchObject({ task: "task-2", seq: 2, made: true });
 
       expect(yield* index.taken("org-cego", ["issue-1"])).toEqual([
+        { issue: "issue-1", installation: "inst-1", task: "task-1" },
+      ]);
+
+      yield* sql`INSERT INTO collie_archive (task, archived_at, revived_at) VALUES ('task-1', 1000, NULL)`;
+      expect(yield* index.taken("org-cego", ["issue-1"])).toEqual([
         { issue: "issue-1", installation: "inst-0", task: "task-2" },
       ]);
 
-      yield* sql`INSERT INTO collie_archive (task, archived_at, revived_at) VALUES ('task-2', 1000, NULL)`;
+      yield* sql`INSERT INTO collie_archive (task, archived_at, revived_at) VALUES ('task-2', 2000, NULL)`;
       expect(yield* index.taken("org-cego", ["issue-1"])).toEqual([
-        { issue: "issue-1", installation: "inst-1", task: "task-1" },
+        { issue: "issue-1", installation: "inst-0", task: "task-2" },
       ]);
 
       yield* sql`INSERT INTO collie_forgotten_tasks (task) VALUES ('task-1'), ('task-2')`;

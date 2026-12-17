@@ -373,8 +373,8 @@ test("manager_rotate reports paused and not-running states accurately instead of
 
         yield* act(world, { kind: "manager_set", project, paused: true }, "pause-1");
         const paused = yield* act(world, { kind: "manager_rotate", project }, "rot-2");
-        expect(paused?.state).toBe("failed");
-        expect(paused?.note).toContain("paused; resume it to rotate");
+        expect(paused?.state).toBe("applied");
+        expect(paused?.note).toContain("is paused; starts a fresh session when resumed");
       }),
     [],
   ));

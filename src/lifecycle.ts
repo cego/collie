@@ -2037,7 +2037,7 @@ export const proposeActions: (
   };
   const allActions =
     options.escalate !== undefined && !Predicate.isString(options.escalate)
-      ? Arr.flatMap(options.escalate.options, (one) => one.actions ?? [])
+      ? [...options.actions, ...Arr.flatMap(options.escalate.options, (one) => one.actions ?? [])]
       : options.actions;
   const firstRun = Option.getOrUndefined(
     Arr.findFirst(
