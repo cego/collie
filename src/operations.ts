@@ -30,7 +30,7 @@ import { PLAN_DIR } from "./run-detail";
 import { tailed } from "./views";
 import { Herdr } from "./herdr";
 import type { AgentInfo } from "./herdr";
-import { carriedBefore, carryOutProposal } from "./run-actions";
+import { carriedBefore, carryOutProposal, grantsFor } from "./run-actions";
 export { carryOutProposal, registerRunExecutors } from "./run-actions";
 import { mrIdIn, shell, whatItSaid } from "./mr";
 import type { Runner } from "./mr";
@@ -78,6 +78,7 @@ import { ActionSchema } from "./actions";
 import { isString } from "./schema";
 import type { Action, Escalate } from "./actions";
 import { logPut } from "./manager-log";
+import { offerLogEntry } from "./manager-forward";
 import { append as appendNews, newsPath } from "./news";
 import {
   actorName,
@@ -871,10 +872,22 @@ export const request = Effect.fn("operations.request")(function* (
       task,
     });
   }
+  const here = yield* hostInstallation(env.stateDir);
+  let ownsProject = true;
+  if (manager !== undefined) {
+    if (here !== null && manager.installation === here) {
+      ownsProject = (yield* readProject(manager.id)) !== null;
+    } else {
+      const grants = yield* grantsFor(env, manager, new Map());
+      if (isString(grants)) {
+        return err("invalid_input", grants);
+      }
+      ownsProject = grants !== null;
+    }
+  }
   if (
     manager !== undefined &&
-    ((yield* hostInstallation(env.stateDir)) !== manager.installation ||
-      (yield* readProject(manager.id)) === null ||
+    (!ownsProject ||
       records.length !== tasks.length ||
       Arr.some(records, (one) => !sameProject(one.project ?? null, manager)) ||
       Arr.some(known, (run) => run.task === null) ||
@@ -943,17 +956,26 @@ export const request = Effect.fn("operations.request")(function* (
         ],
         "\n",
       );
+      const logEntry = {
+        at: raised.created_at,
+        kind: "escalated" as const,
+        escalation: view,
+        evidence: actor.evidence ?? [],
+        ...(task !== undefined && { task }),
+        ...(actor.why !== undefined && { why: actor.why }),
+      };
       const entry =
-        manager === undefined
-          ? undefined
-          : yield* logPut(manager.id, key, {
-              at: raised.created_at,
-              kind: "escalated",
-              escalation: view,
-              evidence: actor.evidence ?? [],
-              ...(task !== undefined && { task }),
-              ...(actor.why !== undefined && { why: actor.why }),
-            });
+        manager !== undefined && here !== null && manager.installation === here
+          ? yield* logPut(manager.id, key, logEntry)
+          : undefined;
+      if (
+        manager !== undefined &&
+        here !== null &&
+        manager.installation !== here &&
+        existing === undefined
+      ) {
+        yield* offerLogEntry(env, here, manager, key, logEntry);
+      }
       if (existing === undefined) {
         yield* appendProposal(
           file,

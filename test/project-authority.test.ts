@@ -115,12 +115,13 @@ test("a Manager cannot act on another Project via project-bearing actions", () =
           project: { installation, id: payments },
         });
 
-        for (const [index, action] of [
+        const crossActions: ReadonlyArray<JsonObject> = [
           { kind: "manager_set", project: ledger, grants: { start: "ask" } },
           { kind: "commitment_open", project: ledger, text: "Cross-project promise" },
           { kind: "project_describe", project: ledger, text: "Hijacked" },
           { kind: "create_task", project: ledger, instruction: "Hijacked task" },
-        ].entries()) {
+        ];
+        for (const [index, action] of crossActions.entries()) {
           const outcome = yield* act(paymentsManager, action, `cross-${index}`);
           expect(outcome?.state).toBe("skipped");
           expect(outcome?.note).toContain(`Project ${ledger} is not this Manager's Project`);

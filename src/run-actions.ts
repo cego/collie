@@ -2257,7 +2257,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       );
       if (!(yield* archived)) {
         return failed(
-          (yield* rows.agentTurns) === drawn.turns
+          drawn === null || (yield* rows.agentTurns) === drawn.turns
             ? `${action.task} changed since the board last drew it; nothing was archived. Try again once the board shows it Finished.`
             : `an agent on this Machine changed state since the board last drew ${action.task}; nothing was archived. Try again once the board redraws.`,
         );
@@ -3644,16 +3644,18 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             Option.isSome(store)
               ? Effect.map(store.value.inTask(task.id), (runs) => ({
                   task,
-                  listing: { runs, unreadable: null as string | null },
+                  count: runs.length,
+                  unreadable: null as string | null,
                 }))
               : Effect.map(runViews(env, { _tag: "task", task: task.id }), (listing) => ({
                   task,
-                  listing,
+                  count: listing.runs.length,
+                  unreadable: listing.unreadable,
                 })),
         );
-        const gone = Arr.some(listings, ({ listing }) => listing.unreadable !== null)
+        const gone = Arr.some(listings, ({ unreadable }) => unreadable !== null)
           ? []
-          : Arr.flatMap(listings, ({ task, listing }) => (listing.runs.length === 0 ? [task] : []));
+          : Arr.flatMap(listings, ({ task, count }) => (count === 0 ? [task] : []));
         for (const task of gone) {
           yield* removeTask(task.id);
         }
