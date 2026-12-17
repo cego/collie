@@ -303,6 +303,7 @@ export const writeCards =
         views,
         yield* Clock.currentTimeMillis,
         moved,
+        turns,
       );
       yield* CardRows.use((rows) => rows.write(put, drop, archive, moved, turns));
     });
@@ -313,6 +314,7 @@ export const cardWrites = (
   views: ReadonlyArray<TaskView>,
   at: number,
   moved: number,
+  turns?: number,
 ) => {
   const shown = new Map(Arr.map(views, (view) => [view.id, view] as const));
   const put: Array<CardRow> = [];
@@ -322,7 +324,7 @@ export const cardWrites = (
       continue;
     }
     if (kept.view === null) {
-      archive.push({ task, at, moved });
+      archive.push(turns === undefined ? { task, at, moved } : { task, at, moved, turns });
       cards.kept.delete(task);
       written.delete(task);
       continue;

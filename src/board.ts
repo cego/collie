@@ -18,7 +18,7 @@ import { Clock, Context, Effect, FileSystem, Option, Result, Schema, flow } from
 import { lastAudit, readAudit } from "./audit";
 import { resumesIn } from "./outcomes";
 import { planDirOf } from "./run-detail";
-import { readAhead, RunRecords } from "./run-records";
+import { MERGE_REQUEST, readAhead, RunRecords } from "./run-records";
 import { derived, timedBuild } from "./costs";
 import type { RunRecordsApi } from "./run-records";
 import { openReports, readDrift } from "./drift";
@@ -35,8 +35,9 @@ import { registeredForRuns } from "./registry";
 import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
-import { listProjects } from "./project";
+import { hostInstallation, listProjects } from "./project";
 import type { ProjectRecord } from "./project";
+import { Store } from "./store";
 import { sharedNamed } from "./project-model";
 import { diffTargetOf, ontoOf } from "./strategies";
 import type { PluginEnv } from "./env";
@@ -95,6 +96,7 @@ import {
   waitsOnOf,
   mrLabel,
   mrWords,
+  parseMrTarget,
   readMrRef,
   forgeOfRef,
   readyToRelease,
@@ -985,8 +987,30 @@ const dispositionOf = Effect.fn("Board.dispositionOf")(function* (runs: Readonly
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const mrIdOf = (run: RunFacts) => {
-  const mr = mrOf(run);
+type TargetRun = Pick<
+  RunFacts,
+  "id" | "task" | "cwd" | "project" | "branch" | "mr" | "settled" | "dir" | "state"
+>;
+
+const ArchivedCheckout = Schema.fromJsonString(
+  Schema.Struct({
+    cwd: Schema.optional(Schema.String),
+    branch: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+);
+const ArchivedInput = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
+const isText = Schema.is(Schema.String);
+
+const targetMrOf = (run: Pick<RunFacts, "mr" | "settled">) => {
+  if (run.mr !== null) {
+    return run.mr;
+  }
+  const target = diffTargetOf(run.settled)?.value ?? null;
+  return target !== null && parseMrTarget(target) !== null ? target : null;
+};
+
+const mrIdOf = (run: TargetRun) => {
+  const mr = targetMrOf(run);
   return mr === null ? Effect.succeed(null) : mrIdAt(mr, run);
 };
 
@@ -1005,7 +1029,7 @@ const withSyncedBranches = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     });
   });
 
-const syncedBranch = (run: RunFacts, wanted = false) =>
+const syncedBranch = (run: Pick<RunFacts, "cwd" | "dir" | "branch" | "state">, wanted = false) =>
   Effect.gen(function* () {
     const synced = yield* SyncedBranches;
     const row = synced.rows.get(branchKey(run.cwd, run.branch));
@@ -1015,19 +1039,22 @@ const syncedBranch = (run: RunFacts, wanted = false) =>
     return row ?? null;
   });
 
-const mrIdAt = (mr: string, run: RunFacts) =>
+const mrIdAt = (mr: string, run: Pick<RunFacts, "cwd" | "dir" | "branch" | "state">) =>
   Effect.map(syncedBranch(run, needsProject(mr)), (row) => mrIdWith(mr, row?.project ?? null));
 
-const repoOf = Effect.fnUntraced(function* (run: RunFacts, id: string | null = null) {
-  const row = yield* syncedBranch(run);
+const normalizeRepo = (repo: string | null) =>
+  repo === null || repo === "" ? null : Str.toLowerCase(repo);
+
+const repoOf = Effect.fnUntraced(function* (run: TargetRun, id: string | null = null) {
+  const row = yield* syncedBranch(run, run.branch !== null);
   if (row?.project) {
-    return row.project;
+    return normalizeRepo(row.project);
   }
   if (id !== null) {
-    return mrIdProject(id);
+    return normalizeRepo(mrIdProject(id));
   }
   const carried = yield* mrIdOf(run);
-  return carried === null ? null : mrIdProject(carried);
+  return carried === null ? null : normalizeRepo(mrIdProject(carried));
 });
 
 const sameRepo = (
@@ -1035,10 +1062,13 @@ const sameRepo = (
   aRepo: string | null,
   b: Pick<RunFacts, "cwd" | "project">,
   bRepo: string | null,
-) =>
-  aRepo !== null && bRepo !== null
-    ? aRepo === bRepo
+) => {
+  const left = normalizeRepo(aRepo);
+  const right = normalizeRepo(bRepo);
+  return left !== null && right !== null
+    ? left === right
     : (a.cwd !== "" && a.cwd === b.cwd) || (a.project !== "" && a.project === b.project);
+};
 
 type CarriedMr = { run: RunFacts; id: string | null; mr: string | null };
 
@@ -1144,13 +1174,10 @@ function mrsOf(
   );
 }
 
-const revivedOf = Effect.fn("Board.revivedOf")(function* (
-  runs: ReadonlyArray<RunFacts>,
-  watching: ReadonlySet<string>,
-) {
+const revivedOf = Effect.fn("Board.revivedOf")(function* (runs: ReadonlyArray<RunFacts>) {
   const revived: Array<string> = [];
   for (const run of runs) {
-    if (!watching.has(run.id) || run.held || run.state === "stopped") {
+    if (run.held || run.state === "stopped") {
       continue;
     }
     const resumed = Arr.map(
@@ -1214,8 +1241,8 @@ const ledgerOf = Effect.fn("Board.ledgerOf")(function* (
   card: string,
   cardOf: Pick<ReadonlyMap<string, string>, "get">,
   machine: string,
-  paired: ReadonlySet<string>,
-  runs: RunsById,
+  trusted: ReadonlySet<string>,
+  resolveTarget: (word: string) => Effect.Effect<TargetRun | undefined>,
 ) {
   const lines = yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => []));
   const carried = yield* mrIdOf(run);
@@ -1232,12 +1259,13 @@ const ledgerOf = Effect.fn("Board.ledgerOf")(function* (
       const local = yield* Effect.forEach(
         refRuns(line.ref, machine),
         Effect.fnUntraced(function* (word) {
-          const target = runs.get(word);
+          const target = yield* resolveTarget(word);
           if (target === undefined || target.id === run.id) {
             return false;
           }
           const other = yield* mrIdOf(target);
-          if (cardOf.get(word) === card) {
+          const targetCard = cardOf.get(word) ?? target.task ?? target.id;
+          if (targetCard === card) {
             // WARNING: within one Task, only a branch-only Run hands its obligation on to a Run that carries a merge request; an MR stays owed by the Task.
             return mrOf(run) === null && other !== null;
           }
@@ -1262,9 +1290,9 @@ const ledgerOf = Effect.fn("Board.ledgerOf")(function* (
         elsewhere:
           (line.kind === "superseded" &&
             line.successor !== undefined &&
-            paired.has(line.successor.machine.installation) &&
+            trusted.has(line.successor.machine.installation) &&
             (line.successor.work.mr !== null
-              ? line.successor.work.mr === carried
+              ? line.successor.work.mr === carried || mrOf(run) === null
               : carried === null &&
                 run.branch !== null &&
                 line.successor.work.branch === run.branch)) ||
@@ -1737,12 +1765,58 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       ? yield* readBoardMergeFacts(stateDir)
       : { states: opts.mrStates, forge: opts.forge };
   const mrStates = opts.mrStates ?? mergeFacts.states;
+  const localInstallation = yield* hostInstallation(stateDir).pipe(
+    Effect.orElseSucceed(() => null),
+  );
   const paired = new Set(
     Arr.map(
       yield* peersOf(stateDir).pipe(Effect.orElseSucceed(() => [])),
       (peer) => peer.installation,
     ),
   );
+  const trusted = new Set([...paired, ...(localInstallation === null ? [] : [localInstallation])]);
+  const storeOpt = yield* Effect.serviceOption(Store);
+  const archivedTargets = new Map<string, TargetRun | null>();
+  const resolveTarget = Effect.fnUntraced(function* (word: string) {
+    const liveTarget = runsById.get(word);
+    if (liveTarget !== undefined) {
+      return liveTarget;
+    }
+    if (archivedTargets.has(word)) {
+      return archivedTargets.get(word) ?? undefined;
+    }
+    if (Option.isNone(storeOpt)) {
+      return undefined;
+    }
+    const row = yield* storeOpt.value.run(word).pipe(Effect.orElseSucceed(() => null));
+    if (row === null) {
+      archivedTargets.set(word, null);
+      return undefined;
+    }
+    const checkout =
+      row.checkout === null
+        ? null
+        : Option.getOrNull(Schema.decodeOption(ArchivedCheckout)(row.checkout));
+    const rawInput = Option.getOrElse(Schema.decodeOption(ArchivedInput)(row.input), () => ({}));
+    const inputs = Rec.fromEntries(
+      Arr.flatMap(Rec.toEntries(rawInput), ([k, v]) => (isText(v) ? [[k, v] as const] : [])),
+    );
+    const mrFact = yield* whole.fact(word, MERGE_REQUEST).pipe(Effect.orElseSucceed(() => null));
+    const mr = mrFact === null ? null : Str.trim(mrFact) || null;
+    const found: TargetRun = {
+      id: row.run,
+      task: row.task,
+      cwd: checkout?.cwd ?? row.project,
+      project: row.project,
+      branch: checkout?.branch ?? null,
+      mr,
+      settled: { inputs, strategies: {}, sources: {} },
+      dir: `${stateDir}/runs/${row.run}`,
+      state: "ended",
+    };
+    archivedTargets.set(word, found);
+    return found;
+  });
   const forge = opts.forge ?? mergeFacts.forge;
   const watching = opts.watching === undefined ? new Set<string>() : yield* opts.watching;
   const since = yield* seenSince(stateDir);
@@ -1765,11 +1839,17 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       Arr.some(records, (record) => record.run === run && marksCheck(marker, record)),
   );
   const checked = new Set(Arr.map(records, (record) => record.run));
+  const projectDigest = Arr.map(projects, (one) => [
+    one.id,
+    one.repository ?? null,
+    one.archived_at ?? null,
+    one.shared_branches ?? [],
+  ]);
   const moved = unmovedBy(opts, {
     markers,
     checked,
     watching,
-    steady: cardKey([since, [...paired], quietMs, finishedForMs]),
+    steady: cardKey([since, [...trusted], quietMs, finishedForMs, projectDigest]),
   });
   const offersOfRun =
     opts.offers ??
@@ -1881,6 +1961,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           );
         }
         const pending = Arr.flatMap(everyRun, (run) => pendingFor(proposals, run.id, now));
+        const escalations = escalationsFor(proposals, id, now);
+        const taskRecord = leader.task === null ? null : (tasks.get(leader.task) ?? null);
+        const context = taskRecord === null ? 0 : yield* contextMark(taskRecord.id);
         const fallbacks = fallbacksOf(
           Arr.flatten([...(yield* launchesOf(Arr.map(everyRun, (run) => run.id))).values()]),
           new Set(live.keys()),
@@ -1890,26 +1973,33 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         for (const run of everyRun) {
           carried.push(...(yield* carriedOf(run)));
         }
-        const revived = yield* revivedOf(everyRun, watching);
+        const revived = yield* revivedOf(everyRun);
         const read = Arr.flatMap(everyRun, (run) => [
           run.id,
           ...(run.parent === null ? [] : [run.parent]),
           ...Arr.map(flowInputs.children.get(run.id) ?? [], (child) => child.id),
         ]);
-        // WARNING: a card reads the merge request of the Run its superseded line names, which is no Run of its own.
-        let handedTo: ReadonlyArray<readonly [string, string | null]> = [];
+        // WARNING: a card reads the merge request and branch metadata of the Run its superseded line names, which is no Run of its own.
+        let handedTo: ReadonlyArray<
+          readonly [string, string | null, string | null, string | null, string]
+        > = [];
         const handoffs = Effect.fnUntraced(function* () {
           const refs = yield* Effect.forEach(everyRun, (run) =>
             Effect.map(readDispositions(run.dir).pipe(Effect.orElseSucceed(() => [])), (lines) =>
               Arr.flatMap(lines, (line) => refRuns(line.ref, machine)),
             ),
           );
-          const targets = Arr.flatMap(Arr.flatten(refs), (word) => {
-            const target = runsById.get(word);
-            return target === undefined ? [] : [target];
-          });
-          handedTo = yield* Effect.forEach(targets, (target) =>
-            Effect.map(mrIdOf(target), (id) => [target.id, id] as const),
+          const targets = Arr.filter(
+            yield* Effect.forEach(Arr.flatten(refs), resolveTarget),
+            (target) => target !== undefined,
+          );
+          handedTo = yield* Effect.forEach(
+            targets,
+            Effect.fnUntraced(function* (target) {
+              const id = yield* mrIdOf(target);
+              const repo = yield* repoOf(target, id);
+              return [target.id, id, target.branch, repo, target.cwd] as const;
+            }),
           );
           return handedTo;
         });
@@ -1925,14 +2015,17 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                 Arr.some(everyRun, (run) => markers.has(run.id)) ? markers.size : 0,
                 revived,
                 tasks.get(runs[0]!.task ?? "") ?? null,
+                context,
                 agentsOf(everyRun, registered, live, fallbacks),
                 pending,
+                escalations,
+                projectDigest,
                 Arr.flatMap(carried, ({ id }) =>
                   id === null ? [] : [[mrStates.get(id) ?? null, forge.get(id) ?? null]],
                 ),
                 yield* handoffs(),
                 since,
-                [...paired],
+                [...trusted],
                 quietMs,
                 finishedForMs,
                 [...missingCheckouts],
@@ -1960,6 +2053,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           ...Arr.map([...read, ...Arr.map(handedTo, ([target]) => target)], named.run),
           named.task(runs[0]!.task ?? ""),
           ...Arr.flatMap(mrsRead, (mr) => (mr === null ? [] : [named.mr(mr)])),
+          ...Arr.map(handedTo, ([, , branch, , cwd]) => named.branch(branchKey(cwd, branch))),
         ];
         const revivedAt = archive.get(id)?.revived ?? 0;
         const kept = cards?.kept.get(id);
@@ -2042,7 +2136,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             : epochMs(run.finished);
         const last = Math.max(
           archive.get(id)?.revived ?? 0,
-          ...Arr.filter(Arr.map(runs, endedAt), Number.isFinite),
+          ...Arr.filter(Arr.map(everyRun, endedAt), Number.isFinite),
         );
         const fanned = Option.getOrUndefined(Arr.findFirst(runs, (run) => repoRunsOf.has(run.id)));
         const fan = fanned === undefined ? null : yield* fanOf(fanned, repoRunsOf.get(fanned.id)!);
@@ -2077,12 +2171,34 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const ledgers = new Map(
           yield* Effect.forEach(everyRun, (run) =>
             Effect.map(
-              ledgerOf(run, id, cardOf, machine, paired, runsById),
+              ledgerOf(run, id, cardOf, machine, trusted, resolveTarget),
               (lines) => [run.id, lines] as const,
             ),
           ),
         );
         const recorded = Arr.flatten([...ledgers.values()]);
+        const revivedFor = (itemRuns: ReadonlyArray<RunFacts>) => {
+          const out = new Set(revived);
+          for (const run of itemRuns) {
+            const abandoned = Arr.filter(
+              ledgers.get(run.id) ?? [],
+              (one) => one.line.kind === "abandoned",
+            ).at(-1);
+            if (abandoned === undefined) {
+              continue;
+            }
+            const abandonedAt = epochMs(abandoned.line.at);
+            if (
+              Arr.some(
+                itemRuns,
+                (other) => other.id !== run.id && epochMs(other.created) > abandonedAt,
+              )
+            ) {
+              out.add(run.id);
+            }
+          }
+          return [...out];
+        };
         const forgeReads = (state: MrState | null) =>
           state === null || state === "open" || state === "closed" ? state : ("merged" as const);
         const fates = Arr.map(entries, (entry) => {
@@ -2094,7 +2210,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
               runs: Arr.map(entry.runs, (run) => run.id),
               forge: forgeReads(state),
               read: read === undefined ? null : epochMs(read),
-              revived,
+              revived: revivedFor(entry.runs),
             },
             recorded,
             leader.id,
@@ -2159,8 +2275,18 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             branchGroups.push({ members: [one], runs: [one.run.id] });
           }
         }
-        const unnamed = Arr.map(branchGroups, ({ runs }) =>
-          settlementOf({ id: null, runs, forge: null, read: null, revived }, recorded, leader.id),
+        const unnamed = Arr.map(branchGroups, ({ members, runs }) =>
+          settlementOf(
+            {
+              id: null,
+              runs,
+              forge: null,
+              read: null,
+              revived: revivedFor(Arr.map(members, (member) => member.run)),
+            },
+            recorded,
+            leader.id,
+          ),
         );
         const settlements = [...Arr.map(fates, (one) => one.settlement), ...unnamed];
         const selections: Array<BoardOffer> = [];
@@ -2207,29 +2333,6 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                 (lines) => lines.length === 0,
               )
             : Effect.succeed(false);
-        if (
-          opts.only === undefined &&
-          !opts.includeHistory &&
-          checking.length === 0 &&
-          Arr.every(runs, (run) => over(run, runs)) &&
-          last < now - finishedForMs &&
-          pending.length === 0 &&
-          !choosing &&
-          ((yield* nothingToFile(everyRun, planIssuesOf)) ||
-            standingOf({
-              settled: true,
-              succeeded: leader.state === "succeeded",
-              branch: owed,
-              mr: lead?.mr ?? null,
-              owing,
-              planIssues: issues,
-              disposed: disposition !== null,
-              asking: false,
-            }).landed) &&
-          !(yield* unseenReport(leader))
-        ) {
-          return keep(null, Infinity);
-        }
         const agents = agentsOf(everyRun, registered, live, fallbacks);
         const waits = new Map(
           yield* Effect.forEach(everyRun, (run) =>
@@ -2238,8 +2341,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         );
         const waitsOf = (run: RunFacts) => waits.get(run.id)!;
         const proposed =
-          escalationsFor(proposals, id, now)[0] ??
-          Arr.flatMap(everyRun, (run) => waitsOf(run).proposals)[0];
+          escalations[0] ?? Arr.flatMap(everyRun, (run) => waitsOf(run).proposals)[0];
         const questions = Arr.flatMap(everyRun, (run) => waitsOf(run).questions);
         const decision: Decision | null = proposed ? asProposal(proposed) : (questions[0] ?? null);
 
@@ -2318,9 +2420,8 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const failure =
           state === "failed" ? lastFailure(yield* readLatestProofs(leader.evidence)) : null;
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
-        const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
+        const task = taskRecord;
         const membership = task === null ? null : membershipOf(task);
-        const context = task === null ? 0 : yield* contextMark(task.id);
         const { name, project } = namesOf(task?.label ?? "", leader);
         const started = Arr.filter(
           Arr.map(runs, (run) => epochMs(run.created)),
@@ -2350,6 +2451,32 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           asking: decision !== null,
         });
         const landed = settledWork && !choosing;
+        const approvals = Arr.filter(
+          Arr.map(everyRun, (run) => waitsOf(run).awaiting?.approval),
+          (one) => one !== undefined,
+        );
+        const approval = Option.getOrUndefined(
+          Arr.findFirst(approvals, (one) => one.mine === true).pipe(
+            Option.orElse(() => Arr.head(approvals)),
+          ),
+        );
+        if (
+          opts.only === undefined &&
+          !opts.includeHistory &&
+          checking.length === 0 &&
+          Arr.every(everyRun, (run) => over(run, everyRun)) &&
+          last < now - finishedForMs &&
+          pending.length === 0 &&
+          escalations.length === 0 &&
+          decision === null &&
+          approval?.mine !== true &&
+          settledNow &&
+          !choosing &&
+          ((yield* nothingToFile(everyRun, planIssuesOf)) || landed) &&
+          !(yield* unseenReport(leader))
+        ) {
+          return keep(null, Infinity);
+        }
         const movement = landed
           ? null
           : ((yield* syncedBranch(leader, true))?.movement?.said ?? null);
@@ -2922,15 +3049,6 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           reverted,
           merge,
         );
-        const approvals = Arr.filter(
-          Arr.map(everyRun, (run) => waitsOf(run).awaiting?.approval),
-          (one) => one !== undefined,
-        );
-        const approval = Option.getOrUndefined(
-          Arr.findFirst(approvals, (one) => one.mine === true).pipe(
-            Option.orElse(() => Arr.head(approvals)),
-          ),
-        );
         const approving: TaskView = approval === undefined ? bare : { ...bare, approval };
         const targeted: TaskView = target === undefined ? approving : { ...approving, target };
         const withSaid: TaskView = timed ? { ...targeted, said: parts } : targeted;
@@ -2968,14 +3086,20 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         );
         const shown = task?.herd ? { ...view, herd: task.herd } : view;
         const quiet =
-          settledNow && check === null && decision === null && !busy && pending.length === 0;
+          settledNow &&
+          check === null &&
+          decision === null &&
+          approval?.mine !== true &&
+          !busy &&
+          pending.length === 0 &&
+          escalations.length === 0;
         // WARNING: only what changes the card at a known time; an age is its client's to render.
         const changes = [
           ...Arr.map(each, (one) =>
             one.forged?.read === undefined ? 0 : epochMs(one.forged.read) + 2 * MERGE_POLL_MS + 1,
           ),
           going && !busy && at > 0 && silent === null ? at + quietMs + 1 : 0,
-          ...Arr.map(pending, (one) => epochMs(one.expires_at) + 1),
+          ...Arr.map([...pending, ...escalations], (one) => epochMs(one.expires_at) + 1),
           check === null || check.elapsedMs === null || check.usualMs === null
             ? 0
             : now - check.elapsedMs + check.usualMs + 1,

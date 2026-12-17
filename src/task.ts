@@ -421,6 +421,8 @@ export const isOpen = (task: TaskRecord) =>
   task.workspace === null && task.archived_at === undefined;
 
 export const isQueued = (task: TaskRecord) => task.queued_at !== undefined;
+export const isArchivableQueued = (task: TaskRecord) =>
+  isQueued(task) && task.archived_at === undefined;
 export const isFollowing = (task: TaskRecord) => task.followed_at !== undefined;
 export const membershipOf = (task: TaskRecord) => ({
   project: task.project ?? null,
