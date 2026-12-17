@@ -1337,6 +1337,7 @@ export interface Settling {
   readonly openOn: ReadonlyMap<string, string>;
   readonly taskHolds: ReadonlyMap<string, string>;
   readonly protect: ReadonlySet<string>;
+  readonly reposOf?: ReadonlyMap<string, ReadonlyArray<string>>;
 }
 
 // WARNING: keyed by project and branch: a branch name means nothing outside its repository.
@@ -1655,6 +1656,7 @@ function fromRuns(
   registered: ReadonlyArray<AgentEntry>,
   settling: Settling,
   checking: ReadonlySet<string>,
+  extraRepos: ReadonlyArray<string> = [],
 ) {
   const mine = new Map<string, WorktreeRecord>();
   const projects = new Map<string, string>();
@@ -1671,9 +1673,15 @@ function fromRuns(
       Option.getOrUndefined(Arr.findFirst(roaming, (path) => inside(path, run.cwd)));
     // WARNING: a stopped or failed Run can resume in its checkout until its work lands.
     const branch = run.branch ?? run.worktree?.branch ?? "";
+    const repoKeys = [
+      ...(settling.reposOf?.get(run.id) ?? []),
+      ...extraRepos,
+      run.project,
+      run.cwd,
+    ];
     const landed =
       (run.worktree !== null && settling.landedAt.has(run.worktree.path)) ||
-      firstLandedOn(settling, [run.project, run.cwd], branch) !== undefined;
+      firstLandedOn(settling, repoKeys, branch) !== undefined;
     const resumable =
       (run.state === "stopped" || (run.state === "failed" && !roaming.includes(at ?? ""))) &&
       !landed;
@@ -1728,6 +1736,7 @@ export interface Judged {
 const prune = Effect.fn("worktree.prune")(function* (
   opts: PruneOptions & {
     recorded: ReturnType<typeof fromRuns>;
+    checking: ReadonlySet<string>;
     listing: { worktrees: ReadonlyArray<Listed>; source: string } | null;
   },
 ) {
@@ -1748,7 +1757,7 @@ const prune = Effect.fn("worktree.prune")(function* (
   );
   const before = `${yield* Schema.encodeEffect(PruneStateJson)(state).pipe(Effect.orDie)}\n`;
 
-  const { mine, paths, panes, projects } = opts.recorded;
+  const { mine } = opts.recorded;
   const settling = opts.settling ?? NOTHING_SETTLING;
   const listing = opts.listing;
   // WARNING: match made_at too, or a human's checkout later made at the same path reads as Collie's.
@@ -1811,6 +1820,22 @@ const prune = Effect.fn("worktree.prune")(function* (
     return { lines: yield* conclude(round), judged };
   }
 
+  const remoteSlug = yield* projectHere(repo, run).pipe(
+    Effect.map((slug) => (slug === null ? null : Str.toLowerCase(slug))),
+    Effect.orElseSucceed(() => null),
+  );
+  const repoKeys = Arr.filter(
+    [repo, remoteSlug],
+    (key): key is string => key !== null && key !== "",
+  );
+  const { paths, panes, projects } = fromRuns(
+    opts.runs,
+    opts.registered,
+    settling,
+    opts.checking,
+    repoKeys,
+  );
+
   // WARNING: a core that will not answer is no proof nothing is live: judge nothing, write nothing.
   const leftovers = new Set(Arr.flatMap([...panes.values()], (left) => [...left]));
   const use = yield* inUse(opts.herdr, {
@@ -1831,14 +1856,6 @@ const prune = Effect.fn("worktree.prune")(function* (
     };
   }
 
-  const remoteSlug = yield* projectHere(repo, run).pipe(
-    Effect.map((slug) => (slug === null ? null : Str.toLowerCase(slug))),
-    Effect.orElseSucceed(() => null),
-  );
-  const repoKeys = Arr.filter(
-    [repo, remoteSlug],
-    (key): key is string => key !== null && key !== "",
-  );
   for (const worktree of due) {
     const name = nameOf(worktree);
     const verdict = yield* settled(worktree, {
@@ -2028,7 +2045,7 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
     for (const worktree of listing?.worktrees ?? []) {
       listed.add(worktree.path);
     }
-    const round = yield* prune({ ...opts, cwd, recorded, listing });
+    const round = yield* prune({ ...opts, cwd, recorded, checking, listing });
     lines.push(...round.lines);
     judged.push(...Arr.filter(round.judged, (one) => !served.has(one.path)));
   }

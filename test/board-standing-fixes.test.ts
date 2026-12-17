@@ -1090,3 +1090,285 @@ test("#38 cleanup: worktreesSweeper invalidates keptVerdicts immediately when se
       }
     }),
   ));
+
+test("#36 worktree fromRuns & settlingOf: stopped Run worktree is released when a sibling Run merges the same branch via canonical slug", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const rig = yield* Rig.make();
+      try {
+        expect((yield* shell("git", ["init", "-q", "-b", "master"], rig.projectDir)).code).toBe(0);
+        expect(
+          (yield* shell(
+            "git",
+            [
+              "-c",
+              "user.email=t@example.com",
+              "-c",
+              "user.name=t",
+              "commit",
+              "-q",
+              "--allow-empty",
+              "-m",
+              "init",
+            ],
+            rig.projectDir,
+          )).code,
+        ).toBe(0);
+        const origin = `${rig.root}/origin.git`;
+        expect((yield* shell("git", ["init", "-q", "--bare", origin], rig.root)).code).toBe(0);
+        expect(
+          (yield* shell("git", ["remote", "add", "origin", origin], rig.projectDir)).code,
+        ).toBe(0);
+        expect((yield* shell("git", ["push", "-q", "origin", "master"], rig.projectDir)).code).toBe(
+          0,
+        );
+        const wtPath = `${rig.root}/wt-stopped`;
+        expect(
+          (yield* shell("git", ["worktree", "add", "-b", "mk/shared-stop", wtPath], rig.projectDir))
+            .code,
+        ).toBe(0);
+        expect(
+          (yield* shell("git", ["push", "-q", "-u", "origin", "mk/shared-stop"], wtPath)).code,
+        ).toBe(0);
+        expect(
+          (yield* shell(
+            "git",
+            ["remote", "set-url", "origin", "https://github.com/MyOrg/MyRepo.git"],
+            rig.projectDir,
+          )).code,
+        ).toBe(0);
+        const head = Str.trim((yield* shell("git", ["rev-parse", "HEAD"], wtPath)).stdout);
+        const stat = yield* fs.stat(`${wtPath}/.git`);
+        const madeAt = stat.birthtime._tag === "Some" ? stat.birthtime.value.getTime() : 0;
+
+        const stoppedRun = yield* madeRun(rig.stateDir, {
+          id: "r-stopped",
+          task: "task-shared",
+          state: "stopped",
+          project: rig.projectDir,
+          cwd: wtPath,
+          branch: "mk/shared-stop",
+          mr: null,
+          worktree: {
+            path: wtPath,
+            branch: "mk/shared-stop",
+            managed_by: "git",
+            created_by_collie: true,
+            created_branch: true,
+            created_on: null,
+            workspace_id: null,
+            made_at: madeAt,
+            root_tab_id: null,
+            root_pane_id: null,
+          },
+        });
+        const mergedSibling = yield* madeRun(rig.stateDir, {
+          id: "r-merged-sibling",
+          task: "task-shared",
+          state: "succeeded",
+          project: "/other/clone",
+          cwd: "/other/clone",
+          branch: "mk/shared-stop",
+          mr: MR,
+        });
+        yield* writeMrStates(
+          rig.stateDir,
+          new Map([[MR_ID, "merged"]]),
+          new Map([
+            [
+              MR_ID,
+              {
+                checks: { state: "passed" },
+                head,
+                read: "2026-11-16T10:00:00Z",
+              },
+            ],
+          ]),
+        );
+
+        yield* rig.startCore();
+        const herdr = new Herdr(rig.pluginEnv());
+        const settling = yield* settlingOf({
+          stateDir: rig.stateDir,
+          runs: [stoppedRun, mergedSibling],
+          views: [],
+          tasks: [],
+          protect: [],
+        });
+        const judged = yield* worktreesSweeper({
+          herdr,
+          stateDir: rig.stateDir,
+          runs: [stoppedRun, mergedSibling],
+          registered: [],
+          cwd: rig.projectDir,
+          settling: Effect.succeed(settling),
+        }).judge;
+        expect(judged.keep).toEqual([]);
+        expect(Arr.map(judged.remove, (one) => one.target)).toEqual([wtPath]);
+      } finally {
+        yield* rig.close();
+      }
+    }),
+  ));
+
+test("#38 cleanup: settlingContextOf uses canonical repo slug so sibling MR merge invalidates KeptVerdicts immediately", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const rig = yield* Rig.make();
+      try {
+        expect((yield* shell("git", ["init", "-q", "-b", "master"], rig.projectDir)).code).toBe(0);
+        expect(
+          (yield* shell(
+            "git",
+            [
+              "-c",
+              "user.email=t@example.com",
+              "-c",
+              "user.name=t",
+              "commit",
+              "-q",
+              "--allow-empty",
+              "-m",
+              "init",
+            ],
+            rig.projectDir,
+          )).code,
+        ).toBe(0);
+        const origin = `${rig.root}/origin.git`;
+        expect((yield* shell("git", ["init", "-q", "--bare", origin], rig.root)).code).toBe(0);
+        expect(
+          (yield* shell("git", ["remote", "add", "origin", origin], rig.projectDir)).code,
+        ).toBe(0);
+        expect((yield* shell("git", ["push", "-q", "origin", "master"], rig.projectDir)).code).toBe(
+          0,
+        );
+        const wtPath = `${rig.root}/wt-sibling-merge`;
+        expect(
+          (yield* shell(
+            "git",
+            ["worktree", "add", "-b", "mk/sibling-merge", wtPath],
+            rig.projectDir,
+          )).code,
+        ).toBe(0);
+        expect(
+          (yield* shell("git", ["push", "-q", "-u", "origin", "mk/sibling-merge"], wtPath)).code,
+        ).toBe(0);
+        expect(
+          (yield* shell(
+            "git",
+            ["remote", "set-url", "origin", "https://github.com/MyOrg/MyRepo.git"],
+            rig.projectDir,
+          )).code,
+        ).toBe(0);
+        const head = Str.trim((yield* shell("git", ["rev-parse", "HEAD"], wtPath)).stdout);
+        const stat = yield* fs.stat(`${wtPath}/.git`);
+        const madeAt = stat.birthtime._tag === "Some" ? stat.birthtime.value.getTime() : 0;
+
+        const wtRun = yield* madeRun(rig.stateDir, {
+          id: "r-wt-branch",
+          task: "task-sibling",
+          state: "succeeded",
+          project: rig.projectDir,
+          cwd: wtPath,
+          branch: "mk/sibling-merge",
+          mr: null,
+          worktree: {
+            path: wtPath,
+            branch: "mk/sibling-merge",
+            managed_by: "git",
+            created_by_collie: true,
+            created_branch: true,
+            created_on: null,
+            workspace_id: null,
+            made_at: madeAt,
+            root_tab_id: null,
+            root_pane_id: null,
+          },
+        });
+        const mrSibling = yield* madeRun(rig.stateDir, {
+          id: "r-mr-sibling",
+          task: "task-sibling",
+          state: "succeeded",
+          project: "/other/clone",
+          cwd: "/other/clone",
+          branch: "mk/sibling-merge",
+          mr: MR,
+        });
+        yield* rig.startCore();
+        const herdr = new Herdr(rig.pluginEnv());
+        const kept = keptVerdicts();
+
+        yield* writeMrStates(
+          rig.stateDir,
+          new Map([[MR_ID, "open"]]),
+          new Map([
+            [
+              MR_ID,
+              {
+                checks: { state: "passed" },
+                head,
+                read: "2026-11-16T09:00:00Z",
+              },
+            ],
+          ]),
+        );
+        const openSettling = yield* settlingOf({
+          stateDir: rig.stateDir,
+          runs: [wtRun, mrSibling],
+          views: [],
+          tasks: [],
+          protect: [],
+        });
+        const first = yield* worktreesSweeper({
+          herdr,
+          stateDir: rig.stateDir,
+          runs: [wtRun, mrSibling],
+          registered: [],
+          cwd: rig.projectDir,
+          settling: Effect.succeed(openSettling),
+          kept,
+        }).judge;
+        expect(first.keep).toEqual([
+          { kind: "worktree", target: wtPath, reason: "MyOrg/MyRepo#42 is still open" },
+        ]);
+        expect(first.remove).toEqual([]);
+
+        yield* writeMrStates(
+          rig.stateDir,
+          new Map([[MR_ID, "merged"]]),
+          new Map([
+            [
+              MR_ID,
+              {
+                checks: { state: "passed" },
+                head,
+                read: "2026-11-16T10:00:00Z",
+              },
+            ],
+          ]),
+        );
+        const mergedSettling = yield* settlingOf({
+          stateDir: rig.stateDir,
+          runs: [wtRun, mrSibling],
+          views: [],
+          tasks: [],
+          protect: [],
+        });
+        const second = yield* worktreesSweeper({
+          herdr,
+          stateDir: rig.stateDir,
+          runs: [wtRun, mrSibling],
+          registered: [],
+          cwd: rig.projectDir,
+          settling: Effect.succeed(mergedSettling),
+          kept,
+        }).judge;
+        expect(second.keep).toEqual([]);
+        expect(Arr.map(second.remove, (one) => one.target)).toEqual([wtPath]);
+      } finally {
+        yield* rig.close();
+      }
+    }),
+  ));

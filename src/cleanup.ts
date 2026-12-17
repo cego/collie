@@ -20,7 +20,15 @@ import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { STOP } from "./controls";
 import { RunRecords } from "./run-records";
-import { FrontDoor, mrIdProject, mrLabel, sectionOf, Where, CleanupReport } from "./board-model";
+import {
+  FrontDoor,
+  mrId,
+  mrIdProject,
+  mrLabel,
+  sectionOf,
+  Where,
+  CleanupReport,
+} from "./board-model";
 import type { TaskView, CleanupItem, CleanupKept } from "./board-model";
 import { herdrFailureReason } from "./herdr";
 import type { AgentInfo, AgentStatus, Herdr } from "./herdr";
@@ -30,7 +38,7 @@ import type { Archived } from "./card-rows";
 import type { StillArchived } from "./store";
 import type { TaskRecord } from "./task";
 import { appendJournal, readJournal } from "./journal";
-import { mrIdIn, shell, whatItSaid } from "./mr";
+import { mrIdIn, projectHere, shell, whatItSaid } from "./mr";
 import type { AgentEntry } from "./registry";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
@@ -677,6 +685,7 @@ export const settlingOf = (opts: {
   protect: ReadonlyArray<string>;
 }) =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
     const states = yield* readMrStates(opts.stateDir);
     const forge = yield* readForge(opts.stateDir);
     const branches = yield* Branches.use((rows) => rows.all).pipe(
@@ -689,23 +698,52 @@ export const settlingOf = (opts: {
     const openOn = new Map<string, string>();
     const owedAt = new Set<string>();
     const owedOn = new Set<string>();
-    const repoKeysFor = (run: RunFacts, id: string | null) => {
-      const synced = branches.get(branchKey(run.cwd, run.branch))?.project ?? null;
-      const slug =
-        synced !== null && synced !== ""
-          ? Str.toLowerCase(synced)
-          : id !== null
-            ? Str.toLowerCase(mrIdProject(id))
-            : null;
-      return slug !== null ? [slug] : run.project !== "" ? [run.project] : [];
-    };
+    const reposOf = new Map<string, ReadonlyArray<string>>();
+    const remoteCache = new Map<string, string | null>();
+    const remoteSlugOf = (dir: string) =>
+      Effect.gen(function* () {
+        if (dir === "") {
+          return null;
+        }
+        const cached = remoteCache.get(dir);
+        if (cached !== undefined) {
+          return cached;
+        }
+        const exists = yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => false));
+        const slug = exists
+          ? yield* projectHere(dir, shell).pipe(
+              Effect.map((found) =>
+                found === null || found === "" ? null : Str.toLowerCase(found),
+              ),
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
+        remoteCache.set(dir, slug);
+        return slug;
+      });
+    const repoKeysFor = (run: RunFacts, id: string | null) =>
+      Effect.gen(function* () {
+        const synced = branches.get(branchKey(run.cwd, run.branch))?.project ?? null;
+        const known =
+          synced !== null && synced !== ""
+            ? Str.toLowerCase(synced)
+            : id !== null
+              ? Str.toLowerCase(mrIdProject(id))
+              : null;
+        const slug =
+          known ??
+          (yield* remoteSlugOf(run.cwd)) ??
+          (run.project !== run.cwd ? yield* remoteSlugOf(run.project) : null);
+        return slug !== null ? [slug] : run.project !== "" ? [run.project] : [];
+      });
     for (const run of opts.runs) {
       const mr = mrOf(run);
       const label = mr === null ? null : mrLabel(mr);
       const id = mr === null ? null : yield* mrIdIn(mr, run.cwd, shell);
       const state = id === null ? undefined : states.get(id);
       const branch = run.branch ?? run.worktree?.branch ?? "";
-      const keys = repoKeysFor(run, id);
+      const keys = yield* repoKeysFor(run, id);
+      reposOf.set(run.id, keys);
       const view =
         viewOf.get(run.task ?? run.id) ??
         Arr.findFirst(views, (one) => Arr.some(one.children, (child) => child.run === run.id)).pipe(
@@ -773,6 +811,30 @@ export const settlingOf = (opts: {
     for (const key of owedOn) {
       landedOn.delete(key);
     }
+    for (const run of opts.runs) {
+      if (
+        run.worktree === null ||
+        owedAt.has(run.worktree.path) ||
+        landedAt.has(run.worktree.path)
+      ) {
+        continue;
+      }
+      const branch = run.branch ?? run.worktree.branch;
+      if (branch === "") {
+        continue;
+      }
+      for (const key of reposOf.get(run.id) ?? []) {
+        const branchKeyId = onBranch(key, branch);
+        if (owedOn.has(branchKeyId)) {
+          continue;
+        }
+        const found = landedOn.get(branchKeyId);
+        if (found !== undefined) {
+          landedAt.set(run.worktree.path, found);
+          break;
+        }
+      }
+    }
     const taskHolds = new Map<string, string>();
     for (const path of owedAt) {
       taskHolds.set(path, "its Task still owes work");
@@ -800,6 +862,7 @@ export const settlingOf = (opts: {
       openOn,
       taskHolds,
       protect: new Set(opts.protect),
+      reposOf,
     };
     return returned;
   });
@@ -810,11 +873,33 @@ const settlingContextOf = (
   target: string,
 ) => {
   const on = Arr.filter(runs, (run) => run.worktree?.path === target || run.cwd === target);
-  const branches = Arr.dedupe(
-    Arr.flatMap(on, (run) => {
-      const branch = run.branch ?? run.worktree?.branch ?? "";
-      return branch === "" ? [] : [onBranch(run.project, branch)];
-    }),
+  const branches = Arr.sort(
+    Arr.dedupe(
+      Arr.flatMap(on, (run) => {
+        const branch = run.branch ?? run.worktree?.branch ?? "";
+        if (branch === "") {
+          return [];
+        }
+        const mr = mrOf(run);
+        const parsedId = mr === null ? null : mrId(mr);
+        const repoKeys = Arr.dedupe([
+          ...(settling?.reposOf?.get(run.id) ?? []),
+          ...(parsedId === null ? [] : [Str.toLowerCase(mrIdProject(parsedId))]),
+          ...(run.project === "" ? [] : [run.project]),
+        ]);
+        const matched = Arr.map(repoKeys, (key) => onBranch(key, branch));
+        if (settling === undefined || settling.reposOf !== undefined) {
+          return matched;
+        }
+        const suffix = `\n${branch}`;
+        const fromSettling = Arr.filter(
+          [...settling.owedOn, ...settling.landedOn.keys(), ...settling.openOn.keys()],
+          (key) => Str.endsWith(suffix)(key),
+        );
+        return [...matched, ...fromSettling];
+      }),
+    ),
+    Str.Order,
   );
   return stringifyJson([
     Arr.map(on, (run) => [run.id, run.state]),
