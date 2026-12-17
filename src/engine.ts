@@ -11786,6 +11786,14 @@ const makeRegistry: (
           unavailable.get(row.generation) ?? `${row.generation} is not registered in this host`,
       };
     }
+    if (heldAtEntry.has(row.run)) {
+      return {
+        ...about,
+        status: { status: "pending" as const },
+        wakes: null,
+        diagnostic: `${row.run} is held at entry after recovery; resume or stop it to proceed`,
+      };
+    }
     const { status, wakes } = yield* engineSays(generation, row.execution);
     // WARNING: a failed Run keeps its claim, which may guard half-done shared work.
     const kept = status.status === "failed" ? yield* claimOf(row.run) : null;
@@ -12728,6 +12736,9 @@ const makeRegistry: (
     }
     const woken: Array<string> = [];
     for (const one of runs) {
+      if (control === STOP && set) {
+        yield* releaseEntry(one);
+      }
       if (recovered?.has(one) && !stopped.has(one)) {
         continue;
       }
@@ -14083,7 +14094,12 @@ const makeRegistry: (
         };
       }
       if (recovered.takenUp.has(runId) || controlled.success.woken.includes(runId)) {
-        return { ...recorded, applied: true, detail: "" };
+        const stillHeld = (yield* controlsOf(runId)).includes(HOLD);
+        return {
+          ...recorded,
+          applied: true,
+          detail: stillHeld ? `${runId} is still held; release it to continue` : "",
+        };
       }
       const found = yield* routed(runId).pipe(Effect.result);
       if (found._tag === "Failure") {
@@ -14542,13 +14558,16 @@ const makeRegistry: (
           changed,
         };
       }
-      if (options.control === HOLD && !options.set) {
-        yield* clearReachedPause(runDir(dir, options.runId));
-      }
-      if (options.control === HOLD && (yield* hasEnded(options.runId))) {
+      if (
+        options.control === HOLD &&
+        (options.set ? yield* hasEnded(options.runId) : yield* workflowEnded(options.runId))
+      ) {
         return yield* new HostRefused({
           reason: "a finished Run has no step left to hold; stop closes its agents",
         });
+      }
+      if (options.control === HOLD && !options.set) {
+        yield* clearReachedPause(runDir(dir, options.runId));
       }
       if (options.control === STOP && options.set && (yield* workflowEnded(options.runId))) {
         const halted = yield* (yield* Agents).halt(options.runId, options.reason);
@@ -14673,21 +14692,31 @@ const makeRegistry: (
             (one) => one.step?.step === options.step,
           ),
         );
+        let deliveredNow = false;
+        let queuedDelivery = false;
         if (launch !== undefined && !(yield* fs.exists(launch.output).pipe(Effect.orDie))) {
           const sent = yield* (yield* Agents).steer({
             ...options,
             agent: launch.agent,
+            stepNote: options.request,
             mode: "boundary",
           });
+          deliveredNow = sent.delivered;
+          queuedDelivery = sent.queued === true;
           if (sent.delivered) {
             yield* readStepNote(where, options.request);
+            yield* superseding(options.runId, options.actor, sent);
           }
         }
         yield* store.announce;
         return {
           agent: launch?.agent ?? "",
           delivered: true,
-          detail: "Note kept for the Step's next prompt",
+          detail: deliveredNow
+            ? `Note delivered to ${launch?.agent ?? "the active agent"}`
+            : queuedDelivery
+              ? "Note queued for the active agent and kept for the Step's next prompt"
+              : "Note kept for the Step's next prompt",
           note: options.request,
         };
       }
@@ -14758,7 +14787,12 @@ const makeRegistry: (
               return asked;
             }).pipe(Effect.provideContext(bun)),
           (queued, sent) =>
-            superseding(queued.runId, queued.actor, sent).pipe(Effect.provideContext(services)),
+            Effect.gen(function* () {
+              if (sent.delivered && queued.stepNote !== undefined) {
+                yield* readStepNote(runDir(dir, queued.runId), queued.stepNote);
+              }
+              yield* superseding(queued.runId, queued.actor, sent);
+            }).pipe(Effect.provideContext(services)),
           scope?.agents,
         );
         yield* missedMessages(scope);

@@ -463,8 +463,10 @@ import { LADDER_BOUND } from "./peer-transport";
 import { Invited, MachineUnreachable, Peer, PeerView, RelayHeaderJson } from "./peers-model";
 import type { RelayHeader } from "./peers-model";
 import { latest, readDispositions } from "./disposition";
+import { cancelQueued } from "./delivery-queue";
 import {
   fallbacksOf,
+  launchDir,
   Launched,
   LAUNCHES,
   launchesOf,
@@ -4531,7 +4533,10 @@ export const frontDoorHandlers = (
             Effect.andThen(known(runId), withdrawStepNote(runDir(dir, runId), note)).pipe(
               Effect.flatMap((removed) =>
                 removed
-                  ? Effect.succeed(true)
+                  ? cancelQueued(launchDir(dir, runId), note).pipe(
+                      Effect.ignore,
+                      Effect.as(true),
+                    )
                   : Effect.fail(
                       new HostRefused({
                         reason: `Note ${note} has already been read or is absent`,
