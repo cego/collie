@@ -174,8 +174,6 @@ import { EngineTouches, engineTouchesLayer, touching } from "./engine-touches";
 import { ciJob, sharedFailure, takeTarget } from "./ci-job";
 import { conflictTarget, parkEvidence, rememberFailedCi } from "./park-recheck";
 import {
-  decodeGrantedMergeGo,
-  encodeGrantedMergeGo,
   GRANTED_MERGE_GO,
   land,
   LandingSchema,
@@ -217,6 +215,7 @@ import {
   prepareMergeRequest,
   postNote,
   productionCarries,
+  projectFromRemote,
   projectHere,
   shell as runShell,
 } from "./mr";
@@ -243,6 +242,7 @@ import type { Metrics, Solution, Answered, Controlled, MrRef } from "./board-mod
 import {
   forgeOfRef,
   mrId,
+  mrSet,
   mrsNamedIn,
   mrLabel,
   mrRefOf,
@@ -475,7 +475,95 @@ export class EntryError extends Schema.TaggedError<EntryError, { readonly brand:
 export const REFUSED_INPUT = "invalid_input";
 export const NEEDS_INPUT = "needs_input";
 
+const GrantedMergeGoWithBranches = Schema.Struct({
+  project: Schema.Struct({ installation: Schema.String, id: Schema.String }),
+  projectName: Schema.String,
+  branch: Schema.String,
+  branches: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  mrs: Schema.Array(Schema.String),
+  head: Schema.String,
+  at: Schema.String,
+});
+const decodeGrantedMergeGoWithBranches = Schema.decodeOption(
+  Schema.fromJsonString(GrantedMergeGoWithBranches),
+);
+const encodeGrantedMergeGoWithBranches = Schema.encodeEffect(
+  Schema.fromJsonString(GrantedMergeGoWithBranches),
+);
+
 const decodeInvokeResult = Schema.decodeUnknownOption(Schema.Struct({ runId: Schema.String }));
+
+export const inputConnectionForges = (
+  hints: Readonly<Record<string, string>>,
+  input: Readonly<Record<string, Schema.Json>>,
+  gitlabHost?: string,
+) => {
+  const forges = new Set<"gitlab" | "github">(
+    Arr.flatMap(
+      Arr.filter(Rec.toEntries(hints), ([, strategy]) => strategy === "diff-target"),
+      ([field]) => {
+        const target = input[field];
+        if (!isText(target)) {
+          return [];
+        }
+        const single = parseMrTarget(target);
+        if (single !== null) {
+          return [forgeOfRef(single)];
+        }
+        const multi = mrSet(target);
+        if (multi === null || "unresolved" in multi) {
+          return [];
+        }
+        return Arr.flatMap(multi.mrs, (one) => {
+          const ref = parseMrTarget(one.target);
+          return ref === null ? [] : [forgeOfRef(ref)];
+        });
+      },
+    ),
+  );
+  if (forges.size === 0) {
+    const repo = Arr.findFirst(
+      Arr.filter(Rec.toEntries(hints), ([, strategy]) => strategy === "repository"),
+      ([field]) => isText(input[field]) && projectFromRemote(input[field]) !== null,
+    );
+    if (Option.isSome(repo)) {
+      const value = input[repo.value[0]];
+      const project = isText(value) ? projectFromRemote(value) : null;
+      const detected = project === null ? null : forgeOfProject(project, gitlabHost);
+      if (detected?.ok) {
+        forges.add(detected.forge.name);
+      }
+    }
+  }
+  return forges;
+};
+
+export const resolveConnectionIds = (
+  ids: ReadonlyArray<string>,
+  forges: ReadonlySet<"gitlab" | "github">,
+) => {
+  const wantGitlab = forges.has("gitlab");
+  const wantGithub = forges.has("github");
+  return [
+    ...new Set(
+      Arr.flatMap(Arr.filter(ids, Schema.is(ConnectionId)), (id) => {
+        if (id === "gitlab") {
+          if (wantGitlab && wantGithub) {
+            return ["gitlab", "github"] as const;
+          }
+          if (wantGithub && !wantGitlab) {
+            return ["github"] as const;
+          }
+          return ["gitlab"] as const;
+        }
+        if (id === "github" && wantGitlab && !wantGithub && Arr.contains(ids, "gitlab")) {
+          return [] as const;
+        }
+        return [id] as const;
+      }),
+    ),
+  ];
+};
 
 // WARNING: a placement may have changed things outside Collie, which nothing here can prove either way.
 class PlacementUncertain extends Schema.TaggedError<
@@ -5208,7 +5296,10 @@ export const hostLayer: (options: {
             return { refused: asked.refused };
           }
           const { row, placed, herdr, env } = asked;
-          if (placed.worktree !== null) {
+          if (
+            placed.worktree !== null &&
+            (yield* fs.exists(placed.cwd).pipe(Effect.orElseSucceed(() => false)))
+          ) {
             return { cwd: placed.cwd, branch: placed.branch ?? placed.worktree.branch };
           }
           const starting = opts?.inStarter === true ? yield* startingCheckout(row) : {};
@@ -7273,12 +7364,13 @@ export const hostLayer: (options: {
             if (outcome._tag === "Merged" && mr !== null) {
               const rawGrant = yield* runRecords.fact(asked.runId, GRANTED_MERGE_GO);
               const granted =
-                rawGrant === null ? null : Option.getOrNull(decodeGrantedMergeGo(rawGrant));
+                rawGrant === null ? null : Option.getOrNull(decodeGrantedMergeGoWithBranches(rawGrant));
+              const grantedBranch = granted?.branches?.[mr] ?? granted?.branch;
               if (
                 granted !== null &&
                 granted.head === asked.head &&
                 granted.mrs.includes(mr) &&
-                (asked.target === undefined || granted.branch === asked.target)
+                (asked.target === undefined || grantedBranch === asked.target)
               ) {
                 const ref = mrRefOf(mr);
                 const read =
@@ -7305,16 +7397,16 @@ export const hostLayer: (options: {
                 const written = yield* logPut(granted.project.id, request, {
                   at,
                   kind: "acted",
-                  title: `Merged ${label} into ${granted.branch}`,
+                  title: `Merged ${label} into ${grantedBranch}`,
                   grant: "merge_shared",
                   ...(task !== undefined && { task }),
                   run: asked.runId,
-                  why: `The forge allowed the merge into ${granted.branch}: ${approvals}; ${pipeline}`,
+                  why: `The forge allowed the merge into ${grantedBranch}: ${approvals}; ${pipeline}`,
                   evidence: [mr, approvals, pipeline],
                   receipt: {
                     request,
                     state: "applied",
-                    note: `Merged ${label} into ${granted.branch} at ${Str.slice(0, 7)(outcome.sha)}`,
+                    note: `Merged ${label} into ${grantedBranch} at ${Str.slice(0, 7)(outcome.sha)}`,
                     run: asked.runId,
                     ...(task !== undefined && { task }),
                     sha: outcome.sha,
@@ -7470,23 +7562,30 @@ export const hostLayer: (options: {
                 if (invoked !== undefined) {
                   return invoked.actor.project ?? null;
                 }
-                const answered = Option.getOrUndefined(
-                  Arr.findLast(parentLines, (line) => line.operation === "answer"),
-                );
-                if (answered !== undefined) {
-                  return answered.actor.project ?? null;
-                }
                 return yield* starterOf(row.parent);
               });
-            const manager = yield* starterOf(asked.runId);
-            if (manager === null) {
+            const row = yield* store.run(asked.runId);
+            const task = row?.task == null ? null : yield* readTask(row.task);
+            const startedBy = yield* starterOf(asked.runId);
+            if (startedBy === null) {
               return deny("not started by a Project Manager");
             }
+            // WARNING: gate on the Task's current Project so moving a Task out of a Project revokes its old Manager's grant.
+            const owner = task === null ? startedBy : (task.project ?? null);
+            if (owner === null) {
+              return deny("the Task is no longer filed in a Project");
+            }
+            if (
+              task !== null &&
+              (owner.installation !== startedBy.installation || owner.id !== startedBy.id)
+            ) {
+              return deny("the Task was moved to another Project since its Manager started this Run");
+            }
             const here = yield* hostInstallation(dir);
-            if (here === null || manager.installation !== here) {
+            if (here === null || owner.installation !== here) {
               return deny("the Manager belongs to another Machine");
             }
-            const project = yield* readProject(manager.id);
+            const project = yield* readProject(owner.id);
             if (project === null || isArchived(project)) {
               return deny("the Manager's Project is unavailable");
             }
@@ -7498,6 +7597,7 @@ export const hostLayer: (options: {
               return deny("the repository's default branch could not be read");
             }
             let branch = "";
+            const branches: Record<string, string> = {};
             for (const mr of asked.mrs) {
               const ref = mrRefOf(mr);
               if (ref === null || ref.project === null) {
@@ -7516,11 +7616,13 @@ export const hostLayer: (options: {
                 );
               }
               branch = details.targetBranch;
+              branches[mr] = details.targetBranch;
             }
-            const encoded = yield* encodeGrantedMergeGo({
-              project: manager,
+            const encoded = yield* encodeGrantedMergeGoWithBranches({
+              project: owner,
               projectName: project.name,
               branch,
+              branches,
               mrs: [...asked.mrs],
               head: asked.head,
               at: yield* nowIso,
@@ -7529,7 +7631,7 @@ export const hostLayer: (options: {
             const granted: MergeGoGrant = {
               _tag: "Granted",
               grant: "merge_shared",
-              project: manager,
+              project: owner,
               projectName: project.name,
               branch,
             };
@@ -12914,11 +13016,15 @@ const makeRegistry: (
       diffTarget: pointedAt(generation, input),
       claim: yield* claimOf(runId),
     };
+    const placedCwd = placedOf(row, options).cwd;
+    const offerCwd = (yield* fs.exists(placedCwd).pipe(Effect.orElseSucceed(() => false)))
+      ? placedCwd
+      : row.project;
     if (facts.mrUrl !== null) {
       const shared = yield* sharedTargetOf(
         store,
         facts.mrUrl,
-        placedOf(row, options).cwd,
+        offerCwd,
         [runId],
         request === undefined ? keptMergesInto : liveMergesInto,
       ).pipe(
@@ -12941,7 +13047,7 @@ const makeRegistry: (
         facts.review = yield* Context.get(hostServices, Host).reviewFix(runId, facts.diffTarget);
       } else {
         const target = facts.diffTarget;
-        const synced = yield* syncedReview(target, placedOf(row, options).cwd).pipe(
+        const synced = yield* syncedReview(target, offerCwd).pipe(
           Effect.provideContext(bun),
         );
         if (synced === null) {
@@ -12980,12 +13086,12 @@ const makeRegistry: (
       const ids = yield* connectionIds(
         offer.connections ?? [],
         generation,
-        placedOf(row, options).cwd,
+        offerCwd,
         input,
         request !== undefined,
       );
       for (const id of ids) {
-        const cwd = placedOf(row, options).cwd;
+        const cwd = offerCwd;
         // WARNING: taking an offer reads the Connection now; a listing reads only what the syncer kept.
         const reading =
           readings.get(id) ??
@@ -13020,7 +13126,7 @@ const makeRegistry: (
       if (field === undefined) {
         continue;
       }
-      const read = yield* planReposOf(`${where}/plan`, placedOf(row, options).cwd).pipe(
+      const read = yield* planReposOf(`${where}/plan`, offerCwd).pipe(
         Effect.provideContext(bun),
         Effect.result,
       );
@@ -13080,7 +13186,7 @@ const makeRegistry: (
     }
     const runs = yield* store.runs;
     const mr = facts.mrUrl;
-    const mrId = mr === null ? null : yield* mrIdIn(mr, placedOf(row, options).cwd, runShell);
+    const mrId = mr === null ? null : yield* mrIdIn(mr, offerCwd, runShell);
     const merged = mrId === null ? undefined : (yield* readMrStates(dir)).get(mrId);
     for (const offer of generation.offers) {
       const fields = Arr.filter(
@@ -13145,11 +13251,9 @@ const makeRegistry: (
     input: Readonly<Record<string, Schema.Json>>,
     fresh = true,
   ) {
-    const field = fieldWith(generation.hints, "diff-target");
-    const target = field === undefined ? undefined : input[field];
-    const ref = isText(target) ? parseMrTarget(target) : null;
-    let here: ForgeHere | null = null;
-    if (Arr.some(ids, (id) => id === "gitlab" || id === "github") && ref === null) {
+    let defaultsGitlabHost: string | undefined;
+    const hasForgeId = Arr.some(ids, (id) => id === "gitlab" || id === "github");
+    if (hasForgeId) {
       const defaults = yield* loadDefaults(userDir).pipe(
         Effect.provideContext(bun),
         Effect.mapError(
@@ -13159,31 +13263,27 @@ const makeRegistry: (
             }),
         ),
       );
+      defaultsGitlabHost = defaults.gitlabHost;
+    }
+    const forges = inputConnectionForges(generation.hints, input, defaultsGitlabHost);
+    if (hasForgeId && forges.size === 0) {
       // WARNING: a listing reads the project the git syncer kept, none before its first read; a start or a taken offer asks git.
-      if (fresh) {
-        here = yield* forgeHere(cwd, runShell, defaults.gitlabHost).pipe(
-          Effect.provideContext(bun),
-        );
-      } else {
-        const kept = Arr.findFirst([...(yield* Context.get(bun, Branches).all)], ([key]) =>
-          Str.startsWith(`${cwd}\0`)(key),
-        );
-        here = Option.isSome(kept)
-          ? forgeOfProject(kept.value[1].project, defaults.gitlabHost)
-          : null;
+      const here = fresh
+        ? yield* forgeHere(cwd, runShell, defaultsGitlabHost).pipe(Effect.provideContext(bun))
+        : Option.match(
+            Arr.findFirst([...(yield* Context.get(bun, Branches).all)], ([key]) =>
+              Str.startsWith(`${cwd}\0`)(key),
+            ),
+            {
+              onNone: () => null,
+              onSome: ([, kept]) => forgeOfProject(kept.project, defaultsGitlabHost),
+            },
+          );
+      if (here?.ok) {
+        forges.add(here.forge.name);
       }
     }
-    const forge = ref !== null ? forgeOfRef(ref) : here?.ok ? here.forge.name : null;
-    return [
-      ...new Set(
-        Arr.filter(
-          Arr.map(Arr.filter(ids, Schema.is(ConnectionId)), (id) =>
-            id === "gitlab" && forge === "github" ? "github" : id,
-          ),
-          (id) => id !== "github" || forge !== "gitlab" || !Arr.contains(ids, "gitlab"),
-        ),
-      ),
-    ];
+    return resolveConnectionIds(ids, forges);
   });
 
   const unnamedTarget = (value: Schema.Json | undefined) =>
