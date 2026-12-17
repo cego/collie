@@ -190,6 +190,11 @@ export const encodeCheckRecord = flow(
 );
 const decodeRecord = Schema.decodeUnknownOption(Schema.fromJsonString(RecordSchema));
 
+const VERIFYING_CONTROL = "verifying";
+const decodeVerifyingHeader = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ name: Schema.String, pass: Schema.String })),
+);
+
 const checkOutputDir = (stateDir: string) => `${stateDir}/check-output`;
 const outputsOf = (stateDir: string, id: string) => checkFiles(checkOutputDir(stateDir), id);
 
@@ -640,8 +645,23 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     );
   };
   const untrack = (id: string) => Effect.sync(() => collecting.delete(id));
+  const clearVerifying = (record: CheckRecord) =>
+    records.control(VERIFYING_CONTROL, record.run).pipe(
+      Effect.flatMap((raw) => {
+        const marker = raw === null ? null : Option.getOrNull(decodeVerifyingHeader(raw));
+        return marker !== null &&
+          marker.name === record.name &&
+          (record.pass === undefined || marker.pass === record.pass)
+          ? records.setControl(VERIFYING_CONTROL, record.run, null)
+          : Effect.void;
+      }),
+      Effect.ignore,
+    );
   const forget = (record: CheckRecord) =>
-    removeRecord(record).pipe(Effect.andThen(untrack(record.id)));
+    removeRecord(record).pipe(
+      Effect.andThen(clearVerifying(record)),
+      Effect.andThen(untrack(record.id)),
+    );
   const endOwn = (entry: Collecting) =>
     Effect.suspend(() =>
       entry.handed
@@ -1231,6 +1251,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
                 stillOurs()
                   ? keepFinished(taken).pipe(
                       Effect.andThen(setRunning(record, null)),
+                      Effect.andThen(clearVerifying(record)),
                       Effect.andThen(slotFreed(dir)),
                       Effect.andThen(
                         Effect.suspend(() =>

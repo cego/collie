@@ -165,7 +165,12 @@ import { readUsage } from "./usage-ledger";
 import { removedNotice, scrub, scrubJson } from "./redact";
 import { readMetrics } from "./metrics";
 import { readCards } from "./cards";
-import { CheckProcesses, endAllWithin, hostCheckProcesses } from "./check-processes";
+import {
+  CheckProcesses,
+  endAllWithin,
+  hostCheckProcesses,
+  runningChecks,
+} from "./check-processes";
 import { WorkSlice } from "./work-slice";
 import type { CheckProcessesApi, Leftover, LeftoverEnd } from "./check-processes";
 import { readDrift } from "./drift";
@@ -6710,29 +6715,31 @@ const installationOf = Effect.fn("Host.installationOf")(function* (dir: string) 
   return made;
 });
 
-const onLeftoversRun = (dir: string) => (leftover: Leftover, outcome: LeftoverEnd, line: string) =>
+export const onLeftoversRun = (dir: string) => (leftover: Leftover, outcome: LeftoverEnd, line: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const at = runDir(dir, leftover.run);
-    if (!(yield* fs.exists(at).pipe(Effect.orElseSucceed(() => false)))) {
-      return;
-    }
     const marker = yield* verifyingOf(leftover.run);
     if (
       outcome !== "still running" &&
       marker !== null &&
       marker.name === leftover.name &&
-      marker.pass === leftover.pass &&
-      epochMs(marker.started) <= leftover.started
+      (leftover.pass === null || marker.pass === leftover.pass)
     ) {
       yield* RunRecords.use((records) => records.setControl(VERIFYING, leftover.run, null));
+    }
+    const at = runDir(dir, leftover.run);
+    if (!(yield* fs.exists(at).pipe(Effect.orElseSucceed(() => false)))) {
+      return;
     }
     yield* appendLog(at, line).pipe(Effect.ignore);
   });
 
-const endCiWaits = Effect.gen(function* () {
+// WARNING: a crash, forced exit or unclaimed handover can leave VERIFYING after RUNNING_CHECK is gone.
+const endStaleVerifying = Effect.gen(function* () {
+  const active = new Set(Arr.map(yield* runningChecks, (one) => one.run));
   for (const row of yield* RunRecords.use((records) => records.everyControl(VERIFYING))) {
-    if (decodeVerifying(row.data)?.pass === "ci") {
+    const marker = decodeVerifying(row.data);
+    if (marker?.pass === "ci" || !active.has(row.run)) {
       yield* RunRecords.use((records) => records.setControl(VERIFYING, row.run, null));
     }
   }
@@ -6752,7 +6759,7 @@ export const hostChecks = (
   Effect.gen(function* () {
     const records = yield* Layer.build(runRecordsLayer);
     const checks = yield* hostCheckProcesses(options).pipe(Effect.provideContext(records));
-    yield* endCiWaits.pipe(Effect.provideContext(records));
+    yield* endStaleVerifying.pipe(Effect.provideContext(records));
     return checks;
   }).pipe(Effect.provideContext(writer), Effect.provideService(StoreWrites, told));
 
