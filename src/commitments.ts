@@ -105,7 +105,7 @@ const wordsOf = (text: string) =>
 
 const FOLLOW_UPS = 3;
 
-// WARNING: what reached its Task since the last check and is not yet recorded on it: the follow-ups still to take in.
+// WARNING: what reached its Task since it opened and is not yet recorded on it: the follow-ups still to take in.
 export const followUpsOf = (commitment: Commitment, posts: ReadonlyArray<TaskPost>) => {
   if (commitment.closed !== null) {
     return [];
@@ -118,7 +118,7 @@ export const followUpsOf = (commitment: Commitment, posts: ReadonlyArray<TaskPos
     (post) =>
       post.task === commitment.task &&
       post.kind !== "commitment" &&
-      post.at > commitment.checked_at &&
+      post.at > commitment.opened.at &&
       !recorded.has(post.id),
   );
 };

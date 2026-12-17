@@ -576,6 +576,30 @@ export const register = (share: number) => {
     });
   }
 
+  test("confirm refuses linear_complete when the forge becomes unreadable before confirmation", () =>
+    hosting(mergedPull(released("v1.4.0")), "github", (host, faked) =>
+      Effect.gen(function* () {
+        const door = yield* host.door;
+        const { payments, task } = yield* linkedIssue(door);
+        yield* worked(host, task, "owns-mr", PULL);
+        const suggestion = (yield* backlogOf(door, payments)).suggestion;
+        expect(suggestion?.issues).toEqual(["PAY-1"]);
+
+        yield* faked.set({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+        const refused = yield* (yield* operatorOf(host))
+          .confirm({
+            proposal: suggestion?.id ?? "",
+            hash: suggestion?.hash ?? "",
+            request: "yes-unread",
+          })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({
+          refused: "not_current",
+          detail: expect.stringContaining("PAY-1 is no longer finished"),
+        });
+      }),
+    ));
+
   test("a listed production environment that does not carry the merge waits, even when a release tag contains it", () =>
     hosting(
       mergedPull({ environments: production("0ld0ld0"), ...released("v1.4.0") }),
