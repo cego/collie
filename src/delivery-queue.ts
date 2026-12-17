@@ -26,6 +26,7 @@ const Queued = Schema.Struct({
   text: Schema.String,
   operation: Schema.optionalKey(Schema.String),
   agent: Schema.optionalKey(Schema.String),
+  stepNote: Schema.optionalKey(Schema.String),
   actor: Schema.optionalKey(AuditLine.fields.actor.mapFields(Struct.omit(["requestId"]))),
   workflowNotice: Schema.optionalKey(Schema.String),
   result: Schema.NullOr(Steered),
@@ -68,5 +69,24 @@ export const keepQueued = (dir: string, queued: Queued) =>
         factMoved("delivery");
       }
       return old === undefined;
+    }),
+  );
+
+export const cancelQueued = (dir: string, request: string) =>
+  lock.withPermits(1)(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const before = yield* readQueue(dir);
+      const target = Arr.findFirst(before, (one) => one.request === request && one.result === null);
+      if (Option.isNone(target)) {
+        return false;
+      }
+      const next = Arr.filter(before, (one) => !(one.request === request && one.result === null));
+      yield* fs.makeDirectory(dir, { recursive: true });
+      const encoded = yield* Schema.encodeEffect(json)(next).pipe(Effect.orDie);
+      yield* fs.writeFileString(`${dir}/delivery-queue.json.tmp`, encoded);
+      yield* fs.rename(`${dir}/delivery-queue.json.tmp`, `${dir}/delivery-queue.json`);
+      factMoved("delivery");
+      return true;
     }),
   );

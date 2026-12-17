@@ -7,6 +7,7 @@ import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
+  AllowUnstartedProposalResume,
   EXPIRES_AFTER_MS,
   admit,
   confirm,
@@ -34,7 +35,7 @@ import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { hosted, hostedRun, settledRun } from "./support/hosted";
 import { save } from "./support/world";
-import { connect } from "../src/host";
+import { connect, frontDoor, socketOf } from "../src/host";
 import { savedReaches, writeConfigValue } from "../src/config";
 import type { World } from "./support/world";
 import { epochMs } from "../src/time";
@@ -708,3 +709,183 @@ test("a proposal about the installation is waiting on the Herd, not on any Run",
       expect(Arr.map(pendingFor(both, "r1", now), (p) => p.id)).not.toContain(herdWide.id);
     }),
   ));
+
+test("a confirmed proposal that crashed mid-step requires reconciliation and resumes remaining steps once reconciled", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const proposal = yield* record(file, {
+        interpretation: "two-step crash recovery",
+        targets: [],
+        actions: [
+          { kind: "none", why: "step 0" },
+          { kind: "none", why: "step 1" },
+          { kind: "none", why: "step 2" },
+        ],
+        allowedNow: [],
+        intentVersions: {},
+        by: "evaluator:crash-1",
+      });
+      yield* confirm(file, proposal.id, proposal.content_hash, human, new Map());
+      yield* stepStarted(file, proposal.id, 0);
+      yield* stepSettled(file, proposal.id, 0, "applied", "step 0");
+      yield* stepStarted(file, proposal.id, 1);
+
+      expect(
+        yield* confirm(file, proposal.id, proposal.content_hash, board, new Map()),
+      ).toMatchObject({ refused: "reconcile_required" });
+
+      expect(yield* reconcileStep(file, proposal.id, 1, "applied", human)).toMatchObject({
+        refused: null,
+      });
+      const resumed = yield* confirm(file, proposal.id, proposal.content_hash, board, new Map());
+      expect(resumed).toMatchObject({ resumed: true });
+      if ("refused" in resumed) {
+        throw new Error("expected resumed confirmation");
+      }
+      expect(resumed.settledSteps?.get(0)).toEqual({ state: "applied", note: "step 0" });
+      expect(resumed.settledSteps?.get(1)?.state).toBe("applied");
+      expect(resumed.settledSteps?.has(2)).toBe(false);
+
+      yield* stepStarted(file, proposal.id, 2);
+      yield* stepSettled(file, proposal.id, 2, "applied", "step 2");
+      expect(
+        yield* confirm(file, proposal.id, proposal.content_hash, board, new Map()),
+      ).toMatchObject({ refused: "not_pending" });
+    }),
+  ));
+
+test("a confirmed non-escalation proposal that crashed mid-step still resumes after expires_at", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const proposal = yield* record(file, {
+        interpretation: "expired crash recovery",
+        targets: [],
+        actions: [
+          { kind: "none", why: "step 0" },
+          { kind: "none", why: "step 1" },
+        ],
+        allowedNow: [],
+        intentVersions: {},
+        by: "evaluator:crash-expired",
+      });
+      yield* confirm(file, proposal.id, proposal.content_hash, human, new Map());
+      yield* stepStarted(file, proposal.id, 0);
+      expect(yield* reconcileStep(file, proposal.id, 0, "applied", human)).toMatchObject({
+        refused: null,
+      });
+
+      const afterExpiry = epochMs(proposal.expires_at) + 60_000;
+      const lines = yield* read(file);
+      const judged = judgeConfirmation(
+        lines,
+        proposal.id,
+        proposal.content_hash,
+        board,
+        afterExpiry,
+        new Map(),
+      );
+      expect(judged).toMatchObject({ resumed: true });
+      if ("refused" in judged) {
+        throw new Error("expected expired confirmed proposal to resume after crash");
+      }
+      expect(judged.settledSteps?.get(0)?.state).toBe("applied");
+      expect(judged.settledSteps?.has(1)).toBe(false);
+    }),
+  ));
+
+test("a proposal that crashed after confirmed and before step 0 resumes through the host without breaking duplicate confirm refusal", () =>
+  inHerd(({ world, herdFile }) =>
+    Effect.gen(function* () {
+      const proposal = yield* record(herdFile, {
+        interpretation: "crash before step 0",
+        targets: [],
+        actions: [
+          { kind: "none", why: "step 0" },
+          { kind: "none", why: "step 1" },
+        ],
+        allowedNow: [],
+        intentVersions: {},
+        by: "evaluator:crash-step-0",
+      });
+      yield* confirm(herdFile, proposal.id, proposal.content_hash, human, new Map());
+
+      expect(
+        yield* confirm(herdFile, proposal.id, proposal.content_hash, human, new Map()),
+      ).toMatchObject({ refused: "not_pending" });
+
+      const afterExpiry = epochMs(proposal.expires_at) + 60_000;
+      const judged = judgeConfirmation(
+        yield* read(herdFile),
+        proposal.id,
+        proposal.content_hash,
+        human,
+        afterExpiry,
+        new Map(),
+        undefined,
+        {},
+        true,
+      );
+      expect(judged).toMatchObject({ resumed: true });
+
+      const directAllowed = yield* confirm(
+        herdFile,
+        proposal.id,
+        proposal.content_hash,
+        human,
+        new Map(),
+      ).pipe(Effect.provideService(AllowUnstartedProposalResume, true));
+      expect(directAllowed).toMatchObject({ resumed: true });
+
+      yield* connect(world.state).pipe(Effect.orDie);
+      const door = yield* frontDoor(socketOf(world.state));
+      yield* door.declare({ frontDoor: "cli-tty" });
+      const replayed = yield* door
+        .confirm({
+          proposal: proposal.id,
+          hash: proposal.content_hash,
+          request: human.requestId,
+        })
+        .pipe(Effect.orDie);
+      expect(Arr.map(replayed.results, (step) => step.state)).toEqual(["applied", "applied"]);
+      expect(
+        Arr.map(stepResults(yield* read(herdFile), proposal.id), (step) => step.state),
+      ).toEqual(["applied", "applied"]);
+      expect(
+        yield* confirm(herdFile, proposal.id, proposal.content_hash, human, new Map()).pipe(
+          Effect.provideService(AllowUnstartedProposalResume, true),
+        ),
+      ).toMatchObject({ refused: "not_pending" });
+
+      const secondProposal = yield* record(herdFile, {
+        interpretation: "crash before step 0 new request",
+        targets: [],
+        actions: [{ kind: "none", why: "only step" }],
+        allowedNow: [],
+        intentVersions: {},
+        by: "evaluator:crash-step-0-new-req",
+      });
+      yield* confirm(herdFile, secondProposal.id, secondProposal.content_hash, human, new Map());
+      const retried = yield* door
+        .confirm({
+          proposal: secondProposal.id,
+          hash: secondProposal.content_hash,
+          request: "req-fresh-after-restart",
+        })
+        .pipe(Effect.orDie);
+      expect(Arr.map(retried.results, (step) => step.state)).toEqual(["applied"]);
+    }),
+  ));
+
+test("admit accepts any open question in pendingChoices and sole-question empty choiceId", () => {
+  const q1: Action = { kind: "answer", run: "r1", choiceId: "q1", answer: "yes" };
+  const q2: Action = { kind: "answer", run: "r1", choiceId: "q2", answer: "no" };
+  const sole: Action = { kind: "answer", run: "r1", choiceId: "", answer: "yes" };
+  const missing: Action = { kind: "answer", run: "r1", choiceId: "q3", answer: "nope" };
+
+  expect(admit(q1, ctx({ pendingChoices: ["q1", "q2"] }))).toBeNull();
+  expect(admit(q2, ctx({ pendingChoices: ["q1", "q2"] }))).toBeNull();
+  expect(admit(missing, ctx({ pendingChoices: ["q1", "q2"] }))).toContain('"q1", "q2"');
+  expect(admit(sole, ctx({ pendingChoices: ["q1"] }))).toBeNull();
+  expect(admit(sole, ctx({ pendingChoices: ["q1", "q2"] }))).toContain('"q1", "q2"');
+  expect(admit(sole, ctx({ pendingChoices: [] }))).toContain("not asking a Choice");
+});

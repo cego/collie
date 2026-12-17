@@ -15,7 +15,7 @@ import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import { pipe } from "effect/Function";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A signal handler decides a hand-over before the interrupt it races can end a check, so it reads synchronously.
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import type { Socket as NetSocket } from "node:net";
 import { withdrawStepNote } from "./step-steering";
@@ -165,7 +165,7 @@ import { readUsage } from "./usage-ledger";
 import { removedNotice, scrub, scrubJson } from "./redact";
 import { readMetrics } from "./metrics";
 import { readCards } from "./cards";
-import { CheckProcesses, endAllWithin, hostCheckProcesses } from "./check-processes";
+import { CheckProcesses, endAllWithin, hostCheckProcesses, runningChecks } from "./check-processes";
 import { WorkSlice } from "./work-slice";
 import type { CheckProcessesApi, Leftover, LeftoverEnd } from "./check-processes";
 import { readDrift } from "./drift";
@@ -260,7 +260,7 @@ import { managerMemo, managerReport, managersMoved, wakeManager } from "./manage
 import { canonical } from "./canonical";
 import type { DoorReply } from "./manager-log";
 import { MANAGER_LOG, logMarkers, logPage, logPut } from "./manager-log";
-import { takeForwarded } from "./manager-forward";
+import { offerLogEntry, takeForwarded } from "./manager-forward";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
@@ -362,6 +362,7 @@ import {
 } from "./steering";
 import {
   actorName,
+  AllowUnstartedProposalResume,
   answeredBy,
   guidanceListing,
   guidanceWaiting,
@@ -458,8 +459,10 @@ import { LADDER_BOUND } from "./peer-transport";
 import { Invited, MachineUnreachable, Peer, PeerView, RelayHeaderJson } from "./peers-model";
 import type { RelayHeader } from "./peers-model";
 import { latest, readDispositions } from "./disposition";
+import { cancelQueued } from "./delivery-queue";
 import {
   fallbacksOf,
+  launchDir,
   Launched,
   LAUNCHES,
   launchesOf,
@@ -1682,13 +1685,14 @@ const handlers = (
             }
             const ref = mrOf(factsOfView(dir, view));
             const mr = ref === null ? null : yield* mrIdIn(ref, view.cwd, shell);
+            const rawRepo = mr === null ? yield* projectHere(view.cwd, shell) : mrIdProject(mr);
             return {
               run: runId,
               task: view.task,
               work: {
                 mr,
                 branch: view.branch,
-                repository: mr === null ? yield* projectHere(view.cwd, shell) : mrIdProject(mr),
+                repository: rawRepo === null ? null : Str.toLowerCase(rawRepo),
               },
             };
           }).pipe(Effect.provideContext(bun)),
@@ -2152,7 +2156,7 @@ class SteerUnanswered extends Schema.TaggedError<
   outcome: SteerOutcome,
 }) {}
 
-const ACTED_KINDS = new Set<string>([
+export const ACTED_KINDS = new Set<string>([
   ...ASKED_KINDS,
   "hold",
   "create_task",
@@ -2714,9 +2718,9 @@ const hostBoard = (dir: string) =>
     const storage = yield* Effect.context<MessageStorage.MessageStorage>();
     const keptCheckouts = keptVerdicts();
     // WARNING: Fresh sessions, not the board's cached ones: a session opened since would look gone.
-    const sweepersOver = <E, F>(board: BoardSource<E, F>) =>
+    const sweepersOver = <E, F>(board: BoardSource<E, F>, freshKept = false) =>
       Effect.gen(function* () {
-        const kept = yield* beginPass(keptCheckouts);
+        const kept = yield* beginPass(freshKept ? keptVerdicts() : keptCheckouts);
         const herds = yield* liveHerds(herdr, env);
         const sessions = Arr.map(herds, (session) => session.herdr);
         const all = yield* board.runs;
@@ -2743,7 +2747,7 @@ const hostBoard = (dir: string) =>
             cwd: env.cwd,
             settling: settlingOf({
               stateDir: env.stateDir,
-              runs: yield* live,
+              runs: all,
               views: Option.getOrNull(views),
               tasks,
               protect: [env.pluginRoot],
@@ -2817,6 +2821,13 @@ const hostBoard = (dir: string) =>
       runs,
       views: (herds) => Effect.map(listingOf(agentsIn(herds)), (built) => built.views),
     });
+    const manualSweepers = sweepersOver(
+      {
+        runs,
+        views: (herds) => Effect.map(listingOf(agentsIn(herds)), (built) => built.views),
+      },
+      true,
+    );
     // WARNING: asked again before each write, since a control can land while an earlier row is written.
     const stillWatching = (run: string, name: string) =>
       Effect.gen(function* () {
@@ -2874,6 +2885,7 @@ const hostBoard = (dir: string) =>
       alive: aliveOf(agentsNow),
       aliveNow: aliveOf(agentsAsked),
       sweepers,
+      manualSweepers,
       sweepersOver,
       record: registry.mergeRequest,
       stop,
@@ -3007,10 +3019,13 @@ export const sharedBoardLayer = (dir: string) =>
       });
       const { boards, latest, built, noted } = shared;
       const changed = Stream.merge(writes, shared.due);
-      const listed = board.sweepersOver({
-        runs: board.runs,
-        views: () => Effect.map(latest, (built) => built.views),
-      });
+      const listed = board.sweepersOver(
+        {
+          runs: board.runs,
+          views: () => Effect.map(latest, (built) => built.views),
+        },
+        true,
+      );
       return {
         ...board,
         changed,
@@ -3380,7 +3395,7 @@ export const frontDoorHandlers = (
         env,
         herdr,
         bun,
-        sweepers,
+        manualSweepers,
         listed,
         changed,
         writes,
@@ -3612,12 +3627,44 @@ export const frontDoorHandlers = (
       type Carrying = ReturnType<typeof carryOut>;
       type Carried = Exit.Exit<Effect.Success<Carrying>, Effect.Error<Carrying>>;
       const carrying = new Map<string, Deferred.Deferred<Carried>>();
+      const carryingProposals = new Map<string, number>();
       const carryingKey = (proposal: string, request: string, pick: Picked) =>
         stringifyJson([proposal, request, pick.option ?? null, pick.words ?? null]);
       const carriedBy = (proposal: string, request: string, pick: Picked) => {
         const running = carrying.get(carryingKey(proposal, request, pick));
         return running === undefined ? null : Effect.flatten(Deferred.await(running));
       };
+      const carryProposal = (
+        proposal: string,
+        request: string,
+        pick: Picked,
+        run: () => Carrying,
+      ) =>
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const running = carriedBy(proposal, request, pick);
+            if (running !== null) {
+              return yield* running;
+            }
+            const active = carryingProposals.get(proposal) ?? 0;
+            const allowUnstarted = active === 0;
+            carryingProposals.set(proposal, active + 1);
+            const done = yield* Deferred.make<Carried>();
+            carrying.set(carryingKey(proposal, request, pick), done);
+            const exit = yield* Effect.exit(
+              run().pipe(Effect.provideService(AllowUnstartedProposalResume, allowUnstarted)),
+            );
+            const remaining = (carryingProposals.get(proposal) ?? 1) - 1;
+            if (remaining <= 0) {
+              carryingProposals.delete(proposal);
+            } else {
+              carryingProposals.set(proposal, remaining);
+            }
+            carrying.delete(carryingKey(proposal, request, pick));
+            yield* Deferred.succeed(done, exit);
+            return yield* exit;
+          }),
+        );
       // WARNING: In the host's scope: a caller that stops waiting leaves the control running.
       const controls = yield* Effect.scope;
       const controlling = new Map<
@@ -3747,11 +3794,15 @@ export const frontDoorHandlers = (
         );
         return taskOffers(runId, own, owned);
       });
-      const disposedOn = (ref: string) =>
+      const disposedOn = (kind: Disposition["kind"], ref: string) =>
         Effect.fn("Host.disposedOn")(function* (view: RunView) {
           const asked = { run: view.runId, ref };
           const said = Str.toLowerCase(Str.trim(ref));
           if (said === "") {
+            return asked;
+          }
+          // WARNING: for superseded, --ref names what replaced this Run (another MR/Run), never which MR of this Task to reroute onto.
+          if (kind === "superseded") {
             return asked;
           }
           const mrs = yield* mrsOfTask(view);
@@ -3770,6 +3821,10 @@ export const frontDoorHandlers = (
           if (mrs.length === 0 || !anMr) {
             return asked;
           }
+          // WARNING: for merged, an MR ref outside this Task's own MRs may name the replacement MR that merged this Run's work.
+          if (kind === "merged") {
+            return asked;
+          }
           return yield* new HostRefused({
             reason: `${ref} is not one of this Task's merge requests: ${Arr.join(
               Arr.map(mrs, (one) => one.label),
@@ -3777,6 +3832,49 @@ export const frontDoorHandlers = (
             )}`,
           });
         }, Effect.provideContext(bun));
+      const localSuccessorOn = Effect.fn("Host.localSuccessorOn")(function* (
+        view: RunView,
+        ref: string,
+      ) {
+        const here = env.machine ?? machineName();
+        const named = Arr.filter(refRuns(ref, here), (id) => id !== view.runId);
+        if (named.length !== 1) {
+          return undefined;
+        }
+        const target = yield* registry.view(named[0]!);
+        if (target === null) {
+          return undefined;
+        }
+        const ownMr = mrOf(factsOfView(dir, view));
+        const own = ownMr === null ? null : yield* mrIdIn(ownMr, view.cwd, shell);
+        const rawOwnRepo = own === null ? yield* projectHere(view.cwd, shell) : mrIdProject(own);
+        const ownRepo = rawOwnRepo === null ? null : Str.toLowerCase(rawOwnRepo);
+        const targetMrRef = mrOf(factsOfView(dir, target));
+        const targetMr =
+          targetMrRef === null ? null : yield* mrIdIn(targetMrRef, target.cwd, shell);
+        const rawTargetRepo =
+          targetMr === null ? yield* projectHere(target.cwd, shell) : mrIdProject(targetMr);
+        const targetRepo = rawTargetRepo === null ? null : Str.toLowerCase(rawTargetRepo);
+        const sameMr = own !== null && own === targetMr;
+        const sameBranch =
+          (own === null || targetMr === null) &&
+          view.branch !== null &&
+          view.branch === target.branch &&
+          ownRepo !== null &&
+          ownRepo === targetRepo;
+        if (!sameMr && !sameBranch) {
+          return undefined;
+        }
+        return {
+          carrier: view.runId,
+          successor: {
+            machine: { installation, name: here },
+            run: target.runId,
+            task: target.task,
+            work: { mr: own, repository: ownRepo, branch: view.branch },
+          },
+        };
+      }, Effect.provideContext(bun));
       const successorOn = Effect.fn("Host.successorOn")(function* (view: RunView, ref: string) {
         const here = env.machine ?? machineName();
         const short = (name: string) => Str.split(name, ".")[0];
@@ -3834,15 +3932,18 @@ export const frontDoorHandlers = (
               helper && Option.isSome(owning) ? yield* known(owning.value.owner) : view;
             const ownMr = mrOf(factsOfView(dir, carrier));
             const own = ownMr === null ? null : yield* mrIdIn(ownMr, carrier.cwd, shell);
-            const repository =
+            const rawRepo =
               own === null ? yield* projectHere(carrier.cwd, shell) : mrIdProject(own);
+            const repository = rawRepo === null ? null : Str.toLowerCase(rawRepo);
+            const targetRepo =
+              target.work.repository === null ? null : Str.toLowerCase(target.work.repository);
             const sameMr = own !== null && own === target.work.mr;
             const sameBranch =
               (own === null || target.work.mr === null) &&
               carrier.branch !== null &&
               carrier.branch === target.work.branch &&
               repository !== null &&
-              repository === target.work.repository;
+              repository === targetRepo;
             if (!sameMr && !sameBranch) {
               return yield* new HostRefused({
                 reason: `successor ${ref} does not carry this Run's work`,
@@ -4460,7 +4561,7 @@ export const frontDoorHandlers = (
             Effect.andThen(known(runId), withdrawStepNote(runDir(dir, runId), note)).pipe(
               Effect.flatMap((removed) =>
                 removed
-                  ? Effect.succeed(true)
+                  ? cancelQueued(launchDir(dir, runId), note).pipe(Effect.ignore, Effect.as(true))
                   : Effect.fail(
                       new HostRefused({
                         reason: `Note ${note} has already been read or is absent`,
@@ -4940,7 +5041,7 @@ export const frontDoorHandlers = (
               const swept = yield* sweepAsked(
                 trail,
                 { operation: "cleanup", request, ...who, asked: {} },
-                sweepers,
+                manualSweepers,
                 env.stateDir,
                 actor,
               );
@@ -5117,31 +5218,18 @@ export const frontDoorHandlers = (
         confirm: ({ proposal, hash, request, text, skip, ...pick }, { client }) =>
           answeredOnce(proposal, hash, request, "confirmed", whoOf(client), pick, (file, lines) =>
             lines === null
-              ? Effect.uninterruptible(
-                  Effect.gen(function* () {
-                    const running = carriedBy(proposal, request, pick);
-                    if (running !== null) {
-                      return yield* running;
-                    }
-                    const done = yield* Deferred.make<Carried>();
-                    carrying.set(carryingKey(proposal, request, pick), done);
-                    const exit = yield* Effect.exit(
-                      carryOut(
-                        askerEnv(client),
-                        proposal,
-                        hash,
-                        { ...whoOf(client), requestId: request },
-                        false,
-                        text,
-                        skip,
-                        taskRuns,
-                        pick,
-                      ),
-                    );
-                    carrying.delete(carryingKey(proposal, request, pick));
-                    yield* Deferred.succeed(done, exit);
-                    return yield* exit;
-                  }),
+              ? carryProposal(proposal, request, pick, () =>
+                  carryOut(
+                    askerEnv(client),
+                    proposal,
+                    hash,
+                    { ...whoOf(client), requestId: request },
+                    false,
+                    text,
+                    skip,
+                    taskRuns,
+                    pick,
+                  ),
                 )
               : Effect.suspend(
                   () =>
@@ -5149,6 +5237,25 @@ export const frontDoorHandlers = (
                     Effect.gen(function* () {
                       const now = yield* readProposals(file);
                       const results = stepResults(now, proposal);
+                      const hasIncomplete = Arr.some(
+                        results,
+                        (step) => step.state === "unknown" || step.note === "not_run",
+                      );
+                      if (hasIncomplete) {
+                        return yield* carryProposal(proposal, request, pick, () =>
+                          carryOut(
+                            askerEnv(client),
+                            proposal,
+                            hash,
+                            { ...whoOf(client), requestId: request },
+                            false,
+                            text,
+                            skip,
+                            taskRuns,
+                            pick,
+                          ),
+                        );
+                      }
                       const found = Option.getOrUndefined(
                         Arr.findFirst(
                           now,
@@ -6055,6 +6162,7 @@ export const frontDoorHandlers = (
                   });
                 }
                 yield* appendLine(settled);
+                facts?.tell({ runs: [runId], agents: [] });
                 return fromText(toText(settled));
               }),
             ),
@@ -6149,7 +6257,7 @@ export const frontDoorHandlers = (
           ),
         dispose: ({ runId, kind, ref, note, request }, { client }) =>
           known(runId).pipe(
-            Effect.flatMap(disposedOn(ref)),
+            Effect.flatMap(disposedOn(kind, ref)),
             Effect.filterOrFail(
               (kept) =>
                 kind !== "superseded" ||
@@ -6170,10 +6278,12 @@ export const frontDoorHandlers = (
                   result: Disposition,
                 },
                 Effect.gen(function* () {
+                  const targetView = kind === "superseded" ? yield* known(kept.run) : null;
                   const handoff =
-                    kind === "superseded"
-                      ? yield* successorOn(yield* known(kept.run), kept.ref)
-                      : undefined;
+                    targetView === null
+                      ? undefined
+                      : ((yield* successorOn(targetView, kept.ref)) ??
+                        (yield* localSuccessorOn(targetView, kept.ref)));
                   const plain: Disposition = {
                     at: yield* nowIso,
                     by: actorName({ ...whoOf(client), requestId: request }),
@@ -6710,29 +6820,32 @@ const installationOf = Effect.fn("Host.installationOf")(function* (dir: string) 
   return made;
 });
 
-const onLeftoversRun = (dir: string) => (leftover: Leftover, outcome: LeftoverEnd, line: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const at = runDir(dir, leftover.run);
-    if (!(yield* fs.exists(at).pipe(Effect.orElseSucceed(() => false)))) {
-      return;
-    }
-    const marker = yield* verifyingOf(leftover.run);
-    if (
-      outcome !== "still running" &&
-      marker !== null &&
-      marker.name === leftover.name &&
-      marker.pass === leftover.pass &&
-      epochMs(marker.started) <= leftover.started
-    ) {
-      yield* RunRecords.use((records) => records.setControl(VERIFYING, leftover.run, null));
-    }
-    yield* appendLog(at, line).pipe(Effect.ignore);
-  });
+export const onLeftoversRun =
+  (dir: string) => (leftover: Leftover, outcome: LeftoverEnd, line: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const marker = yield* verifyingOf(leftover.run);
+      if (
+        outcome !== "still running" &&
+        marker !== null &&
+        marker.name === leftover.name &&
+        (leftover.pass === null || marker.pass === leftover.pass)
+      ) {
+        yield* RunRecords.use((records) => records.setControl(VERIFYING, leftover.run, null));
+      }
+      const at = runDir(dir, leftover.run);
+      if (!(yield* fs.exists(at).pipe(Effect.orElseSucceed(() => false)))) {
+        return;
+      }
+      yield* appendLog(at, line).pipe(Effect.ignore);
+    });
 
-const endCiWaits = Effect.gen(function* () {
+// WARNING: a crash, forced exit or unclaimed handover can leave VERIFYING after RUNNING_CHECK is gone.
+const endStaleVerifying = Effect.gen(function* () {
+  const active = new Set(Arr.map(yield* runningChecks, (one) => one.run));
   for (const row of yield* RunRecords.use((records) => records.everyControl(VERIFYING))) {
-    if (decodeVerifying(row.data)?.pass === "ci") {
+    const marker = decodeVerifying(row.data);
+    if (marker?.pass === "ci" || !active.has(row.run)) {
       yield* RunRecords.use((records) => records.setControl(VERIFYING, row.run, null));
     }
   }
@@ -6752,7 +6865,7 @@ export const hostChecks = (
   Effect.gen(function* () {
     const records = yield* Layer.build(runRecordsLayer);
     const checks = yield* hostCheckProcesses(options).pipe(Effect.provideContext(records));
-    yield* endCiWaits.pipe(Effect.provideContext(records));
+    yield* endStaleVerifying.pipe(Effect.provideContext(records));
     return checks;
   }).pipe(Effect.provideContext(writer), Effect.provideService(StoreWrites, told));
 
@@ -6950,7 +7063,6 @@ const stopSaid = StopReason.$match({
 
 const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
     const grace = yield* stopGrace;
     const flush = yield* logFlush;
     const stopping = yield* Deferred.make<StopReason>();
@@ -6970,18 +7082,8 @@ const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
         Effect.suspend(() =>
           handed === null
             ? Effect.void
-            : Schema.encodeEffect(HandedOverJson)({ ...handed, host }).pipe(
-                Effect.flatMap((text) =>
-                  fs
-                    .writeFileString(`${handedOverOf(dir)}.new`, text)
-                    .pipe(Effect.andThen(fs.rename(`${handedOverOf(dir)}.new`, handedOverOf(dir)))),
-                ),
-                Effect.andThen(
-                  Effect.logInfo(
-                    `handed ${handed.checks.length} check(s) over to collie ${handed.build}`,
-                  ),
-                ),
-                Effect.ignore({ log: "Warn" }),
+            : Effect.logInfo(
+                `handed ${handed.checks.length} check(s) over to collie ${handed.build}`,
               ),
         ),
       ),
@@ -7008,13 +7110,14 @@ const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
       Effect.forkScoped,
     );
     const signalled = () => {
-      // WARNING: Decided as the signal lands, before an interrupted check's Scope can end it.
+      // WARNING: Decided and persisted synchronously as the signal lands, before scope close or host.lock release.
       const asked = handOverAsked(dir);
       if (asked !== null && asked.pid === process.pid && atLeast(asked.build, BUILD)) {
         handed = {
           build: asked.build,
           checks: Effect.runSyncWith(context)(checks.handOver),
         };
+        writeHandedOverSync(dir, { ...handed, host });
       }
       Deferred.doneUnsafe(stopping, Effect.succeed(StopReason.Asked()));
     };
@@ -7042,6 +7145,19 @@ const handOverAsked = (dir: string) => {
     return Option.getOrNull(Schema.decodeOption(HandOverAsked)(text));
   } catch {
     return null;
+  }
+};
+
+// WARNING: Written synchronously in the signal handler so host.handed-over always exists before host.lock is released.
+const writeHandedOverSync = (dir: string, payload: Schema.Schema.Type<typeof HandedOverJson>) => {
+  try {
+    const encoded = Schema.encodeResult(HandedOverJson)(payload);
+    if (encoded._tag === "Success") {
+      writeFileSync(`${handedOverOf(dir)}.new`, encoded.success);
+      renameSync(`${handedOverOf(dir)}.new`, handedOverOf(dir));
+    }
+  } catch {
+    return;
   }
 };
 
@@ -7334,6 +7450,78 @@ const own = (
                       },
                       readings: usage.readings,
                       messagePoll: seconds ? "1 second" : undefined,
+                      remoteProject: (owner) =>
+                        Effect.gen(function* () {
+                          const peer = Arr.findFirst(
+                            yield* peersOf(dir),
+                            (one) => one.installation === owner.installation,
+                          );
+                          if (Option.isNone(peer)) {
+                            return {
+                              _tag: "Denied" as const,
+                              reason: `its Project's Machine ${owner.installation} is not paired here`,
+                            };
+                          }
+                          const read = yield* Effect.scoped(
+                            connectPeer(dir, peer.value.name, {
+                              as: "host",
+                              client: machineName(),
+                              stamp,
+                            }).pipe(
+                              Effect.flatMap((remote) =>
+                                Effect.gen(function* () {
+                                  const identity = yield* remote.identity();
+                                  if (
+                                    identity.installation !== peer.value.installation ||
+                                    identity.installation === installation
+                                  ) {
+                                    const denied = {
+                                      _tag: "Denied" as const,
+                                      reason: `${peer.value.name} did not answer as its paired Machine`,
+                                    };
+                                    return denied;
+                                  }
+                                  const listed = yield* remote.projects();
+                                  const found = Option.getOrUndefined(
+                                    Arr.findFirst(listed, (one) => one.id === owner.id),
+                                  );
+                                  if (found === undefined) {
+                                    const missing = {
+                                      _tag: "Denied" as const,
+                                      reason: "the Manager's Project is unavailable",
+                                    };
+                                    return missing;
+                                  }
+                                  return { _tag: "Found" as const, project: found };
+                                }),
+                              ),
+                            ),
+                          ).pipe(
+                            Effect.timeoutOption("15 seconds"),
+                            Effect.map((got) =>
+                              Option.getOrElse(got, () => ({
+                                _tag: "Denied" as const,
+                                reason: `${peer.value.name} did not answer within 15 seconds`,
+                              })),
+                            ),
+                            Effect.catch((cause) =>
+                              Effect.succeed({
+                                _tag: "Denied" as const,
+                                reason: `${peer.value.name} could not be asked for its Project (${reason(cause)})`,
+                              }),
+                            ),
+                            Effect.provideContext(bun),
+                          );
+                          return read;
+                        }).pipe(Effect.provideContext(bun)),
+                      remoteManagerLog: (owner, request, entry) =>
+                        offerLogEntry(
+                          { ...env, stateDir: dir },
+                          installation,
+                          owner,
+                          request,
+                          entry,
+                        ).pipe(Effect.provideContext(bun), Effect.ignore),
                     },
                     writer,
                     checks,

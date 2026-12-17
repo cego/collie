@@ -163,3 +163,65 @@ test("a Run nobody recorded a disposition for reads exactly as it always did", (
       expect(statusLine("done", latest(yield* readDispositions(dir)))).toBe("done");
     }),
   ));
+
+test("superseded and merged accept external replacement MR refs without rerouting or refusing", () =>
+  hosted("hw-disposition-external-mr-", ({ world }) =>
+    Effect.gen(function* () {
+      const env = {
+        COLLIE_ROOT: world.install,
+        COLLIE_STATE_DIR: world.state,
+        COLLIE_USER_DIR: world.config,
+        HOME: world.home,
+      };
+      const run = yield* settledRun(world, "retains");
+      const superseded = yield* cli(
+        [
+          "--json",
+          "run",
+          "disposition",
+          run.id,
+          "--as",
+          "superseded",
+          "--ref",
+          "cego/other!99",
+          "--request-id",
+          "req-sup-ext",
+        ],
+        env,
+      );
+      expect(superseded.exit).toBe(0);
+      expect(yield* parseEnvelope(superseded.stdout)).toMatchObject({
+        ok: true,
+        data: { disposition: { kind: "superseded", ref: "cego/other!99" } },
+      });
+      const merged = yield* cli(
+        [
+          "--json",
+          "run",
+          "disposition",
+          run.id,
+          "--as",
+          "merged",
+          "--ref",
+          "cego/other!100",
+          "--request-id",
+          "req-merge-ext",
+        ],
+        env,
+      );
+      expect(merged.exit).toBe(0);
+      expect(yield* parseEnvelope(merged.stdout)).toMatchObject({
+        ok: true,
+        data: { disposition: { kind: "merged", ref: "cego/other!100" } },
+      });
+      expect(
+        Arr.map(yield* hostRecords(world.state, readDispositions(run.dir)), (one) => [
+          one.kind,
+          one.ref,
+        ]),
+      ).toEqual([
+        ["superseded", "cego/other!99"],
+        ["merged", "cego/other!100"],
+      ]);
+    }),
+  ));

@@ -463,6 +463,27 @@ test("a compaction message still running is unresolved, not a success", () =>
     }),
   ));
 
+test("reconcile settles a stuck OpenCode compaction attempt when idle, and keeps waiting while running", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* bind();
+      fake.messages = [];
+      expect(yield* opencode.reconcile!(ctx(), 0, "lost-start")).toEqual({
+        kind: "failure",
+        reason: "compaction start was never recorded and no compaction is running",
+      });
+
+      yield* opencode.request(ctx(), "req-no-msg");
+      expect(yield* opencode.reconcile!(ctx(), 0, "req-no-msg")).toEqual({
+        kind: "failure",
+        reason: "OpenCode has no running or completed compaction for this request",
+      });
+
+      fake.messages = [compaction("c-live", { status: "running" })];
+      expect(yield* opencode.reconcile!(ctx(), 0, "req-no-msg")).toBeNull();
+    }),
+  ));
+
 test("the error on that message is the documented confirmed failure", () =>
   runEffect(
     Effect.gen(function* () {
