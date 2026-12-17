@@ -1242,6 +1242,7 @@ const ledgerOf = Effect.fn("Board.ledgerOf")(function* (
   cardOf: Pick<ReadonlyMap<string, string>, "get">,
   machine: string,
   trusted: ReadonlySet<string>,
+  localInstallation: string | null,
   resolveTarget: (word: string) => Effect.Effect<TargetRun | undefined>,
 ) {
   const lines = yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => []));
@@ -1291,11 +1292,15 @@ const ledgerOf = Effect.fn("Board.ledgerOf")(function* (
           (line.kind === "superseded" &&
             line.successor !== undefined &&
             trusted.has(line.successor.machine.installation) &&
-            (line.successor.work.mr !== null
-              ? line.successor.work.mr === carried || mrOf(run) === null
-              : carried === null &&
-                run.branch !== null &&
-                line.successor.work.branch === run.branch)) ||
+            (localInstallation !== null &&
+            line.successor.machine.installation === localInstallation &&
+            line.successor.task === card
+              ? mrOf(run) === null && line.successor.work.mr !== null
+              : line.successor.work.mr !== null
+                ? line.successor.work.mr === carried || mrOf(run) === null
+                : carried === null &&
+                  run.branch !== null &&
+                  line.successor.work.branch === run.branch)) ||
           Arr.some(local, Boolean),
       };
     }),
@@ -1928,6 +1933,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const flowInputs = yield* flowInputsFor(
     opts.env,
     touched === undefined ? all : withRelations(all, lookup!),
+    localInstallation,
   );
   const synced = yield* SyncedBranches;
   const leaders = Arr.map(deriving, ({ leader }) => leader);
@@ -2171,7 +2177,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const ledgers = new Map(
           yield* Effect.forEach(everyRun, (run) =>
             Effect.map(
-              ledgerOf(run, id, cardOf, machine, trusted, resolveTarget),
+              ledgerOf(run, id, cardOf, machine, trusted, localInstallation, resolveTarget),
               (lines) => [run.id, lines] as const,
             ),
           ),

@@ -2054,8 +2054,38 @@ export const proposeActions: (
     ? options.escalate
     : options.escalate?.task;
   const sent =
-    firstRun !== undefined
-      ? asksRun(env, firstRun, ask, options.door)
+    env.machine === undefined && firstRun !== undefined
+      ? Effect.gen(function* () {
+          const tryRunOn = (machine: string | null) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const client = yield* reach(env, machine, options.door);
+                const found = yield* client.run({ runId: firstRun });
+                if (found === null) {
+                  return null;
+                }
+                return yield* ask(client).pipe(
+                  Effect.map((value) => ({ ok: true as const, value, machine })),
+                  Effect.catch((cause: HostFailure) => Effect.succeed(refusal(cause))),
+                );
+              }),
+            ).pipe(
+              Effect.catch((cause: HostFailure) =>
+                machine === null ? Effect.succeed(refusal(cause)) : Effect.succeed(null),
+              ),
+            );
+          const here = yield* tryRunOn(null);
+          if (here !== null) {
+            return here;
+          }
+          for (const peer of yield* peersOf(env.stateDir)) {
+            const there = yield* tryRunOn(peer.name);
+            if (there !== null) {
+              return there;
+            }
+          }
+          return yield* asks(env, ask, options.door);
+        })
       : env.machine === undefined && escalatedTask !== undefined
         ? Effect.gen(function* () {
             const tryOn = (machine: string | null) =>

@@ -2753,6 +2753,7 @@ const hostBoard = (dir: string) =>
               protect: [env.pluginRoot],
             }),
             kept,
+            bypassCache: freshKept,
           }),
           generationsSweeper(generationsDir()),
           stateSweeper(env.stateDir, new Set(Arr.map(all, (run) => run.id))),
@@ -2768,7 +2769,7 @@ const hostBoard = (dir: string) =>
           }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
-          runCheckoutsSweeper({ runs: all, sessions: herds, kept }),
+          runCheckoutsSweeper({ runs: all, sessions: herds, kept, bypassCache: freshKept }),
           buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => [])), kept),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),
@@ -3647,7 +3648,13 @@ export const frontDoorHandlers = (
               return yield* running;
             }
             const active = carryingProposals.get(proposal) ?? 0;
-            const allowUnstarted = active === 0;
+            if (active > 0) {
+              return yield* new ProposalRefused({
+                refused: "not_pending",
+                detail: `"${proposal}" is already confirmed`,
+              });
+            }
+            const allowUnstarted = true;
             carryingProposals.set(proposal, active + 1);
             const done = yield* Deferred.make<Carried>();
             carrying.set(carryingKey(proposal, request, pick), done);
@@ -3821,8 +3828,13 @@ export const frontDoorHandlers = (
           if (mrs.length === 0 || !anMr) {
             return asked;
           }
-          // WARNING: for merged, an MR ref outside this Task's own MRs may name the replacement MR that merged this Run's work.
-          if (kind === "merged") {
+          // WARNING: for merged, an external replacement MR is allowed except on a multi-MR fan-out parent owning no MR or branch.
+          if (
+            kind === "merged" &&
+            (mrs.length <= 1 ||
+              Arr.some(mrs, (one) => one.owner === view.runId) ||
+              view.branch !== null)
+          ) {
             return asked;
           }
           return yield* new HostRefused({
@@ -3855,6 +3867,21 @@ export const frontDoorHandlers = (
         const rawTargetRepo =
           targetMr === null ? yield* projectHere(target.cwd, shell) : mrIdProject(targetMr);
         const targetRepo = rawTargetRepo === null ? null : Str.toLowerCase(rawTargetRepo);
+        const sameTask = (view.task ?? view.runId) === (target.task ?? target.runId);
+        if (sameTask) {
+          if (ownMr !== null || targetMr === null) {
+            return undefined;
+          }
+          return {
+            carrier: view.runId,
+            successor: {
+              machine: { installation, name: here },
+              run: target.runId,
+              task: target.task,
+              work: { mr: targetMr, repository: targetRepo, branch: view.branch },
+            },
+          };
+        }
         const sameMr = own !== null && own === targetMr;
         const sameBranch =
           (own === null || targetMr === null) &&

@@ -1334,7 +1334,7 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
                 "--layer",
                 "project",
                 "--workspace",
-                world.project,
+                at,
                 "--request-id",
                 id,
               ],
@@ -1407,15 +1407,7 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
             readonly project: boolean;
           }> = [
             {
-              command: [
-                "persona",
-                "fork",
-                "local",
-                "--layer",
-                "project",
-                "--workspace",
-                world.project,
-              ],
+              command: ["persona", "fork", "local", "--layer", "project", "--workspace", "."],
               project: true,
             },
             { command: ["workflow", "fork", "plain", "--layer", "project"], project: true },
@@ -1564,30 +1556,37 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
           }
           yield* fs.symlink(first, link);
           const forks: ReadonlyArray<{
-            readonly command: ReadonlyArray<string>;
+            readonly command: (from: string) => ReadonlyArray<string>;
             readonly project: boolean;
           }> = [
             {
-              command: [
+              command: (from) => [
                 "persona",
                 "fork",
                 "local",
                 "--layer",
                 "project",
                 "--workspace",
-                world.project,
+                from,
               ],
               project: true,
             },
-            { command: ["workflow", "fork", "plain", "--layer", "project"], project: true },
-            { command: ["workflow", "fork", "plain", "--layer", "user"], project: false },
-            { command: ["persona", "fork", "local", "--layer", "user"], project: false },
+            { command: () => ["workflow", "fork", "plain", "--layer", "project"], project: true },
+            { command: () => ["workflow", "fork", "plain", "--layer", "user"], project: false },
+            { command: () => ["persona", "fork", "local", "--layer", "user"], project: false },
           ];
           const Forked = Schema.Struct({ path: Schema.String });
           const reported = (envelope: { readonly data?: unknown }) =>
             Schema.decodeUnknownEffect(Forked)(envelope.data).pipe(Effect.map((one) => one.path));
-          const forked = (from: string, command: ReadonlyArray<string>, name: string, id: string) =>
-            collie(world, [...command, "--name", name, "--request-id", id], { COLLIE_CWD: from });
+          const forked = (
+            from: string,
+            command: (from: string) => ReadonlyArray<string>,
+            name: string,
+            id: string,
+          ) =>
+            collie(world, [...command(from), "--name", name, "--request-id", id], {
+              COLLIE_CWD: from,
+            });
           for (const [index, one] of Arr.map(forks, (fork, at) => [at, fork] as const)) {
             const id = `fork-link-${index}`;
             const once = yield* forked(link, one.command, "mine", id);
@@ -1601,7 +1600,7 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
             yield* fs.remove(link);
             yield* fs.symlink(second, link);
             expect(yield* fs.exists(written)).toBe(true);
-            if (one.command[0] === "workflow") {
+            if (one.command(first)[0] === "workflow") {
               const text = yield* fs.readFileString(written);
               const from = /^import original from "(.+)";$/m.exec(text)?.[1] ?? "";
               const imported = yield* Effect.map(Path.Path, (path) =>
@@ -1631,30 +1630,14 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
             `${gone}/.collie/personas/local.md`,
             "---\nname: local\ndescription: A persona in this checkout.\n---\n\nYou are local.\n",
           );
-          expect(
-            (yield* forked(
-              gone,
-              ["persona", "fork", "local", "--layer", "user"],
-              "kept",
-              "fork-gone",
-            )).envelope.ok,
-          ).toBe(true);
+          const userPersona = () => ["persona", "fork", "local", "--layer", "user"] as const;
+          expect((yield* forked(gone, userPersona, "kept", "fork-gone")).envelope.ok).toBe(true);
           yield* fs.remove(gone, { recursive: true });
-          const vanished = yield* forked(
-            gone,
-            ["persona", "fork", "local", "--layer", "user"],
-            "kept",
-            "fork-gone",
-          );
+          const vanished = yield* forked(gone, userPersona, "kept", "fork-gone");
           expect(vanished.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
           expect(vanished.envelope.data).toBeUndefined();
           expect(
-            (yield* forked(
-              gone,
-              ["persona", "fork", "local", "--layer", "user"],
-              "kept-two",
-              "fork-gone-fresh",
-            )).envelope,
+            (yield* forked(gone, userPersona, "kept-two", "fork-gone-fresh")).envelope,
           ).toMatchObject({ ok: false, error: { code: "invalid_input" } });
         }),
       ["lingers.workflow.ts"],
@@ -1666,9 +1649,15 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const at = `${world.home}/landing`;
-          const forks: ReadonlyArray<ReadonlyArray<string>> = [
-            ["workflow", "fork", "plain", "--layer", "project"],
-            ["persona", "fork", "local", "--layer", "project", "--workspace", world.project],
+          const forks: ReadonlyArray<{
+            readonly command: ReadonlyArray<string>;
+            readonly code: string;
+          }> = [
+            { command: ["workflow", "fork", "plain", "--layer", "project"], code: "invalid_input" },
+            {
+              command: ["persona", "fork", "local", "--layer", "project", "--workspace", at],
+              code: "workspace_not_found",
+            },
           ];
           const forked = (one: ReadonlyArray<string>, name: string, id: string) =>
             collie(world, [...one, "--name", name, "--request-id", id], { COLLIE_CWD: at });
@@ -1681,16 +1670,16 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
               "---\nname: local\ndescription: A persona in this checkout.\n---\n\nYou are local.\n",
             );
             const id = `fork-file-${index}`;
-            expect((yield* forked(one, "mine", id)).envelope).toMatchObject({ ok: true });
+            expect((yield* forked(one.command, "mine", id)).envelope).toMatchObject({ ok: true });
             yield* fs.remove(at, { recursive: true });
             yield* fs.writeFileString(at, "not a checkout");
-            const replayed = yield* forked(one, "mine", id);
+            const replayed = yield* forked(one.command, "mine", id);
             expect(replayed.envelope).toMatchObject({
               ok: false,
-              error: { code: "invalid_input" },
+              error: { code: one.code },
             });
             expect(replayed.envelope.data).toBeUndefined();
-            expect((yield* forked(one, "mine-two", `${id}-fresh`)).envelope).toMatchObject({
+            expect((yield* forked(one.command, "mine-two", `${id}-fresh`)).envelope).toMatchObject({
               ok: false,
             });
             yield* fs.remove(at);

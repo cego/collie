@@ -183,11 +183,17 @@ export interface TaskFacts {
 export const flowInputsFor = Effect.fn("Flow.inputs")(function* (
   env: PluginEnv,
   all: ReadonlyArray<RunFacts>,
+  knownInstallation?: string | null,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const installation = Str.trim(
-    yield* fs.readFileString(`${env.stateDir}/installation`).pipe(Effect.orElseSucceed(() => "")),
-  );
+  const installation =
+    knownInstallation !== undefined
+      ? (knownInstallation ?? "")
+      : Str.trim(
+          yield* fs
+            .readFileString(`${env.stateDir}/installation`)
+            .pipe(Effect.orElseSucceed(() => "")),
+        );
   const children = new Map<string, Array<RunFacts>>();
   const requested = new Map<string, Array<RunFacts>>();
   for (const run of all) {

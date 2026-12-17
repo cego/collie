@@ -10,7 +10,12 @@ import type { FakeMr, ForgeModel } from "./support/forge";
 import { ROOT, watching } from "./support/watching";
 import { Registry } from "../src/engine";
 import { HostRefused } from "../src/board-model";
-import { append as appendNews, newsPath, read as readNews } from "../src/news";
+import {
+  append as appendNews,
+  newsPath,
+  read as readNews,
+  supersede as supersedeNews,
+} from "../src/news";
 import { intakeOwner } from "../src/review-requests";
 import type { IntakeAnswer } from "../src/review-requests";
 import { machineHerd } from "../src/steering";
@@ -246,9 +251,20 @@ describe("review intake on paired Machines", () => {
             expect(said).toHaveLength(1);
             expect(said[0]).toContain("merge_requests/7");
             expect(said[0]).toContain("vm-mk takes your GitLab review requests and is away");
+            const initial = yield* readNews(news);
+            const firstKey = Arr.findFirst(
+              initial,
+              (line) => line.kind === "item" && line.text !== "filler",
+            );
             for (const n of Arr.range(1, 201)) {
               yield* appendNews(news, { key: `filler:${n}`, run: "", text: "filler" });
             }
+            yield* away;
+            expect(yield* notices).toHaveLength(1);
+            if (firstKey._tag === "Some") {
+              yield* supersedeNews(news, (item) => item.key !== firstKey.value.key);
+            }
+            yield* appendNews(news, { key: "filler:202", run: "", text: "filler" });
             yield* away;
             expect(yield* notices).toEqual([]);
             expect(yield* runsHere).toEqual([]);

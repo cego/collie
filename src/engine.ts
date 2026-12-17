@@ -896,7 +896,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "TargetMoved"; readonly target: string }
     | { readonly _tag: "MergedOutside"; readonly sha: string; readonly by: string; readonly at: string }
     | { readonly _tag: "Refused"; readonly reason: string; readonly integration?: boolean }
-    | { readonly _tag: "Transient"; readonly reason: string };
+    | { readonly _tag: "Transient"; readonly reason: string; readonly inFlight?: boolean };
   export const MergeOutcomeSchema: Schema.Codec<MergeOutcome, unknown, never, never>;
 
   export type MergeGoGrant =
