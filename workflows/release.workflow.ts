@@ -2068,6 +2068,16 @@ const runRelease =
                   if (outcome._tag !== "Transient") {
                     return outcome;
                   }
+                  if (outcome.inFlight === true) {
+                    if (attempt === MERGE_ATTEMPTS) {
+                      return yield* park(
+                        `The forge could not merge ${mr} at ${short(head)} after ${attempt} attempt(s): ${outcome.reason}`,
+                        "forge-unavailable",
+                      );
+                    }
+                    yield* Effect.sleep(yield* MERGE_SPACING);
+                    continue;
+                  }
                   const standing = yield* host.review({ runId, cwd, proved: head, seen: [] });
                   if (standing._tag !== "Ready" && standing._tag !== "Unreadable") {
                     return Unheld.make({ standing });

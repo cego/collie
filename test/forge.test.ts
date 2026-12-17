@@ -2742,6 +2742,115 @@ test("a GitLab pipeline of an older head is not this head's CI, and one that was
     }),
   ));
 
+test("a GitLab merged-results pipeline counts for mrDetails and readReview when built from the MR head", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const MERGE = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+      const TARGET = "0000000000000000000000000000000000000001";
+      const panelAndReview = (ancestry: Record<string, ReadonlyArray<string>>) =>
+        Effect.gen(function* () {
+          const fake = fakeForge(
+            "gitlab",
+            model("gitlab", {
+              mrs: [
+                mr("gitlab", {
+                  head: HEAD,
+                  pipelineAt: MERGE,
+                  checks: [{ name: "test", state: "passed" }],
+                }),
+              ],
+              ancestry,
+            }),
+          );
+          const panel = yield* gitlab
+            .details(ref("gitlab"), "/w", fake.run)
+            .pipe(Effect.provide(fake.layer));
+          const review = yield* gitlab
+            .readReview(ref("gitlab"), "/w", fake.run)
+            .pipe(Effect.provide(fake.layer));
+          return {
+            details: panel._tag === "Details" ? panel.checks : undefined,
+            review: review.ok ? review.pipeline : undefined,
+          };
+        });
+      expect(yield* panelAndReview({ [MERGE]: [TARGET, HEAD] })).toEqual({
+        details: { state: "passed" },
+        review: { state: "passed" },
+      });
+      expect(yield* panelAndReview({ [MERGE]: [TARGET, "an-older-head"] })).toEqual({
+        details: { state: "unknown" },
+        review: { state: "unknown" },
+      });
+      expect(yield* panelAndReview({})).toEqual({
+        details: { state: "unknown" },
+        review: { state: "unknown" },
+      });
+    }),
+  ));
+
+test("a GitLab locked merge request stays open in readReview and fromBranch, not closed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fake = fakeForge(
+        "gitlab",
+        model("gitlab", {
+          mrs: [mr("gitlab", { head: HEAD, sourceBranch: "feat/locked" })],
+        }),
+      );
+      const http = forgeHttpTest(fake.run, async (input, init) => {
+        const res = await fake.fetch(input, init);
+        const text = await res.text();
+        const rewritten = pipe(text, Str.replaceAll('"state":"opened"', '"state":"locked"'));
+        return new Response(rewritten, { status: res.status, headers: res.headers });
+      });
+      const review = yield* gitlab
+        .readReview(ref("gitlab"), "/w", fake.run)
+        .pipe(Effect.provide(http));
+      expect(review.ok).toBe(true);
+      if (review.ok) {
+        expect(review.state).toBe("open");
+        expect(review.locked).toBe(true);
+      }
+      const listed = yield* gitlab
+        .fromBranch(PROJECT.gitlab, "feat/locked", "/w", fake.run)
+        .pipe(Effect.provide(http));
+      expect(listed.ok).toBe(true);
+      if (listed.ok) {
+        expect(listed.mrs[0]?.state).toBe("open");
+      }
+    }),
+  ));
+
+test("the gitlab forge paginates environments and checks per-environment deployments in liveTier", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const reviewEnvs = Array.from({ length: 25 }, (_, i) => ({
+        name: `review/mr-${i + 1}`,
+        tier: "development",
+        deployments: [
+          { sha: `rev-${i}-a`, status: "success" as const },
+          { sha: `rev-${i}-b`, status: "success" as const },
+          { sha: `rev-${i}-c`, status: "success" as const },
+        ],
+      }));
+      const result = yield* against(
+        "gitlab",
+        model("gitlab", {
+          environments: [
+            ...reviewEnvs,
+            {
+              name: "production",
+              tier: "production",
+              deployments: [{ sha: MERGED, status: "success" as const }],
+            },
+          ],
+        }),
+        (run) => gitlab.liveTier(ref("gitlab"), MERGED, "/w", run),
+      );
+      expect(result).toBe("production");
+    }),
+  ));
+
 test("a GitLab job past the first page of its pipeline's jobs is found", () =>
   runEffect(
     Effect.gen(function* () {

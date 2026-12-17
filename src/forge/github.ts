@@ -1451,7 +1451,11 @@ function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expect
       return mergedPull(pull, expectedTarget, merging.ok && pull.headRefOid === head);
     }
     if (merging.ok) {
-      return { _tag: "Transient", reason: `GitHub has not confirmed the merge of ${where}` };
+      return {
+        _tag: "Transient",
+        reason: `GitHub has not confirmed the merge of ${where}`,
+        inFlight: true,
+      };
     }
     const refusal = unmerged(merging, `GitHub refused to merge ${where}: ${merging.reason}`);
     if (pull === null) {

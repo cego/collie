@@ -76,7 +76,10 @@ export const MergeOutcomeSchema = Schema.Union([
     integration: Schema.optionalKey(Schema.Boolean),
   }),
   // WARNING: a later merge at the same head may clear a Transient failure.
-  Schema.TaggedStruct("Transient", { reason: Schema.String }),
+  Schema.TaggedStruct("Transient", {
+    reason: Schema.String,
+    inFlight: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 export type MergeOutcome = typeof MergeOutcomeSchema.Type;
 
@@ -222,6 +225,13 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
     if (settled !== null) {
       return settled;
     }
+    if (left.state === "attempt" && read.locked === true) {
+      return {
+        _tag: "Transient",
+        reason: `the forge is still merging ${mr}`,
+        inFlight: true,
+      } satisfies MergeOutcome;
+    }
     yield* withdraw(left, "left unanswered by an earlier host");
   }
   const outcome = yield* Effect.gen(function* () {
@@ -274,9 +284,14 @@ export const land = Effect.fn("Landing.land")(function* <R>(opts: {
           return settled;
         }
         if (answer._tag === "Transient") {
-          yield* withdraw(attempt, answer.reason);
+          const inFlight = answer.inFlight === true || (read.ok && read.locked === true);
+          if (!inFlight) {
+            yield* withdraw(attempt, answer.reason);
+          }
           {
-            const returned: MergeOutcome = { _tag: "Transient", reason: answer.reason };
+            const returned: MergeOutcome = inFlight
+              ? { _tag: "Transient", reason: answer.reason, inFlight: true }
+              : { _tag: "Transient", reason: answer.reason };
             return returned;
           }
         }
