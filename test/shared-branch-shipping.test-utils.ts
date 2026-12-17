@@ -1016,7 +1016,6 @@ export default defineWorkflow({
           yield* commit(checkout, "master-ahead.txt", "ahead\n", "Move master ahead");
           yield* git(checkout, "push", "-q", "origin", "master");
 
-          // 1. shared-branch merges master into SHARED and pushes with CI-only checks.
           const merged = yield* client.start({
             project: checkout,
             id: "shared-branch",
@@ -1030,7 +1029,6 @@ export default defineWorkflow({
           expect(mergedView?.status.status === "failed" ? mergedView.status.reason : "").toBe("");
           expect(yield* git(origin, "log", "-1", "--format=%s", SHARED)).toContain("Merge");
 
-          // 2. revert-merge reverts #7 and opens the revert MR with CI-only checks.
           const model = yield* forge.model();
           yield* forge.set({
             ...model,

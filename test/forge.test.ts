@@ -2138,9 +2138,10 @@ test("a status context's state counts as a check run's conclusion does", () => {
 });
 
 test("GitHub rollupChecks classifies STALE check runs without spinning as running forever", () => {
-  expect(
-    rollupChecks([{ name: "ci/build", status: "COMPLETED", conclusion: "STALE" }]),
-  ).toEqual({ state: "failed", name: "ci/build" });
+  expect(rollupChecks([{ name: "ci/build", status: "COMPLETED", conclusion: "STALE" }])).toEqual({
+    state: "failed",
+    name: "ci/build",
+  });
   expect(
     rollupChecks([
       { name: "ci/build", status: "COMPLETED", conclusion: "STALE" },
@@ -2958,12 +2959,17 @@ test("a GitLab locked merge request stays open in readReview and fromBranch, not
           mrs: [mr("gitlab", { head: HEAD, sourceBranch: "feat/locked" })],
         }),
       );
-      const http = forgeHttpTest(fake.run, async (input, init) => {
-        const res = await fake.fetch(input, init);
-        const text = await res.text();
-        const rewritten = pipe(text, Str.replaceAll('"state":"opened"', '"state":"locked"'));
-        return new Response(rewritten, { status: res.status, headers: res.headers });
-      });
+      const services = yield* Effect.context<never>();
+      const http = forgeHttpTest(fake.run, (input, init) =>
+        Effect.runPromiseWith(services)(
+          Effect.gen(function* () {
+            const res = yield* Effect.promise(() => fake.fetch(input, init));
+            const text = yield* Effect.promise(() => res.text());
+            const rewritten = pipe(text, Str.replaceAll('"state":"opened"', '"state":"locked"'));
+            return new Response(rewritten, { status: res.status, headers: res.headers });
+          }),
+        ),
+      );
       const review = yield* gitlab
         .readReview(ref("gitlab"), "/w", fake.run)
         .pipe(Effect.provide(http));

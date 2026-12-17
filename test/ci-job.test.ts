@@ -1557,8 +1557,12 @@ test("ci-job-absent park clears when a new commit moves the MR head or the MR en
       expect(moved).toMatchObject({ cleared: true, error: false });
       expect(moved.note).toContain(NEWER);
 
-      const { asked: closedAsked, at: closedAt, root: closedRoot, forge: closedForge } =
-        yield* waiting("pending", MR, undefined, { state: "merged", jobs: [] });
+      const {
+        asked: closedAsked,
+        at: closedAt,
+        root: closedRoot,
+        forge: closedForge,
+      } = yield* waiting("pending", MR, undefined, { state: "merged", jobs: [] });
       yield* rememberCiTarget(`${closedRoot}/runs/r2`, {
         head: closedAt,
         job: "nuxi-typecheck",

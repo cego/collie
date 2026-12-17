@@ -39,7 +39,7 @@ import type { WatchEvent } from "../src/watch-journal";
 import { readLanding, writeLanding } from "../src/landing";
 import type { Landing } from "../src/landing";
 import type { AutoReleaseCandidate } from "../src/merges";
-import { hostInstallation, writeProject } from "../src/project";
+import { writeProject } from "../src/project";
 import { storedAnswers } from "./support/forge";
 import type { Check, FakeMr, ForgeModel } from "./support/forge";
 
@@ -2735,7 +2735,8 @@ test("autoRelease skips archived automatic Projects and remote-installation Task
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-merges-auto-" });
-      const localInstall = yield* hostInstallation(stateDir);
+      const localInstall = "local-installation";
+      yield* fs.writeFileString(`${stateDir}/installation`, `${localInstall}\n`);
       const baseProject = {
         created_at: "2026-09-17T09:00:00Z",
         repository: GITLAB,
@@ -2789,9 +2790,9 @@ test("autoRelease skips archived automatic Projects and remote-installation Task
 
       const ten = epochMs("2026-09-17T10:00:00Z");
       const panels: MrPanels = new Map([
-        [`${GITLAB}!71`, { panel: panelOf("71"), asked: ten }],
-        [`${GITLAB}!72`, { panel: panelOf("72"), asked: ten }],
-        [`${GITLAB}!73`, { panel: panelOf("73"), asked: ten }],
+        [`${GITLAB}!71`, { panel: panelOf("71"), at: ten }],
+        [`${GITLAB}!72`, { panel: panelOf("72"), at: ten }],
+        [`${GITLAB}!73`, { panel: panelOf("73"), at: ten }],
       ]);
       const states = new Map<string, MrState>([
         [`${GITLAB}!71`, "open"],

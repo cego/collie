@@ -640,48 +640,55 @@ test("gitlab: an in-flight locked merge keeps landing.json as attempt and settle
       const fake = fakeForge("gitlab", model("gitlab", {}, { now }));
       let phase: "locked" | "merged" = "locked";
       let mergePuts = 0;
-      const http = forgeHttpTest(fake.run, async (input, init = {}) => {
-        if (init.method === "PUT" && pipe_(input, Str.endsWith("/merge"))) {
-          mergePuts++;
-          return new Response(
-            stringifyJson({
-              iid: 30,
-              state: "locked",
-              sha: HEAD,
-              target_branch: "main",
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          );
-        }
-        const res = await fake.fetch(input, init);
-        if (phase === "locked" && pipe_(input, Str.includes("/merge_requests/30"))) {
-          const text = await res.text();
-          return new Response(pipe_(text, Str.replaceAll('"state":"opened"', '"state":"locked"')), {
-            status: res.status,
-            headers: res.headers,
-          });
-        }
-        if (
-          phase === "merged" &&
-          pipe_(input, Str.endsWith("/merge_requests/30")) &&
-          (init.method ?? "GET") === "GET"
-        ) {
-          const text = await res.text();
-          const body = JSON.parse(text) as Record<string, unknown>;
-          return new Response(
-            stringifyJson({
-              ...body,
-              state: "merged",
-              sha: HEAD,
-              merge_commit_sha: MERGED,
-              merge_user: { username: "me" },
-              merged_at: now,
-            }),
-            { status: res.status, headers: res.headers },
-          );
-        }
-        return res;
-      });
+      const services = yield* Effect.context<never>();
+      const http = forgeHttpTest(fake.run, (input, init = {}) =>
+        Effect.runPromiseWith(services)(
+          Effect.gen(function* () {
+            if (init.method === "PUT" && pipe_(input, Str.endsWith("/merge"))) {
+              mergePuts++;
+              return new Response(
+                stringifyJson({
+                  iid: 30,
+                  state: "locked",
+                  sha: HEAD,
+                  target_branch: "main",
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            const res = yield* Effect.promise(() => fake.fetch(input, init));
+            if (phase === "locked" && pipe_(input, Str.includes("/merge_requests/30"))) {
+              const text = yield* Effect.promise(() => res.text());
+              return new Response(
+                pipe_(text, Str.replaceAll('"state":"opened"', '"state":"locked"')),
+                {
+                  status: res.status,
+                  headers: res.headers,
+                },
+              );
+            }
+            if (
+              phase === "merged" &&
+              pipe_(input, Str.endsWith("/merge_requests/30")) &&
+              (init.method ?? "GET") === "GET"
+            ) {
+              return new Response(
+                stringifyJson({
+                  iid: 30,
+                  state: "merged",
+                  sha: HEAD,
+                  target_branch: "main",
+                  merge_commit_sha: MERGED,
+                  merge_user: { username: "me" },
+                  merged_at: now,
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return res;
+          }),
+        ),
+      );
       const call = () =>
         land({ runDir, mr: URL_OF.gitlab, head: HEAD, cwd: "/w", run: fake.run }).pipe(
           Effect.provide(http),

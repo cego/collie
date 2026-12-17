@@ -641,7 +641,8 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       }
       const projectRef = view.projectId;
       if (
-        projectRef === undefined ||
+        projectRef == null ||
+        installation === null ||
         projectRef.installation !== installation ||
         !autoProjects.has(projectRef.id)
       ) {

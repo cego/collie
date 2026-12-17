@@ -896,7 +896,6 @@ test("readProduction, readRollback, and readStage fetch unfetched origin commits
     Effect.gen(function* () {
       const { fs, root, cwd, first } = yield* repository;
       const origin = `${root}/origin.git`;
-      // Push a newer production commit from a second clone so `cwd` does not have it locally.
       const other = yield* fs.makeTempDirectoryScoped({ prefix: "collie-releasing-other-" });
       yield* git(other, "clone", "--quiet", origin, ".");
       yield* git(other, "config", "user.email", "test@example.com");
@@ -908,14 +907,12 @@ test("readProduction, readRollback, and readStage fetch unfetched origin commits
       const prodSha = yield* git(other, "rev-parse", "HEAD");
       yield* git(other, "push", "--quiet", "origin", "HEAD:main");
 
-      // Commit an MR head locally in `cwd` on a feature branch (diverged from `prodSha`, not yet containing it).
       yield* git(cwd, "checkout", "--quiet", "-b", "feat/stage-test");
       yield* fs.writeFileString(`${cwd}/mr.txt`, "mr\n");
       yield* git(cwd, "add", "mr.txt");
       yield* git(cwd, "commit", "--quiet", "-m", "mr");
       const mrHead = yield* git(cwd, "rev-parse", "HEAD");
 
-      // 1. readProduction sees `first` carried by unfetched `prodSha` after fetching origin.
       const prodFake = onGitlab(
         {},
         {
@@ -935,7 +932,6 @@ test("readProduction, readRollback, and readStage fetch unfetched origin commits
         }).pipe(Effect.provide(prodFake.layer)),
       ).toEqual({ _tag: "Carried" });
 
-      // 2. readRollback succeeds when stage & production both carry a newer commit not yet in `cwd`.
       yield* fs.writeFileString(`${other}/prod2.txt`, "prod2\n");
       yield* git(other, "add", "prod2.txt");
       yield* git(other, "commit", "--quiet", "-m", "prod2");
@@ -960,7 +956,6 @@ test("readProduction, readRollback, and readStage fetch unfetched origin commits
         }).pipe(Effect.provide(rollbackFake.layer)),
       ).toEqual({ _tag: "Shown" });
 
-      // 3. readStage falls back to forge ancestry when stage's live commit is a synthetic merge commit absent from git.
       const SYNTHETIC = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
       const stageFake = onGitlab(
         {},
