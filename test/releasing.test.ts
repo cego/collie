@@ -7,6 +7,8 @@ import type { Runner } from "../src/mr";
 import {
   fastForward,
   readProduction,
+  readRollback,
+  readStage,
   readTag,
   SavedAlignmentSchema,
   savedHead,
@@ -888,3 +890,110 @@ test("a set whose merge requests target each other's branches is a cycle, naming
     ]),
   ).toEqual({ _tag: "Cycle", ids: [app, api] });
 });
+
+test("readProduction, readRollback, and readStage fetch unfetched origin commits and fall back to forge ancestry for synthetic commits", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { fs, root, cwd, first } = yield* repository;
+      const origin = `${root}/origin.git`;
+      // Push a newer production commit from a second clone so `cwd` does not have it locally.
+      const other = yield* fs.makeTempDirectoryScoped({ prefix: "collie-releasing-other-" });
+      yield* git(other, "clone", "--quiet", origin, ".");
+      yield* git(other, "config", "user.email", "test@example.com");
+      yield* git(other, "config", "user.name", "Test");
+      yield* git(other, "config", "commit.gpgsign", "false");
+      yield* fs.writeFileString(`${other}/prod.txt`, "prod\n");
+      yield* git(other, "add", "prod.txt");
+      yield* git(other, "commit", "--quiet", "-m", "prod");
+      const prodSha = yield* git(other, "rev-parse", "HEAD");
+      yield* git(other, "push", "--quiet", "origin", "HEAD:main");
+
+      // Commit an MR head locally in `cwd` on a feature branch (diverged from `prodSha`, not yet containing it).
+      yield* git(cwd, "checkout", "--quiet", "-b", "feat/stage-test");
+      yield* fs.writeFileString(`${cwd}/mr.txt`, "mr\n");
+      yield* git(cwd, "add", "mr.txt");
+      yield* git(cwd, "commit", "--quiet", "-m", "mr");
+      const mrHead = yield* git(cwd, "rev-parse", "HEAD");
+
+      // 1. readProduction sees `first` carried by unfetched `prodSha` after fetching origin.
+      const prodFake = onGitlab(
+        {},
+        {
+          environments: [{ name: "production", tier: "production", deployed: prodSha }],
+        },
+      );
+      expect(
+        yield* readProduction({
+          cwd,
+          ref: REF,
+          tag: "v1.0.0",
+          at: first,
+          merged: first,
+          pipeline: PIPELINE,
+          jobs: ["deploy-production"],
+          run: prodFake.run,
+        }).pipe(Effect.provide(prodFake.layer)),
+      ).toEqual({ _tag: "Carried" });
+
+      // 2. readRollback succeeds when stage & production both carry a newer commit not yet in `cwd`.
+      yield* fs.writeFileString(`${other}/prod2.txt`, "prod2\n");
+      yield* git(other, "add", "prod2.txt");
+      yield* git(other, "commit", "--quiet", "-m", "prod2");
+      const prod2 = yield* git(other, "rev-parse", "HEAD");
+      yield* git(other, "push", "--quiet", "origin", "HEAD:main");
+
+      const rollbackFake = onGitlab(
+        {},
+        {
+          environments: [
+            { name: "stage", tier: "staging", deployed: prod2 },
+            { name: "production", tier: "production", deployed: prod2 },
+          ],
+        },
+      );
+      expect(
+        yield* readRollback({
+          cwd,
+          ref: REF,
+          off: [mrHead],
+          run: rollbackFake.run,
+        }).pipe(Effect.provide(rollbackFake.layer)),
+      ).toEqual({ _tag: "Shown" });
+
+      // 3. readStage falls back to forge ancestry when stage's live commit is a synthetic merge commit absent from git.
+      const SYNTHETIC = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+      const stageFake = onGitlab(
+        {},
+        {
+          mrs: [
+            {
+              project: PROJECT.gitlab,
+              iid: "30",
+              state: "open",
+              head: mrHead,
+              jobs: [{ name: "deploy-stage", state: "passed", id: 10 }],
+            },
+          ],
+          environments: [
+            {
+              name: "stage",
+              tier: "staging",
+              deployments: [
+                { sha: SYNTHETIC, status: "success", job: "deploy-stage" },
+                { sha: mrHead, status: "success", job: "deploy-stage" },
+              ],
+            },
+          ],
+          ancestry: { [SYNTHETIC]: [mrHead] },
+        },
+      );
+      const staged = yield* readStage({
+        cwd,
+        ref: REF,
+        head: mrHead,
+        jobs: ["deploy-stage"],
+        run: stageFake.run,
+      }).pipe(Effect.provide(stageFake.layer));
+      expect(staged._tag).toBe("Staged");
+    }).pipe(Effect.scoped),
+  ));
