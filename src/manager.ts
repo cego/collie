@@ -6,7 +6,7 @@ import { Effect, FileSystem, Path, Schema, Semaphore } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { CommandLine } from "effect/process";
 import type { ManagerOpened, ProjectView } from "./board-model";
-import { agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
+import { agyAutoSettings, agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import { mcpConfig, piExtension } from "./chat";
 import { configValue, loadDefaults, readConfig } from "./config";
 import type { PluginEnv } from "./env";
@@ -368,11 +368,20 @@ export const openManager = (
         opencodeEnv.OPENCODE_SERVER_PASSWORD = password;
       }
       const written = permissionsAsWritten(raw.permissions);
-      const permissions = isPermissionMode(written)
-        ? written
-        : adapter.bypassForbidden?.(env)
-          ? "auto"
-          : "bypass";
+      const asked = isPermissionMode(written) ? written : "bypass";
+      const forbidden =
+        asked === "bypass" && adapter.bypassForbidden !== undefined
+          ? yield* adapter.bypassForbidden(env)
+          : false;
+      const permissions = forbidden ? "auto" : asked;
+      if (adapter.id === "antigravity" && permissions === "auto") {
+        const agySettingsFile = path.join(own, "agy-settings.json");
+        yield* fs.writeFileString(
+          agySettingsFile,
+          stringifyJson(yield* agyAutoSettings(env.home), 2),
+        );
+        settingsArgs.push("--settings", agySettingsFile);
+      }
       const trust = raw.trust === "never" ? undefined : adapter.trust?.(env.home, env.stateDir);
       if (trust !== undefined) {
         yield* trust.state(cwd).pipe(

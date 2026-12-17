@@ -155,7 +155,7 @@ import { bodySections, layers, personaHoles, skillDirs, skillFile } from "./defi
 import { currentEnv, selfCommand } from "./env";
 import type { PluginEnv } from "./env";
 import type { AutoCompactWindow } from "./settings";
-import { agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
+import { agyAutoSettings, agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import {
   HARNESSES,
   OPENCODE_PLUGIN_PACKAGE,
@@ -2964,6 +2964,7 @@ const makeAgents: (
         : `${dirFor(ask.runId)}/${stemOf(ask)}.tools.ts`;
     yield* write(configFile, mcpConfig(command, serverEnv));
     const agyEnv: Record<string, string> = {};
+    const agySettingsArgs: Array<string> = [];
     if (adapter.id === "antigravity") {
       const fs = yield* FileSystem.FileSystem;
       yield* ensureAgyConfig(host.env.home).pipe(Effect.ignore);
@@ -2983,6 +2984,11 @@ const makeAgents: (
       );
       yield* fs.chmod(hookFile, 0o700).pipe(Effect.orDie);
       agyEnv.COLLIE_AGY_HOOK = hookFile;
+      if (permissions === "auto") {
+        const agySettingsFile = `${dirFor(ask.runId)}/${stemOf(ask)}.agy-settings.json`;
+        yield* write(agySettingsFile, stringifyJson(yield* agyAutoSettings(host.env.home), 2));
+        agySettingsArgs.push("--settings", agySettingsFile);
+      }
     }
     if (adapter.id === "pi") {
       yield* write(
@@ -3119,6 +3125,7 @@ const makeAgents: (
           ...(adapter.dirArgs?.(`${host.dir}/runs/${ask.runId}`) ?? []),
           ...hookTrustArgs,
           ...settingsArgs,
+          ...agySettingsArgs,
           ...mcp.args,
         ];
         const tools = !byRole

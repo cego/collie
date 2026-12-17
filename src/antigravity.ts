@@ -29,6 +29,12 @@ export const COLLIE_AGY_MCP_ENTRY = {
   args: ["-c", 'if [ -n "$COLLIE_AGY_MCP" ]; then exec "$COLLIE_AGY_MCP"; fi'],
 };
 
+export {
+  COLLIE_AGY_AUTO_ALLOW,
+  agyAutoSettings,
+  agyForbidsBypass,
+} from "./antigravity-permissions";
+
 // WARNING: agy 1.5.32 fires SessionStart only when the first prompt is submitted, not when the TUI draws its prompt.
 const AGY_PROMPT_BOX = /─{10,}\r?\n>[^\n]*\r?\n─{10,}/;
 

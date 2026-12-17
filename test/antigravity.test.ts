@@ -5,10 +5,13 @@ import { Cause, Effect, FileSystem, Schema } from "effect";
 import { fakeChannel } from "./support/compaction";
 import { runEffect } from "./support/effect";
 import {
+  COLLIE_AGY_AUTO_ALLOW,
   COLLIE_AGY_HOOKS,
   COLLIE_AGY_MCP_ENTRY,
+  agyAutoSettings,
   agyCheckpoints,
   agyContextTokens,
+  agyForbidsBypass,
   agyHookScript,
   agyMcpScript,
   agyPromptReady,
@@ -16,6 +19,7 @@ import {
   ensureAgyConfig,
   recordAgyEvent,
 } from "../src/antigravity";
+import { chatArgs } from "../src/chat";
 import { agyEntries } from "../src/catalogue-model";
 import { COMPACTION_PORTS, VERIFIED_VERSIONS, writeEvent } from "../src/compactors";
 import { awaitReady } from "../src/compaction";
@@ -29,7 +33,7 @@ import { epochMs } from "../src/time";
 import { agyTrust } from "../src/trust";
 import { agyReading } from "../src/usage";
 import { readSource } from "../src/usage-ledger-model";
-import { agyUsage, subscriptionOf } from "../src/usage-model";
+import { agyLoginStatus, agyUsage, appliesTo, subscriptionOf } from "../src/usage-model";
 import type { JsonObject } from "../src/schema";
 import type { PluginEnv } from "../src/env";
 
@@ -604,6 +608,118 @@ describe("Antigravity catalogue, compaction, own-words, ledger, usage, and probe
         );
         expect(failed.called).toBe(true);
         expect(failed.reading.problem).toBe("Error: no quota summary");
+
+        expect(
+          agyLoginStatus(
+            "W1217 12:18:39.679441 1 storage.go:699] keyring fallback\nSigned in as mk@cego.dk (Google OAuth).\n",
+          ),
+        ).toEqual({ account: "mk@cego.dk", accountLabel: "mk@cego.dk" });
+        expect(agyLoginStatus("Not signed in.")).toBeNull();
+
+        const personal = yield* agyReading(
+          Effect.succeed(
+            stringifyJson({
+              status: "SUCCESS",
+              command: {
+                name: "usage",
+                data: {
+                  groups: [
+                    {
+                      name: "Gemini Models",
+                      buckets: [
+                        {
+                          id: "gemini-5h",
+                          window: "5h",
+                          remaining_fraction: 0.7,
+                          reset_time: "2026-12-17T17:00:00Z",
+                        },
+                        {
+                          id: "gemini-weekly",
+                          window: "weekly",
+                          remaining_fraction: 0.2,
+                          reset_time: "2026-12-24T00:00:00Z",
+                        },
+                      ],
+                    },
+                    {
+                      name: "Third-Party Models",
+                      buckets: [
+                        {
+                          id: "claude-5h",
+                          window: "5h",
+                          remaining_fraction: 0.0,
+                          reset_time: "2026-12-17T17:00:00Z",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+          ),
+          Effect.succeed({ account: "dev@gmail.com", accountLabel: "dev@gmail.com" }),
+        );
+        expect(personal.reading.account).toBe("dev@gmail.com");
+        expect(personal.reading.accountLabel).toBe("dev@gmail.com");
+        expect(personal.reading.problem).toBeNull();
+        expect(personal.reading.windows).toHaveLength(3);
+        expect(personal.reading.windows[0]).toMatchObject({
+          kind: "session",
+          label: "Gemini Models (5h)",
+          model: "Gemini Models",
+          resetsAt: "2026-12-17T17:00:00Z",
+          reached: false,
+        });
+        expect(Math.round(personal.reading.windows[0]!.usedPercent)).toBe(30);
+        expect(personal.reading.windows[1]).toMatchObject({
+          kind: "weekly-model",
+          label: "Gemini Models (weekly)",
+          model: "Gemini Models",
+          reached: false,
+        });
+        expect(Math.round(personal.reading.windows[1]!.usedPercent)).toBe(80);
+        expect(appliesTo(personal.reading.windows[0]!, "gemini-4-neon-high")).toBe(true);
+        expect(appliesTo(personal.reading.windows[2]!, "gemini-4-neon-high")).toBe(false);
+
+        const workspace = yield* agyReading(
+          Effect.succeed(
+            stringifyJson({
+              status: "SUCCESS",
+              command: {
+                name: "usage",
+                data: {
+                  groups: [
+                    {
+                      name: "Gemini Models",
+                      description:
+                        "Your Gemini usage draws from your quota, with optional pay-as-you-go overages managed by your administrator. Contact your administrator for usage details.",
+                      buckets: [],
+                    },
+                    {
+                      name: "Third-Party Models",
+                      description:
+                        "Not included in base quota. Usage is billed pay-as-you-go. Contact your administrator for access.",
+                      buckets: [],
+                    },
+                  ],
+                },
+              },
+            }),
+          ),
+          Effect.succeed({ account: "mk@cego.dk", accountLabel: "mk@cego.dk" }),
+        );
+        expect(workspace.reading.account).toBe("mk@cego.dk");
+        expect(workspace.reading.accountLabel).toBe("mk@cego.dk");
+        expect(workspace.reading.plan).toBe("workspace");
+        expect(workspace.reading.windows).toEqual([]);
+        expect(workspace.reading.problem).toBeNull();
+
+        const errored = yield* agyReading(
+          Effect.succeed(stringifyJson({ status: "ERROR", error: "Permission denied" })),
+          Effect.succeed({ account: "mk@cego.dk", accountLabel: "mk@cego.dk" }),
+        );
+        expect(errored.reading.account).toBe("mk@cego.dk");
+        expect(errored.reading.problem).toBe("Permission denied");
       }),
     ));
 
@@ -619,6 +735,13 @@ describe("Antigravity catalogue, compaction, own-words, ledger, usage, and probe
 
           yield* fs.makeDirectory(`${dir}/.gemini/antigravity-cli`, { recursive: true });
           yield* fs.writeFileString(
+            `${dir}/.gemini/antigravity-cli/antigravity-oauth-token-unified`,
+            "unified-token-data",
+          );
+          expect((yield* probeAntigravity(env)).state).toBe("ok");
+
+          yield* fs.remove(`${dir}/.gemini/antigravity-cli/antigravity-oauth-token-unified`);
+          yield* fs.writeFileString(
             `${dir}/.gemini/antigravity-cli/antigravity-oauth-token`,
             "token-data",
           );
@@ -631,6 +754,89 @@ describe("Antigravity catalogue, compaction, own-words, ledger, usage, and probe
           );
           const linear = yield* probeLinearMcp(env);
           expect(linear.state).toBe("ok");
+        }),
+      ),
+    ));
+
+  test("agyForbidsBypass, agyAutoSettings, and chatArgs fall back cleanly to auto mode with merged allow rules", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-auto-" });
+          const managedDir = `${dir}/managed`;
+          const settingsDir = `${dir}/.gemini/antigravity-cli`;
+          const settingsFile = `${settingsDir}/settings.json`;
+          yield* fs.makeDirectory(settingsDir, { recursive: true });
+          yield* fs.makeDirectory(managedDir, { recursive: true });
+
+          expect(yield* agyForbidsBypass(dir, managedDir)).toBe(false);
+
+          yield* fs.writeFileString(
+            settingsFile,
+            stringifyJson({ agentMode: "accept-edits", toolPermission: "always-proceed" }),
+          );
+          expect(yield* agyForbidsBypass(dir, managedDir)).toBe(false);
+
+          yield* fs.writeFileString(
+            settingsFile,
+            stringifyJson({
+              agentMode: "auto",
+              permissions: {
+                allow: ["command(custom-tool)", "command(git)"],
+                deny: ["command(rm -rf)"],
+                ask: ["command(herdr session delete)"],
+              },
+            }),
+          );
+          expect(yield* agyForbidsBypass(dir, managedDir)).toBe(true);
+
+          const merged = yield* agyAutoSettings(dir);
+          expect(merged.permissions.allow).toContain("command(custom-tool)");
+          expect(merged.permissions.allow).toContain("mcp(collie/*)");
+          expect(merged.permissions.allow).toContain("command(git)");
+          expect(merged.permissions.allow).toContain("command(glab)");
+          expect(merged.permissions.allow).toContain("command(gh)");
+          expect(merged.permissions.allow).toContain("command(herdr)");
+          expect(merged.permissions.allow).toContain("command(collie)");
+          expect(merged.permissions.allow).toContain("command(bun)");
+          expect(merged.permissions.allow).toContain("command(kubectl)");
+          expect(merged.permissions.allow.length).toBe(COLLIE_AGY_AUTO_ALLOW.length + 1);
+          expect(merged.permissions.deny).toEqual(["command(rm -rf)"]);
+          expect(merged.permissions.ask).toEqual(["command(herdr session delete)"]);
+
+          yield* fs.writeFileString(
+            settingsFile,
+            stringifyJson({ agentMode: "accept-edits", toolPermission: "always-proceed" }),
+          );
+          yield* fs.writeFileString(
+            `${managedDir}/managed-settings.json`,
+            stringifyJson({ permissions: { disableBypassPermissionsMode: "disable" } }),
+          );
+          expect(yield* agyForbidsBypass(dir, managedDir)).toBe(true);
+
+          const files = {
+            systemPrompt: `${dir}/system.md`,
+            mcpConfig: `${dir}/mcp.json`,
+            extension: `${dir}/ext.ts`,
+            settings: `${dir}/settings.json`,
+          };
+          expect(
+            chatArgs("antigravity", "s-auto", files, null, {
+              bypassForbidden: true,
+              agySettings: `${dir}/agy-settings.json`,
+            }),
+          ).toEqual([
+            "--mode",
+            "auto",
+            "--settings",
+            `${dir}/agy-settings.json`,
+            "--prompt-interactive",
+            `Read ${dir}/system.md and follow it as your instructions for this Collie chat. Confirm briefly that you are ready.`,
+          ]);
+          expect(chatArgs("antigravity", "s-bypass", files, null)).toContain(
+            "--dangerously-skip-permissions",
+          );
         }),
       ),
     ));
