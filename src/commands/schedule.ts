@@ -20,7 +20,7 @@ import type { ScheduleChange } from "../schedule-model";
 import { givenVerifications } from "../verify-spec";
 import { answering, cliDoor, parseInput, requestIdFlag, root } from "./shared";
 
-const SCHEDULE_CHECKOUT_FIX = `Name the checkout with --workspace <absolute path>, a workspace's id or label, or ${SCHEDULE_PROJECTS_ROOT}.`;
+const SCHEDULE_CHECKOUT_FIX = `Name the checkout with --workspace <absolute path>, a repository's directory name under the Projects root, or ${SCHEDULE_PROJECTS_ROOT}.`;
 
 type CheckoutOf = { readonly path: string | null } | { readonly error: OpResult };
 

@@ -432,7 +432,7 @@ const hostRead: <A>(
   env: PluginEnv,
   question: (client: HostClient) => Effect.Effect<A, HostFailure>,
 ) =>
-  asks({ ...env, machine: undefined }, question).pipe(
+  asks(env, question).pipe(
     Effect.flatMap((answered) =>
       answered.ok
         ? Effect.succeed(answered.value)
@@ -494,7 +494,12 @@ export const hostTaskOf = (env: PluginEnv, workspace: string | null) =>
   workspace === null
     ? Effect.succeed(null)
     : Effect.map(hostTasks(env), (tasks) =>
-        Option.getOrNull(Arr.findFirst(tasks, (task) => task.workspace === workspace)),
+        Option.getOrNull(
+          Option.orElse(
+            Arr.findFirst(tasks, (task) => task.workspace === workspace),
+            () => Arr.findFirst(tasks, (task) => task.cwd === workspace),
+          ),
+        ),
       );
 
 export const asksRun: <A>(

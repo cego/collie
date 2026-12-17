@@ -225,13 +225,54 @@ export const SETTLE_KINDS = [
   "artefact_unseen",
 ] as const;
 
-const AskedInput = Schema.Struct({
-  actions: Schema.Array(Schema.Union([ActionSchema, SettleSchema])),
-  request_id: Schema.optionalKey(Schema.String),
-  why: WhyField,
-  evidence: EvidenceField,
-});
-export const decodeAsked = decodeStrict(AskedInput);
+export const DO_ACTION_KINDS = [
+  ...ASKED_KINDS,
+  "create_task",
+  "project_create",
+  "project_star",
+  "project_unstar",
+  "project_archive",
+  "project_restore",
+  "project_link_linear",
+  "project_set_repository",
+  "project_shared_branch",
+  "project_suggestion_dismiss",
+  "project_unlink_linear",
+  "project_describe",
+  "project_artefact_remove",
+  "project_artefact_restore",
+  "linear_intake",
+  "issue_intake",
+  "linear_publish",
+  "linear_progress",
+  "linear_move_back",
+  "task_file",
+  "task_follow",
+  "task_unfollow",
+  "task_archive",
+  "task_restore",
+  "task_chat",
+  "manager_open",
+  "manager_set",
+  "manager_tell",
+  "manager_rotate",
+  "manager_undo",
+  "manager_reply",
+  "task_start",
+  "task_edit_spec",
+  "task_adopt_plan",
+  "criterion_tick",
+  "task_post",
+  "task_decision",
+  "task_challenge",
+  "task_resolve",
+  "commitment_open",
+  "commitment_check",
+  "commitment_close",
+] as const;
+
+export const DO_KINDS: ReadonlySet<string> = new Set([...DO_ACTION_KINDS, ...SETTLE_KINDS]);
+const SETTLE_KIND_SET: ReadonlySet<string> = new Set(SETTLE_KINDS);
 
 const MEMBERS = new Map<
   string,
@@ -243,13 +284,29 @@ const MEMBERS = new Map<
   ]),
 );
 
+const DO_MEMBERS = Arr.filter([...MEMBERS.values()], (member) =>
+  DO_KINDS.has(member.fields.kind.literal),
+);
+
+export const RUN_SCOPED_KINDS: ReadonlySet<string> = new Set(
+  Arr.flatMap(DO_MEMBERS, (member) => ("run" in member.fields ? [member.fields.kind.literal] : [])),
+);
+
+const AskedInput = Schema.Struct({
+  actions: Schema.Array(Schema.Union(DO_MEMBERS)),
+  request_id: Schema.optionalKey(Schema.String),
+  why: WhyField,
+  evidence: EvidenceField,
+});
+export const decodeAsked = decodeStrict(AskedInput);
+
 const DoInput = Schema.Struct({
   request_id: Schema.optionalKey(Schema.String),
   why: WhyField,
   evidence: EvidenceField,
   actions: Schema.Array(
     Schema.Union(
-      Arr.map([...MEMBERS.values()], (member) =>
+      Arr.map(DO_MEMBERS, (member) =>
         "run" in member.fields
           ? member.mapFields((fields) => ({ ...fields, run: Schema.optionalKey(Schema.String) }))
           : member,
@@ -258,7 +315,7 @@ const DoInput = Schema.Struct({
   ),
 });
 
-function wrongActions(input: JsonObject) {
+function wrongActions(tool: string, input: JsonObject) {
   const loose = decodeLoose(input);
   if (loose._tag === "None") {
     return [];
@@ -269,6 +326,16 @@ function wrongActions(input: JsonObject) {
     if (!member) {
       return [
         `actions[${at}] has kind ${kind}, which is none of ${Arr.join([...MEMBERS.keys()], ", ")}`,
+      ];
+    }
+    if (tool === "collie_do" && !DO_KINDS.has(kind)) {
+      return [
+        `actions[${at}] (kind "${kind}") is carried out through collie_propose, not collie_do`,
+      ];
+    }
+    if (tool === "collie_propose" && SETTLE_KIND_SET.has(kind)) {
+      return [
+        `actions[${at}] (kind "${kind}") is carried out through collie_do, not collie_propose`,
       ];
     }
     const takes = Struct.keys(member.fields);
@@ -296,7 +363,7 @@ function wrongActions(input: JsonObject) {
 }
 
 export const refusedActions = (tool: string, input: JsonObject, why: string, takes: string) => {
-  const wrong = wrongActions(input);
+  const wrong = wrongActions(tool, input);
   return refused(tool, wrong.length > 0 ? Arr.join(wrong, "; ") : why, takes);
 };
 
@@ -780,7 +847,7 @@ export const TAKES: Record<ToolName, string> = {
   collie_connections: 'It takes nothing, or {"machine": "<name>"}.',
   collie_hold: 'It takes {"run": "..."} or {"task": "..."}, and optionally "reason".',
   collie_do:
-    'It takes {"actions": [...]}, and every action has to be one of the kinds in the schema. An action with no "run" acts on the board\'s selection, and the board has nothing open.',
+    'It takes {"actions": [...]}, and every action has to be one of the kinds in the schema. An action with no "run" acts on the board\'s selection.',
   collie_propose:
     'It takes {"interpretation": "...", "actions": [...]}, and every action has to be one of the kinds in the schema.',
 };
@@ -817,7 +884,7 @@ export function cardLine(view: TaskView, now: number) {
     (offer) =>
       `${offer.title} (${offer.id} on run ${offer.run ?? view.run})${offer.unavailable === undefined ? "" : `: ${offer.unavailable}`}`,
   );
-  return `- run ${view.run}: ${view.name}${project}, ${view.state}${where}${agents}. ${shippingLabel(view)}${sentenceAt(view, now)}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
+  return `- run ${view.run}: ${view.name}${project}, task ${view.id}, ${view.state}${where}${agents}. ${shippingLabel(view)}${sentenceAt(view, now)}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
 }
 
 export const suggestionLines = (
