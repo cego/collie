@@ -434,9 +434,9 @@ for (const by of ["age", "hand"] as const) {
         const a = yield* liveRun(`archived-${by}`, ["a-1"]);
         const b = yield* liveRun(`other-${by}`, ["b-1"]);
         yield* asks("b-1", `toolu_b_${by}`, "Unrelated question?");
-        yield* CardRows.use((rows) =>
-          rows.write([], [], [{ task: a, at: 1000, ...(by === "hand" ? { by: "hand" } : {}) }]),
-        );
+        const archived =
+          by === "hand" ? { task: a, at: 1000, by: "hand" as const } : { task: a, at: 1000 };
+        yield* CardRows.use((rows) => rows.write([], [], [archived]));
         expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual([b]);
 
         yield* asks("a-1", `toolu_a_${by}`, "Which database after archive?");
