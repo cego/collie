@@ -13,13 +13,16 @@ import { mrWords } from "../board-model";
 import type { MrRef } from "../board-model";
 
 const threadRepo = (login: ForgeLogin, project: string) => {
-  const path = pipe(project, Str.slice(login.host.length + 1));
+  const prefix = `${login.host}/`;
+  const path = pipe(Str.toLowerCase(project), Str.startsWith(Str.toLowerCase(prefix)))
+    ? pipe(project, Str.slice(prefix.length))
+    : project;
   const slash = Option.getOrElse(pipe(path, Str.lastIndexOf("/")), () => -1);
   return {
     forge: login.forge,
     instance: login.host,
-    owner: pipe(path, Str.slice(0, slash)),
-    name: pipe(path, Str.slice(slash + 1)),
+    owner: slash < 0 ? "" : pipe(path, Str.slice(0, slash)),
+    name: slash < 0 ? path : pipe(path, Str.slice(slash + 1)),
   };
 };
 

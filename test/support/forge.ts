@@ -1758,6 +1758,30 @@ const ghPullNode = (model: ForgeModel, pull: FakeMr) => ({
         : [{ databaseId: one.id, body: one.body }],
     ),
   },
+  reviews: {
+    totalCount: approvedAs(model, pull).length,
+    nodes: Arr.map(approvedAs(model, pull), (one) => ({
+      databaseId: one.id,
+      body: one.body ?? "",
+    })),
+  },
+  reviewThreads: {
+    nodes: (() => {
+      const byThread = new Map<string, Array<{ databaseId: number; body: string }>>();
+      for (const one of pull.comments ?? []) {
+        if (one.kind === "system" || one.thread === undefined) {
+          continue;
+        }
+        const list = byThread.get(one.thread) ?? [];
+        list.push({ databaseId: one.id, body: one.body });
+        byThread.set(one.thread, list);
+      }
+      return Arr.map([...byThread], ([thread, nodes]) => ({
+        isResolved: (pull.resolved ?? []).includes(thread),
+        comments: { nodes },
+      }));
+    })(),
+  },
   updatedAt: pull.updatedAt ?? null,
   url: `https://${pull.project}/pull/${pull.iid}`,
   autoMergeRequest: pull.autoMerge === true ? { enabledAt: "2026-10-01T00:00:00Z" } : null,

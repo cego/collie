@@ -572,6 +572,7 @@ export interface AgentsApi {
     readonly to?: string;
     readonly operation?: string;
     readonly agent?: string;
+    readonly stepNote?: string;
     readonly mode?: DeliveryMode;
     readonly actor?: Asker;
     readonly workflowNotice?: string;
@@ -3829,6 +3830,7 @@ const makeAgents: (
         const { boundary } = yield* Foreground;
         for (const run of live) {
           yield* boundary;
+          const blockedAgents = new Set<string>();
           for (const queued of yield* readQueue(dirFor(run)).pipe(
             Effect.catch((cause) =>
               log(run, `Delivery queue could not be read: ${reason(cause)}`).pipe(Effect.as([])),
@@ -3837,7 +3839,18 @@ const makeAgents: (
             if (queued.result !== null) {
               continue;
             }
-            yield* submitted(queued, yield* steer({ ...queued, mode: "now" }));
+            const targetKey = queued.agent ?? queued.operation ?? "*";
+            if (blockedAgents.has(targetKey)) {
+              continue;
+            }
+            const sent = yield* steer({ ...queued, mode: "now" });
+            if ("queued" in sent && sent.queued === true) {
+              blockedAgents.add(targetKey);
+              if (sent.agent !== "") {
+                blockedAgents.add(sent.agent);
+              }
+            }
+            yield* submitted(queued, sent);
           }
         }
         const liveAgents = new Set(
@@ -5067,6 +5080,7 @@ const makeAgents: (
     readonly to?: string;
     readonly operation?: string;
     readonly agent?: string;
+    readonly stepNote?: string;
     readonly mode?: DeliveryMode;
     readonly actor?: Asker;
     readonly workflowNotice?: string;
@@ -5074,11 +5088,9 @@ const makeAgents: (
     under(
       Effect.gen(function* () {
         const { to, operation, agent } = options;
+        const queueEntries = yield* readQueue(dirFor(options.runId)).pipe(Effect.orDie);
         const queued = Option.getOrUndefined(
-          Arr.findFirst(
-            yield* readQueue(dirFor(options.runId)).pipe(Effect.orDie),
-            (one) => one.request === options.request,
-          ),
+          Arr.findFirst(queueEntries, (one) => one.request === options.request),
         );
         if (queued?.result != null) {
           return queued.result;
@@ -5089,22 +5101,30 @@ const makeAgents: (
           const named = agent ?? operation ?? to;
           const forName = named === undefined ? "" : ` for "${named}"`;
           if (candidates.length === 0) {
-            return {
+            const result = {
               agent: "",
               delivered: false,
               detail: `${options.runId} has launched no agent${forName}`,
               gone: true,
             };
+            if (queued !== undefined) {
+              yield* queueFor(options.runId, { ...queued, result }).pipe(Effect.orDie);
+            }
+            return result;
           }
           const agents = Arr.map(
             Arr.dedupeWith(Arr.reverse(candidates), (a, b) => a.agent === b.agent),
             (one) => `${one.agent} (${one.role})`,
           );
-          return {
+          const result = {
             agent: "",
             delivered: false,
             detail: `${options.runId} has no agent${forName}; its agents are ${Arr.join(Arr.reverse(agents), ", ")}`,
           };
+          if (queued !== undefined) {
+            yield* queueFor(options.runId, { ...queued, result }).pipe(Effect.orDie);
+          }
+          return result;
         }
         const out = stepsGoingOut.get(launched.agent);
         if (out !== undefined) {
@@ -5116,7 +5136,6 @@ const makeAgents: (
             Effect.as(false),
             Effect.orElseSucceed(() => true),
           ));
-        const fallback = unsupported || queued !== undefined;
         const named =
           agent ??
           operation ??
@@ -5131,6 +5150,7 @@ const makeAgents: (
           request: options.request,
           text: options.text,
           ...(pinned ? { agent: launched.agent } : { operation: launched.operation }),
+          ...(options.stepNote !== undefined && { stepNote: options.stepNote }),
           result: null,
         };
         if (options.workflowNotice !== undefined && queued === undefined) {
@@ -5139,6 +5159,29 @@ const makeAgents: (
         if (options.actor !== undefined && queued === undefined) {
           pending.actor = Struct.omit(actorOf(options.actor, options.request), ["requestId"]);
         }
+        // WARNING: never jump ahead of an earlier pending queued message for the same target agent.
+        const earlierQueued = Option.isSome(
+          Arr.findFirst(
+            queueEntries,
+            (one) =>
+              one.result === null &&
+              one.request !== options.request &&
+              (one.agent === launched.agent ||
+                (one.agent === undefined &&
+                  (one.operation === undefined || one.operation === launched.operation))),
+          ),
+        );
+        if (queued === undefined && earlierQueued) {
+          yield* queueFor(options.runId, pending).pipe(Effect.orDie);
+          return {
+            agent: launched.agent,
+            delivered: false,
+            queued: true,
+            detail:
+              "Queued behind an earlier Delivery for this agent; the host will deliver in order.",
+          };
+        }
+        const fallback = unsupported || queued !== undefined;
         const found = fallback ? yield* entryFor(launched, launched.agent, null) : null;
         // WARNING: read after discovery, so a reconciliation made while the terminal was looked up is seen.
         if (fallback) {
@@ -5181,12 +5224,16 @@ const makeAgents: (
         }
         if (found !== null) {
           if (found.entry === null) {
-            return {
+            const result = {
               agent: launched.agent,
               delivered: false,
               detail: found.reason ?? "no such agent",
               gone: found.gone,
             };
+            if (queued !== undefined && found.gone === true) {
+              yield* queueFor(options.runId, { ...pending, result }).pipe(Effect.orDie);
+            }
+            return result;
           }
           yield* queueFor(options.runId, pending).pipe(Effect.orDie);
           const status = yield* host.herdr
@@ -5240,12 +5287,17 @@ const makeAgents: (
           };
         }
         const alive = yield* host.herdr.agentList().pipe(Effect.orElseSucceed(() => []));
-        return {
+        const gone = isGone(launched.agent, alive, sent.why);
+        const result = {
           agent: launched.agent,
           delivered: false,
           detail: sent.why,
-          gone: isGone(launched.agent, alive, sent.why),
+          gone,
         };
+        if (queued !== undefined && gone) {
+          yield* queueFor(options.runId, { ...pending, result }).pipe(Effect.orDie);
+        }
+        return result;
       }).pipe(
         Effect.catch((cause) =>
           Effect.succeed({

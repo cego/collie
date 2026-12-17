@@ -236,7 +236,7 @@ export function mrDetails<R>(ref: MrRef, cwd: string, run: Runner<R>) {
       fork: mr.source_project_id !== mr.target_project_id,
       targetBranch: mr.target_branch ?? "",
       pipeline,
-      checks: headChecks(mr.head_pipeline ?? mr.pipeline ?? null, mr.sha ?? ""),
+      checks: yield* headChecks(rest, mr.head_pipeline ?? mr.pipeline ?? null, mr.sha ?? ""),
       approvals: approvals.ok
         ? approvalsOf(approvals.value)
         : approvalsLine(mr.approvals_required, mr.approvals_left),
@@ -297,6 +297,7 @@ function approvalsLine(
 }
 
 function headChecks(
+  rest: Rest,
   pipeline: {
     readonly status?: string | null;
     readonly sha?: string | null;
@@ -304,16 +305,22 @@ function headChecks(
   } | null,
   head: string,
 ) {
-  if (pipeline === null) {
-    const returned: ForgeChecks = { state: "none" };
+  return Effect.gen(function* () {
+    if (pipeline === null) {
+      const returned: ForgeChecks = { state: "none" };
+      return returned;
+    }
+    let matches = true;
+    if (pipeline.sha && head !== "" && pipeline.sha !== head) {
+      const commit = yield* rest(Commit, `repository/commits/${pipeline.sha}`);
+      matches = commit.ok && commit.value.parent_ids.includes(head);
+    }
+    const checks: ForgeChecks = matches
+      ? pipelineChecks(pipeline.status ?? "")
+      : { state: "unknown" };
+    const returned: ForgeChecks = pipeline.web_url ? { ...checks, url: pipeline.web_url } : checks;
     return returned;
-  }
-  const checks: ForgeChecks =
-    pipeline.sha && head !== "" && pipeline.sha !== head
-      ? { state: "unknown" }
-      : pipelineChecks(pipeline.status ?? "");
-  const returned: ForgeChecks = pipeline.web_url ? { ...checks, url: pipeline.web_url } : checks;
-  return returned;
+  });
 }
 
 export function pipelineChecks(status: string) {
@@ -410,31 +417,23 @@ export function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
     if (!api.ok) {
       return null;
     }
-    const environments = yield* api.rest(Environments, "environments");
-    if (!environments.ok) {
-      return null;
-    }
     const tiers = new Map<string, DeployTier>();
-    for (const env of environments.value) {
-      if (env.tier === "production" || env.tier === "staging") {
-        tiers.set(env.name, env.tier);
+    for (let page = 1; ; page++) {
+      const environments = yield* api.rest(Environments, `environments?per_page=100&page=${page}`);
+      if (!environments.ok) {
+        return null;
+      }
+      for (const env of environments.value) {
+        if (env.tier === "production" || env.tier === "staging") {
+          tiers.set(env.name, env.tier);
+        }
+      }
+      if (environments.value.length < 100) {
+        break;
       }
     }
     if (tiers.size === 0) {
       return null;
-    }
-    const deployments = yield* api.rest(
-      Deployments,
-      "deployments?status=success&order_by=created_at&sort=desc&per_page=50",
-    );
-    if (!deployments.ok) {
-      return null;
-    }
-    const live = new Map<string, string>();
-    for (const deployment of deployments.value) {
-      if (tiers.has(deployment.environment.name) && !live.has(deployment.environment.name)) {
-        live.set(deployment.environment.name, deployment.sha);
-      }
     }
     const carries = (sha: string) =>
       Effect.gen(function* () {
@@ -448,8 +447,19 @@ export function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
         return base.ok && base.value.id === mergedSha;
       });
     for (const tier of ["production", "staging"] as const) {
-      for (const [name, sha] of live) {
-        if (tiers.get(name) === tier && (yield* carries(sha))) {
+      for (const [name, envTier] of tiers) {
+        if (envTier !== tier) {
+          continue;
+        }
+        const deployments = yield* api.rest(
+          Deployments,
+          `deployments?environment=${encodeURIComponent(name)}&status=success&order_by=created_at&sort=desc&per_page=1`,
+        );
+        if (!deployments.ok) {
+          return null;
+        }
+        const newest = deployments.value[0];
+        if (newest !== undefined && (yield* carries(newest.sha))) {
           return tier;
         }
       }
@@ -787,7 +797,12 @@ function fromBranch(project: string, branch: string, cwd: string) {
           return {
             iid,
             url: mr.web_url ?? `https://${project}/-/merge_requests/${iid}`,
-            state: mr.state === "merged" ? "merged" : mr.state === "opened" ? "open" : "closed",
+            state:
+              mr.state === "merged"
+                ? "merged"
+                : mr.state === "opened" || mr.state === "locked"
+                  ? "open"
+                  : "closed",
             created: mr.created_at,
             ended: mr.merged_at ?? mr.closed_at ?? null,
           };
@@ -1402,7 +1417,13 @@ function readReview(ref: MrRef, cwd: string) {
     return {
       ok: true,
       login,
-      state: said.state === "merged" ? "merged" : said.state === "opened" ? "open" : "closed",
+      state:
+        said.state === "merged"
+          ? "merged"
+          : said.state === "opened" || said.state === "locked"
+            ? "open"
+            : "closed",
+      ...(said.state === "locked" && { locked: true }),
       head,
       target: said.target_branch ?? "",
       merged:
@@ -1418,7 +1439,7 @@ function readReview(ref: MrRef, cwd: string) {
       approvers: Arr.filter(approvers, (who) => who !== login),
       changesRequested,
       mergeable: mergeabilityOf(said.detailed_merge_status, said.merge_status) ?? null,
-      pipeline: headChecks(said.head_pipeline ?? said.pipeline ?? null, head),
+      pipeline: yield* headChecks(reached.rest, said.head_pipeline ?? said.pipeline ?? null, head),
       comments: judgeComments(comments, login, resolved),
       ...(wanting.length > 0 && {
         approval: {
@@ -1499,7 +1520,18 @@ function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expect
       );
     }
     if (merging.ok) {
-      return { _tag: "Transient", reason: `GitLab has not confirmed the merge of ${where}` };
+      return {
+        _tag: "Transient",
+        reason: `GitLab has not confirmed the merge of ${where}`,
+        inFlight: true,
+      };
+    }
+    if (mr?.state === "locked") {
+      return {
+        _tag: "Transient",
+        reason: `GitLab is still merging ${where}`,
+        inFlight: true,
+      };
     }
     const refusal = unmerged(merging, `GitLab refused to merge ${where}: ${merging.reason}`);
     if (mr === null) {

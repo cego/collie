@@ -20,7 +20,15 @@ import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { STOP } from "./controls";
 import { RunRecords } from "./run-records";
-import { FrontDoor, mrLabel, sectionOf, Where, CleanupReport } from "./board-model";
+import {
+  FrontDoor,
+  mrId,
+  mrIdProject,
+  mrLabel,
+  sectionOf,
+  Where,
+  CleanupReport,
+} from "./board-model";
 import type { TaskView, CleanupItem, CleanupKept } from "./board-model";
 import { herdrFailureReason } from "./herdr";
 import type { AgentInfo, AgentStatus, Herdr } from "./herdr";
@@ -30,14 +38,15 @@ import type { Archived } from "./card-rows";
 import type { StillArchived } from "./store";
 import type { TaskRecord } from "./task";
 import { appendJournal, readJournal } from "./journal";
-import { mrIdIn, shell, whatItSaid } from "./mr";
+import { mrIdIn, projectHere, shell, whatItSaid } from "./mr";
 import type { AgentEntry } from "./registry";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { epochMs, nowIso, took } from "./time";
 import { isDestinationLock, isTheOneMade, judgeWorktrees, onBranch, PRUNE_FILE } from "./worktree";
 import type { Landed, Settling } from "./worktree";
-import { readForge, readMrStates } from "./merges";
+import { Branches, branchKey } from "./branches";
+import { mrOf, readForge, readMrStates } from "./merges";
 import { latest, readDispositions } from "./disposition";
 import { repositoryOf } from "./strategies";
 import { forgetDeliveries, LEDGER_FILE, newestById, readLedger } from "./steering";
@@ -58,7 +67,8 @@ import type { CheckProcessesApi, Leftover } from "./check-processes";
 import { humanBytes } from "./bytes";
 import { holderLives, lockHolder, withLock } from "./lock";
 import { machineLockOf } from "./measurement";
-import { once } from "./audit";
+import { once, readAudit } from "./audit";
+import { resumesIn } from "./outcomes";
 import { stringifyJson } from "./json";
 
 export interface Sweeper {
@@ -137,6 +147,8 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
       readonly until: number;
       readonly reason: string;
       readonly on: string | undefined;
+      readonly context?: string;
+      readonly terminals?: ReadonlyArray<string>;
       readonly cohort?: Cohort;
     }
   >(),
@@ -267,17 +279,28 @@ const rememberedKeep: (
   kept: KeptVerdicts,
   target: string,
   now: number,
-) => Effect.Effect<string | undefined, never, FileSystem.FileSystem> = (kept, target, now) =>
+  check?: {
+    readonly context?: string;
+    readonly liveTerminals?: ReadonlySet<string> | null;
+  },
+) => Effect.Effect<string | undefined, never, FileSystem.FileSystem> = (kept, target, now, check) =>
   Effect.gen(function* () {
     const known = kept.checkouts.get(target);
     if (
       known === undefined ||
       lapses(kept, target, known, now) ||
+      (check?.context !== undefined && known.context !== check.context) ||
+      (known.terminals !== undefined &&
+        known.terminals.length > 0 &&
+        (check?.liveTerminals === undefined ||
+          check.liveTerminals === null ||
+          !Arr.some(known.terminals, (id) => check.liveTerminals!.has(id)))) ||
       (yield* checkoutStamp(target)) !== known.stamp
     ) {
       return undefined;
     }
-    return known.on === undefined || (yield* rememberedKeep(kept, known.on, now)) !== undefined
+    return known.on === undefined ||
+      (yield* rememberedKeep(kept, known.on, now, check)) !== undefined
       ? known.reason
       : undefined;
   });
@@ -318,7 +341,12 @@ const spreadFirstLapses = (
 const rememberKeep = (
   kept: KeptVerdicts,
   target: string,
-  keep: { readonly reason: string; readonly on: string | undefined },
+  keep: {
+    readonly reason: string;
+    readonly on: string | undefined;
+    readonly context?: string;
+    readonly terminals?: ReadonlyArray<string>;
+  },
   until: number,
 ) =>
   Effect.map(checkoutStamp(target), (stamp) => {
@@ -657,8 +685,12 @@ export const settlingOf = (opts: {
   protect: ReadonlyArray<string>;
 }) =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
     const states = yield* readMrStates(opts.stateDir);
     const forge = yield* readForge(opts.stateDir);
+    const branches = yield* Branches.use((rows) => rows.all).pipe(
+      Effect.orElseSucceed(() => new Map()),
+    );
     const views = opts.views ?? [];
     const viewOf = new Map(Arr.map(views, (view) => [view.id, view]));
     const landedAt = new Map<string, Landed>();
@@ -666,11 +698,52 @@ export const settlingOf = (opts: {
     const openOn = new Map<string, string>();
     const owedAt = new Set<string>();
     const owedOn = new Set<string>();
+    const reposOf = new Map<string, ReadonlyArray<string>>();
+    const remoteCache = new Map<string, string | null>();
+    const remoteSlugOf = (dir: string) =>
+      Effect.gen(function* () {
+        if (dir === "") {
+          return null;
+        }
+        const cached = remoteCache.get(dir);
+        if (cached !== undefined) {
+          return cached;
+        }
+        const exists = yield* fs.exists(dir).pipe(Effect.orElseSucceed(() => false));
+        const slug = exists
+          ? yield* projectHere(dir, shell).pipe(
+              Effect.map((found) =>
+                found === null || found === "" ? null : Str.toLowerCase(found),
+              ),
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
+        remoteCache.set(dir, slug);
+        return slug;
+      });
+    const repoKeysFor = (run: RunFacts, id: string | null) =>
+      Effect.gen(function* () {
+        const synced = branches.get(branchKey(run.cwd, run.branch))?.project ?? null;
+        const known =
+          synced !== null && synced !== ""
+            ? Str.toLowerCase(synced)
+            : id !== null
+              ? Str.toLowerCase(mrIdProject(id))
+              : null;
+        const slug =
+          known ??
+          (yield* remoteSlugOf(run.cwd)) ??
+          (run.project !== run.cwd ? yield* remoteSlugOf(run.project) : null);
+        return slug !== null ? [slug] : run.project !== "" ? [run.project] : [];
+      });
     for (const run of opts.runs) {
-      const label = run.mr === null ? null : mrLabel(run.mr);
-      const id = run.mr === null ? null : yield* mrIdIn(run.mr, run.cwd, shell);
+      const mr = mrOf(run);
+      const label = mr === null ? null : mrLabel(mr);
+      const id = mr === null ? null : yield* mrIdIn(mr, run.cwd, shell);
       const state = id === null ? undefined : states.get(id);
       const branch = run.branch ?? run.worktree?.branch ?? "";
+      const keys = yield* repoKeysFor(run, id);
+      reposOf.set(run.id, keys);
       const view =
         viewOf.get(run.task ?? run.id) ??
         Arr.findFirst(views, (one) => Arr.some(one.children, (child) => child.run === run.id)).pipe(
@@ -685,10 +758,14 @@ export const settlingOf = (opts: {
           owedAt.add(run.worktree.path);
         }
         if (branch !== "") {
-          owedOn.add(onBranch(run.project, branch));
+          for (const key of keys) {
+            owedOn.add(onBranch(key, branch));
+          }
         }
         if (openLabel !== null) {
-          openOn.set(onBranch(run.project, branch), openLabel);
+          for (const key of keys) {
+            openOn.set(onBranch(key, branch), openLabel);
+          }
         }
         continue;
       }
@@ -713,7 +790,9 @@ export const settlingOf = (opts: {
             : { why: `${settledBy}, as recorded`, heads };
       if (landed === null) {
         if (openLabel !== null) {
-          openOn.set(onBranch(run.project, branch), openLabel);
+          for (const key of keys) {
+            openOn.set(onBranch(key, branch), openLabel);
+          }
         }
         continue;
       }
@@ -721,7 +800,9 @@ export const settlingOf = (opts: {
         landedAt.set(run.worktree.path, landed);
       }
       if (branch !== "") {
-        landedOn.set(onBranch(run.project, branch), landed);
+        for (const key of keys) {
+          landedOn.set(onBranch(key, branch), landed);
+        }
       }
     }
     for (const path of owedAt) {
@@ -729,6 +810,30 @@ export const settlingOf = (opts: {
     }
     for (const key of owedOn) {
       landedOn.delete(key);
+    }
+    for (const run of opts.runs) {
+      if (
+        run.worktree === null ||
+        owedAt.has(run.worktree.path) ||
+        landedAt.has(run.worktree.path)
+      ) {
+        continue;
+      }
+      const branch = run.branch ?? run.worktree.branch;
+      if (branch === "") {
+        continue;
+      }
+      for (const key of reposOf.get(run.id) ?? []) {
+        const branchKeyId = onBranch(key, branch);
+        if (owedOn.has(branchKeyId)) {
+          continue;
+        }
+        const found = landedOn.get(branchKeyId);
+        if (found !== undefined) {
+          landedAt.set(run.worktree.path, found);
+          break;
+        }
+      }
     }
     const taskHolds = new Map<string, string>();
     for (const path of owedAt) {
@@ -757,9 +862,62 @@ export const settlingOf = (opts: {
       openOn,
       taskHolds,
       protect: new Set(opts.protect),
+      reposOf,
     };
     return returned;
   });
+
+const settlingContextOf = (
+  runs: ReadonlyArray<RunFacts>,
+  settling: Settling | undefined,
+  target: string,
+) => {
+  const on = Arr.filter(runs, (run) => run.worktree?.path === target || run.cwd === target);
+  const branches = Arr.sort(
+    Arr.dedupe(
+      Arr.flatMap(on, (run) => {
+        const branch = run.branch ?? run.worktree?.branch ?? "";
+        if (branch === "") {
+          return [];
+        }
+        const mr = mrOf(run);
+        const parsedId = mr === null ? null : mrId(mr);
+        const repoKeys = Arr.dedupe([
+          ...(settling?.reposOf?.get(run.id) ?? []),
+          ...(parsedId === null ? [] : [Str.toLowerCase(mrIdProject(parsedId))]),
+          ...(run.project === "" ? [] : [run.project]),
+        ]);
+        const matched = Arr.map(repoKeys, (key) => onBranch(key, branch));
+        if (settling === undefined || settling.reposOf !== undefined) {
+          return matched;
+        }
+        const suffix = `\n${branch}`;
+        const fromSettling = Arr.filter(
+          [...settling.owedOn, ...settling.landedOn.keys(), ...settling.openOn.keys()],
+          (key) => Str.endsWith(suffix)(key),
+        );
+        return [...matched, ...fromSettling];
+      }),
+    ),
+    Str.Order,
+  );
+  return stringifyJson([
+    Arr.map(on, (run) => [run.id, run.state]),
+    settling === undefined
+      ? null
+      : [
+          settling.owedAt.has(target),
+          settling.landedAt.get(target) ?? null,
+          settling.taskHolds.get(target) ?? null,
+          settling.protect.has(target),
+          Arr.map(branches, (key) => [
+            settling.owedOn.has(key),
+            settling.landedOn.get(key) ?? null,
+            settling.openOn.get(key) ?? null,
+          ]),
+        ],
+  ]);
+};
 
 export const worktreesSweeper: (opts: {
   herdr: Herdr;
@@ -770,13 +928,14 @@ export const worktreesSweeper: (opts: {
   // WARNING: read when judging, so a Task closed earlier in the same sweep counts as closed.
   settling?: Effect.Effect<Settling, never, PlatformServices | Records>;
   kept?: KeptVerdicts;
+  bypassCache?: boolean;
 }) => Sweeper = (opts) => {
   const kind = "worktree";
   return {
     kind,
     judge: Effect.gen(function* () {
       const settling = opts.settling === undefined ? undefined : yield* opts.settling;
-      const kept = opts.kept;
+      const kept = opts.bypassCache === true ? undefined : opts.kept;
       const now = yield* Clock.currentTimeMillis;
       const served = new Set<string>();
       const round = yield* judgeWorktrees({
@@ -786,12 +945,17 @@ export const worktreesSweeper: (opts: {
         remembered: (path: string) =>
           kept === undefined
             ? Effect.undefined
-            : Effect.map(rememberedKeep(kept, path, now), (reason) => {
-                if (reason !== undefined) {
-                  served.add(path);
-                }
-                return reason;
-              }),
+            : Effect.map(
+                rememberedKeep(kept, path, now, {
+                  context: settlingContextOf(opts.runs, settling, path),
+                }),
+                (reason) => {
+                  if (reason !== undefined) {
+                    served.add(path);
+                  }
+                  return reason;
+                },
+              ),
       });
       const firsts: Array<FirstKeep> = [];
       for (const one of round.judged) {
@@ -805,7 +969,11 @@ export const worktreesSweeper: (opts: {
           yield* rememberKeep(
             kept,
             one.path,
-            { reason: one.keep, on: undefined },
+            {
+              reason: one.keep,
+              on: undefined,
+              context: settlingContextOf(opts.runs, settling, one.path),
+            },
             now + kept.limitMs,
           );
         } else {
@@ -1294,14 +1462,24 @@ export const idleAgentsSweeper: (opts: {
   const targetOf = (agent: string, runId: string) => `${agent} of ${runId}`;
   const minutes = (ms: number) => Math.floor(ms / 60_000);
 
-  // WARNING: a Disposition settles the work, so a superseded Run parked forever still lets its agents go.
+  // WARNING: a Disposition settles the work, so a superseded Run parked forever still lets its agents go unless resumed after that Disposition.
   const over = (run: RunFacts) =>
     settled(run)
       ? Effect.succeed(true)
-      : Effect.map(
-          readDispositions(run.dir).pipe(Effect.orElseSucceed(() => [])),
-          (all) => latest(all) !== null,
-        );
+      : Effect.gen(function* () {
+          const disposed = latest(
+            yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => [])),
+          );
+          if (disposed === null) {
+            return false;
+          }
+          const resumed = Arr.map(
+            resumesIn(yield* readAudit(run.dir).pipe(Effect.orElseSucceed(() => []))),
+            (one) => epochMs(one.at),
+          ).sort((a, b) => a - b);
+          const last = resumed.at(-1);
+          return last === undefined || last <= epochMs(disposed.at);
+        });
 
   const candidates = Effect.gen(function* () {
     const live = new Set<string>();
@@ -1697,6 +1875,7 @@ export const runCheckoutsSweeper: (opts: {
   runs: ReadonlyArray<RunFacts>;
   sessions: ReadonlyArray<{ readonly herdr: Pick<Herdr, "agentList"> }>;
   kept?: KeptVerdicts;
+  bypassCache?: boolean;
 }) => Sweeper = (opts) => {
   const kind = "run-checkout";
   const ended = Arr.filter(opts.runs, settled);
@@ -1803,13 +1982,18 @@ export const runCheckoutsSweeper: (opts: {
         return { keep: "could not ask core what is live" };
       }
       const launches = yield* readLaunches(run.id).pipe(Effect.orElseSucceed(() => []));
-      if (Arr.some(launches, (one) => one.terminalId !== undefined && live.has(one.terminalId))) {
-        return { keep: `an agent of ${run.id} is still open` };
+      const alive = Arr.flatMap(launches, (one) =>
+        one.terminalId !== undefined && live.has(one.terminalId) ? [one.terminalId] : [],
+      );
+      if (alive.length > 0) {
+        return { keep: `an agent of ${run.id} is still open`, terminals: alive };
       }
-      const returned: { keep: string; on?: string } | { remove: string } | { wait: true } =
-        (yield* usedBy(run, target, removing, pending)) ?? {
-          remove: `${run.id} has ended and none of its agents is open`,
-        };
+      const returned:
+        | { keep: string; on?: string; terminals?: ReadonlyArray<string> }
+        | { remove: string }
+        | { wait: true } = (yield* usedBy(run, target, removing, pending)) ?? {
+        remove: `${run.id} has ended and none of its agents is open`,
+      };
       return returned;
     });
   return {
@@ -1824,10 +2008,21 @@ export const runCheckoutsSweeper: (opts: {
           ),
           Arr.every(Boolean),
         );
-      const kept = opts.kept;
+      const kept = opts.bypassCache === true ? undefined : opts.kept;
       const now = yield* Clock.currentTimeMillis;
       const remembered = (target: string) =>
-        kept === undefined ? Effect.undefined : rememberedKeep(kept, target, now);
+        kept === undefined
+          ? Effect.undefined
+          : Effect.gen(function* () {
+              const known = kept.checkouts.get(target);
+              const needsLive = known?.terminals !== undefined && known.terminals.length > 0;
+              return yield* rememberedKeep(
+                kept,
+                target,
+                now,
+                needsLive ? { liveTerminals: yield* liveOnce } : undefined,
+              );
+            });
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       const firstWalks: Array<FirstKeep> = [];
@@ -1860,7 +2055,10 @@ export const runCheckoutsSweeper: (opts: {
             : undefined;
         const found = reused ?? (yield* checkoutsIn(run.dir));
         const pending = new Set(found);
-        const fresh = new Map<string, { reason: string; on: string | undefined }>();
+        const fresh = new Map<
+          string,
+          { reason: string; on: string | undefined; terminals?: ReadonlyArray<string> }
+        >();
         let allKept = true;
         const removing = new Set<string>();
         let decided = true;
@@ -1889,10 +2087,14 @@ export const runCheckoutsSweeper: (opts: {
             if ("keep" in verdict) {
               keep.push({ kind, target, reason: verdict.keep });
               if (before === undefined && verdict.keep !== UNASKED) {
-                fresh.set(target, {
-                  reason: verdict.keep,
-                  on: "on" in verdict ? verdict.on : undefined,
-                });
+                const on = "on" in verdict ? verdict.on : undefined;
+                const terminals = "terminals" in verdict ? verdict.terminals : undefined;
+                fresh.set(
+                  target,
+                  terminals === undefined
+                    ? { reason: verdict.keep, on }
+                    : { reason: verdict.keep, on, terminals },
+                );
               } else if (before === undefined) {
                 allKept = false;
                 kept?.checkouts.delete(target);

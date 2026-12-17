@@ -1,5 +1,4 @@
 import { syncerClock } from "./costs";
-import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
 import {
@@ -10,6 +9,7 @@ import {
   readProject,
   releasePolicyOf,
 } from "./project";
+import type { ProjectRecord, ProjectRef } from "./project";
 import { logPut } from "./manager-log";
 import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
@@ -174,8 +174,6 @@ import { EngineTouches, engineTouchesLayer, touching } from "./engine-touches";
 import { ciJob, sharedFailure, takeTarget } from "./ci-job";
 import { conflictTarget, parkEvidence, rememberFailedCi } from "./park-recheck";
 import {
-  decodeGrantedMergeGo,
-  encodeGrantedMergeGo,
   GRANTED_MERGE_GO,
   land,
   LandingSchema,
@@ -217,6 +215,7 @@ import {
   prepareMergeRequest,
   postNote,
   productionCarries,
+  projectFromRemote,
   projectHere,
   shell as runShell,
 } from "./mr";
@@ -239,10 +238,18 @@ import {
   recoveryLine,
 } from "./park-cause";
 import { healOn, healRequest, healerFor, passedOver } from "./heal";
-import type { Metrics, Solution, Answered, Controlled, MrRef } from "./board-model";
+import type {
+  Metrics,
+  Solution,
+  Answered,
+  Controlled,
+  ManagerLogEntry,
+  MrRef,
+} from "./board-model";
 import {
   forgeOfRef,
   mrId,
+  mrSet,
   mrsNamedIn,
   mrLabel,
   mrRefOf,
@@ -475,7 +482,103 @@ export class EntryError extends Schema.TaggedError<EntryError, { readonly brand:
 export const REFUSED_INPUT = "invalid_input";
 export const NEEDS_INPUT = "needs_input";
 
+const GrantedMergeGoWithBranches = Schema.Struct({
+  project: Schema.Struct({ installation: Schema.String, id: Schema.String }),
+  projectName: Schema.String,
+  branch: Schema.String,
+  branches: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  mrs: Schema.Array(Schema.String),
+  head: Schema.String,
+  at: Schema.String,
+});
+const decodeGrantedMergeGoWithBranches = Schema.decodeOption(
+  Schema.fromJsonString(GrantedMergeGoWithBranches),
+);
+const encodeGrantedMergeGoWithBranches = Schema.encodeEffect(
+  Schema.fromJsonString(GrantedMergeGoWithBranches),
+);
+
 const decodeInvokeResult = Schema.decodeUnknownOption(Schema.Struct({ runId: Schema.String }));
+
+export const inputConnectionForges = (
+  hints: Readonly<Record<string, string>>,
+  input: Readonly<Record<string, Schema.Json>>,
+  gitlabHost?: string,
+) => {
+  const diffFields: ReadonlyArray<string> = Arr.flatMap(Rec.toEntries(hints), ([field, strategy]) =>
+    strategy === "diff-target" ? [field] : [],
+  );
+  const forges = new Set<"gitlab" | "github">(
+    Arr.flatMap(diffFields, (field) => {
+      const target = input[field];
+      if (!isText(target)) {
+        return [];
+      }
+      const single = parseMrTarget(target);
+      if (single !== null) {
+        return [forgeOfRef(single)];
+      }
+      const multi = mrSet(target);
+      if (multi === null || "unresolved" in multi) {
+        return [];
+      }
+      return Arr.flatMap(multi.mrs, (one) => {
+        const ref = parseMrTarget(one.target);
+        return ref === null ? [] : [forgeOfRef(ref)];
+      });
+    }),
+  );
+  if (forges.size === 0) {
+    const repoFields: ReadonlyArray<string> = Arr.flatMap(
+      Rec.toEntries(hints),
+      ([field, strategy]) => (strategy === "repository" ? [field] : []),
+    );
+    const repo = Arr.findFirst(
+      repoFields,
+      (field) => isText(input[field]) && projectFromRemote(input[field]) !== null,
+    );
+    if (Option.isSome(repo)) {
+      const value = input[repo.value];
+      const project = isText(value) ? projectFromRemote(value) : null;
+      const detected = project === null ? null : forgeOfProject(project, gitlabHost);
+      if (detected?.ok) {
+        forges.add(detected.forge.name);
+      }
+    }
+  }
+  return forges;
+};
+
+export const resolveConnectionIds = (
+  ids: ReadonlyArray<string>,
+  forges: ReadonlySet<"gitlab" | "github">,
+) => {
+  const wantGitlab = forges.has("gitlab");
+  const wantGithub = forges.has("github");
+  const valid: ReadonlyArray<ConnectionId> = Arr.filter(ids, Schema.is(ConnectionId));
+  const resolved: ReadonlyArray<ConnectionId> = [
+    ...new Set<ConnectionId>(
+      Arr.flatMap(valid, (id) => {
+        if (id === "gitlab") {
+          const picked: ReadonlyArray<ConnectionId> =
+            wantGitlab && wantGithub
+              ? ["gitlab", "github"]
+              : wantGithub && !wantGitlab
+                ? ["github"]
+                : ["gitlab"];
+          return picked;
+        }
+        if (id === "github" && wantGitlab && !wantGithub && Arr.contains(ids, "gitlab")) {
+          const empty: ReadonlyArray<ConnectionId> = [];
+          return empty;
+        }
+        const single: ReadonlyArray<ConnectionId> = [id];
+        return single;
+      }),
+    ),
+  ];
+  return resolved;
+};
 
 // WARNING: a placement may have changed things outside Collie, which nothing here can prove either way.
 class PlacementUncertain extends Schema.TaggedError<
@@ -793,7 +896,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "TargetMoved"; readonly target: string }
     | { readonly _tag: "MergedOutside"; readonly sha: string; readonly by: string; readonly at: string }
     | { readonly _tag: "Refused"; readonly reason: string; readonly integration?: boolean }
-    | { readonly _tag: "Transient"; readonly reason: string };
+    | { readonly _tag: "Transient"; readonly reason: string; readonly inFlight?: boolean };
   export const MergeOutcomeSchema: Schema.Codec<MergeOutcome, unknown, never, never>;
 
   export type MergeGoGrant =
@@ -3891,7 +3994,7 @@ const parkInfoOf = (text: string | null) =>
     : Schema.decodeEffect(ParkJson)(text).pipe(Effect.orElseSucceed(() => null));
 export const AWAITING = "awaiting";
 export const USAGE = "usage";
-const AWAITED = "awaited";
+export const AWAITED = "awaited";
 const NOTIFIED = "notified";
 // WARNING: the round the workflow said it began is kept here; a wake is only the offer, so it is never read back from the journal.
 const STARTED_ROUND = "started-round";
@@ -4582,6 +4685,18 @@ export const PinnedPublishHead = Context.Reference<string | undefined>("collie/P
   defaultValue: () => undefined,
 });
 
+export type RemoteProjectResult =
+  | { readonly _tag: "Found"; readonly project: ProjectRecord }
+  | { readonly _tag: "Denied"; readonly reason: string };
+
+export type RemoteProjectLookup = (ref: ProjectRef) => Effect.Effect<RemoteProjectResult>;
+
+export type RemoteManagerLogger = (
+  ref: ProjectRef,
+  request: string,
+  entry: Omit<ManagerLogEntry, "id">,
+) => Effect.Effect<void>;
+
 export const hostLayer: (options: {
   readonly dir: string;
   readonly userDir?: string;
@@ -4594,6 +4709,8 @@ export const hostLayer: (options: {
   readonly issuePrivacyBudget?: Duration.Input;
   readonly reviewPoll?: Duration.Input;
   readonly collectMs?: Duration.Input;
+  readonly remoteProject?: RemoteProjectLookup;
+  readonly remoteManagerLog?: RemoteManagerLogger;
 }) => Layer.Layer<
   Host | Notifier | Oversight | Reliance,
   never,
@@ -5208,7 +5325,10 @@ export const hostLayer: (options: {
             return { refused: asked.refused };
           }
           const { row, placed, herdr, env } = asked;
-          if (placed.worktree !== null) {
+          if (
+            placed.worktree !== null &&
+            (yield* fs.exists(placed.cwd).pipe(Effect.orElseSucceed(() => false)))
+          ) {
             return { cwd: placed.cwd, branch: placed.branch ?? placed.worktree.branch };
           }
           const starting = opts?.inStarter === true ? yield* startingCheckout(row) : {};
@@ -7273,12 +7393,15 @@ export const hostLayer: (options: {
             if (outcome._tag === "Merged" && mr !== null) {
               const rawGrant = yield* runRecords.fact(asked.runId, GRANTED_MERGE_GO);
               const granted =
-                rawGrant === null ? null : Option.getOrNull(decodeGrantedMergeGo(rawGrant));
+                rawGrant === null
+                  ? null
+                  : Option.getOrNull(decodeGrantedMergeGoWithBranches(rawGrant));
+              const grantedBranch = granted?.branches?.[mr] ?? granted?.branch;
               if (
                 granted !== null &&
                 granted.head === asked.head &&
                 granted.mrs.includes(mr) &&
-                (asked.target === undefined || granted.branch === asked.target)
+                (asked.target === undefined || grantedBranch === asked.target)
               ) {
                 const ref = mrRefOf(mr);
                 const read =
@@ -7302,19 +7425,19 @@ export const hostLayer: (options: {
                 const at = yield* nowIso;
                 const task = row?.task ?? undefined;
                 const workspace = row?.project ?? undefined;
-                const written = yield* logPut(granted.project.id, request, {
+                const entry = {
                   at,
-                  kind: "acted",
-                  title: `Merged ${label} into ${granted.branch}`,
-                  grant: "merge_shared",
+                  kind: "acted" as const,
+                  title: `Merged ${label} into ${grantedBranch}`,
+                  grant: "merge_shared" as const,
                   ...(task !== undefined && { task }),
                   run: asked.runId,
-                  why: `The forge allowed the merge into ${granted.branch}: ${approvals}; ${pipeline}`,
+                  why: `The forge allowed the merge into ${grantedBranch}: ${approvals}; ${pipeline}`,
                   evidence: [mr, approvals, pipeline],
                   receipt: {
                     request,
-                    state: "applied",
-                    note: `Merged ${label} into ${granted.branch} at ${Str.slice(0, 7)(outcome.sha)}`,
+                    state: "applied" as const,
+                    note: `Merged ${label} into ${grantedBranch} at ${Str.slice(0, 7)(outcome.sha)}`,
                     run: asked.runId,
                     ...(task !== undefined && { task }),
                     sha: outcome.sha,
@@ -7324,20 +7447,25 @@ export const hostLayer: (options: {
                   undo: {
                     label: "Revert the merge",
                     action: {
-                      kind: "start",
+                      kind: "start" as const,
                       workflow: "revert-merge",
                       inputs: { mr },
                       ...(workspace !== undefined && { workspace }),
                       ...(task !== undefined && { task }),
                     },
                   },
-                });
-                const landed = yield* readLanding(runDir(dir, asked.runId));
-                if (landed !== null && landed.state === "landed") {
-                  yield* writeLanding(runDir(dir, asked.runId), {
-                    ...landed,
-                    manager: { entry: written.id, at: written.at },
-                  });
+                };
+                if (here !== undefined && granted.project.installation === here) {
+                  const written = yield* logPut(granted.project.id, request, entry);
+                  const landed = yield* readLanding(runDir(dir, asked.runId));
+                  if (landed !== null && landed.state === "landed") {
+                    yield* writeLanding(runDir(dir, asked.runId), {
+                      ...landed,
+                      manager: { entry: written.id, at: written.at },
+                    });
+                  }
+                } else if (options.remoteManagerLog !== undefined) {
+                  yield* options.remoteManagerLog(granted.project, request, entry);
                 }
               }
             }
@@ -7470,23 +7598,40 @@ export const hostLayer: (options: {
                 if (invoked !== undefined) {
                   return invoked.actor.project ?? null;
                 }
-                const answered = Option.getOrUndefined(
-                  Arr.findLast(parentLines, (line) => line.operation === "answer"),
-                );
-                if (answered !== undefined) {
-                  return answered.actor.project ?? null;
-                }
                 return yield* starterOf(row.parent);
               });
-            const manager = yield* starterOf(asked.runId);
-            if (manager === null) {
+            const row = yield* store.run(asked.runId);
+            const task = row?.task == null ? null : yield* readTask(row.task);
+            const startedBy = yield* starterOf(asked.runId);
+            if (startedBy === null) {
               return deny("not started by a Project Manager");
             }
+            // WARNING: gate on the Task's current Project so moving a Task out of a Project revokes its old Manager's grant.
+            const owner = task === null ? startedBy : (task.project ?? null);
+            if (owner === null) {
+              return deny("the Task is no longer filed in a Project");
+            }
+            if (
+              task !== null &&
+              (owner.installation !== startedBy.installation || owner.id !== startedBy.id)
+            ) {
+              return deny(
+                "the Task was moved to another Project since its Manager started this Run",
+              );
+            }
             const here = yield* hostInstallation(dir);
-            if (here === null || manager.installation !== here) {
+            let project: ProjectRecord | null;
+            if (here !== null && owner.installation === here) {
+              project = yield* readProject(owner.id);
+            } else if (options.remoteProject !== undefined) {
+              const remote = yield* options.remoteProject(owner);
+              if (remote._tag === "Denied") {
+                return deny(remote.reason);
+              }
+              project = remote.project;
+            } else {
               return deny("the Manager belongs to another Machine");
             }
-            const project = yield* readProject(manager.id);
             if (project === null || isArchived(project)) {
               return deny("the Manager's Project is unavailable");
             }
@@ -7498,6 +7643,7 @@ export const hostLayer: (options: {
               return deny("the repository's default branch could not be read");
             }
             let branch = "";
+            const branches: Record<string, string> = {};
             for (const mr of asked.mrs) {
               const ref = mrRefOf(mr);
               if (ref === null || ref.project === null) {
@@ -7516,11 +7662,13 @@ export const hostLayer: (options: {
                 );
               }
               branch = details.targetBranch;
+              branches[mr] = details.targetBranch;
             }
-            const encoded = yield* encodeGrantedMergeGo({
-              project: manager,
+            const encoded = yield* encodeGrantedMergeGoWithBranches({
+              project: owner,
               projectName: project.name,
               branch,
+              branches,
               mrs: [...asked.mrs],
               head: asked.head,
               at: yield* nowIso,
@@ -7529,7 +7677,7 @@ export const hostLayer: (options: {
             const granted: MergeGoGrant = {
               _tag: "Granted",
               grant: "merge_shared",
-              project: manager,
+              project: owner,
               projectName: project.name,
               branch,
             };
@@ -9961,6 +10109,8 @@ export const foundationLayer: (options: {
   readonly productionPoll?: Duration.Input;
   readonly issuePrivacyBudget?: Duration.Input;
   readonly reviewPoll?: Duration.Input;
+  readonly remoteProject?: RemoteProjectLookup;
+  readonly remoteManagerLog?: RemoteManagerLogger;
   readonly writer?: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>;
 }) => Layer.Layer<
   | Host
@@ -11684,6 +11834,14 @@ const makeRegistry: (
           unavailable.get(row.generation) ?? `${row.generation} is not registered in this host`,
       };
     }
+    if (heldAtEntry.has(row.run)) {
+      return {
+        ...about,
+        status: { status: "pending" as const },
+        wakes: null,
+        diagnostic: `${row.run} is held at entry after recovery; resume or stop it to proceed`,
+      };
+    }
     const { status, wakes } = yield* engineSays(generation, row.execution);
     // WARNING: a failed Run keeps its claim, which may guard half-done shared work.
     const kept = status.status === "failed" ? yield* claimOf(row.run) : null;
@@ -12626,6 +12784,9 @@ const makeRegistry: (
     }
     const woken: Array<string> = [];
     for (const one of runs) {
+      if (control === STOP && set) {
+        yield* releaseEntry(one);
+      }
       if (recovered?.has(one) && !stopped.has(one)) {
         continue;
       }
@@ -12914,11 +13075,15 @@ const makeRegistry: (
       diffTarget: pointedAt(generation, input),
       claim: yield* claimOf(runId),
     };
+    const placedCwd = placedOf(row, options).cwd;
+    const offerCwd = (yield* fs.exists(placedCwd).pipe(Effect.orElseSucceed(() => false)))
+      ? placedCwd
+      : row.project;
     if (facts.mrUrl !== null) {
       const shared = yield* sharedTargetOf(
         store,
         facts.mrUrl,
-        placedOf(row, options).cwd,
+        offerCwd,
         [runId],
         request === undefined ? keptMergesInto : liveMergesInto,
       ).pipe(
@@ -12941,9 +13106,7 @@ const makeRegistry: (
         facts.review = yield* Context.get(hostServices, Host).reviewFix(runId, facts.diffTarget);
       } else {
         const target = facts.diffTarget;
-        const synced = yield* syncedReview(target, placedOf(row, options).cwd).pipe(
-          Effect.provideContext(bun),
-        );
+        const synced = yield* syncedReview(target, offerCwd).pipe(Effect.provideContext(bun));
         if (synced === null) {
           unread = target;
         } else {
@@ -12980,12 +13143,12 @@ const makeRegistry: (
       const ids = yield* connectionIds(
         offer.connections ?? [],
         generation,
-        placedOf(row, options).cwd,
+        offerCwd,
         input,
         request !== undefined,
       );
       for (const id of ids) {
-        const cwd = placedOf(row, options).cwd;
+        const cwd = offerCwd;
         // WARNING: taking an offer reads the Connection now; a listing reads only what the syncer kept.
         const reading =
           readings.get(id) ??
@@ -13020,7 +13183,7 @@ const makeRegistry: (
       if (field === undefined) {
         continue;
       }
-      const read = yield* planReposOf(`${where}/plan`, placedOf(row, options).cwd).pipe(
+      const read = yield* planReposOf(`${where}/plan`, offerCwd).pipe(
         Effect.provideContext(bun),
         Effect.result,
       );
@@ -13080,7 +13243,7 @@ const makeRegistry: (
     }
     const runs = yield* store.runs;
     const mr = facts.mrUrl;
-    const mrId = mr === null ? null : yield* mrIdIn(mr, placedOf(row, options).cwd, runShell);
+    const mrId = mr === null ? null : yield* mrIdIn(mr, offerCwd, runShell);
     const merged = mrId === null ? undefined : (yield* readMrStates(dir)).get(mrId);
     for (const offer of generation.offers) {
       const fields = Arr.filter(
@@ -13145,11 +13308,9 @@ const makeRegistry: (
     input: Readonly<Record<string, Schema.Json>>,
     fresh = true,
   ) {
-    const field = fieldWith(generation.hints, "diff-target");
-    const target = field === undefined ? undefined : input[field];
-    const ref = isText(target) ? parseMrTarget(target) : null;
-    let here: ForgeHere | null = null;
-    if (Arr.some(ids, (id) => id === "gitlab" || id === "github") && ref === null) {
+    let defaultsGitlabHost: string | undefined;
+    const hasForgeId = Arr.some(ids, (id) => id === "gitlab" || id === "github");
+    if (hasForgeId) {
       const defaults = yield* loadDefaults(userDir).pipe(
         Effect.provideContext(bun),
         Effect.mapError(
@@ -13159,31 +13320,27 @@ const makeRegistry: (
             }),
         ),
       );
+      defaultsGitlabHost = defaults.gitlabHost;
+    }
+    const forges = inputConnectionForges(generation.hints, input, defaultsGitlabHost);
+    if (hasForgeId && forges.size === 0) {
       // WARNING: a listing reads the project the git syncer kept, none before its first read; a start or a taken offer asks git.
-      if (fresh) {
-        here = yield* forgeHere(cwd, runShell, defaults.gitlabHost).pipe(
-          Effect.provideContext(bun),
-        );
-      } else {
-        const kept = Arr.findFirst([...(yield* Context.get(bun, Branches).all)], ([key]) =>
-          Str.startsWith(`${cwd}\0`)(key),
-        );
-        here = Option.isSome(kept)
-          ? forgeOfProject(kept.value[1].project, defaults.gitlabHost)
-          : null;
+      const here = fresh
+        ? yield* forgeHere(cwd, runShell, defaultsGitlabHost).pipe(Effect.provideContext(bun))
+        : Option.match(
+            Arr.findFirst([...(yield* Context.get(bun, Branches).all)], ([key]) =>
+              Str.startsWith(`${cwd}\0`)(key),
+            ),
+            {
+              onNone: () => null,
+              onSome: ([, kept]) => forgeOfProject(kept.project, defaultsGitlabHost),
+            },
+          );
+      if (here?.ok) {
+        forges.add(here.forge.name);
       }
     }
-    const forge = ref !== null ? forgeOfRef(ref) : here?.ok ? here.forge.name : null;
-    return [
-      ...new Set(
-        Arr.filter(
-          Arr.map(Arr.filter(ids, Schema.is(ConnectionId)), (id) =>
-            id === "gitlab" && forge === "github" ? "github" : id,
-          ),
-          (id) => id !== "github" || forge !== "gitlab" || !Arr.contains(ids, "gitlab"),
-        ),
-      ),
-    ];
+    return resolveConnectionIds(ids, forges);
   });
 
   const unnamedTarget = (value: Schema.Json | undefined) =>
@@ -13983,7 +14140,12 @@ const makeRegistry: (
         };
       }
       if (recovered.takenUp.has(runId) || controlled.success.woken.includes(runId)) {
-        return { ...recorded, applied: true, detail: "" };
+        const stillHeld = (yield* controlsOf(runId)).includes(HOLD);
+        return {
+          ...recorded,
+          applied: true,
+          detail: stillHeld ? `${runId} is still held; release it to continue` : "",
+        };
       }
       const found = yield* routed(runId).pipe(Effect.result);
       if (found._tag === "Failure") {
@@ -14442,13 +14604,16 @@ const makeRegistry: (
           changed,
         };
       }
-      if (options.control === HOLD && !options.set) {
-        yield* clearReachedPause(runDir(dir, options.runId));
-      }
-      if (options.control === HOLD && (yield* hasEnded(options.runId))) {
+      if (
+        options.control === HOLD &&
+        (options.set ? yield* hasEnded(options.runId) : yield* workflowEnded(options.runId))
+      ) {
         return yield* new HostRefused({
           reason: "a finished Run has no step left to hold; stop closes its agents",
         });
+      }
+      if (options.control === HOLD && !options.set) {
+        yield* clearReachedPause(runDir(dir, options.runId));
       }
       if (options.control === STOP && options.set && (yield* workflowEnded(options.runId))) {
         const halted = yield* (yield* Agents).halt(options.runId, options.reason);
@@ -14573,21 +14738,31 @@ const makeRegistry: (
             (one) => one.step?.step === options.step,
           ),
         );
+        let deliveredNow = false;
+        let queuedDelivery = false;
         if (launch !== undefined && !(yield* fs.exists(launch.output).pipe(Effect.orDie))) {
           const sent = yield* (yield* Agents).steer({
             ...options,
             agent: launch.agent,
+            stepNote: options.request,
             mode: "boundary",
           });
+          deliveredNow = sent.delivered;
+          queuedDelivery = sent.queued === true;
           if (sent.delivered) {
             yield* readStepNote(where, options.request);
+            yield* superseding(options.runId, options.actor, sent);
           }
         }
         yield* store.announce;
         return {
           agent: launch?.agent ?? "",
           delivered: true,
-          detail: "Note kept for the Step's next prompt",
+          detail: deliveredNow
+            ? `Note delivered to ${launch?.agent ?? "the active agent"}`
+            : queuedDelivery
+              ? "Note queued for the active agent and kept for the Step's next prompt"
+              : "Note kept for the Step's next prompt",
           note: options.request,
         };
       }
@@ -14658,7 +14833,12 @@ const makeRegistry: (
               return asked;
             }).pipe(Effect.provideContext(bun)),
           (queued, sent) =>
-            superseding(queued.runId, queued.actor, sent).pipe(Effect.provideContext(services)),
+            Effect.gen(function* () {
+              if (sent.delivered && queued.stepNote !== undefined) {
+                yield* readStepNote(runDir(dir, queued.runId), queued.stepNote);
+              }
+              yield* superseding(queued.runId, queued.actor, sent);
+            }).pipe(Effect.provideContext(services)),
           scope?.agents,
         );
         yield* missedMessages(scope);

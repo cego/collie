@@ -29,7 +29,7 @@ import type { Runner } from "./mr";
 import { runDir } from "./engine";
 import { conflictsWithTarget } from "./review-wait";
 import { sharedNamed } from "./project-model";
-import { listProjects, releasePolicyOf } from "./project";
+import { hostInstallation, isArchived, listProjects, releasePolicyOf } from "./project";
 import type { RunFacts } from "./runs";
 import { diffTargetOf } from "./strategies";
 import { epochMs } from "./time";
@@ -620,7 +620,8 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     }
   }
   if (opts.autoRelease !== undefined) {
-    const allProjects = yield* listProjects;
+    const installation = yield* hostInstallation(opts.stateDir);
+    const allProjects = Arr.filter(yield* listProjects, (one) => !isArchived(one));
     const autoProjects = new Set(
       Arr.flatMap(allProjects, (one) => (releasePolicyOf(one) === "automatic" ? [one.id] : [])),
     );
@@ -638,10 +639,16 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       if (seen.has(id) || view === undefined || view.held) {
         continue;
       }
-      const projectId = view.projectId?.id;
-      if (projectId === undefined || !autoProjects.has(projectId)) {
+      const projectRef = view.projectId;
+      if (
+        projectRef == null ||
+        installation === null ||
+        projectRef.installation !== installation ||
+        !autoProjects.has(projectRef.id)
+      ) {
         continue;
       }
+      const projectId = projectRef.id;
       const panel = opts.panels.get(id)?.panel;
       if (
         panel?._tag !== "Details" ||

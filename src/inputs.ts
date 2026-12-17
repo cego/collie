@@ -17,7 +17,7 @@ import { forgeHere, projectHere, shell as shellRun } from "./mr";
 import type { Runner } from "./mr";
 import type { Forge } from "./forge/forge";
 import type { ForgeHttp } from "./forge/http";
-import { mrRefsIn, mrWords, readMrRef } from "./board-model";
+import { forgeOfRef, mrRefsIn, mrWords, parseMrTarget, readMrRef } from "./board-model";
 
 export interface PickItem {
   id: string;
@@ -479,12 +479,30 @@ export function classifyTarget(typed: string, baseRef: string, project: string |
 export function classifyGivenTarget(typed: string, ctx: InferContext) {
   const returned: Effect.Effect<Candidate | null, never, ChildProcessSpawner.ChildProcessSpawner> =
     Effect.gen(function* () {
-      // WARNING: An already-normalised target is passed through: classifying it again would nest its prefix.
-      const kind = targetKind(Str.trim(typed));
-      if (kind !== "") {
-        return { kind, value: Str.trim(typed), source: "typed" };
-      }
+      const trimmed = Str.trim(typed);
       const run = ctx.run ?? shell;
+      // WARNING: An already-normalised target is passed through: classifying it again would nest its prefix.
+      const kind = targetKind(trimmed);
+      if (kind !== "") {
+        if (kind === "mr") {
+          const parsed = parseMrTarget(trimmed);
+          if (parsed !== null && parsed.project === null) {
+            const project = yield* projectHere(ctx.cwd, run);
+            if (
+              project !== null &&
+              (forgeOfRef({ project, iid: parsed.iid }) === "github" ||
+                pipe(trimmed, Str.includes("#")))
+            ) {
+              return {
+                kind,
+                value: mrWords({ project, iid: parsed.iid }).target,
+                source: "typed",
+              };
+            }
+          }
+        }
+        return { kind, value: trimmed, source: "typed" };
+      }
       const baseRef = (yield* defaultBase(run, ctx.cwd)) ?? "";
       const project = yield* projectHere(ctx.cwd, run);
       return classifyTarget(typed, baseRef, project);

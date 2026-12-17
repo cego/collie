@@ -18,6 +18,7 @@ import { readAudit } from "../src/audit";
 import { BoardMessage, ProjectBacklog } from "../src/board-model";
 import type { BoardSnapshot } from "../src/board-model";
 import { writeConfigValue } from "../src/config";
+import { readProject, writeProject } from "../src/project";
 import { registerAgent } from "../src/registry";
 import { FakeBin } from "./support/bin";
 import { runEffect as runLive, memoryRecords } from "./support/effect";
@@ -238,6 +239,31 @@ export const register = (share: number) => {
         }),
       ));
   }
+
+  test("a GitLab Project without an explicit forge field still infers gitlab for its issues backlog", () =>
+    hosting(forgeModel("gitlab", "gitlab.example.com/cego/payments"), "gitlab", (host) =>
+      Effect.gen(function* () {
+        const door = yield* host.door;
+        const payments = yield* created(door, {
+          kind: "project_create",
+          name: "Payments",
+          repository: "gitlab.example.com/cego/payments",
+        });
+        const record = yield* readProject(payments);
+        expect(record).not.toBeNull();
+        if (record !== null) {
+          const { forge: _dropped, ...withoutForge } = record;
+          yield* writeProject(withoutForge);
+        }
+        const read = yield* backlogOf(door, payments);
+        expect(read.source).toEqual({
+          kind: "issues",
+          repository: "gitlab.example.com/cego/payments",
+          forge: "gitlab",
+          url: "https://gitlab.example.com/cego/payments/-/issues",
+        });
+      }),
+    ));
 
   test("an issue taken in by #n is one Task of the Project shown on its row, the same again opens it, and distinct makes a second", () =>
     hosting(forgeModel("github", "github.com/cego/payments"), "github", (host) =>
@@ -575,6 +601,30 @@ export const register = (share: number) => {
       );
     });
   }
+
+  test("confirm refuses linear_complete when the forge becomes unreadable before confirmation", () =>
+    hosting(mergedPull(released("v1.4.0")), "github", (host, faked) =>
+      Effect.gen(function* () {
+        const door = yield* host.door;
+        const { payments, task } = yield* linkedIssue(door);
+        yield* worked(host, task, "owns-mr", PULL);
+        const suggestion = (yield* backlogOf(door, payments)).suggestion;
+        expect(suggestion?.issues).toEqual(["PAY-1"]);
+
+        yield* faked.set({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+        const refused = yield* (yield* operatorOf(host))
+          .confirm({
+            proposal: suggestion?.id ?? "",
+            hash: suggestion?.hash ?? "",
+            request: "yes-unread",
+          })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({
+          refused: "not_current",
+          detail: expect.stringContaining("PAY-1 is no longer finished"),
+        });
+      }),
+    ));
 
   test("a listed production environment that does not carry the merge waits, even when a release tag contains it", () =>
     hosting(
@@ -985,7 +1035,7 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("a forge read that fails keeps the pending suggestion the human may still confirm", () =>
+  test("a forge read that fails keeps the pending suggestion, refuses confirm while unreadable, and confirms once readable again", () =>
     hosting(mergedPull({ environments: production(MERGED) }), "github", (host, faked) =>
       Effect.gen(function* () {
         const { door, payments, proposal, hash } = yield* finishedIssues(host, false);
@@ -995,6 +1045,16 @@ export const register = (share: number) => {
         );
         expect((yield* backlogOf(door, payments)).suggestion).toMatchObject({ id: proposal, hash });
         const operator = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+        const refused = yield* operator
+          .confirm({ proposal, hash, request: "move-while-down" })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({
+          refused: "not_current",
+          detail: expect.stringContaining("PAY-1 is no longer finished"),
+        });
+        expect(linearState(1)?.name).toBe("Todo");
+
+        yield* faked.set(mergedPull({ environments: production(MERGED) }));
         const carried = yield* operator.confirm({ proposal, hash, request: "move-1" });
         expect(carried.results).toMatchObject([{ kind: "linear_complete", state: "applied" }]);
       }),

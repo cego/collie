@@ -98,6 +98,37 @@ test("repositoryCheckout resolves remotes from .git/config without spawning git"
     }),
   ));
 
+test("repositoryCheckout matches mixed-case remote slugs case-insensitively and strips trailing slashes on bare names", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = `${rig.root}/mixed-case-projects`;
+      const repoDir = `${root}/PaymentService`;
+      yield* fs.makeDirectory(`${repoDir}/.git`, { recursive: true });
+      yield* fs.writeFileString(
+        `${repoDir}/.git/config`,
+        `[remote "origin"]\n\turl = git@GitHub.com:MyOrg/PaymentService.git\n`,
+      );
+      yield* fs.writeFileString(`${repoDir}/.git/HEAD`, "ref: refs/heads/main\n");
+      yield* writeConfigValue(rig.userDir, "projects.root", root);
+
+      expect(yield* repositoryCheckout(rig.pluginEnv(), "github.com/myorg/paymentservice")).toEqual(
+        { path: repoDir, remote: "origin" },
+      );
+      expect(
+        yield* repositoryCheckout(rig.pluginEnv(), "https://github.com/myorg/paymentservice/"),
+      ).toEqual({ path: repoDir, remote: "origin" });
+      expect(yield* repositoryCheckout(rig.pluginEnv(), "myorg/paymentservice/")).toEqual({
+        path: repoDir,
+        remote: "origin",
+      });
+      expect(yield* repositoryCheckout(rig.pluginEnv(), "MYORG/PAYMENTSERVICE")).toEqual({
+        path: repoDir,
+        remote: "origin",
+      });
+    }),
+  ));
+
 test("checkoutsUnder caches discovery for its TTL and refreshes after expiry", () =>
   runOnPath(
     Effect.gen(function* () {

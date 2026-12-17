@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
 import { runOnPath } from "./support/forge";
 import { runEffect } from "./support/effect";
+import { mrSet } from "../src/board-model";
 import {
   classifyGivenSet,
   classifyGivenTarget,
@@ -888,5 +889,60 @@ test("the targets this repo has already reviewed are offered without pasting the
       const values = Arr.map(candidates, (c) => c.value);
       expect(values.indexOf("mr:gitlab/x!7")).toBeGreaterThan(values.indexOf("worktree"));
       expect(Arr.filter(values, (v) => v === "branch:main...feature")).toHaveLength(1);
+    }),
+  ));
+
+test("host-qualified GitLab and GitHub refs classify as MRs and resolve in mrSet, and bare mr: targets normalize on GitHub", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      expect(classifyTarget("gitlab.cego.dk/group/repo!12", "main")).toMatchObject({
+        kind: "mr",
+        value: "mr:gitlab.cego.dk/group/repo!12",
+        label: "!12",
+      });
+      expect(classifyTarget("gitlab.cego.dk/a/b/c!12", "main")).toMatchObject({
+        kind: "mr",
+        value: "mr:gitlab.cego.dk/a/b/c!12",
+        label: "!12",
+      });
+      expect(classifyTarget("github.com/cego/collie#12", "main")).toMatchObject({
+        kind: "mr",
+        value: "mr:github.com/cego/collie#12",
+        label: "#12",
+      });
+      expect(mrSet("gitlab.cego.dk/group/a!12, gitlab.cego.dk/a/b/c!34")).toEqual({
+        mrs: [
+          {
+            id: "gitlab.cego.dk/group/a!12",
+            target: "mr:gitlab.cego.dk/group/a!12",
+            url: "https://gitlab.cego.dk/group/a/-/merge_requests/12",
+          },
+          {
+            id: "gitlab.cego.dk/a/b/c!34",
+            target: "mr:gitlab.cego.dk/a/b/c!34",
+            url: "https://gitlab.cego.dk/a/b/c/-/merge_requests/34",
+          },
+        ],
+      });
+
+      const githubCtx = {
+        cwd: rig.projectDir,
+        run: (cmd: string, args: ReadonlyArray<string>) =>
+          Effect.succeed(
+            cmd === "git" && args[0] === "remote" && args[1] === "get-url"
+              ? { code: 0, stdout: "git@github.com:cego/collie.git\n" }
+              : { code: 1, stdout: "" },
+          ),
+      };
+      expect(yield* classifyGivenTarget("mr:12", githubCtx)).toEqual({
+        kind: "mr",
+        value: "mr:github.com/cego/collie#12",
+        source: "typed",
+      });
+      expect(yield* classifyGivenTarget("mr:#12", githubCtx)).toEqual({
+        kind: "mr",
+        value: "mr:github.com/cego/collie#12",
+        source: "typed",
+      });
     }),
   ));

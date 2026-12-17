@@ -48,8 +48,23 @@ export type Global = {
 export const selected = (global: Global) => Effect.succeed(Option.getOrNull(global.workspace));
 
 export const selectedTask = Effect.fn("collie.selectedTask")(function* (global: Global) {
-  const env = yield* currentEnv;
-  return (yield* hostTaskOf(env, yield* selected(global)))?.id ?? null;
+  const given = yield* selected(global);
+  if (given === null) {
+    return null;
+  }
+  const baseEnv = yield* currentEnv;
+  const env = Option.isSome(global.machine)
+    ? { ...baseEnv, pairs: true, machine: global.machine.value }
+    : { ...baseEnv, pairs: true };
+  const direct = yield* hostTaskOf(env, given);
+  if (direct !== null) {
+    return direct.id;
+  }
+  const named = yield* workspaceNamed(env, given);
+  if (named === null || "error" in named) {
+    return null;
+  }
+  return (yield* hostTaskOf(env, named.found.cwd))?.id ?? null;
 });
 
 export const runScope = Effect.fn("collie.runScope")(function* (global: Global) {
@@ -138,7 +153,7 @@ export const context = Effect.fn("collie.context")(function* (
     return contextFailure(err("workspace_not_found", `Workspace "${id}" was not found.`, details));
   }
   return yield* resolvedContext(
-    { ...base, cwd: base.cwdExplicit ? base.cwd : lookup.workspace.cwd || base.cwd },
+    { ...base, cwd: lookup.workspace.cwd || base.cwd },
     lookup.workspace,
   );
 });

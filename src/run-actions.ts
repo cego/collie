@@ -94,6 +94,7 @@ import {
   fileTask,
   followTask,
   isOpen,
+  isQueued,
   listTasks,
   newQueuedTask,
   readTask,
@@ -157,6 +158,7 @@ import {
   managerReply,
   rotateManager,
   wakeManager,
+  wakeManagerDetailed,
 } from "./manager-wake";
 import { fallbackProblem } from "./settings";
 import { stringifyJson } from "./json";
@@ -169,7 +171,7 @@ import type { Failure, OpResult } from "./operations";
 import { Herdr, TASK_CHAT_LABEL } from "./herdr";
 import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
 import { ownCheckout, taskContext } from "./task-chat";
-import { shell } from "./inputs";
+import { defaultBase, shell } from "./inputs";
 import { readTaskContext } from "./task-record";
 import { runDir } from "./engine";
 import { Artefacts, projectOwner } from "./artefacts";
@@ -222,6 +224,7 @@ import type { Action } from "./actions";
 import {
   Controlled,
   ManagerOpened,
+  mrRefOf,
   namedOption,
   ProposalRefused,
   RecordedSolution,
@@ -229,7 +232,7 @@ import {
   stillOwes,
   TaskChatOpened,
 } from "./board-model";
-import { DESCRIPTION_LIMIT } from "./project-model";
+import { DESCRIPTION_LIMIT, sharedNamed } from "./project-model";
 import type { ProjectDescription } from "./project-model";
 import { isUnanswered, Store } from "./store";
 import { shipGrantOf } from "./shipping";
@@ -1267,6 +1270,17 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             { change: "remove", name: checkInName(done.id) },
           );
         }
+        if (
+          kind === "project_restore" &&
+          done.wake?.checkIn !== undefined &&
+          done.wake.checkIn !== "off"
+        ) {
+          yield* scheduleChange(
+            env,
+            { ...by, requestId: `${by.requestId}:check-in` },
+            yield* checkInStart(env, done.id, done.wake.checkIn),
+          );
+        }
         if (kind === "project_archive") {
           yield* endManager(env, done.id).pipe(
             Effect.catchCause((cause) =>
@@ -2232,7 +2246,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           task: action.task,
         };
       }
-      if (drawn === null) {
+      const queued = Option.getOrElse(
+        Option.map(Option.fromNullishOr(yield* readTask(action.task)), isQueued),
+        () => false,
+      );
+      if (drawn === null && !queued) {
         return failed(
           `the board has not drawn ${action.task} since this host started; nothing was archived. Try again once it has.`,
         );
@@ -2244,14 +2262,14 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           {
             task: action.task,
             at: yield* Clock.currentTimeMillis,
-            ...drawn,
+            ...(drawn !== null && drawn),
             by: "hand",
           },
         ],
       );
       if (!(yield* archived)) {
         return failed(
-          (yield* rows.agentTurns) === drawn.turns
+          drawn === null || (yield* rows.agentTurns) === drawn.turns
             ? `${action.task} changed since the board last drew it; nothing was archived. Try again once the board shows it Finished.`
             : `an agent on this Machine changed state since the board last drew ${action.task}; nothing was archived. Try again once the board redraws.`,
         );
@@ -2431,9 +2449,29 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       }
       const done = changed.written;
       const checkIn = done.wake?.checkIn ?? "off";
-      if ((changed.was.checkIn ?? "off") !== checkIn) {
+      if ((changed.was.checkIn ?? "off") !== checkIn || action.wake?.checkIn !== undefined) {
         const moved = yield* checkInMoved(env, by, done.id, changed.was.checkIn, checkIn);
         if (moved !== null) {
+          yield* withProjectLock(
+            done.id,
+            Effect.gen(function* () {
+              const latest = yield* readProject(done.id);
+              if (latest === null) {
+                return;
+              }
+              const { checkIn: _dropped, ...restWake } = latest.wake ?? {};
+              const restoredWake: WakePolicy =
+                changed.was.checkIn === undefined
+                  ? restWake
+                  : { ...restWake, checkIn: changed.was.checkIn };
+              const { wake: _w, ...restProject } = latest;
+              yield* writeProject(
+                Struct.keys(restWake).length === 0 && changed.was.checkIn === undefined
+                  ? restProject
+                  : { ...restProject, wake: restoredWake },
+              );
+            }),
+          );
           return failed(moved);
         }
       }
@@ -2482,7 +2520,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           { ...by, requestId: `${by.requestId}:check-in-off` },
           { change: "remove", name: checkInName(project) },
         );
-        if (removed.state === "failed") {
+        if (
+          removed.state === "failed" &&
+          !(removed.note !== undefined && /no schedule|not found/i.test(removed.note))
+        ) {
           return removed.note ?? "the check-in was not removed";
         }
       }
@@ -2502,7 +2543,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (project === null) {
         return failed(`no Project ${action.project} here`);
       }
-      const outcome = yield* wakeManager(env, project.id, "tell", action.words);
+      const outcome = yield* wakeManagerDetailed(env, project.id, "tell", action.words);
       if (outcome === "woke") {
         return {
           state: "applied" as const,
@@ -2513,7 +2554,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       return failed(
         outcome === "paused"
           ? `${project.name}'s Manager is paused; resume it to tell it`
-          : `${project.name}'s Manager was not told`,
+          : outcome === "out_of_usage"
+            ? `${project.name}'s Manager is waiting on usage (past_usage is set to Ask me); grant past_usage or wait for usage to reset`
+            : `${project.name}'s Manager was not told (${outcome})`,
       );
     }),
   );
@@ -2602,6 +2645,25 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         return failed(`${project.name} is archived, so it has no Manager; restore it first`);
       }
       const outcome = yield* rotateManager(env, project.id, "asked");
+      if (outcome === "paused") {
+        return {
+          state: "applied" as const,
+          note: `${project.name}'s Manager is paused; starts a fresh session when resumed`,
+          project: project.id,
+        };
+      }
+      if (outcome === "out_of_usage") {
+        return failed(
+          `${project.name}'s Manager is waiting on usage (past_usage is set to Ask me); grant past_usage or wait for usage to reset`,
+        );
+      }
+      if (outcome === "not_running") {
+        return {
+          state: "applied" as const,
+          note: `${project.name}'s Manager is not running; its next wake will start a fresh session`,
+          project: project.id,
+        };
+      }
       return {
         state: "applied" as const,
         note:
@@ -3631,19 +3693,31 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       elsewhereCleanup,
       Effect.gen(function* () {
         // WARNING: an unreadable listing keeps every Task, since it cannot prove any is unreachable.
+        const store = yield* Effect.serviceOption(Store);
+        const noError: string | null = null;
         const listings = yield* Effect.forEach(
           Arr.filter(yield* listTasks, (task) => !isOpen(task)),
           (task) =>
-            Effect.map(runViews(env, { _tag: "task", task: task.id }), (listing) => ({
-              task,
-              listing,
-            })),
+            Option.isSome(store)
+              ? Effect.map(store.value.inTask(task.id), (runs) => ({
+                  task,
+                  count: runs.length,
+                  unreadable: noError,
+                }))
+              : Effect.map(runViews(env, { _tag: "task", task: task.id }), (listing) => ({
+                  task,
+                  count: listing.runs.length,
+                  unreadable: listing.unreadable,
+                })),
         );
-        const gone = Arr.some(listings, ({ listing }) => listing.unreadable !== null)
+        const gone = Arr.some(listings, ({ unreadable }) => unreadable !== null)
           ? []
-          : Arr.flatMap(listings, ({ task, listing }) => (listing.runs.length === 0 ? [task] : []));
+          : Arr.flatMap(listings, ({ task, count }) => (count === 0 ? [task] : []));
         for (const task of gone) {
           yield* removeTask(task.id);
+        }
+        if (gone.length > 0) {
+          yield* CardRows.use((rows) => rows.forget(Arr.map(gone, (task) => task.id)));
         }
         return {
           state: "applied" as const,
@@ -3955,6 +4029,24 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   );
   yield* Effect.gen(function* () {
     for (const [index, proposed] of judged.actions.entries()) {
+      const priorStep = judged.settledSteps?.get(index);
+      if (priorStep !== undefined) {
+        results.push({
+          index,
+          kind: proposed.kind,
+          state: priorStep.state,
+          note: priorStep.note,
+          run: "run" in proposed ? proposed.run : null,
+        });
+        if (priorStep.state === "failed" && "run" in proposed) {
+          failedRuns.add(proposed.run);
+        }
+        if (priorStep.state === "applied" && proposed.kind === "update_intent") {
+          expectedVersions[proposed.run] =
+            (expectedVersions[proposed.run] ?? proposed.base_version) + 1;
+        }
+        continue;
+      }
       if (skip.includes(index)) {
         yield* settle(index, "skipped", LEFT_AS_IT_IS);
         continue;
@@ -4263,7 +4355,8 @@ export const archiveRefusal = (
     if (task === undefined) {
       return null;
     }
-    if ((yield* readTask(task)) === null) {
+    const record = yield* readTask(task);
+    if (record === null) {
       return `no Task ${task} on this Machine`;
     }
     const rows = yield* CardRows;
@@ -4272,7 +4365,21 @@ export const archiveRefusal = (
     }
     const card = Arr.findFirst(yield* rows.all, (row) => row.task === task);
     if (Option.isNone(card)) {
+      if (isQueued(record)) {
+        const store = yield* Effect.serviceOption(Store);
+        if (Option.isSome(store)) {
+          const joined = yield* store.value.inTask(task);
+          if (joined.length > 0) {
+            return `${task} is not Finished: ${joined[0]!.run} has started on it. Nothing was archived.`;
+          }
+        }
+        return null;
+      }
       return `${task} is not on the board; nothing was archived`;
+    }
+    if (card.value.view.queued === true) {
+      const joined = yield* undrawn(task, card.value.view);
+      return joined === null ? null : `${task} is not Finished: ${joined}. Nothing was archived.`;
     }
     const owed = stillOwes(card.value.view) ?? (yield* undrawn(task, card.value.view));
     return owed === null ? null : `${task} is not Finished: ${owed}. Nothing was archived.`;
@@ -4313,9 +4420,11 @@ const stepOf = (actor: Actor, step: string | number) => ({
 
 const GRANTED: Partial<Record<Action["kind"], GrantKind>> = {
   start: "start",
+  task_start: "start",
   create_task: "start",
   take_offer: "start",
   linear_intake: "start",
+  issue_intake: "start",
   task_edit_spec: "start",
   task_adopt_plan: "start",
   followup: "follow_up",
@@ -4651,7 +4760,7 @@ export const managerAdmission = Effect.fn("runActions.managerAdmission")(functio
   if (outside !== null) {
     return outside;
   }
-  const lock = yield* shipLock(env, action, startCwd);
+  const lock = yield* shipLock(env, action, startCwd, manager);
   const kind = GRANTED[action.kind];
   if (lock === null && kind === undefined) {
     return null;
@@ -4720,6 +4829,7 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
   env: PluginEnv,
   action: Action,
   startCwd: string | undefined,
+  manager?: ProjectRef,
 ) {
   if (action.kind === "start") {
     return yield* startShips(
@@ -4728,6 +4838,19 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
       action.workflow,
       action.inputs,
     );
+  }
+  if (action.kind === "task_start") {
+    const workflow = action.workflow ?? HAND_OVER_WORKFLOW;
+    const workspace =
+      action.workspace ??
+      (yield* planningSource(env.stateDir, action.task)) ??
+      PROJECTS_ROOT_OPTION;
+    const resolved = yield* startIn(env, workspace);
+    const cwd =
+      "error" in resolved || resolved.where === null || "error" in resolved.where
+        ? env.cwd
+        : resolved.where.found.cwd;
+    return yield* startShips(env, cwd, workflow, action.inputs);
   }
   if (action.kind === "take_offer" || action.kind === "followup") {
     const offers = yield* offersOf(env, action.run);
@@ -4766,9 +4889,43 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
   }
   const question = open.value;
   if (question.shipping !== null) {
+    let sharedMerge = false;
+    if (
+      question.shipping.action === "merge" &&
+      "target" in question.shipping &&
+      question.shipping.target !== undefined &&
+      manager !== undefined
+    ) {
+      const found = yield* projectAt(env, manager);
+      const project = found !== null && found !== "unavailable" ? found.project : null;
+      if (project !== null && !isArchived(project) && project.repository !== undefined) {
+        const run = yield* findRun(env, action.run);
+        const repoFromMr = run?.mr != null ? (mrRefOf(run.mr)?.project ?? null) : null;
+        const repoFromCheckout =
+          repoFromMr !== null || run === null
+            ? null
+            : yield* forgeIdentity(env, run.cwd).pipe(
+                Effect.map((id) => ("error" in id ? null : id.repository)),
+                Effect.orElseSucceed(() => null),
+              );
+        const repository = repoFromMr ?? repoFromCheckout ?? project.repository;
+        const def =
+          run === null
+            ? null
+            : yield* defaultBase(shell, run.cwd).pipe(Effect.orElseSucceed(() => null));
+        if (
+          (def === null || question.shipping.target !== def) &&
+          sharedNamed([project], repository, question.shipping.target) !== null
+        ) {
+          sharedMerge = true;
+        }
+      }
+    }
     return {
-      grant: shipGrantOf(question.shipping.action),
-      why: `answering ${question.decision} is the Go to ${question.shipping.action}`,
+      grant: shipGrantOf(question.shipping.action, sharedMerge),
+      why: sharedMerge
+        ? `answering ${question.decision} is the Go to merge into shared branch ${"target" in question.shipping ? question.shipping.target : ""}`
+        : `answering ${question.decision} is the Go to ${question.shipping.action}`,
     };
   }
   if (question.humans_say !== null) {
@@ -4793,12 +4950,24 @@ const shipLock = Effect.fn("runActions.shipLock")(function* (
       };
 });
 
-// WARNING: a Manager's own authority is its Project's Tasks as they are now.
+// WARNING: a Manager's own authority is its Project and its Tasks as they are now.
 const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
   env: PluginEnv,
   action: Action,
   manager: ProjectRef,
 ) {
+  if ("project" in action && isString(action.project) && action.project !== manager.id) {
+    return `Project ${action.project} is not this Manager's Project (${manager.id}), so its Manager cannot act on it on its own. Nothing was done.`;
+  }
+  if (action.kind === "task_file") {
+    const crossDestination = Arr.findFirst(
+      action.filings,
+      (one) => one.project !== undefined && !sameProject(one.project, manager),
+    );
+    if (Option.isSome(crossDestination)) {
+      return `Project ${crossDestination.value.project!.id} is not this Manager's Project (${manager.id}), so its Manager cannot file Tasks into it on its own. Nothing was done.`;
+    }
+  }
   const ran =
     "run" in action && isString(action.run)
       ? ((yield* findRun(env, action.run))?.task ?? null)
@@ -5199,9 +5368,26 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
   const bound = proposal?.card?.revision ?? proposal?.escalation?.revisions[run.id];
   const here = bound === undefined ? null : yield* fingerprint(run.cwd);
   const now = here === null ? null : revisionOf(here);
-  return admit(action, {
+  const pendingChoices = Arr.map(run.asking, (one) => one.name);
+  const pendingChoice =
+    action.kind !== "answer"
+      ? (run.asking[0]?.name ?? null)
+      : action.choiceId === ""
+        ? run.asking.length === 1
+          ? ""
+          : (run.asking[0]?.name ?? null)
+        : (Option.getOrNull(
+            Option.map(
+              Arr.findFirst(run.asking, (one) => one.name === action.choiceId),
+              (one) => one.name,
+            ),
+          ) ??
+          run.asking[0]?.name ??
+          null);
+  const ctx = {
     run: { id: run.id, status: run.state },
-    pendingChoice: run.asking[0]?.name ?? null,
+    pendingChoice,
+    pendingChoices,
     incarnation:
       agent === null
         ? null
@@ -5210,13 +5396,15 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
     intentVersion: intent?.version ?? null,
     proposedIntentVersion: proposal?.intent_versions[run.id] ?? null,
     revision: bound === undefined || now === null ? null : { card: bound, now },
-  });
+  };
+  return admit(action, ctx);
 });
 
 function emptyAdmission() {
   return {
     run: null,
     pendingChoice: null,
+    pendingChoices: Arr.empty<string>(),
     incarnation: null,
     proposedIncarnation: null,
     intentVersion: null,

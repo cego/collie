@@ -14,10 +14,10 @@ import { attempt, mutation, requestId as requested, withRequestId } from "../env
 import { tellHost } from "../tell-host";
 import {
   UnknownJson,
+  answering,
   context,
   discoveryContext,
   forkFlags,
-  mutating,
   physicalDir,
   requestIdFlag,
   root,
@@ -296,26 +296,31 @@ const workflowCreate = Command.make(
     requestId: requestIdFlag,
   },
   ({ workflow, layer, requestId: request }) =>
-    mutating(
-      {
-        operation: "workflow-create",
-        run: null,
-        destination: layer === "project" ? "cwd" : undefined,
-        args: { workflow, layer },
-      },
-      request,
+    answering(
       (env) =>
-        Effect.gen(function* () {
-          const refused = notAnId(workflow);
-          if (refused) {
-            return refused;
-          }
-          const written = yield* createEntry({ dir: moduleDir(env, layer), id: workflow });
-          if (written.ok) {
-            yield* tellHost(env.stateDir, [written.path]);
-          }
-          return asWritten(written, "Wrote");
-        }),
+        mutation(
+          env,
+          {
+            operation: "workflow-create",
+            run: null,
+            destination: layer === "project" ? "cwd" : undefined,
+            args: { workflow, layer },
+          },
+          request,
+          () =>
+            Effect.gen(function* () {
+              const refused = notAnId(workflow);
+              if (refused) {
+                return refused;
+              }
+              const written = yield* createEntry({ dir: moduleDir(env, layer), id: workflow });
+              if (written.ok) {
+                yield* tellHost(env.stateDir, [written.path]);
+              }
+              return asWritten(written, "Wrote");
+            }),
+        ),
+      true,
     ),
 ).pipe(
   Command.withDescription("Write a new Workflow module where a Run will find it"),
@@ -339,7 +344,7 @@ const workflowFork = Command.make(
       const id = yield* requested(request);
       yield* attempt(
         Effect.gen(function* () {
-          const base = yield* context(global, false);
+          const base = yield* context(global, true);
           if (base._tag === "ContextFailure") {
             return base.result;
           }

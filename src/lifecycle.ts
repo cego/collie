@@ -432,7 +432,7 @@ const hostRead: <A>(
   env: PluginEnv,
   question: (client: HostClient) => Effect.Effect<A, HostFailure>,
 ) =>
-  asks({ ...env, machine: undefined }, question).pipe(
+  asks(env, question).pipe(
     Effect.flatMap((answered) =>
       answered.ok
         ? Effect.succeed(answered.value)
@@ -494,7 +494,12 @@ export const hostTaskOf = (env: PluginEnv, workspace: string | null) =>
   workspace === null
     ? Effect.succeed(null)
     : Effect.map(hostTasks(env), (tasks) =>
-        Option.getOrNull(Arr.findFirst(tasks, (task) => task.workspace === workspace)),
+        Option.getOrNull(
+          Option.orElse(
+            Arr.findFirst(tasks, (task) => task.workspace === workspace),
+            () => Arr.findFirst(tasks, (task) => task.cwd === workspace),
+          ),
+        ),
       );
 
 export const asksRun: <A>(
@@ -2022,23 +2027,100 @@ export const proposeActions: (
     readonly why?: string | undefined;
     readonly evidence?: ReadonlyArray<string> | undefined;
   },
-) => Effect.Effect<OpResult, never, Client> = (env, options) =>
-  asks(
-    env,
-    (client) => {
-      const asked = {
-        herd: options.herd,
-        interpretation: options.interpretation,
-        actions: options.actions,
-        request: options.request,
-        ...reasonsOf(options),
-      };
-      return client.propose(
-        options.escalate === undefined ? asked : { ...asked, escalate: options.escalate },
-      );
-    },
-    options.door,
-  ).pipe(Effect.map((answered) => (answered.ok ? opResultOf(answered.value) : answered)));
+) => Effect.Effect<OpResult, never, Client> = (env, options) => {
+  const ask = (client: HostClient) => {
+    const asked = {
+      herd: options.herd,
+      interpretation: options.interpretation,
+      actions: options.actions,
+      request: options.request,
+      ...reasonsOf(options),
+    };
+    return client.propose(
+      options.escalate === undefined ? asked : { ...asked, escalate: options.escalate },
+    );
+  };
+  const allActions =
+    options.escalate !== undefined && !Predicate.isString(options.escalate)
+      ? [...options.actions, ...Arr.flatMap(options.escalate.options, (one) => one.actions ?? [])]
+      : options.actions;
+  const firstRun = Option.getOrUndefined(
+    Arr.findFirst(
+      allActions,
+      (one): one is Extract<Action, { readonly run: string }> => "run" in one,
+    ),
+  )?.run;
+  const escalatedTask = Predicate.isString(options.escalate)
+    ? options.escalate
+    : options.escalate?.task;
+  const sent =
+    env.machine === undefined && firstRun !== undefined
+      ? Effect.gen(function* () {
+          const tryRunOn = (machine: string | null) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const client = yield* reach(env, machine, options.door);
+                const found = yield* client.run({ runId: firstRun });
+                if (found === null) {
+                  return null;
+                }
+                return yield* ask(client).pipe(
+                  Effect.map((value) => ({ ok: true as const, value, machine })),
+                  Effect.catch((cause: HostFailure) => Effect.succeed(refusal(cause))),
+                );
+              }),
+            ).pipe(
+              Effect.catch((cause: HostFailure) =>
+                machine === null ? Effect.succeed(refusal(cause)) : Effect.succeed(null),
+              ),
+            );
+          const here = yield* tryRunOn(null);
+          if (here !== null) {
+            return here;
+          }
+          for (const peer of yield* peersOf(env.stateDir)) {
+            const there = yield* tryRunOn(peer.name);
+            if (there !== null) {
+              return there;
+            }
+          }
+          return yield* asks(env, ask, options.door);
+        })
+      : env.machine === undefined && escalatedTask !== undefined
+        ? Effect.gen(function* () {
+            const tryOn = (machine: string | null) =>
+              Effect.scoped(
+                Effect.gen(function* () {
+                  const client = yield* reach(env, machine, options.door);
+                  const tasks = yield* client.tasks();
+                  if (!Arr.some(tasks, (one) => one.id === escalatedTask)) {
+                    return null;
+                  }
+                  return yield* ask(client).pipe(
+                    Effect.map((value) => ({ ok: true as const, value, machine })),
+                    Effect.catch((cause: HostFailure) => Effect.succeed(refusal(cause))),
+                  );
+                }),
+              ).pipe(
+                Effect.catch((cause: HostFailure) =>
+                  machine === null ? Effect.succeed(refusal(cause)) : Effect.succeed(null),
+                ),
+              );
+            const here = yield* tryOn(null);
+            if (here !== null) {
+              return here;
+            }
+            for (const peer of yield* peersOf(env.stateDir)) {
+              const there = yield* tryOn(peer.name);
+              if (there !== null) {
+                return there;
+              }
+            }
+            return yield* asks(env, ask, options.door);
+          })
+        : asks(env, ask, options.door);
+  return sent.pipe(Effect.map((answered) => (answered.ok ? opResultOf(answered.value) : answered)));
+};
 
 export const settleNewsFor = (
   env: PluginEnv,

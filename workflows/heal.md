@@ -40,7 +40,7 @@ the Run is still parked is recorded as a false recovery.
 Keep the complete diagnosis, attempted actions, escalation reason, and human next action
 in a Markdown report in your own Run's handoffs directory. Register it on your own Run
 through `collie_do artefact_register` with `role: report`, or
-`collie run artefact register --role report`. Return its
+`collie run artefact register <run-id> --path <file> --role report`. Return its
 registered address as `report`, including `installation`, `run`, `id`, `revision`, and
 your originating `step`. Keep `summary` within 360 Unicode characters and two sentences.
 Use short `blocker` and `next_action` fields so the current obstacle and action stay visible

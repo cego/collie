@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Predicate from "effect/Predicate";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, FileSystem } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { VOICE_HEADER, voiceHeader } from "../src/board-model";
 import type { Action } from "../src/actions";
@@ -11,6 +11,7 @@ import { hostInstallation } from "../src/project";
 import { until } from "./support/host";
 import { proves } from "./support/world";
 import type { World } from "./support/world";
+import { FIRST_SPEC } from "./task-context.fixture";
 import { hostEnvOf, projectsDrawn, sendsTo } from "./manager.test-utils";
 
 type Voice = Parameters<Effect.Success<ReturnType<typeof frontDoor>>["declare"]>[0];
@@ -532,4 +533,84 @@ test("a Manager's batch of controls reads its Project's grants once, at the act 
         expect(admitted("runActions.ownersGrants")).toBe(1);
       }),
     ["attended.workflow.ts"],
+  ));
+
+test("with start at ask a Manager is refused task_start and issue_intake, and task_start into a shipsOnStart workflow is locked", () =>
+  proves(
+    "collie-grants-task-start-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(`${world.project}/.collie/workflows`, { recursive: true });
+        yield* fs.writeFileString(
+          `${world.project}/.collie/workflows/ships-from-plan.workflow.ts`,
+          `import { defineWorkflow } from "collie";
+import { Effect, Schema } from "effect";
+
+export default defineWorkflow({
+  id: "ships-from-plan",
+  input: Schema.Struct({ work: Schema.String }),
+  hints: { work: "work-source" },
+  shipsOnStart: "release",
+  output: Schema.String,
+  run: ({ input }) => Effect.succeed(input.work),
+});
+`,
+        );
+        yield* connect(world.state);
+        const installation = (yield* hostInstallation(world.state)) ?? "";
+        const human = yield* doorAs(world, { frontDoor: "desktop" });
+        const project =
+          (yield* actAs(human, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
+        const task =
+          (yield* actAs(human, { kind: "create_task", instruction: "Queued work", project }, "t-1"))
+            ?.task ?? "";
+        const edited = yield* actAs(
+          human,
+          { kind: "task_edit_spec", task, base_revision: 0, text: FIRST_SPEC },
+          "t-spec",
+        );
+        expect(edited?.state).toBe("applied");
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "ask" } }, "h-ask");
+        const manager = yield* doorAs(world, managerVoice(installation, project));
+        const started = yield* actAs(
+          manager,
+          {
+            kind: "task_start",
+            task,
+            revision: 1,
+            workflow: "builds-from-plan",
+            workspace: world.project,
+            inputs: { gates: world.home },
+          },
+          "m-task-start",
+        );
+        expect(started?.state).toBe("skipped");
+        expect(started?.note).toContain("start grant");
+        expect(yield* fs.exists(`${world.state}/task-chats/${task}/plans/rev-1`)).toBe(false);
+        const intaked = yield* actAs(
+          manager,
+          { kind: "issue_intake", project, issue: "42" },
+          "m-issue-intake",
+        );
+        expect(intaked?.state).toBe("skipped");
+        expect(intaked?.note).toContain("start grant");
+
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "own" } }, "h-own");
+        const shipped = yield* actAs(
+          manager,
+          {
+            kind: "task_start",
+            task,
+            revision: 1,
+            workflow: "ships-from-plan",
+            workspace: world.project,
+            inputs: {},
+          },
+          "m-ships-start",
+        );
+        expect(shipped?.state).toBe("skipped");
+        expect(shipped?.note).toContain("ship with no further Go");
+      }),
+    ["builds-from-plan.workflow.ts"],
   ));

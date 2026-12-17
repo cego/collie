@@ -342,3 +342,37 @@ test("a Run's agent is refused archiving a Task or a Project, by act or by the e
       expect(yield* archivedIds(chat)).toEqual([]);
     }),
   ));
+
+test("a zero-Run queued Task can be archived, restored, and cleaned up cleanly", () =>
+  inHost(
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      const created = yield* acted(
+        door,
+        { kind: "create_task", instruction: "Queued item to archive" },
+        "q-create",
+      );
+      const task = created?.task ?? "";
+      expect(task).not.toBe("");
+
+      const archived = yield* acted(door, { kind: "task_archive", task }, "q-archive-1");
+      expect(archived?.state).toBe("applied");
+      expect(yield* archivedIds(door)).toContain(task);
+
+      const restored = yield* acted(door, { kind: "task_restore", task }, "q-restore");
+      expect(restored?.state).toBe("applied");
+      expect(yield* archivedIds(door)).not.toContain(task);
+
+      const archivedAgain = yield* acted(door, { kind: "task_archive", task }, "q-archive-2");
+      expect(archivedAgain?.state).toBe("applied");
+      const cleaned = yield* door.propose({
+        herd: null,
+        interpretation: "Forget archived queued tasks",
+        actions: [{ kind: "home_cleanup" }],
+        request: "q-clean",
+      });
+      expect(cleaned.ok).toBe(true);
+      expect(cleaned.human).toContain("forgot 1 archived Tasks");
+      expect(yield* archivedIds(door)).not.toContain(task);
+    }),
+  ));

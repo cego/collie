@@ -4,9 +4,10 @@ import { Argument, Command, Flag } from "effect/cli";
 import { ActionSchema } from "../actions";
 import { actAsked } from "../lifecycle";
 import { err } from "../operations";
+import { STRICT } from "../toolkit";
 import { cliDoor, mutating, requestIdFlag } from "./shared";
 
-const decodeAction = Schema.decodeResult(Schema.fromJsonString(ActionSchema));
+const decodeAction = Schema.decodeResult(Schema.fromJsonString(ActionSchema), STRICT);
 
 export const act = Command.make(
   "act",
@@ -39,7 +40,11 @@ export const act = Command.make(
         if (done?.state !== "applied") {
           return err("operation_failed", done?.note || "The host did not carry out the action.");
         }
-        return { ok: true as const, data: done, human: `${done.kind}: ${done.state}` };
+        return {
+          ok: true as const,
+          data: done,
+          human: `${done.kind}: ${done.state}${done.note ? ` — ${done.note}` : ""}`,
+        };
       }),
     ),
 ).pipe(Command.withDescription("Carry out one board action supplied as JSON"));

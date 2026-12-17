@@ -362,8 +362,6 @@ test("an undo reverses only what the Manager changed, and nothing once it has ch
           (yield* proposeAs(human, { kind: "schedule_remove", name: "daily" }, "h-r2")).ok,
         ).toBe(true);
 
-        const books =
-          (yield* actAs(human, { kind: "project_create", name: "Books" }, "p-2"))?.project ?? "";
         const other =
           (yield* actAs(
             human,
@@ -371,15 +369,11 @@ test("an undo reverses only what the Manager changed, and nothing once it has ch
             "t-2",
           ))?.task ?? "";
         const installation = (yield* hostInstallation(world.state)) ?? "";
-        const toBooks = { installation, id: books };
         const filed = yield* actAs(
           manager,
           {
             kind: "task_file",
-            filings: [
-              { task, project: toBooks },
-              { task: other, project: toBooks },
-            ],
+            filings: [{ task }, { task: other }],
           },
           "m-f1",
         );
@@ -395,7 +389,7 @@ test("an undo reverses only what the Manager changed, and nothing once it has ch
         expect((yield* newest(human, project))?.undone).toBeUndefined();
         const still = yield* actAs(
           human,
-          { kind: "task_file", filings: [{ task: other, project: toBooks }] },
+          { kind: "task_file", filings: [{ task: other }] },
           "h-f2",
         );
         expect(still?.filed?.[0]?.result).toBe("already");

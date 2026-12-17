@@ -7,6 +7,8 @@ import { stopHost, until } from "./support/host";
 import { runEffect } from "./support/effect";
 import { twoMachines } from "./support/peers";
 import { connect, frontDoor, socketOf } from "../src/host";
+import { readEnv } from "../src/env";
+import { proposeActions } from "../src/lifecycle";
 import { managerInbox } from "../src/manager-forward";
 import { read as readNews } from "../src/news";
 import { act, sendsTo } from "./manager.test-utils";
@@ -335,6 +337,66 @@ test("a remote undo whose owner marker write fails recovers on retry without inv
           });
           expect(repeat[0]?.state).toBe("failed");
           expect(repeat[0]?.note).toContain("already undone");
+        }),
+      ["asks.workflow.ts"],
+    ),
+  ));
+
+test("a Manager escalating a Task and Run on another Machine routes to that Machine and logs the escalation on the Project's Machine", () =>
+  runEffect(
+    twoMachines(
+      "collie-fwd-escalate-",
+      (first, second) =>
+        Effect.gen(function* () {
+          const there = yield* linked(first, second);
+          const project =
+            (yield* act(second.world, { kind: "project_create", name: "Payments" }, "p-1"))
+              ?.project ?? "";
+          const task = yield* taskIn(first, { installation: there, id: project }, "1");
+          const run = yield* choiceOn(first, task);
+          const manager = yield* frontDoor(socketOf(first.world.state));
+          yield* manager.declare({
+            frontDoor: "agent",
+            project: { installation: there, id: project },
+          });
+          const escalated = yield* manager.propose({
+            herd: null,
+            interpretation: "Needs human approval to stop the remote Run",
+            actions: [{ kind: "stop", run }],
+            request: "esc-remote-1",
+            escalate: task,
+            why: "Operator must confirm stopping this Run",
+          });
+          expect(escalated.ok).toBe(true);
+          const owner = yield* frontDoor(socketOf(second.world.state));
+          const report = yield* until(
+            () => owner.manager({ project }),
+            (said) => Arr.some(said.log?.entries ?? [], (entry) => entry.kind === "escalated"),
+          );
+          expect(
+            Arr.some(
+              report.log?.entries ?? [],
+              (entry) => entry.kind === "escalated" && entry.task === task,
+            ),
+          ).toBe(true);
+
+          const taskOnSecond = yield* taskIn(second, { installation: there, id: project }, "2");
+          const runOnSecond = yield* choiceOn(second, taskOnSecond);
+          const routed = yield* proposeActions(
+            readEnv(
+              { ...first.env, HOME: first.world.home, COLLIE_STATE_DIR: first.world.state },
+              first.world.project,
+            ),
+            {
+              door: { origin: "cli" },
+              herd: null,
+              interpretation: "Route escalation to the Machine owning the Run",
+              actions: [{ kind: "stop", run: runOnSecond }],
+              request: "esc-routed-1",
+              escalate: taskOnSecond,
+            },
+          );
+          expect(routed.ok).toBe(true);
         }),
       ["asks.workflow.ts"],
     ),

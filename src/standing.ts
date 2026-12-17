@@ -63,7 +63,7 @@ export function settlementOf(item: Owed, recorded: ReadonlyArray<Recorded>, lead
   const carries = (run: string) => item.runs.includes(run);
   const about = (one: Recorded) =>
     item.id === null
-      ? carries(one.run) || (one.run === leader && one.line.kind === "abandoned")
+      ? carries(one.run) || (one.mr === null && one.run === leader && one.line.kind === "abandoned")
       : one.mr === item.id ||
         (one.mr === null &&
           (carries(one.run) || (one.run === leader && one.line.kind === "abandoned")));
@@ -89,15 +89,19 @@ export function settlementOf(item: Owed, recorded: ReadonlyArray<Recorded>, lead
     "abandoned",
     (one) => (carries(one.run) || one.run === leader) && !revived.has(one.run),
   );
-  if (abandoned !== null) {
-    const returned: Settlement = { by: "abandoned", line: abandoned };
-    return returned;
-  }
   const merged = latest("merged");
   const reopened =
     merged !== null && item.forge === "open" && (item.read ?? -Infinity) > epochMs(merged.at);
-  if (merged !== null && !reopened) {
+  if (
+    merged !== null &&
+    !reopened &&
+    (abandoned === null || epochMs(merged.at) >= epochMs(abandoned.at))
+  ) {
     const returned: Settlement = { by: "merged", line: merged };
+    return returned;
+  }
+  if (abandoned !== null) {
+    const returned: Settlement = { by: "abandoned", line: abandoned };
     return returned;
   }
   const handedOn =

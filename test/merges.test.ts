@@ -38,6 +38,8 @@ import { epochMs } from "../src/time";
 import type { WatchEvent } from "../src/watch-journal";
 import { readLanding, writeLanding } from "../src/landing";
 import type { Landing } from "../src/landing";
+import type { AutoReleaseCandidate } from "../src/merges";
+import { writeProject } from "../src/project";
 import { storedAnswers } from "./support/forge";
 import type { Check, FakeMr, ForgeModel } from "./support/forge";
 
@@ -2725,5 +2727,126 @@ test("an abandoned merge request is read once per due interval for the Run still
           (one) => one.source,
         ),
       ).toEqual(["watch", "watch", "watch"]);
+    }),
+  ));
+
+test("autoRelease skips archived automatic Projects and remote-installation Tasks matching a local Project id", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-merges-auto-" });
+      const localInstall = "local-installation";
+      yield* fs.writeFileString(`${stateDir}/installation`, `${localInstall}\n`);
+      const baseProject = {
+        created_at: "2026-09-17T09:00:00Z",
+        repository: GITLAB,
+        release: "automatic" as const,
+      };
+      yield* writeProject({ ...baseProject, id: "proj-active", name: "Active" });
+      yield* writeProject({
+        ...baseProject,
+        id: "proj-archived",
+        name: "Archived",
+        archived_at: "2026-09-17T09:30:00Z",
+      });
+
+      const runOf = (id: string, iid: string) =>
+        madeRun(stateDir, {
+          id,
+          state: "succeeded",
+          cwd: "/project",
+          mr: mrUrl(iid),
+          branch: `feat/${iid}`,
+        });
+      const runs = [
+        yield* runOf("r-71", "71"),
+        yield* runOf("r-72", "72"),
+        yield* runOf("r-73", "73"),
+      ];
+      const panelOf = (iid: string) =>
+        ({
+          _tag: "Details",
+          iid,
+          project: GITLAB,
+          title: `MR ${iid}`,
+          state: "opened",
+          author: "me",
+          assignees: [],
+          sourceBranch: `feat/${iid}`,
+          fork: false,
+          targetBranch: "main",
+          pipeline: "success",
+          checks: { state: "passed" },
+          approvals: "approved",
+          unresolved: false,
+          notes: 0,
+          headSha: "1a2b3c4",
+          head: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+          mergedSha: "",
+          updatedAt: epochMs("2026-09-17T10:00:00Z"),
+          url: mrUrl(iid),
+          autoMerge: false,
+        }) as const;
+
+      const ten = epochMs("2026-09-17T10:00:00Z");
+      const panels: MrPanels = new Map([
+        [`${GITLAB}!71`, { panel: panelOf("71"), at: ten }],
+        [`${GITLAB}!72`, { panel: panelOf("72"), at: ten }],
+        [`${GITLAB}!73`, { panel: panelOf("73"), at: ten }],
+      ]);
+      const states = new Map<string, MrState>([
+        [`${GITLAB}!71`, "open"],
+        [`${GITLAB}!72`, "open"],
+        [`${GITLAB}!73`, "open"],
+      ]);
+      const checked = new Map<string, number>([
+        [`${GITLAB}!71`, ten],
+        [`${GITLAB}!72`, ten],
+        [`${GITLAB}!73`, ten],
+      ]);
+      const seen: Array<AutoReleaseCandidate> = [];
+
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: forge("gitlab", { mrs: [] }, []),
+        views: [
+          task({
+            id: "task-active",
+            state: "done",
+            mr: mrUrl("71"),
+            run: "r-71",
+            projectId: { installation: localInstall, id: "proj-active" },
+            mrs: [taskMr("mk/collie", 71, { run: "r-71" })],
+          }),
+          task({
+            id: "task-archived",
+            state: "done",
+            mr: mrUrl("72"),
+            run: "r-72",
+            projectId: { installation: localInstall, id: "proj-archived" },
+            mrs: [taskMr("mk/collie", 72, { run: "r-72" })],
+          }),
+          task({
+            id: "task-remote",
+            state: "done",
+            mr: mrUrl("73"),
+            run: "r-73",
+            projectId: { installation: "other-installation", id: "proj-active" },
+            mrs: [taskMr("mk/collie", 73, { run: "r-73" })],
+          }),
+        ],
+        runs,
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: ten,
+        checked,
+        states,
+        panels,
+        making: new Set(),
+        autoRelease: (candidates) => Effect.sync(() => void seen.push(...candidates)),
+      });
+
+      expect(Arr.map(seen, (one) => one.taskId)).toEqual(["task-active"]);
     }),
   ));

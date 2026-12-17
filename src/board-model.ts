@@ -2775,6 +2775,7 @@ const MR_TARGET = /^mr:(?:([^\s,]*)([!#]))?(\d+)$/;
 const MR_URL =
   /^(?:https?:\/\/)?(?:(github\.com\/[^/\s]+\/[^/\s]+)\/pull|([^/\s]+\/.+?)\/-\/merge_requests)\/(\d+)(?:[/?#]|$)/i;
 const MR_SHORT = /^([\w.-]+\/[\w.-]+)#(\d+)$/;
+const MR_QUALIFIED = /^([^/\s]+\.[^/\s]+\/[^\s,]+?)([!#])(\d+)$/;
 
 export function readMrRef(text: string, typedIn?: { readonly project: string | null }) {
   const said = Str.trim(text);
@@ -2790,6 +2791,12 @@ export function readMrRef(text: string, typedIn?: { readonly project: string | n
   const url = readMrUrl(said);
   if (url) {
     return url;
+  }
+  const qualified = MR_QUALIFIED.exec(said);
+  if (qualified) {
+    const [, project, sign, iid] = qualified;
+    const ref = { project: project!, iid: iid! };
+    return (sign === "#") === (forgeOfRef(ref) === "github") ? ref : null;
   }
   const short = MR_SHORT.exec(said);
   if (short) {
@@ -3693,12 +3700,24 @@ export const stillOwes = (view: TaskView) => {
     return null;
   }
   if (view.queued === true) {
-    return "it is queued and has not started";
+    return view.state === "blocked" && view.decision !== null
+      ? `an escalation is waiting on you: ${view.decision.text}`
+      : null;
+  }
+  if (view.approval?.mine === true) {
+    return `${view.run} is waiting on your approval`;
   }
   if (view.state === "blocked") {
-    return view.decision?.kind === "question"
-      ? `${view.decision.run} is asking: ${view.decision.text}`
-      : `${view.run} is waiting on you`;
+    if (view.decision?.kind === "question") {
+      return `${view.decision.run} is asking: ${view.decision.text}`;
+    }
+    if (view.decision?.kind === "proposal") {
+      return `${view.run} has a pending proposal waiting on you: ${view.decision.text}`;
+    }
+    if (view.held !== null) {
+      return `${view.run} is held`;
+    }
+    return `${view.run} is waiting on you`;
   }
   if (view.state === "active" || view.state === "quiet") {
     return `${view.run} is still going`;
@@ -3712,9 +3731,22 @@ export const stillOwes = (view: TaskView) => {
             (one) => one.settled == null && (one.state === null || !LANDED_STATES.has(one.state)),
           ).pipe(Option.map((one) => one.url ?? one.mr)),
         );
-  return open === null
-    ? "it has not landed what it worked on"
-    : `it still owes its merge request ${open}`;
+  if (open !== null) {
+    return `it still owes its merge request ${open}`;
+  }
+  const findingOffer = Option.getOrUndefined(
+    Arr.findFirst(view.offers ?? [], (one) => one.selects === "many"),
+  );
+  if (findingOffer !== undefined) {
+    return `${findingOffer.run ?? view.run} has open review findings awaiting selection`;
+  }
+  if (view.planReady) {
+    return `${view.run} has a plan ready to implement (record \`collie run disposition ${view.run} --as abandoned\` to close without implementing)`;
+  }
+  if (view.branch !== null) {
+    return `${view.run} has not landed branch ${view.branch} (record \`collie run disposition ${view.run} --as merged|abandoned|superseded\`)`;
+  }
+  return `${view.run} has not landed what it worked on (record \`collie run disposition ${view.run} --as merged|abandoned|superseded\`)`;
 };
 
 // WARNING: `outcome` is the leading Run's recorded Outcome; a Workflow's name decides nothing.

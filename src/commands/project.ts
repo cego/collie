@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Predicate from "effect/Predicate";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Option, Path } from "effect";
+import { Effect, FileSystem, Option, Path, Result } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import {
   hostProjectAbout,
@@ -21,13 +21,17 @@ import type { Call, CollieError, Result as CommandResult } from "../envelope";
 import type { PluginEnv } from "../env";
 import { projectFromRemote } from "../mr";
 import type { PlatformServices } from "../platform";
-import { isArchived, isStarred } from "../project";
+import { isArchived, isStarred, readProject } from "../project";
 import type { ProjectRecord } from "../project";
 import type { Action } from "../actions";
 import { err } from "../operations";
 import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
-import { callTool } from "../tools";
+import { projectHandover } from "../tools";
 import { logText } from "../manager-log";
+import { guidanceText } from "../proposals";
+import { backlogText as linearText, linearBacklog, linearCredentials } from "../linear";
+import { recordsReadLayer } from "../records";
+import { machineName } from "../peers";
 const line = (project: ProjectRecord) =>
   `${project.id}\t${project.name}${isStarred(project) ? "\tstarred" : ""}${
     isArchived(project) ? "\tarchived" : ""
@@ -189,16 +193,35 @@ const handover = Command.make(
   },
   (asked) =>
     answering((env) =>
-      Effect.map(
-        callTool(env, "collie_handover", {
-          project: asked.project,
+      Effect.gen(function* () {
+        const exists = yield* Effect.result(hostProjectAbout(env, asked.project));
+        if (Result.isFailure(exists)) {
+          return { ok: false as const, error: exists.failure.error };
+        }
+        const options = {
           ...Option.match(asked.about, { onNone: () => ({}), onSome: (about) => ({ about }) }),
           ...Option.match(asked.task, { onNone: () => ({}), onSome: (task) => ({ task }) }),
           ...Option.match(asked.source, { onNone: () => ({}), onSome: (source) => ({ source }) }),
           closed: asked.closed,
-        }),
-        (text) => ({ ok: true as const, data: { handover: text }, human: text }),
-      ),
+        };
+        if (env.machine !== undefined && env.machine !== machineName()) {
+          const read = yield* asks(
+            env,
+            (client) =>
+              client.read({
+                tool: "collie_handover",
+                input: { project: asked.project, ...options },
+              }),
+            yield* cliDoor(env),
+          );
+          if (!read.ok) {
+            return read;
+          }
+          return { ok: true as const, data: { handover: read.value }, human: read.value };
+        }
+        const text = yield* projectHandover(env, asked.project, options);
+        return { ok: true as const, data: { handover: text }, human: text };
+      }),
     ),
 ).pipe(Command.withDescription("A Project's handover: the commitments its Manager keeps open"));
 const guidance = Command.make(
@@ -208,14 +231,19 @@ const guidance = Command.make(
   },
   (asked) =>
     answering((env) =>
-      Effect.map(
-        callTool(
+      Effect.gen(function* () {
+        const only = Option.getOrUndefined(asked.project);
+        const read = yield* asks(
           env,
-          "collie_guidance",
-          Option.match(asked.project, { onNone: () => ({}), onSome: (project) => ({ project }) }),
-        ),
-        (text) => ({ ok: true as const, data: { guidance: text }, human: text }),
-      ),
+          (client) => client.guidance(only === undefined ? {} : { project: only }),
+          yield* cliDoor(env),
+        );
+        if (!read.ok) {
+          return read;
+        }
+        const text = guidanceText(read.value, only);
+        return { ok: true as const, data: { guidance: text }, human: text };
+      }),
     ),
 ).pipe(
   Command.withDescription(
@@ -522,13 +550,61 @@ const linear = Command.make(
   },
   (asked) =>
     answering((env) =>
-      Effect.map(
-        callTool(env, "collie_linear", {
-          project: asked.project,
-          ...Option.match(asked.after, { onNone: () => ({}), onSome: (after) => ({ after }) }),
-        }),
-        (text) => ({ ok: true as const, data: { linear: text }, human: text }),
-      ),
+      Effect.gen(function* () {
+        if (env.machine !== undefined && env.machine !== machineName()) {
+          const read = yield* asks(
+            env,
+            (client) =>
+              client.read({
+                tool: "collie_linear",
+                input: {
+                  project: asked.project,
+                  ...Option.match(asked.after, {
+                    onNone: () => ({}),
+                    onSome: (after) => ({ after }),
+                  }),
+                },
+              }),
+            yield* cliDoor(env),
+          );
+          if (!read.ok) {
+            return read;
+          }
+          if (
+            Str.startsWith("No Project ")(read.value) ||
+            Str.includes("is linked to no Linear project")(read.value) ||
+            Str.startsWith("Collie could not read ")(read.value)
+          ) {
+            return err("operation_failed", read.value);
+          }
+          return { ok: true as const, data: { linear: read.value }, human: read.value };
+        }
+        const record = (yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))
+          ? yield* readProject(asked.project).pipe(Effect.provide(recordsReadLayer(env.stateDir)))
+          : null;
+        if (record === null) {
+          return err("invalid_input", `No Project ${asked.project} on this Machine.`);
+        }
+        const link = record.linear;
+        if (link === undefined) {
+          return err(
+            "invalid_state",
+            `Project "${record.name}" is linked to no Linear project. Link one with collie project link-linear --project ${asked.project} --linear <the project's URL from Linear>.`,
+          );
+        }
+        const page = yield* linearCredentials(env).pipe(
+          Effect.flatMap((creds) => linearBacklog(creds, link, Option.getOrUndefined(asked.after))),
+          Effect.result,
+        );
+        if (Result.isFailure(page)) {
+          return err(
+            "operation_failed",
+            `Collie could not read "${link.name}" from Linear: ${page.failure.message}. Fix: ${page.failure.fix}`,
+          );
+        }
+        const text = linearText(asked.project, link, page.success);
+        return { ok: true as const, data: { linear: text }, human: text };
+      }),
     ),
 ).pipe(Command.withDescription("The open issues of the Linear project a Project is linked to"));
 const backlog = Command.make(

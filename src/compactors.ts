@@ -1824,6 +1824,58 @@ export const codexPort: (server: string) => CompactionPort = (server) => ({
         }),
       );
     }),
+  reconcile: (ctx, _since, requestId) =>
+    Effect.gen(function* () {
+      const url = yield* codexAt(ctx);
+      const events = yield* readEvents(ctx.dir);
+      const started =
+        requestId === undefined
+          ? undefined
+          : Option.getOrUndefined(
+              Arr.findFirst(
+                events,
+                (event) => event.kind === "start" && event.request === requestId,
+              ),
+            );
+      return yield* withCodex(url, (client) =>
+        Effect.gen(function* () {
+          const threadId =
+            started?.session ??
+            (yield* withBoundThread(client, ctx.cwd, (id) => Effect.succeed(id)));
+          if (!threadId) {
+            return {
+              kind: "failure",
+              reason: `${ctx.agent} has no Codex thread to confirm compaction on`,
+            } as const;
+          }
+          const active = yield* runningTurns(client, threadId);
+          if (active.length > 0) {
+            return null;
+          }
+          if (started?.session) {
+            const before = new Set(started.items ?? []);
+            const now = yield* compactionItems(client, threadId);
+            const mine = Option.getOrUndefined(Arr.findFirst(now, (item) => !before.has(item.id)));
+            if (mine) {
+              const outcome = yield* turnOutcome(client, threadId, mine.turnId);
+              if (outcome.kind === "running") {
+                return null;
+              }
+              return outcome.kind === "completed"
+                ? ({ kind: "success" } as const)
+                : ({ kind: "failure", reason: outcome.reason } as const);
+            }
+          }
+          return {
+            kind: "failure",
+            reason:
+              started?.session === undefined
+                ? "compaction start was never recorded and Codex is idle"
+                : "Codex is idle with no compaction item recorded for this request",
+          } as const;
+        }),
+      );
+    }),
 });
 
 // WARNING: each OpenCode v2 agent owns its own `opencode serve` process on a loopback port 0 with its own password and OPENCODE_CONFIG_CONTENT.
@@ -2068,6 +2120,46 @@ const opencode: CompactionPort = {
       return state.kind === "done"
         ? ({ kind: "success" } as const)
         : ({ kind: "failure", reason: state.reason } as const);
+    }),
+  reconcile: (ctx, _since, requestId) =>
+    Effect.gen(function* () {
+      const base = yield* opencodeAt(ctx);
+      const password = yield* opencodePassword(ctx.dir);
+      const events = yield* readEvents(ctx.dir);
+      const started =
+        requestId === undefined
+          ? undefined
+          : Option.getOrUndefined(
+              Arr.findFirst(
+                events,
+                (event) => event.kind === "start" && event.request === requestId,
+              ),
+            );
+      const session = started?.session ?? (yield* opencodeBound(ctx, base, password));
+      const all = yield* openCodeMessages(base, session, password);
+      if (started?.session) {
+        const state = compactionAfter(all, new Set(started.items ?? []));
+        if (state.kind === "done") {
+          return { kind: "success" } as const;
+        }
+        if (state.kind === "failed") {
+          return { kind: "failure", reason: state.reason } as const;
+        }
+      }
+      const running = Arr.some(
+        all,
+        (message) => message.type === "compaction" && message.status === "running",
+      );
+      if (running) {
+        return null;
+      }
+      return {
+        kind: "failure",
+        reason:
+          started?.session === undefined
+            ? "compaction start was never recorded and no compaction is running"
+            : "OpenCode has no running or completed compaction for this request",
+      } as const;
     }),
 };
 
