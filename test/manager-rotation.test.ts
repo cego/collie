@@ -223,7 +223,16 @@ test("with past_usage at ask an exhausted first choice keeps the Manager where i
         const projectWhen = yield* projectsDrawn(world);
 
         yield* claudeUsed(world, 100);
-        yield* act(world, { kind: "manager_tell", project, words: "First." }, "tell-1");
+        const toldOut = yield* act(
+          world,
+          { kind: "manager_tell", project, words: "First." },
+          "tell-1",
+        );
+        expect(toldOut?.state).toBe("failed");
+        expect(toldOut?.note).toContain("waiting on usage (past_usage is set to Ask me)");
+        const rotatedOut = yield* act(world, { kind: "manager_rotate", project }, "rot-out-1");
+        expect(rotatedOut?.state).toBe("failed");
+        expect(rotatedOut?.note).toContain("waiting on usage (past_usage is set to Ask me)");
         const tired = yield* projectWhen((one) => one?.outOfUsage !== undefined, project);
         expect(tired?.manager?.outOfUsage).toEqual(tired?.outOfUsage);
         expect(tired?.manager?.fallback).toBeUndefined();

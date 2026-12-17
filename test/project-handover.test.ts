@@ -167,3 +167,65 @@ test("a commitment unchecked for days is stale and still open, and a turn's shar
   expect(count(text, "\n- c-")).toBe(5);
   expect(text).toContain("25 more");
 });
+
+test("checking a commitment or recording one Task post does not hide other unrecorded follow-up posts", () => {
+  const now = epochMs("2026-12-03T12:10:00.000Z");
+  const open = commitment({
+    seq: 1,
+    text: "Track refund follow-ups",
+    task: "t-refunds",
+    opened: { at: "2026-12-03T12:00:00.000Z", by: "mk" },
+    checked_at: "2026-12-03T12:05:00.000Z",
+    replies: [
+      {
+        at: "2026-12-03T12:05:00.000Z",
+        by: "manager",
+        text: "Recorded first post",
+        post: "post-1",
+      },
+    ],
+  });
+  const posts = [
+    {
+      id: "post-0",
+      seq: 1,
+      task: "t-refunds",
+      kind: "comment" as const,
+      at: "2026-12-03T11:55:00.000Z",
+      actor: { kind: "agent" as const, by: "worker" },
+      source: null,
+      about: [],
+      question: false,
+      text: "Before commitment opened",
+    },
+    {
+      id: "post-1",
+      seq: 2,
+      task: "t-refunds",
+      kind: "comment" as const,
+      at: "2026-12-03T12:01:00.000Z",
+      actor: { kind: "agent" as const, by: "worker" },
+      source: null,
+      about: [],
+      question: false,
+      text: "First follow-up",
+    },
+    {
+      id: "post-2",
+      seq: 3,
+      task: "t-refunds",
+      kind: "comment" as const,
+      at: "2026-12-03T12:02:00.000Z",
+      actor: { kind: "agent" as const, by: "worker" },
+      source: null,
+      about: [],
+      question: false,
+      text: "Second follow-up still unrecorded",
+    },
+  ];
+  const text = handoverText([open], { now, posts });
+  expect(text).not.toContain("Before commitment opened");
+  expect(text).not.toContain("new on its Task: post-1");
+  expect(text).toContain("new on its Task: post-2");
+  expect(text).toContain("Second follow-up still unrecorded");
+});

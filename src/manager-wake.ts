@@ -264,6 +264,7 @@ const lockOf = (project: string) => {
 };
 
 export type WakeOutcome = "woke" | "held" | "paused" | "quiet" | "gone";
+export type DetailedWakeOutcome = WakeOutcome | "out_of_usage" | "not_running";
 
 const launchModel = (choice: AgentChoice) =>
   choice.model === DEFAULT_MODEL
@@ -344,13 +345,18 @@ const judgedCause = (choice: Choice, live: ManagerTerminal) => {
 };
 
 // WARNING: one wake at a time per Project, so two triggers cannot deliver the same held items twice.
-export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy, words?: string) =>
+export const wakeManagerDetailed = (
+  env: PluginEnv,
+  project: string,
+  by: ManagerWokenBy,
+  words?: string,
+) =>
   lockOf(project)
     .withPermits(1)(
       Effect.gen(function* () {
         const record = yield* readProject(project);
         if (record === null || isArchived(record)) {
-          const gone: WakeOutcome = "gone";
+          const gone: DetailedWakeOutcome = "gone";
           return gone;
         }
         yield* recall(env.stateDir, project);
@@ -365,9 +371,18 @@ export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy,
             ? choice.firstOut
             : undefined;
         yield* remember(project, { outOfUsage });
+        if (policy.paused === true) {
+          const paused: DetailedWakeOutcome = "paused";
+          return paused;
+        }
         if (outOfUsage !== undefined) {
-          const waits: WakeOutcome = "held";
+          const waits: DetailedWakeOutcome = "out_of_usage";
           return waits;
+        }
+        if (by === "rotate" && live === undefined) {
+          yield* remember(project, { pending: undefined });
+          const stopped: DetailedWakeOutcome = "not_running";
+          return stopped;
         }
         const judged =
           live === undefined || choice === null ? undefined : judgedCause(choice, live);
@@ -381,8 +396,8 @@ export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy,
         if (pending === "setting" && asked === undefined) {
           yield* remember(project, { pending: undefined });
         }
-        const outcome =
-          asked === undefined || policy.paused === true
+        const outcome: DetailedWakeOutcome =
+          asked === undefined
             ? yield* decide(project, by, policy, held.items, live)
             : busy(live?.status)
               ? "held"
@@ -396,10 +411,17 @@ export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy,
     )
     .pipe(
       Effect.catchCause((cause) => {
-        const failed: WakeOutcome = "held";
+        const failed: DetailedWakeOutcome = "held";
         return Effect.as(Effect.logWarning("a Manager's wake failed", cause), failed);
       }),
     );
+
+export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy, words?: string) =>
+  Effect.map(wakeManagerDetailed(env, project, by, words), (outcome) => {
+    const mapped: WakeOutcome =
+      outcome === "out_of_usage" || outcome === "not_running" ? "held" : outcome;
+    return mapped;
+  });
 
 const decide = Effect.fn("ManagerWake.decide")(function* (
   project: string,
@@ -591,8 +613,13 @@ export const rotateManager = Effect.fn("ManagerWake.rotateManager")(function* (
   cause: "asked" | "setting",
 ) {
   yield* recall(env.stateDir, project);
+  const previous = memos.get(project)?.pending;
   yield* remember(project, { pending: cause });
-  return yield* wakeManager(env, project, "rotate");
+  const outcome = yield* wakeManagerDetailed(env, project, "rotate");
+  if (cause === "asked" && outcome === "out_of_usage") {
+    yield* remember(project, { pending: previous });
+  }
+  return outcome;
 });
 
 const DAY = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" });

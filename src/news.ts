@@ -1,6 +1,6 @@
 // WARNING: a send is not a receipt: an item stays pending until the conversation itself says otherwise.
 import * as Arr from "effect/Array";
-import { Effect, FileSystem, Path, Schema, flow, Result } from "effect";
+import { Effect, FileSystem, Path, Schema, Semaphore, flow, Result } from "effect";
 import { Escalation, NEWS_BATCH, NewsReceipt, Significance, newsItemText } from "./board-model";
 import type { NewsBatch } from "./board-model";
 import { appendJournal, readJournal } from "./journal";
@@ -114,23 +114,38 @@ export function uncertain(lines: ReadonlyArray<Line>, conversation = NATIVE) {
   );
 }
 
+const fileLocks = new Map<string, Semaphore.Semaphore>();
+const lockFor = (file: string) => {
+  let lock = fileLocks.get(file);
+  if (lock === undefined) {
+    lock = Semaphore.makeUnsafe(1);
+    fileLocks.set(file, lock);
+  }
+  return lock;
+};
+let trimSeq = 0;
+
 // WARNING: deduplicated here too, since a restart re-noticing a halt must not queue it twice.
 export const append = Effect.fn("News.append")(function* (
   file: string,
   item: Omit<Item, "at" | "significance"> & { readonly significance?: Significance },
 ) {
-  const lines = yield* read(file);
-  if (Arr.some(live(lines), (known) => known.item.key === item.key)) {
-    return false;
-  }
-  yield* appendJournal(file, LineJson, {
-    kind: "item",
-    significance: "routine",
-    ...item,
-    at: yield* nowIso,
-  }).pipe(Effect.orDie);
-  yield* trim(file);
-  return true;
+  return yield* lockFor(file).withPermits(1)(
+    Effect.gen(function* () {
+      const lines = yield* read(file);
+      if (Arr.some(live(lines), (known) => known.item.key === item.key)) {
+        return false;
+      }
+      yield* appendJournal(file, LineJson, {
+        kind: "item",
+        significance: "routine",
+        ...item,
+        at: yield* nowIso,
+      }).pipe(Effect.orDie);
+      yield* trim(file);
+      return true;
+    }),
+  );
 });
 
 export const settle = Effect.fn("News.settle")(function* (
@@ -140,27 +155,35 @@ export const settle = Effect.fn("News.settle")(function* (
   conversation: string,
   note?: string,
 ) {
-  const at = yield* nowIso;
-  const line: Line =
-    note === undefined
-      ? { kind: as, key, conversation, at }
-      : { kind: as, key, conversation, at, note };
-  yield* appendJournal(file, LineJson, line).pipe(Effect.orDie);
+  yield* lockFor(file).withPermits(1)(
+    Effect.gen(function* () {
+      const at = yield* nowIso;
+      const line: Line =
+        note === undefined
+          ? { kind: as, key, conversation, at }
+          : { kind: as, key, conversation, at, note };
+      yield* appendJournal(file, LineJson, line).pipe(Effect.orDie);
+    }),
+  );
 });
 
 export const supersede = Effect.fn("News.supersede")(function* (
   file: string,
   holds: (item: Item) => boolean,
 ) {
-  const gone = Arr.filter(live(yield* read(file)), (entry) => !holds(entry.item));
-  for (const { item } of gone) {
-    yield* appendJournal(file, LineJson, {
-      kind: "superseded",
-      key: item.key,
-      at: yield* nowIso,
-    }).pipe(Effect.orDie);
-  }
-  return gone.length;
+  return yield* lockFor(file).withPermits(1)(
+    Effect.gen(function* () {
+      const gone = Arr.filter(live(yield* read(file)), (entry) => !holds(entry.item));
+      for (const { item } of gone) {
+        yield* appendJournal(file, LineJson, {
+          kind: "superseded",
+          key: item.key,
+          at: yield* nowIso,
+        }).pipe(Effect.orDie);
+      }
+      return gone.length;
+    }),
+  );
 });
 
 const trim = Effect.fn("News.trim")(function* (file: string) {
@@ -169,9 +192,15 @@ const trim = Effect.fn("News.trim")(function* (file: string) {
   if (lines.length <= KEEP) {
     return;
   }
-  const kept = lines.slice(-KEEP);
+  const alive = new Set(Arr.map(live(lines), (entry) => entry.item.key));
+  const cutoff = lines.length - KEEP;
+  const kept = Arr.filter(lines, (line, index) => index >= cutoff || alive.has(line.key));
+  if (kept.length >= lines.length) {
+    return;
+  }
   const encode = flow(Schema.encodeResult(LineJson), Result.getOrThrow);
-  const tmp = `${file}.${process.pid}.tmp`;
+  trimSeq += 1;
+  const tmp = `${file}.${process.pid}.${trimSeq}.tmp`;
   yield* fs.writeFileString(
     tmp,
     Arr.join(

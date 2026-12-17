@@ -361,17 +361,20 @@ const remoteUrlsViaGit = (checkoutDir: string, remote: "origin" | "upstream") =>
 
 const matchingRemoteFor = (checkoutDir: string, named: string, project: string | null) =>
   Effect.gen(function* () {
+    const wanted = Str.toLowerCase(project ?? named);
     const matches = (urls: ReadonlyArray<string>) =>
       Arr.some(
         Arr.map(urls, projectFromRemote),
         (actual) =>
           actual !== null &&
           (project === null
-            ? pipe_(
-                actual,
-                Str.slice(Option.getOrElse(pipe_(actual, Str.indexOf("/")), () => -1) + 1),
-              ) === named
-            : actual === project),
+            ? Str.toLowerCase(
+                pipe_(
+                  actual,
+                  Str.slice(Option.getOrElse(pipe_(actual, Str.indexOf("/")), () => -1) + 1),
+                ),
+              ) === wanted
+            : Str.toLowerCase(actual) === wanted),
       );
 
     const info = yield* readGitCheckoutInfo(checkoutDir);
@@ -412,8 +415,9 @@ export const repositoryCheckout = Effect.fn("Projects.repositoryCheckout")(funct
   ) {
     return null;
   }
-  const project = projectFromRemote(pipe_(named, Str.replace(/\/+$/, "")));
-  const bare = project === null && /^[^/:\s]+(?:\/[^/:\s]+)+$/.test(named);
+  const trimmed = pipe_(named, Str.replace(/\/+$/, ""));
+  const project = projectFromRemote(trimmed);
+  const bare = project === null && /^[^/:\s]+(?:\/[^/:\s]+)+$/.test(trimmed);
   if (project === null && !bare) {
     return null;
   }
@@ -421,7 +425,7 @@ export const repositoryCheckout = Effect.fn("Projects.repositoryCheckout")(funct
   const checkouts = yield* checkoutsUnder(root.path);
   const matched = yield* Effect.forEach(
     checkouts,
-    (checkout) => matchingRemoteFor(checkout, named, project),
+    (checkout) => matchingRemoteFor(checkout, trimmed, project),
     { concurrency: REMOTES_CONCURRENCY },
   );
   const found = Arr.filter(

@@ -677,7 +677,12 @@ export const projectBacklog = Effect.fn("Backlog.project")(function* (
     return yield* linearSource(env, project.id, project.linear, after, taskRuns, suggest);
   }
   if (project.repository !== undefined) {
-    return yield* issuesSource(env, project.repository, project.forge ?? "github");
+    const forge =
+      project.forge ??
+      (yield* forgeOfRepository(env, project.repository).pipe(
+        Effect.map((found) => (found.ok ? found.forge.name : "github")),
+      ));
+    return yield* issuesSource(env, project.repository, forge);
   }
   const returned: ProjectBacklog = {
     source: null,
@@ -736,7 +741,13 @@ export const notCurrent = Effect.fn("Backlog.notCurrent")(function* (
         false,
       ).pipe(
         Effect.flatMap((items) => judgedWith(env, items, taskRuns)),
-        Effect.map(Arr.zipWith(kept, (one, issue) => ({ id: issue.id, waits: one.waits }))),
+        Effect.map(
+          Arr.zipWith(kept, (one, issue) => ({
+            id: issue.id,
+            verdict: one.item.finished?.verdict,
+            why: one.waits ?? one.item.finished?.why ?? "no linked Task",
+          })),
+        ),
       );
     }),
     Effect.result,
@@ -748,9 +759,9 @@ export const notCurrent = Effect.fn("Backlog.notCurrent")(function* (
     const found = Arr.findFirst(checked.success, (one) => one.id === action.issue);
     return Option.isNone(found)
       ? [`${action.identifier} is no longer in the Project`]
-      : found.value.waits === undefined
+      : found.value.verdict === "finished"
         ? []
-        : [`${action.identifier} is no longer finished: ${found.value.waits}`];
+        : [`${action.identifier} is no longer finished: ${found.value.why}`];
   });
   return gone.length === 0 ? undefined : `${Arr.join(gone, "; ")}; nothing was moved`;
 });

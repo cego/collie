@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { Effect, FileSystem, Option, Schema } from "effect";
 import { readAudit } from "../src/audit";
 import { connect } from "../src/host";
+import { sharedNamed } from "../src/project-model";
 import { registerAgent } from "../src/registry";
 import { memoryRecords } from "./support/effect";
 import { recordsAt } from "./support/records";
@@ -263,3 +264,33 @@ test("the CLI, an agent's collie_do and Desktop's act give the same answer, and 
       }),
     [],
   ));
+
+test("sharedNamed ignores archived Projects and still matches active Projects case-insensitively", () => {
+  const archived = {
+    repository: "github.com/cego/shop",
+    archived_at: "2026-12-01T00:00:00.000Z",
+    shared_branches: [
+      {
+        name: "Old",
+        branch: "feature/archived-only",
+        created_at: "2026-11-01T00:00:00.000Z",
+        by: "human",
+      },
+    ],
+  };
+  const live = {
+    repository: "github.com/CEGO/Shop",
+    shared_branches: [
+      {
+        name: "Live",
+        branch: "feature/live-only",
+        created_at: "2026-12-01T00:00:00.000Z",
+        by: "human",
+      },
+    ],
+  };
+  expect(sharedNamed([archived, live], "github.com/cego/shop", "feature/archived-only")).toBeNull();
+  expect(sharedNamed([archived, live], "github.com/cego/shop", "feature/live-only")?.name).toBe(
+    "Live",
+  );
+});

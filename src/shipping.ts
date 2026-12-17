@@ -6,9 +6,15 @@ export type ShippingAction = typeof ShippingAction.Type;
 export const SHIP_GRANTS = ["merge_default", "release", "stage"] as const;
 export const ShipGrant = Schema.Literals(SHIP_GRANTS);
 export type ShipGrant = typeof ShipGrant.Type;
-export const shipGrantOf = (action: ShippingAction) => {
-  const grant: ShipGrant =
-    action === "merge" ? "merge_default" : action === "stage" ? "stage" : "release";
+export const shipGrantOf = (action: ShippingAction, shared = false) => {
+  const grant: ShipGrant | "merge_shared" =
+    action === "merge"
+      ? shared
+        ? "merge_shared"
+        : "merge_default"
+      : action === "stage"
+        ? "stage"
+        : "release";
   return grant;
 };
 
