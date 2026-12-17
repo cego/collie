@@ -157,6 +157,7 @@ const RED = new Set([
   "ERROR",
   "TIMED_OUT",
   "CANCELLED",
+  "STALE",
   "ACTION_REQUIRED",
   "STARTUP_FAILURE",
 ]);
@@ -168,13 +169,20 @@ export function rollupChecks(rollup: typeof Rollup.Type | null | undefined) {
     const returned: ForgeChecks = { state: "none" };
     return returned;
   }
-  const verdicts = Arr.map(checks, (one) => ({
+  const all = Arr.map(checks, (one) => ({
     name: one.name ?? one.context ?? "a check",
     url: one.detailsUrl ?? one.targetUrl,
     said:
       one.conclusion ??
       (one.status != null && one.status !== "COMPLETED" ? "PENDING" : (one.state ?? "PENDING")),
   }));
+  const active = new Set(
+    Arr.map(
+      Arr.filter(all, (one) => one.said !== "STALE"),
+      (one) => one.name,
+    ),
+  );
+  const verdicts = Arr.filter(all, (one) => one.said !== "STALE" || !active.has(one.name));
   const red = Option.getOrUndefined(Arr.findFirst(verdicts, (one) => RED.has(one.said)));
   const waiting = Option.getOrUndefined(Arr.findFirst(verdicts, (one) => !GREEN.has(one.said)));
   const result: ForgeChecks =
@@ -235,6 +243,48 @@ const PanelData = Schema.Struct({
               }),
             ),
           ),
+          reviews: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                totalCount: Schema.optionalKey(Schema.Finite),
+                nodes: Schema.optionalKey(
+                  Schema.Array(
+                    Schema.Struct({
+                      databaseId: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+                      body: Schema.optionalKey(Schema.String),
+                    }),
+                  ),
+                ),
+              }),
+            ),
+          ),
+          reviewThreads: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({
+                nodes: Schema.optionalKey(
+                  Schema.Array(
+                    Schema.Struct({
+                      isResolved: optionalFlag,
+                      comments: Schema.optionalKey(
+                        Schema.NullOr(
+                          Schema.Struct({
+                            nodes: Schema.optionalKey(
+                              Schema.Array(
+                                Schema.Struct({
+                                  databaseId: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+                                  body: Schema.optionalKey(Schema.String),
+                                }),
+                              ),
+                            ),
+                          }),
+                        ),
+                      ),
+                    }),
+                  ),
+                ),
+              }),
+            ),
+          ),
           updatedAt: optionalText,
           url: optionalText,
           autoMergeRequest: Schema.optionalKey(Schema.NullOr(Schema.Struct({}))),
@@ -270,7 +320,10 @@ const PANEL = `query($owner: String!, $name: String!, $number: Int!, $after: Str
     pullRequest(number: $number) {
       title state isDraft author { login } assignees(first: 100) { nodes { login } }
       headRefName isCrossRepository baseRefName headRefOid mergeCommit { oid } mergedAt mergedBy { login }
-      reviewDecision comments(last: 100) { totalCount nodes { databaseId body } } updatedAt url autoMergeRequest { enabledAt }
+      reviewDecision comments(last: 100) { totalCount nodes { databaseId body } }
+      reviews(last: 100) { totalCount nodes { databaseId body } }
+      reviewThreads(last: 100) { nodes { isResolved comments(last: 100) { nodes { databaseId body } } } }
+      updatedAt url autoMergeRequest { enabledAt }
       mergeable mergeStateStatus
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: $after) {
         nodes { __typename ... on CheckRun { name detailsUrl status conclusion } ... on StatusContext { context targetUrl state } }
@@ -359,14 +412,37 @@ function details(ref: MrRef, cwd: string) {
         pipeline: checks.state === "none" ? "" : checks.state,
         checks,
         approvals: APPROVALS.get(pull.reviewDecision ?? "") ?? "",
-        unresolved: false,
-        notes: pull.comments?.totalCount ?? 0,
-        ...(pull.comments?.nodes !== undefined && {
-          comments: Arr.flatMap(pull.comments.nodes, (one) =>
-            one.databaseId === undefined || one.databaseId === null
-              ? []
-              : [{ id: String(one.databaseId), body: one.body ?? "" }],
-          ),
+        unresolved: Arr.some(pull.reviewThreads?.nodes ?? [], (one) => one.isResolved === false),
+        notes:
+          (pull.comments?.totalCount ?? 0) +
+          Arr.reduce(
+            pull.reviewThreads?.nodes ?? [],
+            0,
+            (sum, one) => sum + (one.comments?.nodes?.length ?? 0),
+          ) +
+          Arr.filter(pull.reviews?.nodes ?? [], (one) => (one.body ?? "") !== "").length,
+        ...((pull.comments?.nodes !== undefined ||
+          pull.reviewThreads?.nodes !== undefined ||
+          pull.reviews?.nodes !== undefined) && {
+          comments: [
+            ...Arr.flatMap(pull.comments?.nodes ?? [], (one) =>
+              one.databaseId === undefined || one.databaseId === null
+                ? []
+                : [{ id: String(one.databaseId), body: one.body ?? "" }],
+            ),
+            ...Arr.flatMap(pull.reviewThreads?.nodes ?? [], (thread) =>
+              Arr.flatMap(thread.comments?.nodes ?? [], (one) =>
+                one.databaseId === undefined || one.databaseId === null
+                  ? []
+                  : [{ id: String(one.databaseId), body: one.body ?? "" }],
+              ),
+            ),
+            ...Arr.flatMap(pull.reviews?.nodes ?? [], (one) =>
+              one.databaseId === undefined || one.databaseId === null || (one.body ?? "") === ""
+                ? []
+                : [{ id: String(one.databaseId), body: one.body ?? "" }],
+            ),
+          ],
         }),
         headSha: pipe(head, Str.slice(0, 7)),
         head,
@@ -1595,12 +1671,15 @@ const Statuses = Schema.Array(
 const Compare = Schema.Struct({ status: Schema.String });
 const RunState = Schema.Struct({ status: Schema.String, conclusion: optionalText });
 
+const isProduction = (name: string) =>
+  /^(?:.+[-_/ ])?(?:prod|production)(?:[-_/ ].+)?$/i.test(name);
+const isStaging = (name: string) => /^(?:.+[-_/ ])?(?:stage|staging)(?:[-_/ ].+)?$/i.test(name);
+
 function tierOf(environment: string, production: boolean) {
-  const name = Str.toLowerCase(environment);
-  if (production || name === "production" || name === "prod") {
+  if (production || isProduction(environment)) {
     return "production";
   }
-  if (name === "staging" || name === "stage") {
+  if (isStaging(environment)) {
     return "staging";
   }
   return null;
@@ -1773,8 +1852,6 @@ function releasedIn(ref: MrRef, mergedSha: string, cwd: string) {
   });
   return returned;
 }
-
-const isStaging = (name: string) => /^(?:.+[-_/ ])?(?:stage|staging)(?:[-_/ ].+)?$/i.test(name);
 
 function stagingEnvironments<R>(
   ref: MrRef,

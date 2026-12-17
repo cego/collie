@@ -2137,6 +2137,146 @@ test("a status context's state counts as a check run's conclusion does", () => {
   });
 });
 
+test("GitHub rollupChecks classifies STALE check runs without spinning as running forever", () => {
+  expect(
+    rollupChecks([{ name: "ci/build", status: "COMPLETED", conclusion: "STALE" }]),
+  ).toEqual({ state: "failed", name: "ci/build" });
+  expect(
+    rollupChecks([
+      { name: "ci/build", status: "COMPLETED", conclusion: "STALE" },
+      { name: "ci/build", status: "COMPLETED", conclusion: "SUCCESS" },
+    ]),
+  ).toEqual({ state: "passed" });
+  expect(
+    rollupChecks([
+      { name: "ci/build", status: "COMPLETED", conclusion: "STALE" },
+      { name: "ci/build", status: "IN_PROGRESS", conclusion: null },
+    ]),
+  ).toEqual({ state: "running" });
+});
+
+test("GitHub details reads inline review thread comments, review bodies, and unresolved status", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const unresolvedPanel = yield* against(
+        "github",
+        model("github", {
+          mrs: [
+            mr("github", {
+              comments: [
+                { id: 41, author: "ann", at: "2026-11-11T09:00:00Z", body: "General note." },
+                {
+                  id: 70,
+                  author: "bob",
+                  at: "2026-11-11T09:05:00Z",
+                  body: "Inline fix needed.",
+                  thread: "70",
+                  file: "src/app.ts",
+                  line: 12,
+                },
+              ],
+              reviews: [
+                {
+                  id: 90,
+                  author: "carol",
+                  state: "CHANGES_REQUESTED",
+                  body: "Please address the inline comment.",
+                  at: "2026-11-11T09:06:00Z",
+                },
+                {
+                  id: 91,
+                  author: "dave",
+                  state: "APPROVED",
+                  body: "",
+                  at: "2026-11-11T09:07:00Z",
+                },
+              ],
+            }),
+          ],
+        }),
+        (run) => FORGES.github.details(ref("github"), "/w", run),
+      );
+      expect(unresolvedPanel._tag).toBe("Details");
+      if (unresolvedPanel._tag === "Details") {
+        expect(unresolvedPanel.unresolved).toBe(true);
+        expect(unresolvedPanel.comments).toEqual([
+          { id: "41", body: "General note." },
+          { id: "70", body: "Inline fix needed." },
+          { id: "90", body: "Please address the inline comment." },
+        ]);
+      }
+
+      const resolvedPanel = yield* against(
+        "github",
+        model("github", {
+          mrs: [
+            mr("github", {
+              comments: [
+                {
+                  id: 70,
+                  author: "bob",
+                  at: "2026-11-11T09:05:00Z",
+                  body: "Inline fix needed.",
+                  thread: "70",
+                  file: "src/app.ts",
+                  line: 12,
+                },
+              ],
+              resolved: ["70"],
+            }),
+          ],
+        }),
+        (run) => FORGES.github.details(ref("github"), "/w", run),
+      );
+      expect(resolvedPanel._tag === "Details" && resolvedPanel.unresolved).toBe(false);
+    }),
+  ));
+
+test("GitHub liveTier and deployed classify compound production and staging environment names", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const stageModel = model("github", {
+        environments: [{ name: "stage-web", tier: "other", deployed: MERGED }],
+      });
+      expect(
+        yield* against("github", stageModel, (run) =>
+          FORGES.github.liveTier(ref("github"), MERGED, "/w", run),
+        ),
+      ).toBe("staging");
+      expect(
+        yield* against("github", stageModel, (run) =>
+          FORGES.github.deployed(ref("github"), "staging", "/w", run),
+        ),
+      ).toEqual({ ok: true, sha: MERGED });
+
+      const prodModel = model("github", {
+        environments: [{ name: "prod-eu", tier: "other", deployed: MERGED }],
+      });
+      expect(
+        yield* against("github", prodModel, (run) =>
+          FORGES.github.liveTier(ref("github"), MERGED, "/w", run),
+        ),
+      ).toBe("production");
+      expect(
+        yield* against("github", prodModel, (run) =>
+          FORGES.github.deployed(ref("github"), "production", "/w", run),
+        ),
+      ).toEqual({ ok: true, sha: MERGED });
+
+      const unrelated = model("github", {
+        environments: [
+          { name: "product-docs", tier: "other", deployed: MERGED },
+          { name: "backstage", tier: "other", deployed: MERGED },
+        ],
+      });
+      expect(
+        yield* against("github", unrelated, (run) =>
+          FORGES.github.liveTier(ref("github"), MERGED, "/w", run),
+        ),
+      ).toBe(null);
+    }),
+  ));
+
 test("each fake answers the same on PATH, logs what it got, and keeps what was posted", () =>
   runEffect(
     Effect.gen(function* () {
