@@ -1,15 +1,11 @@
+import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Layer } from "effect";
 import type { Scope } from "effect";
 import { Agents, agentsLayer } from "../src/agents";
 import { HOLD, STOP } from "../src/controls";
 import { cancelQueued, keepQueued, readQueue } from "../src/delivery-queue";
-import {
-  Registry,
-  foundationLayer,
-  registryLayer,
-  runDir,
-} from "../src/engine";
+import { Registry, foundationLayer, registryLayer, runDir } from "../src/engine";
 import type { HostServices } from "../src/engine";
 import { Herdr } from "../src/herdr";
 import { launchDir, recordLaunch } from "../src/launches";
@@ -94,12 +90,10 @@ test("control(HOLD, set: false) works on a stopped non-terminal Run and resume r
         yield* registry.control({ runId, control: STOP, set: true });
         expect((yield* registry.view(runId))?.controls).toEqual([HOLD, STOP]);
 
-        // Releasing HOLD on a stopped non-terminal Run succeeds instead of failing as "finished Run".
         const released = yield* registry.control({ runId, control: HOLD, set: false });
         expect(released.applied).toBe(true);
         expect((yield* registry.view(runId))?.controls).toEqual([STOP]);
 
-        // Re-hold while stopped, then resume -> resume reports that HOLD is still active.
         yield* registry.control({ runId, control: STOP, set: false });
         yield* registry.control({ runId, control: HOLD, set: true });
         yield* registry.control({ runId, control: STOP, set: true });
@@ -107,7 +101,6 @@ test("control(HOLD, set: false) works on a stopped non-terminal Run and resume r
         expect(resumed.applied).toBe(true);
         expect(resumed.detail).toContain("still held");
 
-        // On a terminal Run, control(HOLD, set: false) refuses BEFORE mutating step-steering.json.
         const plain = yield* registry.load(`${fixtures}/plain.workflow.ts`);
         const { runId: doneId } = yield* registry.start({
           generation: plain,
@@ -130,7 +123,6 @@ test("control(HOLD, set: false) works on a stopped non-terminal Run and resume r
           registry.control({ runId: doneId, control: HOLD, set: false }),
         );
         expect(refused._tag).toBe("Failure");
-        // step-steering.json must remain unmutated when refusal triggers.
         expect((yield* readStepSteering(runDir(env().stateDir, doneId))).reached?.step).toBe(
           "step-x",
         );
@@ -154,12 +146,10 @@ test("delivery queue settles gone-agent entries, preserves FIFO order, and suppo
           result: null,
         });
 
-        // cancelQueued removes pending step-note entry so withdrawNote stops queued delivery.
         expect(yield* cancelQueued(qDir, "req-1")).toBe(true);
         expect(yield* readQueue(qDir)).toEqual([]);
         expect(yield* cancelQueued(qDir, "req-1")).toBe(false);
 
-        // Gone-agent queued entry is settled with terminal result instead of retrying forever.
         yield* recordLaunch({
           agent: "agent-gone",
           output: `${qDir}/out.json`,
@@ -191,7 +181,6 @@ test("delivery queue settles gone-agent entries, preserves FIFO order, and suppo
         const after = yield* readQueue(qDir);
         expect(after[0]?.result).toMatchObject({ delivered: false, gone: true });
 
-        // FIFO ordering: a newer steer for the same agent queues behind an earlier pending entry.
         yield* keepQueued(qDir, {
           runId: "r-queue",
           request: "req-m1",
@@ -209,7 +198,7 @@ test("delivery queue settles gone-agent entries, preserves FIFO order, and suppo
         expect(second.queued).toBe(true);
         expect(second.detail).toContain("in order");
         const ordered = yield* readQueue(qDir);
-        expect(ordered.map((one) => one.request)).toEqual(["req-gone", "req-m1", "req-m2"]);
+        expect(Arr.map(ordered, (one) => one.request)).toEqual(["req-gone", "req-m1", "req-m2"]);
       }),
     ),
   ));

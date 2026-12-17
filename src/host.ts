@@ -165,12 +165,7 @@ import { readUsage } from "./usage-ledger";
 import { removedNotice, scrub, scrubJson } from "./redact";
 import { readMetrics } from "./metrics";
 import { readCards } from "./cards";
-import {
-  CheckProcesses,
-  endAllWithin,
-  hostCheckProcesses,
-  runningChecks,
-} from "./check-processes";
+import { CheckProcesses, endAllWithin, hostCheckProcesses, runningChecks } from "./check-processes";
 import { WorkSlice } from "./work-slice";
 import type { CheckProcessesApi, Leftover, LeftoverEnd } from "./check-processes";
 import { readDrift } from "./drift";
@@ -3399,7 +3394,6 @@ export const frontDoorHandlers = (
         env,
         herdr,
         bun,
-        sweepers,
         manualSweepers,
         listed,
         changed,
@@ -3823,7 +3817,8 @@ export const frontDoorHandlers = (
         const rawOwnRepo = own === null ? yield* projectHere(view.cwd, shell) : mrIdProject(own);
         const ownRepo = rawOwnRepo === null ? null : Str.toLowerCase(rawOwnRepo);
         const targetMrRef = mrOf(factsOfView(dir, target));
-        const targetMr = targetMrRef === null ? null : yield* mrIdIn(targetMrRef, target.cwd, shell);
+        const targetMr =
+          targetMrRef === null ? null : yield* mrIdIn(targetMrRef, target.cwd, shell);
         const rawTargetRepo =
           targetMr === null ? yield* projectHere(target.cwd, shell) : mrIdProject(targetMr);
         const targetRepo = rawTargetRepo === null ? null : Str.toLowerCase(rawTargetRepo);
@@ -4533,10 +4528,7 @@ export const frontDoorHandlers = (
             Effect.andThen(known(runId), withdrawStepNote(runDir(dir, runId), note)).pipe(
               Effect.flatMap((removed) =>
                 removed
-                  ? cancelQueued(launchDir(dir, runId), note).pipe(
-                      Effect.ignore,
-                      Effect.as(true),
-                    )
+                  ? cancelQueued(launchDir(dir, runId), note).pipe(Effect.ignore, Effect.as(true))
                   : Effect.fail(
                       new HostRefused({
                         reason: `Note ${note} has already been read or is absent`,
@@ -6279,8 +6271,8 @@ export const frontDoorHandlers = (
                   const handoff =
                     targetView === null
                       ? undefined
-                      : (yield* successorOn(targetView, kept.ref)) ??
-                        (yield* localSuccessorOn(targetView, kept.ref));
+                      : ((yield* successorOn(targetView, kept.ref)) ??
+                        (yield* localSuccessorOn(targetView, kept.ref)));
                   const plain: Disposition = {
                     at: yield* nowIso,
                     by: actorName({ ...whoOf(client), requestId: request }),
@@ -6817,24 +6809,25 @@ const installationOf = Effect.fn("Host.installationOf")(function* (dir: string) 
   return made;
 });
 
-export const onLeftoversRun = (dir: string) => (leftover: Leftover, outcome: LeftoverEnd, line: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const marker = yield* verifyingOf(leftover.run);
-    if (
-      outcome !== "still running" &&
-      marker !== null &&
-      marker.name === leftover.name &&
-      (leftover.pass === null || marker.pass === leftover.pass)
-    ) {
-      yield* RunRecords.use((records) => records.setControl(VERIFYING, leftover.run, null));
-    }
-    const at = runDir(dir, leftover.run);
-    if (!(yield* fs.exists(at).pipe(Effect.orElseSucceed(() => false)))) {
-      return;
-    }
-    yield* appendLog(at, line).pipe(Effect.ignore);
-  });
+export const onLeftoversRun =
+  (dir: string) => (leftover: Leftover, outcome: LeftoverEnd, line: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const marker = yield* verifyingOf(leftover.run);
+      if (
+        outcome !== "still running" &&
+        marker !== null &&
+        marker.name === leftover.name &&
+        (leftover.pass === null || marker.pass === leftover.pass)
+      ) {
+        yield* RunRecords.use((records) => records.setControl(VERIFYING, leftover.run, null));
+      }
+      const at = runDir(dir, leftover.run);
+      if (!(yield* fs.exists(at).pipe(Effect.orElseSucceed(() => false)))) {
+        return;
+      }
+      yield* appendLog(at, line).pipe(Effect.ignore);
+    });
 
 // WARNING: a crash, forced exit or unclaimed handover can leave VERIFYING after RUNNING_CHECK is gone.
 const endStaleVerifying = Effect.gen(function* () {
@@ -7059,7 +7052,6 @@ const stopSaid = StopReason.$match({
 
 const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
     const grace = yield* stopGrace;
     const flush = yield* logFlush;
     const stopping = yield* Deferred.make<StopReason>();
@@ -7148,11 +7140,13 @@ const handOverAsked = (dir: string) => {
 // WARNING: Written synchronously in the signal handler so host.handed-over always exists before host.lock is released.
 const writeHandedOverSync = (dir: string, payload: Schema.Schema.Type<typeof HandedOverJson>) => {
   try {
-    const text = Schema.encodeSync(HandedOverJson)(payload);
-    writeFileSync(`${handedOverOf(dir)}.new`, text);
-    renameSync(`${handedOverOf(dir)}.new`, handedOverOf(dir));
+    const encoded = Schema.encodeResult(HandedOverJson)(payload);
+    if (encoded._tag === "Success") {
+      writeFileSync(`${handedOverOf(dir)}.new`, encoded.success);
+      renameSync(`${handedOverOf(dir)}.new`, handedOverOf(dir));
+    }
   } catch {
-    // Best-effort inside signal handler; if persistence fails, new host sweeps checks normally.
+    return;
   }
 };
 

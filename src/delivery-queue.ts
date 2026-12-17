@@ -77,10 +77,7 @@ export const cancelQueued = (dir: string, request: string) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const before = yield* readQueue(dir);
-      const target = Arr.findFirst(
-        before,
-        (one) => one.request === request && one.result === null,
-      );
+      const target = Arr.findFirst(before, (one) => one.request === request && one.result === null);
       if (Option.isNone(target)) {
         return false;
       }

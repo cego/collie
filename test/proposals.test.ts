@@ -729,12 +729,10 @@ test("a confirmed proposal that crashed mid-step requires reconciliation and res
       yield* stepSettled(file, proposal.id, 0, "applied", "step 0");
       yield* stepStarted(file, proposal.id, 1);
 
-      // Before reconciling step 1, confirming again refuses with reconcile_required (not not_pending).
       expect(
         yield* confirm(file, proposal.id, proposal.content_hash, board, new Map()),
       ).toMatchObject({ refused: "reconcile_required" });
 
-      // After reconciling step 1, confirming resumes with settledSteps for 0 & 1 and no duplicate confirmed line.
       expect(yield* reconcileStep(file, proposal.id, 1, "applied", human)).toMatchObject({
         refused: null,
       });
@@ -747,7 +745,6 @@ test("a confirmed proposal that crashed mid-step requires reconciliation and res
       expect(resumed.settledSteps?.get(1)?.state).toBe("applied");
       expect(resumed.settledSteps?.has(2)).toBe(false);
 
-      // Once step 2 settles, confirming again is refused as not_pending.
       yield* stepStarted(file, proposal.id, 2);
       yield* stepSettled(file, proposal.id, 2, "applied", "step 2");
       expect(

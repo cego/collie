@@ -411,7 +411,12 @@ const remainingAfterCrash = (
     if (steps[index]?.kind === "ask_human") {
       return false;
     }
-    if (done.state === "skipped" && !Str.startsWith("reconciled as ")(done.note) && done.note !== LEFT_AS_IT_IS && done.note !== "after_failure") {
+    if (
+      done.state === "skipped" &&
+      !Str.startsWith("reconciled as ")(done.note) &&
+      done.note !== LEFT_AS_IT_IS &&
+      done.note !== "after_failure"
+    ) {
       return false;
     }
   }
@@ -667,10 +672,11 @@ export function judgeConfirmation(
     for (const [run, version] of Rec.toEntries(found.intent_versions)) {
       const now = currentVersions.get(run);
       if (now !== undefined && now !== version) {
-        const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
-          refused: "intent_moved",
-          detail: `run ${run}'s Intent is v${now}, not v${version}`,
-        };
+        const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } =
+          {
+            refused: "intent_moved",
+            detail: `run ${run}'s Intent is v${now}, not v${version}`,
+          };
         return returned;
       }
     }

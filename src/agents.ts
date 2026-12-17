@@ -3837,7 +3837,7 @@ const makeAgents: (
               continue;
             }
             const sent = yield* steer({ ...queued, mode: "now" });
-            if (sent.queued === true) {
+            if ("queued" in sent && sent.queued === true) {
               blockedAgents.add(targetKey);
               if (sent.agent !== "") {
                 blockedAgents.add(sent.agent);

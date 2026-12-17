@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import { Duration, Effect, FileSystem, Layer } from "effect";
 import {
@@ -10,6 +11,7 @@ import { hostChecks, onLeftoversRun, writerLayer } from "../src/host";
 import { groupOf, startedOf } from "../src/processes";
 import { RUNNING_CHECK, RunRecords, runRecordsLayer } from "../src/run-records";
 import { StoreWrites } from "../src/store-writes";
+import { epochMs } from "../src/time";
 import { encodeVerifying, VERIFYING, verifyingOf } from "../src/verify";
 import { runEffect } from "./support/effect";
 
@@ -81,7 +83,7 @@ test("hostChecks clears stale local VERIFYING markers without a live RUNNING_CHE
       expect(yield* verifyingOf("run-stale-ci").pipe(Effect.provideContext(records))).toBeNull();
       expect(yield* verifyingOf("run-live").pipe(Effect.provideContext(records))).not.toBeNull();
       expect(
-        (yield* runningChecks.pipe(Effect.provideContext(records))).map((one) => one.run),
+        Arr.map(yield* runningChecks.pipe(Effect.provideContext(records)), (one) => one.run),
       ).toEqual(["run-live"]);
     }).pipe(Effect.scoped),
   ));
@@ -93,7 +95,6 @@ test("onLeftoversRun clears VERIFYING even when marker.started is newer than lef
       const state = yield* fs.makeTempDirectoryScoped({ prefix: "collie-leftover-verifying-" });
       const { records, runRecords } = yield* recordsFor(state);
 
-      // Claimed handover publishes a newer marker.started than the original leftover.started.
       yield* runRecords.setControl(
         VERIFYING,
         "run-claimed",
@@ -106,13 +107,13 @@ test("onLeftoversRun clears VERIFYING even when marker.started is newer than lef
           run: "run-claimed",
           name: "unit",
           pass: "check",
-          leader: { pid: 999999, started: "old", group: 999999 },
+          leader: { pid: 999_999, started: "old", group: 999_999 },
           recorded: true,
-          host: { pid: 999998, started: "old" },
-          started: Date.parse("2026-11-16T08:00:00.000Z"),
+          host: { pid: 999_998, started: "old" },
+          started: epochMs("2026-11-16T08:00:00.000Z"),
         },
-        "already exited",
-        "check unit already exited",
+        "already gone",
+        "check unit already gone",
       ).pipe(Effect.provideContext(records));
 
       expect(yield* verifyingOf("run-claimed").pipe(Effect.provideContext(records))).toBeNull();

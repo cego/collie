@@ -1,5 +1,4 @@
 import { syncerClock } from "./costs";
-import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
 import {
@@ -498,36 +497,40 @@ export const inputConnectionForges = (
   input: Readonly<Record<string, Schema.Json>>,
   gitlabHost?: string,
 ) => {
+  const diffFields: ReadonlyArray<string> = Arr.flatMap(Rec.toEntries(hints), ([field, strategy]) =>
+    strategy === "diff-target" ? [field] : [],
+  );
   const forges = new Set<"gitlab" | "github">(
-    Arr.flatMap(
-      Arr.filter(Rec.toEntries(hints), ([, strategy]) => strategy === "diff-target"),
-      ([field]) => {
-        const target = input[field];
-        if (!isText(target)) {
-          return [];
-        }
-        const single = parseMrTarget(target);
-        if (single !== null) {
-          return [forgeOfRef(single)];
-        }
-        const multi = mrSet(target);
-        if (multi === null || "unresolved" in multi) {
-          return [];
-        }
-        return Arr.flatMap(multi.mrs, (one) => {
-          const ref = parseMrTarget(one.target);
-          return ref === null ? [] : [forgeOfRef(ref)];
-        });
-      },
-    ),
+    Arr.flatMap(diffFields, (field) => {
+      const target = input[field];
+      if (!isText(target)) {
+        return [];
+      }
+      const single = parseMrTarget(target);
+      if (single !== null) {
+        return [forgeOfRef(single)];
+      }
+      const multi = mrSet(target);
+      if (multi === null || "unresolved" in multi) {
+        return [];
+      }
+      return Arr.flatMap(multi.mrs, (one) => {
+        const ref = parseMrTarget(one.target);
+        return ref === null ? [] : [forgeOfRef(ref)];
+      });
+    }),
   );
   if (forges.size === 0) {
+    const repoFields: ReadonlyArray<string> = Arr.flatMap(
+      Rec.toEntries(hints),
+      ([field, strategy]) => (strategy === "repository" ? [field] : []),
+    );
     const repo = Arr.findFirst(
-      Arr.filter(Rec.toEntries(hints), ([, strategy]) => strategy === "repository"),
-      ([field]) => isText(input[field]) && projectFromRemote(input[field]) !== null,
+      repoFields,
+      (field) => isText(input[field]) && projectFromRemote(input[field]) !== null,
     );
     if (Option.isSome(repo)) {
-      const value = input[repo.value[0]];
+      const value = input[repo.value];
       const project = isText(value) ? projectFromRemote(value) : null;
       const detected = project === null ? null : forgeOfProject(project, gitlabHost);
       if (detected?.ok) {
@@ -544,25 +547,29 @@ export const resolveConnectionIds = (
 ) => {
   const wantGitlab = forges.has("gitlab");
   const wantGithub = forges.has("github");
-  return [
-    ...new Set(
-      Arr.flatMap(Arr.filter(ids, Schema.is(ConnectionId)), (id) => {
+  const valid: ReadonlyArray<ConnectionId> = Arr.filter(ids, Schema.is(ConnectionId));
+  const resolved: ReadonlyArray<ConnectionId> = [
+    ...new Set<ConnectionId>(
+      Arr.flatMap(valid, (id) => {
         if (id === "gitlab") {
-          if (wantGitlab && wantGithub) {
-            return ["gitlab", "github"] as const;
-          }
-          if (wantGithub && !wantGitlab) {
-            return ["github"] as const;
-          }
-          return ["gitlab"] as const;
+          const picked: ReadonlyArray<ConnectionId> =
+            wantGitlab && wantGithub
+              ? ["gitlab", "github"]
+              : wantGithub && !wantGitlab
+                ? ["github"]
+                : ["gitlab"];
+          return picked;
         }
         if (id === "github" && wantGitlab && !wantGithub && Arr.contains(ids, "gitlab")) {
-          return [] as const;
+          const empty: ReadonlyArray<ConnectionId> = [];
+          return empty;
         }
-        return [id] as const;
+        const single: ReadonlyArray<ConnectionId> = [id];
+        return single;
       }),
     ),
   ];
+  return resolved;
 };
 
 // WARNING: a placement may have changed things outside Collie, which nothing here can prove either way.
@@ -7364,7 +7371,9 @@ export const hostLayer: (options: {
             if (outcome._tag === "Merged" && mr !== null) {
               const rawGrant = yield* runRecords.fact(asked.runId, GRANTED_MERGE_GO);
               const granted =
-                rawGrant === null ? null : Option.getOrNull(decodeGrantedMergeGoWithBranches(rawGrant));
+                rawGrant === null
+                  ? null
+                  : Option.getOrNull(decodeGrantedMergeGoWithBranches(rawGrant));
               const grantedBranch = granted?.branches?.[mr] ?? granted?.branch;
               if (
                 granted !== null &&
@@ -7579,7 +7588,9 @@ export const hostLayer: (options: {
               task !== null &&
               (owner.installation !== startedBy.installation || owner.id !== startedBy.id)
             ) {
-              return deny("the Task was moved to another Project since its Manager started this Run");
+              return deny(
+                "the Task was moved to another Project since its Manager started this Run",
+              );
             }
             const here = yield* hostInstallation(dir);
             if (here === null || owner.installation !== here) {
@@ -13058,9 +13069,7 @@ const makeRegistry: (
         facts.review = yield* Context.get(hostServices, Host).reviewFix(runId, facts.diffTarget);
       } else {
         const target = facts.diffTarget;
-        const synced = yield* syncedReview(target, offerCwd).pipe(
-          Effect.provideContext(bun),
-        );
+        const synced = yield* syncedReview(target, offerCwd).pipe(Effect.provideContext(bun));
         if (synced === null) {
           unread = target;
         } else {

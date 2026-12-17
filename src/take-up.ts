@@ -25,6 +25,7 @@ const resumeTarget = (
     while (cur.parent !== null && !seen.has(cur.parent)) {
       const parentId = cur.parent;
       // WARNING: only walk up to a parent actively awaiting this child via Children.result, never across independent offer/--parent children.
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Walks parent pointers one hop at a time; each hop discovers the next parent id.
       const awaited = yield* records.controlsOf(AWAITED, parentId);
       if (!Arr.some(awaited, (row) => row.key === cur.runId)) {
         break;
