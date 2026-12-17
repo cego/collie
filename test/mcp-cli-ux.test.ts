@@ -211,9 +211,9 @@ test("collie_do does not inject board selection into non-Run actions, collie_run
       const badHold = yield* callTool(env, "collie_hold", { task: "no-such-task" });
       expect(badHold).toContain('No Task "no-such-task"');
 
-      yield* writeConfigValue(world.config, "projects_root", world.home).pipe(Effect.orDie);
+      yield* writeConfigValue(world.config, "projects.root", world.home).pipe(Effect.orDie);
       const resolvedRoot = yield* workspaceNamed(env, "projects-root");
-      expect(resolvedRoot).toMatchObject({ found: { label: "projects-root" } });
+      expect(resolvedRoot).toMatchObject({ found: { label: "projects-root", cwd: world.home } });
 
       for (const args of [
         ["task", "changes", "--task", "no-such-task"],
@@ -305,4 +305,110 @@ test("CLI --workspace resolves defaults and --machine preserves target for proje
         }),
       ["proof.workflow.ts", "helper.ts", "notes.md"],
     ),
+  ));
+
+test("CLI --workspace projects-root run start, --workspace run list/workflow create, and task archive blocking Run details", () =>
+  hosted("collie-mcp-ux-workspace-", ({ world }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const projectsRootDir = `${world.home}/non-git-projects-root`;
+      const otherDir = `${world.home}/other-project`;
+      yield* fs.makeDirectory(projectsRootDir, { recursive: true });
+      yield* fs.makeDirectory(otherDir, { recursive: true });
+      yield* writeConfigValue(world.config, "projects.root", projectsRootDir).pipe(Effect.orDie);
+
+      const startedRoot = yield* collie(world, [
+        "--workspace",
+        "projects-root",
+        "run",
+        "start",
+        "proof",
+        "--input",
+        "note=from-projects-root",
+      ]);
+      expect(startedRoot.exit).toBe(0);
+      expect(startedRoot.envelope.ok).toBe(true);
+      const rootRunId = decodeRunId(startedRoot.envelope.data).runId;
+      const shownRoot = yield* collie(world, ["run", "show", rootRunId]);
+      expect(shownRoot.exit).toBe(0);
+      expect(encodeJson(shownRoot.envelope.data)).toContain(projectsRootDir);
+
+      const door = yield* connect(world.state).pipe(Effect.orDie);
+      yield* door.declare({ frontDoor: "cli-tty" }).pipe(Effect.orDie);
+      const [createdTask] = yield* door
+        .act({
+          actions: [{ kind: "create_task", instruction: "Unlanded archive check" }],
+          request: "task-archive-check",
+        })
+        .pipe(Effect.orDie);
+      expect(createdTask?.state).toBe("applied");
+      const taskId = createdTask!.task!;
+
+      const startedProject = yield* collie(world, [
+        "run",
+        "start",
+        "proof",
+        "--task",
+        taskId,
+        "--input",
+        "note=in-project",
+      ]);
+      expect(startedProject.exit).toBe(0);
+      expect(startedProject.envelope.ok).toBe(true);
+      const projectRunId = decodeRunId(startedProject.envelope.data).runId;
+
+      const listedRoot = yield* collie(world, ["--workspace", projectsRootDir, "run", "list"]);
+      expect(listedRoot.exit).toBe(0);
+      expect(listedRoot.envelope.ok).toBe(true);
+      const listedRootText = encodeJson(listedRoot.envelope.data);
+      expect(listedRootText).toContain(rootRunId);
+      expect(listedRootText).not.toContain(projectRunId);
+
+      const listedRootAlias = yield* collie(world, ["--workspace", "projects-root", "run", "list"]);
+      expect(listedRootAlias.exit).toBe(0);
+      expect(listedRootAlias.envelope.ok).toBe(true);
+      const listedRootAliasText = encodeJson(listedRootAlias.envelope.data);
+      expect(listedRootAliasText).toContain(rootRunId);
+      expect(listedRootAliasText).not.toContain(projectRunId);
+
+      const listedProject = yield* collie(world, ["--workspace", world.project, "run", "list"]);
+      expect(listedProject.exit).toBe(0);
+      expect(listedProject.envelope.ok).toBe(true);
+      const listedProjectText = encodeJson(listedProject.envelope.data);
+      expect(listedProjectText).toContain(projectRunId);
+      expect(listedProjectText).not.toContain(rootRunId);
+
+      const missingWorkspace = yield* collie(world, [
+        "--workspace",
+        `${world.home}/no-such-workspace`,
+        "run",
+        "list",
+      ]);
+      expect(missingWorkspace.exit).not.toBe(0);
+      expect(missingWorkspace.envelope.ok).toBe(false);
+      expect(missingWorkspace.envelope.error?.code).toBe("workspace_not_found");
+
+      const createdWf = yield* collie(world, [
+        "--workspace",
+        otherDir,
+        "workflow",
+        "create",
+        "scoped-wf",
+        "--layer",
+        "project",
+      ]);
+      expect(createdWf.exit).toBe(0);
+      expect(createdWf.envelope.ok).toBe(true);
+      expect(yield* fs.exists(`${otherDir}/.collie/workflows/scoped-wf.workflow.ts`)).toBe(true);
+      expect(yield* fs.exists(`${world.project}/.collie/workflows/scoped-wf.workflow.ts`)).toBe(
+        false,
+      );
+
+      const archived = yield* collie(world, ["task", "archive", taskId]);
+      expect(archived.exit).not.toBe(0);
+      expect(archived.envelope.ok).toBe(false);
+      expect(archived.envelope.error?.message).toContain(projectRunId);
+      expect(archived.envelope.error?.details?.["run"]).toBe(projectRunId);
+      expect(archived.envelope.error?.details?.["task"]).toBe(taskId);
+    }),
   ));

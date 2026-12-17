@@ -411,13 +411,22 @@ const runStart = Command.make(
                   }
                   // WARNING: the host's own options are kept apart from the author's payload, so a module's input never gets host values.
                   const launch = hostOptions(explicit.given);
+                  const workspaceOption =
+                    launch.options.workspace ??
+                    (resolved.workspace?.label === PROJECTS_ROOT_OPTION
+                      ? PROJECTS_ROOT_OPTION
+                      : undefined);
+                  const launchOptions =
+                    workspaceOption === undefined
+                      ? launch.options
+                      : { ...launch.options, workspace: workspaceOption };
                   const agent = Arr.flatMap(
                     Rec.toEntries({ harness, model, effort, domain: askedDomain }),
                     ([name, value]) => (Option.isSome(value) ? [[name, value.value] as const] : []),
                   );
                   if ("inputs" in saved) {
                     const needed = yield* agentStartRefusal(resolved.env, saved, launch.input, {
-                      named: yield* namedCheckout(resolved.env, launch.options.workspace ?? ""),
+                      named: yield* namedCheckout(resolved.env, workspaceOption ?? ""),
                       fix: CLI_CHECKOUT_FIX,
                     });
                     if (needed !== null) {
@@ -429,7 +438,7 @@ const runStart = Command.make(
                     id: workflow,
                     request: requestId,
                     input: launch.input,
-                    options: { ...launch.options, ...Rec.fromEntries(agent) },
+                    options: { ...launchOptions, ...Rec.fromEntries(agent) },
                     task: task.choice,
                     intent: Option.isSome(goal)
                       ? { goal: goal.value, constraints: named.constraints }
