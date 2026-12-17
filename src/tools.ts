@@ -76,7 +76,7 @@ import { guidanceListing, guidanceText, pendingFor, projectAbout } from "./propo
 import { describedText, sourcesText } from "./project-model";
 import { descriptionSources } from "./project-sources";
 import { statusLine } from "./disposition";
-import { ASKED_KINDS, Flow } from "./board-model";
+import { Flow } from "./board-model";
 import type { FLOCK_READS, RunProgress } from "./board-model";
 import { asText as newsText, NATIVE } from "./news";
 import { reportLines } from "./report";
@@ -114,10 +114,12 @@ import {
   decodeAsked,
   decodeLoose,
   describeTool,
+  DO_KINDS,
   herdLines,
   isToolName,
   refused,
   refusedActions,
+  RUN_SCOPED_KINDS,
   searchesArtefacts,
   suggestionLines,
   SETTLE_KINDS,
@@ -417,90 +419,141 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
       ),
     collie_handover: ({ project, log_before, ...asked }) =>
       answer(
-        project === undefined
-          ? Effect.succeed(
-              refused("collie_handover", "it needs the Project", TAKES.collie_handover),
-            )
-          : said(projectHandover(env, project, asked, log_before)),
+        Effect.gen(function* () {
+          const own = project ?? (yield* managerDoor(env))?.project?.id;
+          if (own === undefined) {
+            return refused("collie_handover", "it needs the Project", TAKES.collie_handover);
+          }
+          if (env.machine !== undefined && env.machine !== machineName()) {
+            const found = yield* asks(
+              env,
+              (client) =>
+                client.read({
+                  tool: "collie_handover",
+                  input: {
+                    project: own,
+                    ...asked,
+                    ...(log_before !== undefined && { log_before }),
+                  },
+                }),
+              yield* toolDoor(env),
+            );
+            return found.ok ? found.value : found.error.message;
+          }
+          return yield* said(projectHandover(env, own, asked, log_before));
+        }),
       ),
     collie_linear: ({ project, after }) =>
       answer(
-        project === undefined
-          ? Effect.succeed(refused("collie_linear", "it needs the Project", TAKES.collie_linear))
-          : said(linearFacts(env, project, after)),
+        Effect.gen(function* () {
+          const own = project ?? (yield* managerDoor(env))?.project?.id;
+          if (own === undefined) {
+            return refused("collie_linear", "it needs the Project", TAKES.collie_linear);
+          }
+          if (env.machine !== undefined && env.machine !== machineName()) {
+            const found = yield* asks(
+              env,
+              (client) =>
+                client.read({
+                  tool: "collie_linear",
+                  input: after === undefined ? { project: own } : { project: own, after },
+                }),
+              yield* toolDoor(env),
+            );
+            return found.ok ? found.value : found.error.message;
+          }
+          return yield* said(linearFacts(env, own, after));
+        }),
       ),
     collie_backlog: ({ project, after }) =>
       answer(
-        project === undefined
-          ? Effect.succeed(refused("collie_backlog", "it needs the Project", TAKES.collie_backlog))
-          : said(backlogFacts(env, project, after, taskRuns)),
+        Effect.gen(function* () {
+          const own = project ?? (yield* managerDoor(env))?.project?.id;
+          return own === undefined
+            ? refused("collie_backlog", "it needs the Project", TAKES.collie_backlog)
+            : yield* said(backlogFacts(env, own, after, taskRuns));
+        }),
       ),
     collie_guidance: ({ project }) =>
       answer(
-        said(
-          Effect.gen(function* () {
-            // WARNING: no host database yet is no guidance yet; opening one read-only would fail.
-            if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
-              return guidanceText([], project);
-            }
-            const entries = yield* guidanceListing(project).pipe(
-              Effect.provide(recordsReadLayer(env.stateDir)),
+        Effect.gen(function* () {
+          if (env.machine !== undefined && env.machine !== machineName()) {
+            const found = yield* asks(
+              env,
+              (client) =>
+                client.read({
+                  tool: "collie_guidance",
+                  input: project === undefined ? {} : { project },
+                }),
+              yield* toolDoor(env),
             );
-            return guidanceText(entries, project);
-          }),
-        ),
+            return found.ok ? found.value : found.error.message;
+          }
+          return yield* said(
+            Effect.gen(function* () {
+              // WARNING: no host database yet is no guidance yet; opening one read-only would fail.
+              if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+                return guidanceText([], project);
+              }
+              const entries = yield* guidanceListing(project).pipe(
+                Effect.provide(recordsReadLayer(env.stateDir)),
+              );
+              return guidanceText(entries, project);
+            }),
+          );
+        }),
       ),
     collie_project: ({ project: named, sources }) => {
       const colon =
         named === undefined ? -1 : Option.getOrElse(pipe_(named, Str.indexOf(":")), () => -1);
       const qualified = named !== undefined && colon > 0;
-      const machine = qualified ? pipe_(named, Str.slice(0, colon)) : undefined;
+      const machine = qualified ? pipe_(named, Str.slice(0, colon)) : env.machine;
       const project = qualified ? pipe_(named, Str.slice(colon + 1)) : named;
-      if (machine !== undefined && project !== undefined && machine !== machineName()) {
-        return answer(
-          Effect.gen(function* () {
+      return answer(
+        Effect.gen(function* () {
+          const own = project ?? (yield* managerDoor(env))?.project?.id;
+          if (own === undefined) {
+            return refused("collie_project", "it needs the Project", TAKES.collie_project);
+          }
+          if (machine !== undefined && machine !== machineName()) {
             const found = yield* asks(
               { ...env, machine },
               (client) =>
                 client.read({
                   tool: "collie_project",
-                  input: sources === undefined ? { project } : { project, sources },
+                  input: sources === undefined ? { project: own } : { project: own, sources },
                 }),
               yield* toolDoor(env),
             );
             return found.ok ? found.value : found.error.message;
-          }),
-        );
-      }
-      return answer(
-        project === undefined
-          ? Effect.succeed(refused("collie_project", "it needs the Project", TAKES.collie_project))
-          : said(
-              Effect.gen(function* () {
-                // WARNING: no host database yet is no Project yet; opening one read-only would fail.
-                if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
-                  return `No Project "${project}" here.`;
-                }
-                const about = yield* projectAbout(project).pipe(
-                  Effect.provide(recordsReadLayer(env.stateDir)),
-                );
-                if (about === null) {
-                  return `No Project "${project}" here.`;
-                }
-                if (sources !== true) {
-                  return describedText(about);
-                }
-                const offered = yield* descriptionSources(env, { project }).pipe(
-                  Effect.provide(
-                    Layer.mergeAll(
-                      recordsReadLayer(env.stateDir),
-                      Layer.orDie(hostDatabase(env.stateDir, { readonly: true })),
-                    ),
+          }
+          return yield* said(
+            Effect.gen(function* () {
+              // WARNING: no host database yet is no Project yet; opening one read-only would fail.
+              if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+                return `No Project "${own}" here.`;
+              }
+              const about = yield* projectAbout(own).pipe(
+                Effect.provide(recordsReadLayer(env.stateDir)),
+              );
+              if (about === null) {
+                return `No Project "${own}" here.`;
+              }
+              if (sources !== true) {
+                return describedText(about);
+              }
+              const offered = yield* descriptionSources(env, { project: own }).pipe(
+                Effect.provide(
+                  Layer.mergeAll(
+                    recordsReadLayer(env.stateDir),
+                    Layer.orDie(hostDatabase(env.stateDir, { readonly: true })),
                   ),
-                );
-                return `${describedText(about)}\n\n${sourcesText(offered ?? [])}`;
-              }),
-            ),
+                ),
+              );
+              return `${describedText(about)}\n\n${sourcesText(offered ?? [])}`;
+            }),
+          );
+        }),
       );
     },
     collie_report: (input) => answer(reportFacts(env, input.since ?? null)),
@@ -650,58 +703,16 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
   const selected = yield* onSelection(env, input);
   const decoded = decodeAsked(selected.input);
   if (Result.isFailure(decoded)) {
-    return refusedActions("collie_do", selected.input, decoded.failure, TAKES.collie_do);
+    const takes = selected.missingSelection
+      ? `${TAKES.collie_do} The board has nothing open.`
+      : TAKES.collie_do;
+    return refusedActions("collie_do", selected.input, decoded.failure, takes);
   }
   const actions = decoded.success.actions;
   if (actions.length === 0) {
     return "collie_do needs an action. Ask which one they meant.";
   }
-  const asked: ReadonlySet<string> = new Set([
-    ...ASKED_KINDS,
-    ...SETTLE_KINDS,
-    "create_task",
-    "project_create",
-    "project_star",
-    "project_unstar",
-    "project_archive",
-    "project_restore",
-    "project_link_linear",
-    "project_set_repository",
-    "project_shared_branch",
-    "project_suggestion_dismiss",
-    "project_unlink_linear",
-    "project_describe",
-    "project_artefact_remove",
-    "project_artefact_restore",
-    "linear_intake",
-    "issue_intake",
-    "linear_publish",
-    "linear_progress",
-    "linear_move_back",
-    "task_file",
-    "task_follow",
-    "task_unfollow",
-    "task_archive",
-    "task_restore",
-    "task_chat",
-    "manager_open",
-    "manager_set",
-    "manager_tell",
-    "manager_undo",
-    "manager_reply",
-    "task_start",
-    "task_edit_spec",
-    "task_adopt_plan",
-    "criterion_tick",
-    "task_post",
-    "task_decision",
-    "task_challenge",
-    "task_resolve",
-    "commitment_open",
-    "commitment_check",
-    "commitment_close",
-  ]);
-  const wrong = Arr.filter(actions, (action) => !asked.has(action.kind));
+  const wrong = Arr.filter(actions, (action) => !DO_KINDS.has(action.kind));
   if (wrong.length > 0) {
     return `collie_do does not carry out ${Arr.join([...new Set(Arr.map(wrong, (a) => a.kind))], ", ")}: that is collie_propose's, which carries it out in the same call.`;
   }
@@ -754,7 +765,7 @@ const settle = Effect.fn("Tools.settle")(function* (
       ? {
           kind,
           state: "applied",
-          note: `artefact ${done.value.address.id}: revision ${done.value.retained.revision} ${done.value.retained.digest === "" ? "registered" : `retained (${done.value.retained.digest})`}`,
+          note: `artefact ${done.value.address.id} (installation ${done.value.address.installation}): revision ${done.value.retained.revision} ${done.value.retained.digest === "" ? "registered" : `retained (${done.value.retained.digest})`}`,
         }
       : { kind, state: "failed", note: done.error.message };
   }
@@ -1098,31 +1109,29 @@ const connectionFacts = Effect.fn("Tools.connectionFacts")(function* (env: Plugi
     : `- (the Connections could not be read: ${read.error.message})`;
 });
 
-const UNSCOPED_KINDS: ReadonlySet<string> = new Set(["start", "confirm", "decline"]);
-
 const wantsRun = (action: JsonObject) => {
   const kind = action["kind"];
   return (
     action["run"] === undefined &&
     action["project"] === undefined &&
     isString(kind) &&
-    !UNSCOPED_KINDS.has(kind)
+    RUN_SCOPED_KINDS.has(kind)
   );
 };
 
 const onSelection = Effect.fn("Tools.onSelection")(function* (env: PluginEnv, input: JsonObject) {
   const loose = decodeLoose(input);
   if (loose._tag === "None" || !Arr.some(loose.value.actions, wantsRun)) {
-    return { input, on: null };
+    return { input, on: null, missingSelection: false };
   }
   const on = yield* selectionOf(env);
   if (on === null) {
-    return { input, on: null };
+    return { input, on: null, missingSelection: true };
   }
   const filled = Arr.map(loose.value.actions, (action) =>
     wantsRun(action) ? { ...action, run: on.run } : action,
   );
-  return { input: { ...input, actions: filled }, on };
+  return { input: { ...input, actions: filled }, on, missingSelection: false };
 });
 
 const onSelectedRun = Effect.fn("Tools.onSelectedRun")(function* (
@@ -1168,6 +1177,12 @@ const hold = Effect.fn("Tools.hold")(function* (env: PluginEnv, input: typeof Ho
   const requestId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
 
   // WARNING: one channel for every control, so chat can do to a Run only what the board and CLI can.
+  if (task !== undefined) {
+    const known = yield* Effect.result(hostTasks(env));
+    if (Result.isSuccess(known) && !Arr.some(known.success, (one) => one.id === task)) {
+      return `No Task "${task}". collie_workspaces lists the open Tasks.`;
+    }
+  }
   const oneRun: Action = { kind: "hold", run: run!, reason: why };
   const held = yield* actAsked(env, {
     door: yield* toolDoor(env),
@@ -1282,7 +1297,9 @@ const newsFacts = Effect.fn("Tools.news")(function* (env: PluginEnv) {
     conversation:
       door.origin === "agent" && door.from !== undefined
         ? `${door.from.run}/${door.from.agent}`
-        : NATIVE,
+        : door.origin === "agent" && door.project !== undefined
+          ? `manager/${door.project.id}`
+          : NATIVE,
     as: "read",
     request: yield* newRequestId(),
   });

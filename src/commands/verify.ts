@@ -11,7 +11,6 @@ import { isolatedHint, movedLine } from "../verify-model";
 import type { Verification } from "../verify-model";
 import { checkNameOf } from "../verify-spec";
 import { NAMED_FAILURES, failureReader } from "../bun-tests";
-import { printResult } from "../envelope";
 import { answering, cliDoor, root } from "./shared";
 
 // WARNING: under --json both streams go to stderr, since stdout is the one envelope.
@@ -128,7 +127,9 @@ export const verify = Command.make(
   ({ runId, cwd, name, expect, again, isolated, prepare, command }) => {
     const [executable, ...argv] = command;
     if (executable === undefined) {
-      return printResult(err("invalid_input", "verify needs a command to run."), true);
+      return answering(() =>
+        Effect.succeed(err("invalid_input", "verify needs a command to run.")),
+      );
     }
     const wanted = Option.getOrElse(expect, () => "pass");
     // WARNING: split on spaces, so a prepare that needs a quoted word goes in a script.
@@ -142,9 +143,8 @@ export const verify = Command.make(
     const prepared =
       prepareWith === undefined ? undefined : { executable: prepareWith, argv: prepareArgv };
     if (wanted !== "pass" && wanted !== "fail") {
-      return printResult(
-        err("invalid_input", `--expect is "pass" or "fail", not "${wanted}".`),
-        true,
+      return answering(() =>
+        Effect.succeed(err("invalid_input", `--expect is "pass" or "fail", not "${wanted}".`)),
       );
     }
     return answering((env) =>

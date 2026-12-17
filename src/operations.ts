@@ -35,7 +35,7 @@ export { carryOutProposal, registerRunExecutors } from "./run-actions";
 import { mrIdIn, shell, whatItSaid } from "./mr";
 import type { Runner } from "./mr";
 import { ensureLockDir, withLock } from "./lock";
-import { checkoutsUnder, projectsRoot } from "./projects";
+import { checkoutsUnder, PROJECTS_ROOT_OPTION, projectsRoot } from "./projects";
 import { newestRelease, ownPlatform, releasesOf, verifiedRunner } from "./releases";
 import {
   atCollieDir,
@@ -182,6 +182,12 @@ export const workspaceNamed: (
   }
   const wanted = Str.trim(named);
   const refused: (error: string) => WorkspaceNamed = (error) => ({ error });
+  if (wanted === PROJECTS_ROOT_OPTION) {
+    const root = yield* projectsRoot(env).pipe(Effect.orElseSucceed(() => null));
+    return root === null
+      ? refused("this Machine has no Projects root")
+      : { found: { label: PROJECTS_ROOT_OPTION, cwd: root.path } };
+  }
   const opened = yield* workspaceForDirectory(env, wanted);
   if (opened !== null) {
     return opened;
@@ -1571,6 +1577,7 @@ export const runFacts = Effect.fn("operations.runFacts")(function* (
     `Status: ${run.state}`,
     ...(run.park == null ? [] : [parkLine(run.park)]),
     `Directory: ${run.cwd}`,
+    ...(run.task === null ? [] : [`Task: ${run.task}`]),
     `Workspace: ${run.workspace ?? "its Task's"}`,
     `Goal: ${intent?.goal ?? run.settled.inputs.goal ?? "(none recorded)"}`,
     `Intent version: ${intent?.version ?? "(none)"}`,

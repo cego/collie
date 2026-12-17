@@ -75,7 +75,7 @@ const proposalIdArg = Argument.String("proposal-id").pipe(
 );
 
 const hashOf = Effect.fn("Steer.hashOf")(function* (env: PluginEnv, id: string) {
-  const found = yield* asks({ ...env, machine: undefined }, (client) => client.proposal({ id }));
+  const found = yield* asks(env, (client) => client.proposal({ id }));
   return (found.ok ? found.value?.content_hash : undefined) ?? "";
 });
 

@@ -29,7 +29,7 @@ import { WORK_DOMAINS, isWorkDomain } from "../routing";
 import { redactedField, withNotice } from "../redact";
 import type { PlatformServices } from "../platform";
 import { Argument, Command, Flag } from "effect/cli";
-import { err, findingLine } from "../operations";
+import { err, findingLine, workspaceNamed } from "../operations";
 import type { Failure, OpResult } from "../operations";
 import { GIVEN, INFERRED } from "../engine";
 import { textOf } from "../runs";
@@ -40,7 +40,6 @@ import {
   describeWaiting,
   nextAction,
   answerRun,
-  anyRuns,
   controlRun,
   withdrawNoteRun,
   endAgentRun,
@@ -93,7 +92,7 @@ import { metricsOf } from "../metrics";
 import { compareRuns } from "../trial-compare";
 import { trialLines } from "../trial-model";
 import { usageLines } from "../usage-ledger-model";
-import { requestedByLine, ranOn } from "../board-model";
+import { FrontDoor, requestedByLine, ranOn } from "../board-model";
 import type { RunAgent, RunProgress } from "../board-model";
 import { followEvents, followLine, readyLines, reached, UNTILS } from "../following";
 import type { Followed, Until } from "../following";
@@ -119,9 +118,9 @@ import {
   answering,
   cliDoor,
   context,
-  mutating,
   parseInput,
   locateRun,
+  physicalDir,
   runFacts,
   runScope,
   requestIdFlag,
@@ -129,18 +128,32 @@ import {
   runIdArg,
   root,
   selected,
-  selectedTask,
 } from "./shared";
 import type { Global } from "./shared";
 import { outOfReach, readRunLines } from "../run-read";
-import { DEFAULT_LINES } from "../text-lines";
-import { callTool } from "../tools";
+import { DEFAULT_LINES, linesError } from "../text-lines";
+import { changeDiffText } from "../change-diff";
+
+export const parseInputPairs = (pairs: ReadonlyArray<string>) => {
+  const entries: Array<readonly [string, string]> = [];
+  for (const pair of pairs) {
+    const at = Option.getOrElse(pipe_(pair, Str.indexOf("=")), () => -1);
+    if (at <= 0) {
+      return {
+        ok: false as const,
+        error: err("invalid_input", `Input "${pair}" must be key=value.`),
+      };
+    }
+    entries.push([pipe_(pair, Str.slice(0, at)), pipe_(pair, Str.slice(at + 1))] as const);
+  }
+  return { ok: true as const, inputs: Rec.fromEntries(entries) };
+};
 
 export const inputPairs = (pairs: ReadonlyArray<string>) =>
   Rec.fromEntries(
     Arr.flatMap(pairs, (pair) => {
       const at = Option.getOrElse(pipe_(pair, Str.indexOf("=")), () => -1);
-      return at === -1
+      return at <= 0
         ? []
         : [[pipe_(pair, Str.slice(0, at)), pipe_(pair, Str.slice(at + 1))] as const];
     }),
@@ -519,6 +532,51 @@ const runList = Command.make(
           if (resolved._tag === "ContextFailure") {
             return resolved.result;
           }
+          const askedWorkspace = yield* selected(global);
+          let scopedTask: string | null = null;
+          let scopedTasks: ReadonlySet<string> | null = null;
+          if (askedWorkspace !== null) {
+            const allTasks = yield* hostTasks(resolved.env);
+            const legacy = Option.getOrNull(
+              Arr.findFirst(allTasks, (one) => one.workspace === askedWorkspace),
+            );
+            if (legacy !== null) {
+              scopedTask = legacy.id;
+            } else {
+              const named = yield* workspaceNamed(resolved.env, askedWorkspace);
+              if (named === null || "error" in named) {
+                return err(
+                  "workspace_not_found",
+                  `Workspace "${askedWorkspace}" was not found.`,
+                  named === null
+                    ? { workspace: askedWorkspace }
+                    : { workspace: askedWorkspace, cause: named.error },
+                );
+              }
+              const target = (yield* physicalDir(named.found.cwd)) ?? named.found.cwd;
+              const matched = Arr.filter(allTasks, (one) => one.cwd === target);
+              if (matched.length === 0) {
+                return {
+                  ok: true,
+                  data: {
+                    runs: [],
+                    complete: true,
+                    next: null,
+                    cursor: null,
+                    omitted: 0,
+                    unreadable: null,
+                    machines: [],
+                  },
+                  human: "No runs found.",
+                };
+              }
+              if (matched.length === 1) {
+                scopedTask = matched[0]!.id;
+              } else {
+                scopedTasks = new Set(Arr.map(matched, (one) => one.id));
+              }
+            }
+          }
           const read = listAsked(
             {
               status: flags.status,
@@ -528,7 +586,7 @@ const runList = Command.make(
               after: Option.getOrNull(flags.after),
               since: Option.getOrNull(flags.since),
             },
-            yield* selectedTask(global),
+            scopedTask,
           );
           if (!read.ok) {
             return err("invalid_input", read.message);
@@ -537,10 +595,17 @@ const runList = Command.make(
           if (!listed.ok) {
             return listed;
           }
+          const runs =
+            scopedTasks === null
+              ? listed.runs
+              : Arr.filter(
+                  listed.runs,
+                  ({ summary }) => summary.task !== null && scopedTasks.has(summary.task),
+                );
           return {
             ok: true,
             data: {
-              runs: Arr.map(listed.runs, ({ machine, summary, view }) => ({
+              runs: Arr.map(runs, ({ machine, summary, view }) => ({
                 ...(view ?? summary),
                 machine,
               })),
@@ -554,11 +619,11 @@ const runList = Command.make(
             human: Arr.join(
               [
                 ...Arr.map(
-                  listed.runs,
+                  runs,
                   ({ machine, summary }) =>
                     `${summary.runId}\t${machine}\t${summary.state}\t${summary.workflow}${summary.blocker === null ? "" : `\t${summary.blocker}`}`,
                 ),
-                ...(listed.runs.length === 0 ? ["No runs found."] : []),
+                ...(runs.length === 0 ? ["No runs found."] : []),
                 ...(listed.unreadable === null ? [] : [`runs: ${listed.unreadable}`]),
                 ...Arr.map(listed.machines, (one) => `${one.machine}: away, ${one.note}`),
                 ...(listed.next === null
@@ -675,6 +740,7 @@ const runShow = Command.make(
                 ...(branchProgress === null ? [] : [branchProgress]),
                 ...(memory === null ? [] : [`  ${memory}`]),
                 ...(machine === null ? [] : [`  on ${machine}`]),
+                ...(view.task === null ? [] : [`  task ${view.task}`]),
                 `  in ${view.cwd}${view.provenance["workspace"] === INFERRED ? " (inferred)" : ""}`,
                 ...(view.measurement ? [`  proves ${view.outcome}; ${view.measurement}`] : []),
                 ...Arr.map(
@@ -1068,17 +1134,41 @@ const runChangeDiff = Command.make(
   },
   ({ runId, mr, head, file, start, count }) =>
     answering((env) =>
-      Effect.map(
-        callTool(env, "collie_change_diff", {
-          run: runId,
+      Effect.gen(function* () {
+        const badLines = linesError({ start, count, search: null });
+        if (badLines !== null) {
+          return err("invalid_input", badLines);
+        }
+        const read = yield* asksRun(
+          env,
+          runId,
+          (client) => client.changeDiff({ runId, mr, head: Option.getOrNull(head) }),
+          yield* cliDoor(env),
+        );
+        if (!read.ok) {
+          return read;
+        }
+        const asked = {
           mr,
           start,
           count,
-          ...Option.match(head, { onNone: () => ({}), onSome: (one) => ({ head: one }) }),
           ...Option.match(file, { onNone: () => ({}), onSome: (one) => ({ file: one }) }),
-        }),
-        (text) => ({ ok: true as const, data: { diff: text }, human: text }),
-      ),
+        };
+        const text = changeDiffText(asked, read.value);
+        if (read.value._tag === "Unavailable") {
+          return err("operation_failed", text);
+        }
+        if (
+          Option.isSome(file) &&
+          !Arr.some(
+            read.value.files,
+            (one) => one.path === file.value || one.oldPath === file.value,
+          )
+        ) {
+          return err("invalid_input", text);
+        }
+        return { ok: true as const, data: { diff: text }, human: text };
+      }),
     ),
 ).pipe(
   Command.withDescription(
@@ -1760,6 +1850,7 @@ const holdTask = Effect.fn("run.holdTask")(function* (
     (view) => !isSettled(view),
   );
   const held: Array<string> = [];
+  const failed: Array<{ readonly run: string; readonly message: string }> = [];
   const door = yield* cliDoor(env);
   for (const view of runs) {
     const done = yield* controlRun(env, {
@@ -1772,7 +1863,22 @@ const holdTask = Effect.fn("run.holdTask")(function* (
     });
     if (done.ok) {
       held.push(view.runId);
+    } else {
+      failed.push({ run: view.runId, message: done.error.message });
     }
+  }
+  if (failed.length > 0) {
+    return err(
+      "operation_failed",
+      Arr.join(
+        [
+          ...(held.length > 0 ? [`Held ${Arr.join(held, ", ")}.`] : []),
+          ...Arr.map(failed, ({ run, message }) => `Could not hold ${run}: ${message}`),
+        ],
+        "\n",
+      ),
+      { task: task.id, held, failed },
+    );
   }
   return {
     ok: true as const,
@@ -1836,9 +1942,6 @@ const runHold = Command.make(
             requestId,
             (request) =>
               Effect.gen(function* () {
-                if (!(yield* anyRuns(resolved.env))) {
-                  return err("run_not_found", `Run "${id}" was not found.`, { run: id });
-                }
                 return yield* controlRun(resolved.env, {
                   door: yield* cliDoor(resolved.env),
                   request,
@@ -2249,7 +2352,11 @@ const runAction = Command.make(
     requestId: requestIdFlag,
   },
   ({ runId, offer, input, attach, requestId }) => {
-    const inputs = inputPairs(input);
+    const parsed = parseInputPairs(input);
+    if (!parsed.ok) {
+      return answering(() => Effect.succeed(parsed.error));
+    }
+    const inputs = parsed.inputs;
     return runMutationCommand(
       {
         operation: "run-action",
@@ -2669,17 +2776,21 @@ function defaultsCommand(
   requestId: Option.Option<string>,
   change: (defaults: Defaults) => Defaults | Failure,
 ) {
-  return mutating({ operation, run: null, destination: "cwd", args }, requestId, (env) =>
-    Effect.gen(function* () {
-      const file = yield* defaultsFile(env);
-      const current = (yield* readDefaults(file)) ?? EMPTY_DEFAULTS;
-      const next = change(current);
-      if ("ok" in next) {
-        return next;
-      }
-      yield* writeDefaults(file, next);
-      return { ok: true, data: { defaults: next }, human: describeDefaults(next) };
-    }),
+  return answering(
+    (env) =>
+      mutation(env, { operation, run: null, destination: "cwd", args }, requestId, () =>
+        Effect.gen(function* () {
+          const file = yield* defaultsFile(env);
+          const current = (yield* readDefaults(file)) ?? EMPTY_DEFAULTS;
+          const next = change(current);
+          if ("ok" in next) {
+            return next;
+          }
+          yield* writeDefaults(file, next);
+          return { ok: true, data: { defaults: next }, human: describeDefaults(next) };
+        }),
+      ),
+    true,
   );
 }
 
@@ -2688,7 +2799,7 @@ const defaultsShow = Command.make("show", {}, () =>
     const global = yield* root;
     yield* attempt(
       Effect.gen(function* () {
-        const resolved = yield* context(global, false);
+        const resolved = yield* context(global, true);
         if (resolved._tag === "ContextFailure") {
           return resolved.result;
         }
@@ -2784,7 +2895,7 @@ const runIntent = Command.make("intent").pipe(
 );
 
 const artefactResult = (read: {
-  readonly runId: string;
+  readonly runId?: string;
   readonly id?: string;
   readonly revision?: number;
   readonly offset?: number;
@@ -2802,8 +2913,18 @@ const artefactResult = (read: {
         if (resolved._tag === "ContextFailure") {
           return resolved.result;
         }
-        const runId = read.runId;
         const door = yield* cliDoor(resolved.env);
+        const runId =
+          read.runId ??
+          (Schema.is(FrontDoor)(door)
+            ? resolved.env.raw.COLLIE_RUN || undefined
+            : (door.from?.run ?? (resolved.env.raw.COLLIE_RUN || undefined)));
+        if (runId === undefined) {
+          return err(
+            "invalid_input",
+            "run artefact register needs <run-id> outside a Run's agent pane.",
+          );
+        }
         if (read.registration !== undefined) {
           const metadata =
             read.metadata === undefined
@@ -3075,7 +3196,7 @@ const runArtefact = Command.make("artefact").pipe(
     Command.make(
       "register",
       {
-        runId: runIdArg,
+        runId: runIdArg.pipe(Argument.optional),
         path: Flag.String("path").pipe(
           Flag.withDescription(
             "The file, on the Machine running this command with --upload, else on the Run's Machine; with --url, its retained export",
@@ -3148,7 +3269,7 @@ const runArtefact = Command.make("artefact").pipe(
         ...given
       }) =>
         artefactResult({
-          runId,
+          runId: Option.getOrUndefined(runId),
           requestId,
           upload,
           op: "register",

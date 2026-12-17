@@ -1017,7 +1017,7 @@ test("the reasoning and evidence given with an act or a proposal reach the Machi
       const asked: Array<Asked> = [];
       const reasons = { why: "The vm is out of disk.", evidence: ["post-4"] };
       yield* call(asked, "collie_do", {
-        actions: [{ kind: "cleanup", machine: "vm-mk" }],
+        actions: [{ kind: "stop", run: "r-2" }],
         ...reasons,
       });
       yield* call(asked, "collie_propose", {
@@ -1055,20 +1055,14 @@ test("a cleanup goes to the Machine it names, and naming none of several changes
         ]);
         expect(asked.at(-1)?.payload).toMatchObject({ actions: [{ kind }] });
         asked.length = 0;
-        yield* call(asked, "collie_do", {
+        const refused = yield* call(asked, "collie_do", {
           actions: [{ kind, machine: "vm-mk" }],
         });
-        expect(asked.at(-1)).toMatchObject({
-          machine: "vm-mk",
-          op: "act",
-          payload: { actions: [{ kind }] },
-        });
-        asked.length = 0;
+        expect(refused).toContain(`kind "${kind}"`);
+        expect(refused).toContain("collie_propose");
+        expect(asked).toEqual([]);
         const unnamed = 'Name the Machine this is for in its "machine" field. Nothing was done.';
         expect(yield* proposing({ kind })).toBe(unnamed);
-        expect(yield* call(asked, "collie_do", { actions: [{ kind }] })).toBe(
-          `${kind}: failed — ${unnamed}`,
-        );
         expect(yield* proposing({ kind, machine: "unknown" })).toContain('No Machine "unknown"');
         expect(asked).toEqual([]);
       }

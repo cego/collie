@@ -6,17 +6,17 @@ import type { Mutable } from "effect/Types";
 import type { Action, ActionSchema } from "../actions";
 import { Argument, Command, Flag } from "effect/cli";
 import { listRuns } from "../runs";
-import { actAsked, asks, hostTasks } from "../lifecycle";
+import { actAsked, asks, boardSnapshot, hostTaskChanges, hostTasks } from "../lifecycle";
 import type { PluginEnv } from "../env";
 import { hostInstallation } from "../project";
 import type { Filing } from "../task";
 import { err } from "../operations";
-import { callTool } from "../tools";
+import { taskChangesText } from "../task-changes";
 import { answering, cliDoor, mutating, requestIdFlag, root } from "./shared";
 import { PROJECTS_ROOT_OPTION } from "../projects";
 import { currentEnv } from "../env";
 import { HAND_OVER_WORKFLOW } from "../task-hand-over";
-import { inputPairs } from "./run";
+import { parseInputPairs } from "./run";
 
 // WARNING: a pending answer is told apart, so its request id is asked again rather than replayed.
 const unsettled = (note: string) =>
@@ -42,13 +42,28 @@ const projectRef = (env: PluginEnv, written: string) => {
   const at = Str.indexOf(":")(written);
   if (Option.isSome(at) && at.value > 0) {
     return Effect.succeed({
-      installation: Str.slice(0, at.value)(written),
-      id: Str.slice(at.value + 1)(written),
+      ok: true as const,
+      ref: {
+        installation: Str.slice(0, at.value)(written),
+        id: Str.slice(at.value + 1)(written),
+      },
     });
   }
+  if (env.machine !== undefined) {
+    return asks(env, (client) => client.identity()).pipe(
+      Effect.map((read) =>
+        read.ok
+          ? { ok: true as const, ref: { installation: read.value.installation ?? "", id: written } }
+          : read,
+      ),
+    );
+  }
   return Effect.map(hostInstallation(env.stateDir), (here) => ({
-    installation: here ?? "",
-    id: written,
+    ok: true as const,
+    ref: {
+      installation: here ?? "",
+      id: written,
+    },
   }));
 };
 
@@ -386,7 +401,11 @@ const file = Command.make(
             Extract<typeof ActionSchema.Encoded, { kind: "task_file" }>["filings"][number]
           > = { task };
           if (project._tag === "Some") {
-            filing.project = yield* projectRef(env, project.value);
+            const resolved = yield* projectRef(env, project.value);
+            if (!resolved.ok) {
+              return resolved;
+            }
+            filing.project = resolved.ref;
           }
           if (expected._tag === "Some") {
             filing.expected = expected.value;
@@ -446,6 +465,36 @@ const follow = (kind: "task_follow" | "task_unfollow", said: string) =>
         }),
       ),
   ).pipe(Command.withDescription(`Stop or start keeping a Task in view (${said})`));
+const archiveFailure = Effect.fn("task.archiveFailure")(function* (
+  env: PluginEnv,
+  task: string,
+  note: string,
+) {
+  const snapshot = yield* boardSnapshot(env);
+  const view = snapshot.ok
+    ? Option.getOrUndefined(Arr.findFirst(snapshot.value.tasks, (one) => one.id === task))
+    : undefined;
+  if (view === undefined) {
+    return err("operation_failed", note, { task });
+  }
+  const mrs = Arr.map(view.mrs ?? [], (one) => one.url ?? one.mr);
+  const details = {
+    task,
+    ...(view.run !== "" && { run: view.run }),
+    ...(view.branch !== null && { branch: view.branch }),
+    ...(mrs.length > 0 ? { mrs } : view.mr !== null ? { mrs: [view.mr] } : {}),
+  };
+  if (view.run === "" || Str.includes(view.run)(note)) {
+    return err("operation_failed", note, details);
+  }
+  const where = view.branch !== null ? ` (branch ${view.branch})` : "";
+  const hint =
+    view.state === "blocked" || view.state === "active" || view.state === "quiet"
+      ? ` Blocked by Run ${view.run}${where}.`
+      : ` Blocked by Run ${view.run}${where}; record its disposition with \`collie run disposition ${view.run} --as abandoned|merged|superseded\` to unblock archiving.`;
+  return err("operation_failed", `${note}${hint}`, details);
+});
+
 const shelve = (kind: "task_archive" | "task_restore", said: string, title: string) =>
   Command.make(
     said,
@@ -464,7 +513,10 @@ const shelve = (kind: "task_archive" | "task_restore", said: string, title: stri
             request: id,
           });
           if (done === undefined || done.state !== "applied") {
-            return err("operation_failed", done?.note || `The host did not ${said} it.`);
+            const note = done?.note || `The host did not ${said} it.`;
+            return kind === "task_archive"
+              ? yield* archiveFailure(env, task, note)
+              : err("operation_failed", note);
           }
           return { ok: true as const, data: { task }, human: done.note };
         }),
@@ -603,7 +655,11 @@ const start = Command.make(
               action.workflow = workflow.value;
             }
             if (input.length > 0) {
-              action.inputs = inputPairs(input);
+              const parsed = parseInputPairs(input);
+              if (!parsed.ok) {
+                return parsed.error;
+              }
+              action.inputs = parsed.inputs;
             }
             if (named !== undefined) {
               action.workspace = named;
@@ -711,11 +767,17 @@ const changes = Command.make(
   },
   ({ task }) =>
     answering((env) =>
-      Effect.map(callTool(env, "collie_task_changes", { task }), (text) => ({
-        ok: true as const,
-        data: { changes: text },
-        human: text,
-      })),
+      Effect.gen(function* () {
+        const read = yield* Effect.result(hostTaskChanges(env, task));
+        if (read._tag === "Failure") {
+          return { ok: false as const, error: read.failure.error };
+        }
+        if (read.success === null) {
+          return err("task_not_found", `No Task "${task}" here.`, { task });
+        }
+        const text = taskChangesText(task, read.success);
+        return { ok: true as const, data: { changes: text }, human: text };
+      }),
     ),
 ).pipe(
   Command.withDescription("A Task's merge requests and review reports, as its host reads them"),
@@ -733,7 +795,7 @@ export const task = Command.make("task").pipe(
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),
-    shelve("task_archive", "archive", "Take a Finished Task off the board now (archive)"),
+    shelve("task_archive", "archive", "Take a Finished or queued Task off the board now (archive)"),
     shelve("task_restore", "restore", "Bring an archived Task back to the board (restore)"),
     chat,
     start,
