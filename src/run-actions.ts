@@ -3955,6 +3955,24 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   );
   yield* Effect.gen(function* () {
     for (const [index, proposed] of judged.actions.entries()) {
+      const priorStep = judged.settledSteps?.get(index);
+      if (priorStep !== undefined) {
+        results.push({
+          index,
+          kind: proposed.kind,
+          state: priorStep.state,
+          note: priorStep.note,
+          run: "run" in proposed ? proposed.run : null,
+        });
+        if (priorStep.state === "failed" && "run" in proposed) {
+          failedRuns.add(proposed.run);
+        }
+        if (priorStep.state === "applied" && proposed.kind === "update_intent") {
+          expectedVersions[proposed.run] =
+            (expectedVersions[proposed.run] ?? proposed.base_version) + 1;
+        }
+        continue;
+      }
       if (skip.includes(index)) {
         yield* settle(index, "skipped", LEFT_AS_IT_IS);
         continue;

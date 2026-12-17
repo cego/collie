@@ -366,7 +366,57 @@ export type ConfirmRefusal =
 export interface Confirmed {
   readonly proposal: ProposalRecord;
   readonly actions: ReadonlyArray<Action>;
+  readonly resumed?: boolean;
+  readonly settledSteps?: ReadonlyMap<
+    number,
+    { readonly state: "applied" | "failed" | "skipped" | "unknown"; readonly note: string }
+  >;
 }
+
+const settledStepsOf = (lines: ReadonlyArray<ProposalLine>, id: string) => {
+  const settled = new Map<
+    number,
+    { readonly state: "applied" | "failed" | "skipped" | "unknown"; readonly note: string }
+  >();
+  for (const line of lines) {
+    if (line.kind === "step" && line.proposal === id && line.state !== "started") {
+      settled.set(line.index, { state: line.state, note: line.note ?? "" });
+    }
+  }
+  return settled;
+};
+
+const remainingAfterCrash = (
+  lines: ReadonlyArray<ProposalLine>,
+  found: ProposalRecord,
+  answer: Schema.Schema.Type<typeof SettledSchema>,
+) => {
+  if (answer.kind !== "confirmed") {
+    return false;
+  }
+  const selected = Option.getOrUndefined(
+    Arr.findFirst(found.escalation?.options ?? [], (one) => one.id === answer.option),
+  );
+  const steps = selected === undefined ? found.actions : (selected.actions ?? []);
+  const settled = settledStepsOf(lines, found.id);
+  if (settled.size === 0 || settled.size >= steps.length) {
+    return false;
+  }
+  // WARNING: an ask_human or refusal stops carry-out cleanly and is never a crash to resume past.
+  for (let index = 0; index < steps.length; index += 1) {
+    const done = settled.get(index);
+    if (done === undefined) {
+      return true;
+    }
+    if (steps[index]?.kind === "ask_human") {
+      return false;
+    }
+    if (done.state === "skipped" && !Str.startsWith("reconciled as ")(done.note) && done.note !== LEFT_AS_IT_IS && done.note !== "after_failure") {
+      return false;
+    }
+  }
+  return false;
+};
 
 // WARNING: reconcile may answer only an unsettled start: settling one that never ran records a human's word about nothing.
 function unsettled(lines: ReadonlyArray<ProposalLine>, id: string) {
@@ -520,6 +570,20 @@ export function judgeConfirmation(
     return returned;
   }
 
+  const waiting = unsettled(lines, id);
+  if (waiting.length > 0) {
+    const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
+      refused: "reconcile_required",
+      detail: `action ${Arr.join(
+        Arr.map(waiting, (part) =>
+          part === null || part === undefined ? "" : globalThis.String(part),
+        ),
+        ", ",
+      )} started and never settled; reconcile it before confirming again`,
+    };
+    return returned;
+  }
+
   const answers = answersTo(lines, id);
   const settled = effectiveAnswer(answers);
   const latestSuggestion = Arr.findLast(
@@ -533,24 +597,11 @@ export function judgeConfirmation(
     doorIn(settled.by) !== "host" &&
     Option.isSome(latestSuggestion) &&
     latestSuggestion.value.id === id;
-  if (settled && !putOff) {
+  const resuming = settled !== undefined && remainingAfterCrash(lines, found, settled);
+  if (settled && !putOff && !resuming) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "not_pending",
       detail: `"${id}" is already ${settled.kind}`,
-    };
-    return returned;
-  }
-
-  const waiting = unsettled(lines, id);
-  if (waiting.length > 0) {
-    const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
-      refused: "reconcile_required",
-      detail: `action ${Arr.join(
-        Arr.map(waiting, (part) =>
-          part === null || part === undefined ? "" : globalThis.String(part),
-        ),
-        ", ",
-      )} started and never settled; reconcile it before confirming again`,
     };
     return returned;
   }
@@ -590,11 +641,17 @@ export function judgeConfirmation(
     };
     return returned;
   }
+  const effectivePick: Picked = resuming
+    ? {
+        ...(settled?.option !== undefined && { option: settled.option }),
+        ...(settled?.words !== undefined && { words: settled.words }),
+      }
+    : pick;
   const options = found.escalation?.options;
   const selected = Option.getOrUndefined(
-    Arr.findFirst(options ?? [], (one) => one.id === pick.option),
+    Arr.findFirst(options ?? [], (one) => one.id === effectivePick.option),
   );
-  if ((options !== undefined || pick.option !== undefined) && selected === undefined) {
+  if ((options !== undefined || effectivePick.option !== undefined) && selected === undefined) {
     return {
       refused: "invalid_input" as const,
       detail:
@@ -606,19 +663,22 @@ export function judgeConfirmation(
             )}. Nothing was done.`,
     };
   }
-  for (const [run, version] of Rec.toEntries(found.intent_versions)) {
-    const now = currentVersions.get(run);
-    if (now !== undefined && now !== version) {
-      const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
-        refused: "intent_moved",
-        detail: `run ${run}'s Intent is v${now}, not v${version}`,
-      };
-      return returned;
+  if (!resuming) {
+    for (const [run, version] of Rec.toEntries(found.intent_versions)) {
+      const now = currentVersions.get(run);
+      if (now !== undefined && now !== version) {
+        const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
+          refused: "intent_moved",
+          detail: `run ${run}'s Intent is v${now}, not v${version}`,
+        };
+        return returned;
+      }
     }
   }
   const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
     proposal: found,
     actions: selected === undefined ? found.actions : (selected.actions ?? []),
+    ...(resuming && { resumed: true, settledSteps: settledStepsOf(lines, id) }),
   };
   return returned;
 }
@@ -646,6 +706,9 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
         pick,
       );
       if ("refused" in judged) {
+        return judged;
+      }
+      if (judged.resumed === true) {
         return judged;
       }
       const answer: ProposalLine = {
@@ -970,7 +1033,8 @@ export const reconcileStep = Effect.fn("Proposals.reconcileStep")(function* (
 
 export interface AdmissionContext {
   readonly run: { readonly id: string; readonly status: string } | null;
-  readonly pendingChoice: string | null;
+  readonly pendingChoice?: string | null;
+  readonly pendingChoices?: ReadonlyArray<string>;
   readonly incarnation: string | null;
   readonly proposedIncarnation: string | null;
   readonly intentVersion: number | null;
@@ -1065,10 +1129,23 @@ export function admit(action: Action, ctx: AdmissionContext) {
   if (action.kind === "hold" && action.until !== undefined) {
     return "nothing lifts a hold at a time: hold it, and release it when it should go on";
   }
-  if (action.kind === "answer" && ctx.pendingChoice !== action.choiceId) {
-    return ctx.pendingChoice === null
-      ? "the run is not asking a Choice"
-      : `the run is asking "${ctx.pendingChoice}" now, not "${action.choiceId}"`;
+  if (action.kind === "answer") {
+    const choices =
+      ctx.pendingChoices ??
+      (ctx.pendingChoice === null || ctx.pendingChoice === undefined ? [] : [ctx.pendingChoice]);
+    const matched =
+      action.choiceId === "" ? choices.length === 1 : choices.includes(action.choiceId);
+    if (!matched) {
+      if (choices.length === 0) {
+        return "the run is not asking a Choice";
+      }
+      return choices.length === 1
+        ? `the run is asking "${choices[0]}" now, not "${action.choiceId}"`
+        : `the run is asking ${Arr.join(
+            Arr.map(choices, (name) => `"${name}"`),
+            ", ",
+          )} now, not "${action.choiceId}"`;
+    }
   }
 
   if (ctx.proposedIncarnation !== null && ctx.incarnation !== ctx.proposedIncarnation) {

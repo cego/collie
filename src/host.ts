@@ -5154,6 +5154,34 @@ export const frontDoorHandlers = (
                     Effect.gen(function* () {
                       const now = yield* readProposals(file);
                       const results = stepResults(now, proposal);
+                      const hasIncomplete = Arr.some(
+                        results,
+                        (step) => step.state === "unknown" || step.note === "not_run",
+                      );
+                      if (hasIncomplete) {
+                        return yield* Effect.uninterruptible(
+                          Effect.gen(function* () {
+                            const done = yield* Deferred.make<Carried>();
+                            carrying.set(carryingKey(proposal, request, pick), done);
+                            const exit = yield* Effect.exit(
+                              carryOut(
+                                askerEnv(client),
+                                proposal,
+                                hash,
+                                { ...whoOf(client), requestId: request },
+                                false,
+                                text,
+                                skip,
+                                taskRuns,
+                                pick,
+                              ),
+                            );
+                            carrying.delete(carryingKey(proposal, request, pick));
+                            yield* Deferred.succeed(done, exit);
+                            return yield* exit;
+                          }),
+                        );
+                      }
                       const found = Option.getOrUndefined(
                         Arr.findFirst(
                           now,

@@ -708,3 +708,64 @@ test("a proposal about the installation is waiting on the Herd, not on any Run",
       expect(Arr.map(pendingFor(both, "r1", now), (p) => p.id)).not.toContain(herdWide.id);
     }),
   ));
+
+test("a confirmed proposal that crashed mid-step requires reconciliation and resumes remaining steps once reconciled", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const proposal = yield* record(file, {
+        interpretation: "two-step crash recovery",
+        targets: [],
+        actions: [
+          { kind: "none", why: "step 0" },
+          { kind: "none", why: "step 1" },
+          { kind: "none", why: "step 2" },
+        ],
+        allowedNow: [],
+        intentVersions: {},
+        by: "evaluator:crash-1",
+      });
+      yield* confirm(file, proposal.id, proposal.content_hash, human, new Map());
+      yield* stepStarted(file, proposal.id, 0);
+      yield* stepSettled(file, proposal.id, 0, "applied", "step 0");
+      yield* stepStarted(file, proposal.id, 1);
+
+      // Before reconciling step 1, confirming again refuses with reconcile_required (not not_pending).
+      expect(
+        yield* confirm(file, proposal.id, proposal.content_hash, board, new Map()),
+      ).toMatchObject({ refused: "reconcile_required" });
+
+      // After reconciling step 1, confirming resumes with settledSteps for 0 & 1 and no duplicate confirmed line.
+      expect(yield* reconcileStep(file, proposal.id, 1, "applied", human)).toMatchObject({
+        refused: null,
+      });
+      const resumed = yield* confirm(file, proposal.id, proposal.content_hash, board, new Map());
+      expect(resumed).toMatchObject({ resumed: true });
+      if ("refused" in resumed) {
+        throw new Error("expected resumed confirmation");
+      }
+      expect(resumed.settledSteps?.get(0)).toEqual({ state: "applied", note: "step 0" });
+      expect(resumed.settledSteps?.get(1)?.state).toBe("applied");
+      expect(resumed.settledSteps?.has(2)).toBe(false);
+
+      // Once step 2 settles, confirming again is refused as not_pending.
+      yield* stepStarted(file, proposal.id, 2);
+      yield* stepSettled(file, proposal.id, 2, "applied", "step 2");
+      expect(
+        yield* confirm(file, proposal.id, proposal.content_hash, board, new Map()),
+      ).toMatchObject({ refused: "not_pending" });
+    }),
+  ));
+
+test("admit accepts any open question in pendingChoices and sole-question empty choiceId", () => {
+  const q1: Action = { kind: "answer", run: "r1", choiceId: "q1", answer: "yes" };
+  const q2: Action = { kind: "answer", run: "r1", choiceId: "q2", answer: "no" };
+  const sole: Action = { kind: "answer", run: "r1", choiceId: "", answer: "yes" };
+  const missing: Action = { kind: "answer", run: "r1", choiceId: "q3", answer: "nope" };
+
+  expect(admit(q1, ctx({ pendingChoices: ["q1", "q2"] }))).toBeNull();
+  expect(admit(q2, ctx({ pendingChoices: ["q1", "q2"] }))).toBeNull();
+  expect(admit(missing, ctx({ pendingChoices: ["q1", "q2"] }))).toContain('"q1", "q2"');
+  expect(admit(sole, ctx({ pendingChoices: ["q1"] }))).toBeNull();
+  expect(admit(sole, ctx({ pendingChoices: ["q1", "q2"] }))).toContain('"q1", "q2"');
+  expect(admit(sole, ctx({ pendingChoices: [] }))).toContain("not asking a Choice");
+});
