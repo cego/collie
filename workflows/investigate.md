@@ -18,7 +18,7 @@ that asked and closes this Run's agent afterwards; no polling or follow-up pane 
 
 Put the complete findings and evidence in a Markdown report under `{{run.dir}}/handoffs/`.
 Register it on your Run through `collie_do artefact_register` with `role: report`, or
-`collie run artefact register --role report`. Return `report` with the registration's `installation`,
+`collie run artefact register <run-id> --path <file> --role report`. Return `report` with the registration's `installation`,
 `run`, `id`, `revision`, and originating `step`. Keep `summary` within 360 Unicode
 characters and two sentences. Use short `blocker` and `next_action` fields where action
 is needed. Keep the findings in your Output too; registration does not prove them.

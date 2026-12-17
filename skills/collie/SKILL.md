@@ -193,7 +193,7 @@ typechecks the module without starting a Run. `problem(s)` is what stops it runn
 `drawn without:` is a projection limit and not a fault, and `ok, not typechecked` means
 nothing compiled it. Read `~/.collie/docs/sdk.md` before writing the body.
 
-`collie --json persona fork <name> --layer user [--request-id <id>]` forks a persona,
+`collie --json persona fork <persona> --layer user --name <yours> [--request-id <id>]` forks a persona,
 which is Markdown and is copied whole.
 
 Done when the file exists and `workflow check` passes.
