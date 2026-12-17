@@ -1269,6 +1269,17 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             { change: "remove", name: checkInName(done.id) },
           );
         }
+        if (
+          kind === "project_restore" &&
+          done.wake?.checkIn !== undefined &&
+          done.wake.checkIn !== "off"
+        ) {
+          yield* scheduleChange(
+            env,
+            { ...by, requestId: `${by.requestId}:check-in` },
+            yield* checkInStart(env, done.id, done.wake.checkIn),
+          );
+        }
         if (kind === "project_archive") {
           yield* endManager(env, done.id).pipe(
             Effect.catchCause((cause) =>
@@ -2437,9 +2448,29 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       }
       const done = changed.written;
       const checkIn = done.wake?.checkIn ?? "off";
-      if ((changed.was.checkIn ?? "off") !== checkIn) {
+      if ((changed.was.checkIn ?? "off") !== checkIn || action.wake?.checkIn !== undefined) {
         const moved = yield* checkInMoved(env, by, done.id, changed.was.checkIn, checkIn);
         if (moved !== null) {
+          yield* withProjectLock(
+            done.id,
+            Effect.gen(function* () {
+              const latest = yield* readProject(done.id);
+              if (latest === null) {
+                return;
+              }
+              const { checkIn: _dropped, ...restWake } = latest.wake ?? {};
+              const restoredWake: WakePolicy =
+                changed.was.checkIn === undefined
+                  ? restWake
+                  : { ...restWake, checkIn: changed.was.checkIn };
+              const { wake: _w, ...restProject } = latest;
+              yield* writeProject(
+                Struct.keys(restWake).length === 0 && changed.was.checkIn === undefined
+                  ? restProject
+                  : { ...restProject, wake: restoredWake },
+              );
+            }),
+          );
           return failed(moved);
         }
       }
@@ -2488,7 +2519,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           { ...by, requestId: `${by.requestId}:check-in-off` },
           { change: "remove", name: checkInName(project) },
         );
-        if (removed.state === "failed") {
+        if (
+          removed.state === "failed" &&
+          !(removed.note !== undefined && /no schedule|not found/i.test(removed.note))
+        ) {
           return removed.note ?? "the check-in was not removed";
         }
       }
@@ -2519,7 +2553,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       return failed(
         outcome === "paused"
           ? `${project.name}'s Manager is paused; resume it to tell it`
-          : `${project.name}'s Manager was not told`,
+          : outcome === "out_of_usage"
+            ? `${project.name}'s Manager is waiting on usage (past_usage is set to Ask me); grant past_usage or wait for usage to reset`
+            : `${project.name}'s Manager was not told (${outcome})`,
       );
     }),
   );
@@ -2608,6 +2644,21 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         return failed(`${project.name} is archived, so it has no Manager; restore it first`);
       }
       const outcome = yield* rotateManager(env, project.id, "asked");
+      if (outcome === "paused") {
+        return failed(`${project.name}'s Manager is paused; resume it to rotate`);
+      }
+      if (outcome === "out_of_usage") {
+        return failed(
+          `${project.name}'s Manager is waiting on usage (past_usage is set to Ask me); grant past_usage or wait for usage to reset`,
+        );
+      }
+      if (outcome === "not_running") {
+        return {
+          state: "applied" as const,
+          note: `${project.name}'s Manager is not running; its next wake will start a fresh session`,
+          project: project.id,
+        };
+      }
       return {
         state: "applied" as const,
         note:

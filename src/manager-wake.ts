@@ -263,7 +263,14 @@ const lockOf = (project: string) => {
   return lock;
 };
 
-export type WakeOutcome = "woke" | "held" | "paused" | "quiet" | "gone";
+export type WakeOutcome =
+  | "woke"
+  | "held"
+  | "paused"
+  | "quiet"
+  | "gone"
+  | "out_of_usage"
+  | "not_running";
 
 const launchModel = (choice: AgentChoice) =>
   choice.model === DEFAULT_MODEL
@@ -366,8 +373,13 @@ export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy,
             : undefined;
         yield* remember(project, { outOfUsage });
         if (outOfUsage !== undefined) {
-          const waits: WakeOutcome = "held";
+          const waits: WakeOutcome = "out_of_usage";
           return waits;
+        }
+        if (by === "rotate" && live === undefined && policy.paused !== true) {
+          yield* remember(project, { pending: undefined });
+          const stopped: WakeOutcome = "not_running";
+          return stopped;
         }
         const judged =
           live === undefined || choice === null ? undefined : judgedCause(choice, live);

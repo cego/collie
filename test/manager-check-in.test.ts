@@ -318,3 +318,63 @@ test("collie project tell sends the words to the Manager's terminal, and is refu
       }),
     [],
   ));
+
+test("project_restore re-creates a Project's check-in schedule and manager_set reconciles an explicit checkIn", () =>
+  proves(
+    "collie-manager-check-in-restore-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project } = yield* managed(world, core, { open: false });
+        expect(
+          (yield* act(world, { kind: "manager_set", project, wake: { checkIn: "2h" } }, "set-1"))
+            ?.state,
+        ).toBe("applied");
+        expect((yield* listed(world)).schedules).toHaveLength(1);
+
+        expect((yield* act(world, { kind: "project_archive", project }, "arch-1"))?.state).toBe(
+          "applied",
+        );
+        expect((yield* listed(world)).schedules).toHaveLength(0);
+
+        expect((yield* act(world, { kind: "project_restore", project }, "rest-1"))?.state).toBe(
+          "applied",
+        );
+        expect((yield* listed(world)).schedules).toHaveLength(1);
+
+        const door = yield* frontDoor(socketOf(world.state));
+        expect(
+          (yield* door.propose({
+            herd: null,
+            interpretation: "Remove check-in externally to test reconciliation",
+            actions: [{ kind: "schedule_remove", name: `check-in-${project}` }],
+            request: "rm-1",
+          })).ok,
+        ).toBe(true);
+        expect((yield* listed(world)).schedules).toHaveLength(0);
+
+        expect(
+          (yield* act(world, { kind: "manager_set", project, wake: { checkIn: "2h" } }, "set-2"))
+            ?.state,
+        ).toBe("applied");
+        expect((yield* listed(world)).schedules).toHaveLength(1);
+      }),
+    [],
+  ));
+
+test("manager_rotate reports paused and not-running states accurately instead of claiming rotation waits for turn end", () =>
+  proves(
+    "collie-manager-rotate-outcomes-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project } = yield* managed(world, core, { open: false });
+        const notRunning = yield* act(world, { kind: "manager_rotate", project }, "rot-1");
+        expect(notRunning?.state).toBe("applied");
+        expect(notRunning?.note).toContain("is not running");
+
+        yield* act(world, { kind: "manager_set", project, paused: true }, "pause-1");
+        const paused = yield* act(world, { kind: "manager_rotate", project }, "rot-2");
+        expect(paused?.state).toBe("failed");
+        expect(paused?.note).toContain("paused; resume it to rotate");
+      }),
+    [],
+  ));

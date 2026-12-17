@@ -17,6 +17,7 @@ export const sharedNamed = (
   projects: ReadonlyArray<{
     readonly repository?: string | undefined;
     readonly shared_branches?: ReadonlyArray<SharedBranch> | undefined;
+    readonly archived_at?: string | undefined;
   }>,
   repository: string | null,
   branch: string,
@@ -24,7 +25,9 @@ export const sharedNamed = (
   const named = Str.toLowerCase(repository ?? "");
   const found: SharedBranch | null = Arr.findFirst(
     Arr.flatMap(projects, (one) =>
-      named !== "" && Str.toLowerCase(one.repository ?? "") === named
+      one.archived_at === undefined &&
+      named !== "" &&
+      Str.toLowerCase(one.repository ?? "") === named
         ? (one.shared_branches ?? [])
         : [],
     ),
