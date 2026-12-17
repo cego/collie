@@ -677,7 +677,12 @@ export const projectBacklog = Effect.fn("Backlog.project")(function* (
     return yield* linearSource(env, project.id, project.linear, after, taskRuns, suggest);
   }
   if (project.repository !== undefined) {
-    return yield* issuesSource(env, project.repository, project.forge ?? "github");
+    const forge =
+      project.forge ??
+      (yield* forgeOfRepository(env, project.repository).pipe(
+        Effect.map((found) => (found.ok ? found.forge.name : "github")),
+      ));
+    return yield* issuesSource(env, project.repository, forge);
   }
   const returned: ProjectBacklog = {
     source: null,

@@ -10,7 +10,7 @@ const projects = [
 ];
 const into = (
   id: string,
-  mrState: "merged" | "open",
+  mrState: "merged" | "open" | "closed",
   projectId: { installation: string; id: string } | undefined = mine,
   repository = "cego/shop",
 ) => {
@@ -75,4 +75,29 @@ test("a Task with no merge request counts toward the shared branch of its Projec
   expect(progressOf([none], projects, projects[0]!, SHARED, current).tasks).toEqual([
     { task: "3", mr: null, state: "none" },
   ]);
+});
+
+test("closed MRs do not block shared branch readiness and an empty shared branch is not ready", () => {
+  expect(progressOf([], projects, projects[0]!, SHARED, current)).toMatchObject({
+    tasks: [],
+    ready: false,
+  });
+  expect(
+    progressOf([into("10", "closed")], projects, projects[0]!, SHARED, current),
+  ).toMatchObject({
+    tasks: [],
+    ready: false,
+  });
+  expect(
+    progressOf(
+      [into("10", "closed"), into("11", "merged")],
+      projects,
+      projects[0]!,
+      SHARED,
+      current,
+    ),
+  ).toMatchObject({
+    tasks: [{ task: "11", mr: "https://github.com/cego/shop/pull/11", state: "merged" }],
+    ready: true,
+  });
 });

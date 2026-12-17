@@ -187,6 +187,7 @@ export const progressOf = (
       (view) =>
         view.target?.shared !== undefined &&
         view.target.branch === branch &&
+        view.mrState !== "closed" &&
         repository !== "" &&
         repositoryOf(view) === repository,
     ),
@@ -208,7 +209,10 @@ export const progressOf = (
   const returned: Pick<SharedBranchRead, "tasks" | "final" | "ready"> = {
     tasks,
     final: own === null ? null : { task: own.id, mr: own.mr },
-    ready: behind?.count === 0 && Arr.every(tasks, (one) => one.state === "merged"),
+    ready:
+      behind?.count === 0 &&
+      tasks.length > 0 &&
+      Arr.every(tasks, (one) => one.state === "merged"),
   };
   return returned;
 };

@@ -18,6 +18,7 @@ import { readAudit } from "../src/audit";
 import { BoardMessage, ProjectBacklog } from "../src/board-model";
 import type { BoardSnapshot } from "../src/board-model";
 import { writeConfigValue } from "../src/config";
+import { readProject, writeProject } from "../src/project";
 import { registerAgent } from "../src/registry";
 import { FakeBin } from "./support/bin";
 import { runEffect as runLive, memoryRecords } from "./support/effect";
@@ -238,6 +239,31 @@ export const register = (share: number) => {
         }),
       ));
   }
+
+  test("a GitLab Project without an explicit forge field still infers gitlab for its issues backlog", () =>
+    hosting(forgeModel("gitlab", "gitlab.example.com/cego/payments"), "gitlab", (host) =>
+      Effect.gen(function* () {
+        const door = yield* host.door;
+        const payments = yield* created(door, {
+          kind: "project_create",
+          name: "Payments",
+          repository: "gitlab.example.com/cego/payments",
+        });
+        const record = yield* readProject(payments);
+        expect(record).not.toBeNull();
+        if (record !== null) {
+          const { forge: _dropped, ...withoutForge } = record;
+          yield* writeProject(withoutForge);
+        }
+        const read = yield* backlogOf(door, payments);
+        expect(read.source).toEqual({
+          kind: "issues",
+          repository: "gitlab.example.com/cego/payments",
+          forge: "gitlab",
+          url: "https://gitlab.example.com/cego/payments/-/issues",
+        });
+      }),
+    ));
 
   test("an issue taken in by #n is one Task of the Project shown on its row, the same again opens it, and distinct makes a second", () =>
     hosting(forgeModel("github", "github.com/cego/payments"), "github", (host) =>
