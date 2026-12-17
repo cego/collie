@@ -6,7 +6,7 @@ import { pipe } from "effect/Function";
 import { homedir, hostname } from "node:os";
 import { Clock, Effect, FileSystem, Path, Queue, Schema, Stream } from "effect";
 import type { Cause } from "effect";
-import { agyAutoSettings, agyForbidsBypass } from "../../../src/antigravity";
+import { agyAutoSettings, agyForbidsBypass } from "../../../src/antigravity-permissions";
 import { agyEntries } from "../../../src/catalogue-model";
 import { DEFAULT_MODEL } from "../../../src/harness-choice";
 import { stringifyJson } from "../../../src/json";
