@@ -347,6 +347,28 @@ test("a request nothing recorded as submitted has no outcome", () =>
     }),
   ));
 
+test("reconcile settles a stuck Codex compaction attempt when Codex is idle with no start or item, and waits while a turn runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      // Missing start event + idle thread -> failure so the Run unblocks.
+      expect(yield* codex.reconcile!(ctx(), 0, "lost-start")).toEqual({
+        kind: "failure",
+        reason: "compaction start was never recorded and Codex is idle",
+      });
+
+      // Start recorded, no compaction item created, idle thread -> failure.
+      yield* codex.request(ctx(), "req-no-item");
+      expect(yield* codex.reconcile!(ctx(), 0, "req-no-item")).toEqual({
+        kind: "failure",
+        reason: "Codex is idle with no compaction item recorded for this request",
+      });
+
+      // Active turn still running -> null (keep waiting).
+      fake.turns = [{ id: "t-live", status: "inProgress" }];
+      expect(yield* codex.reconcile!(ctx(), 0, "req-no-item")).toBeNull();
+    }),
+  ));
+
 test("a thread that cannot be bound is a request that never left", () =>
   runEffect(
     Effect.gen(function* () {

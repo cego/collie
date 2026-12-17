@@ -177,7 +177,8 @@ export interface CompactionPort {
   readonly reconcile?: (
     ctx: AgentContext,
     since: number,
-  ) => Effect.Effect<CompactionOutcome, PortError, PortServices>;
+    requestId?: string,
+  ) => Effect.Effect<CompactionOutcome | null, PortError, PortServices>;
 }
 
 export interface CompactionPorts {
@@ -986,7 +987,7 @@ const resolved = Effect.fn("Compaction.resolved")(function* (
     outcome === null &&
     port.reconcile !== undefined &&
     (yield* Clock.currentTimeMillis) >= since + RECONCILE_AFTER_MS
-      ? yield* port.reconcile(ctx, since).pipe(
+      ? yield* port.reconcile(ctx, since, attempt.id).pipe(
           Effect.catch((cause) =>
             Effect.succeed({
               kind: "failure",
