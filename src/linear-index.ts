@@ -139,14 +139,23 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
               ${asked.installation}, ${asked.task}, ${asked.intent}, ${asked.identifier},
               strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
             FROM collie_linear_intake WHERE workspace = ${asked.workspace} AND issue = ${asked.issue}
-            HAVING ${asked.distinct ? 1 : 0} OR count(*) = 0
+            HAVING ${asked.distinct ? 1 : 0}
+              OR NOT EXISTS (
+                SELECT 1 FROM collie_linear_intake live
+                WHERE live.workspace = ${asked.workspace}
+                  AND live.issue = ${asked.issue}
+                  AND live.task NOT IN (SELECT task FROM collie_forgotten_tasks)
+              )
             ON CONFLICT DO NOTHING
           `;
           const rows = yield* sql<Row>`
             SELECT installation, task, seq, intent FROM collie_linear_intake
             WHERE workspace = ${asked.workspace} AND issue = ${asked.issue}
-              AND (intent = ${asked.intent} OR seq = 1)
-            ORDER BY intent = ${asked.intent} DESC, seq LIMIT 1
+              AND (
+                intent = ${asked.intent}
+                OR task NOT IN (SELECT task FROM collie_forgotten_tasks)
+              )
+            ORDER BY intent = ${asked.intent} DESC, seq ASC LIMIT 1
           `;
           const [row] = rows;
           if (row === undefined) {
@@ -163,9 +172,31 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
         issues.length === 0
           ? Effect.succeed([])
           : sql<{ readonly issue: string; readonly installation: string; readonly task: string }>`
-              SELECT issue, installation, task FROM collie_linear_intake
-              WHERE workspace = ${workspace} AND seq = 1 AND issue IN ${sql.in(issues)}
-            `.pipe(Effect.orDie),
+              SELECT i.issue, i.installation, i.task
+              FROM collie_linear_intake i
+              LEFT JOIN collie_archive a ON a.task = i.task
+              WHERE i.workspace = ${workspace}
+                AND i.issue IN ${sql.in(issues)}
+                AND i.task NOT IN (SELECT task FROM collie_forgotten_tasks)
+              ORDER BY i.issue, (a.archived_at IS NULL) DESC, i.seq DESC
+            `.pipe(
+              Effect.map((rows) => {
+                const seen = new Set<string>();
+                const latest: Array<{
+                  readonly issue: string;
+                  readonly installation: string;
+                  readonly task: string;
+                }> = [];
+                for (const row of rows) {
+                  if (!seen.has(row.issue)) {
+                    seen.add(row.issue);
+                    latest.push(row);
+                  }
+                }
+                return latest;
+              }),
+              Effect.orDie,
+            ),
       publication: (task) =>
         sql<{ readonly record: string }>`
           SELECT record FROM collie_linear_publications WHERE task = ${task}

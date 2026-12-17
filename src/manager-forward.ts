@@ -234,6 +234,7 @@ export const forwardHeard = Effect.fn("ManagerForward.heard")(function* (
     }
     const dir = yield* outboxDir(env.stateDir, ref.installation);
     yield* append(path.join(dir, `${ref.id}.jsonl`), item);
+    yield* settle(newsFile, item.key, "read", FORWARD);
     due.add(ref.installation);
   }
   for (const installation of due) {

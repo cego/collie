@@ -1,7 +1,10 @@
 import * as Arr from "effect/Array";
 import { Effect, FileSystem, Schema } from "effect";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { readEnv } from "../src/env";
+import { forwardHeard } from "../src/manager-forward";
 import {
+  KEEP,
   NATIVE,
   append,
   asText,
@@ -331,3 +334,68 @@ test("a question and drift Collie could not correct are decisions, an end or a p
     ),
   ).toEqual(["try-it"]);
 });
+
+test("trim preserves live unread items and dedup past KEEP lines and serializes concurrent writes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* append(file, {
+        key: "escalation:p-old",
+        run: "",
+        text: "Old unread escalation",
+        significance: "decision",
+      });
+      for (let n = 0; n < KEEP + 25; n++) {
+        const key = `r${n}:ended`;
+        yield* append(file, { key, run: `r${n}`, text: `Run r${n} ended.` });
+        yield* supersede(file, (item) => item.key !== key);
+      }
+      const lines = yield* read(file);
+      expect(Arr.map(pending(lines, NATIVE, Infinity).items, (one) => one.key)).toContain(
+        "escalation:p-old",
+      );
+      expect(
+        yield* append(file, {
+          key: "escalation:p-old",
+          run: "",
+          text: "Old unread escalation",
+          significance: "decision",
+        }),
+      ).toBe(false);
+
+      const concurrent = yield* Effect.forEach(
+        Arr.range(1, 20),
+        (n) =>
+          append(file, {
+            key: `concurrent-${n}`,
+            run: `rc-${n}`,
+            text: `Concurrent ${n}`,
+          }),
+        { concurrency: "unbounded" },
+      );
+      expect(Arr.filter(concurrent, (added) => added)).toHaveLength(20);
+      const after = Arr.map(pending(yield* read(file), NATIVE, Infinity).items, (one) => one.key);
+      for (const n of Arr.range(1, 20)) {
+        expect(after).toContain(`concurrent-${n}`);
+      }
+    }),
+  ));
+
+test("forwardHeard settles forwarded items in the source news file so they are not re-forwarded", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* append(file, {
+        key: "r1:asking:q1",
+        run: "r1",
+        text: "r1 asks q1",
+        significance: "decision",
+      });
+      const env = readEnv({ COLLIE_STATE_DIR: stateDir }, stateDir);
+      const elsewhere = new Map([["r1", { installation: "inst-remote", id: "proj-1" }]]);
+      yield* forwardHeard(env, "inst-here", file, elsewhere, ["r1"]);
+      expect(pending(yield* read(file), "forward", Infinity).items).toEqual([]);
+      const outbox = `${stateDir}/forward/inst-remote/proj-1.jsonl`;
+      expect(Arr.map(pending(yield* read(outbox), "forward", Infinity).items, (one) => one.key)).toEqual([
+        "r1:asking:q1",
+      ]);
+    }),
+  ));
