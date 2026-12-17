@@ -478,7 +478,7 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
         )} each wait on another, so nothing was released`,
       );
     }
-    const projectOf = (id: string) => readMrRef(byId.get(id)!.target)!.project!;
+    const projectOf = (id: string) => Str.toLowerCase(readMrRef(byId.get(id)!.target)!.project!);
     const defaults = new Map<string, string>();
     for (const [project, inRepository] of Rec.toEntries(
       Arr.groupBy(branches, (one) => projectOf(one.id)),
@@ -568,10 +568,7 @@ const releaseEach = (members: ReadonlyArray<SetMember>) =>
           said: ran.said,
         } satisfies SetEnd;
       });
-    const repositories = Arr.groupBy(
-      stacked.order,
-      (one) => readMrRef(byId.get(one.id)!.target)!.project!,
-    );
+    const repositories = Arr.groupBy(stacked.order, (one) => projectOf(one.id));
     const { ended, tags } = yield* Effect.all(
       {
         ended: Effect.forEach(
@@ -938,7 +935,11 @@ const runRelease =
       if (tagOnly) {
         for (const target of asked.together ?? [mr]) {
           const other = readMrRef(target);
-          if (other === null || other.project !== ref.project || forgeOfRef(other) !== forge) {
+          if (
+            other === null ||
+            Str.toLowerCase(other.project ?? "") !== Str.toLowerCase(ref.project ?? "") ||
+            forgeOfRef(other) !== forge
+          ) {
             return yield* fail(`${target} is not a merge request of ${url}, so nothing was tagged`);
           }
           const now = yield* Activity.make({
