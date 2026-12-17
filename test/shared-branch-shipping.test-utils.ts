@@ -39,6 +39,8 @@ export const register = (share: number) => {
   };
 
   const UNIT = '[{"name":"unit","executable":"true","argv":[],"cwd":"worktree"}]';
+  const CI_ONLY =
+    '[{"name":"ci-tests","executable":"true","argv":[],"cwd":"worktree","ci":"ci-tests"}]';
 
   const CARRIES = `import implement from "${import.meta.dir}/../workflows/implement.workflow.ts";
 import { Host, Run, defineWorkflow } from "collie";
@@ -82,18 +84,19 @@ export default defineWorkflow({
   const sharedShop = Effect.fn("test.sharedShop")(function* (
     world: World,
     mrs: ReadonlyArray<FakeMr>,
+    checks: string = UNIT,
   ) {
     const { checkout, origin } = yield* shop(world);
     const fs = yield* FileSystem.FileSystem;
     yield* fs.makeDirectory(`${checkout}/.collie`, { recursive: true });
-    yield* fs.writeFileString(`${checkout}/.collie/verify.json`, UNIT);
+    yield* fs.writeFileString(`${checkout}/.collie/verify.json`, checks);
     yield* git(checkout, "add", ".collie/verify.json");
     yield* git(checkout, "commit", "-q", "-m", "Name the shop's Checks");
     yield* git(checkout, "push", "-q", "origin", "master");
     // WARNING: insteadOf rewrites origin's URL as git reads it, so the forge project is named by an upstream it does not rewrite.
     yield* git(checkout, "remote", "add", "upstream", "git@github.com:cego/shop.git");
     yield* fs.makeDirectory(`${world.config}/verify/github.com/cego`, { recursive: true });
-    yield* fs.writeFileString(`${world.config}/verify/github.com/cego/shop.json`, UNIT);
+    yield* fs.writeFileString(`${world.config}/verify/github.com/cego/shop.json`, checks);
     yield* fs.writeFileString(`${world.user}/carries.workflow.ts`, CARRIES);
     yield* fs.writeFileString(`${world.user}/aims.workflow.ts`, AIMS);
     yield* fs.makeDirectory(`${world.home}/.config/helle`, { recursive: true });
@@ -987,6 +990,89 @@ export default defineWorkflow({
           expect(opened).toHaveLength(1);
           expect(opened[0]?.title).toBe("Revert #7: Add the reverted file");
           expect(opened[0]?.targetBranch).toBe(SHARED);
+        }).pipe(Effect.orDie),
+      [],
+    ));
+
+  test("shared-branch and revert-merge proceed when all approved Checks are left to CI", () =>
+    proves(
+      "collie-ci-only-workflows-",
+      (world) =>
+        Effect.gen(function* () {
+          const { client, checkout, origin, forge } = yield* sharedShop(world, [], CI_ONLY);
+          yield* git(checkout, "checkout", "-q", "-b", SHARED, "master");
+          yield* git(checkout, "checkout", "-q", "-b", "feature/one", SHARED);
+          const sourceHead = yield* commit(
+            checkout,
+            "reverted.txt",
+            "one\n",
+            "Add the reverted file",
+          );
+          yield* git(checkout, "checkout", "-q", SHARED);
+          yield* git(checkout, "merge", "--no-ff", "--no-edit", "feature/one");
+          const mergeSha = yield* git(checkout, "rev-parse", "HEAD");
+          yield* git(checkout, "push", "-q", "origin", SHARED);
+          yield* git(checkout, "checkout", "-q", "master");
+          yield* commit(checkout, "master-ahead.txt", "ahead\n", "Move master ahead");
+          yield* git(checkout, "push", "-q", "origin", "master");
+
+          // 1. shared-branch merges master into SHARED and pushes with CI-only checks.
+          const merged = yield* client.start({
+            project: checkout,
+            id: "shared-branch",
+            request: "ci-only-shared-branch",
+            input: { shared: SHARED },
+          });
+          const mergedView = yield* until(
+            () => client.run({ runId: merged.runId }),
+            (view) => view?.status.status === "complete" || view?.status.status === "failed",
+          );
+          expect(mergedView?.status.status === "failed" ? mergedView.status.reason : "").toBe("");
+          expect(yield* git(origin, "log", "-1", "--format=%s", SHARED)).toContain("Merge");
+
+          // 2. revert-merge reverts #7 and opens the revert MR with CI-only checks.
+          const model = yield* forge.model();
+          yield* forge.set({
+            ...model,
+            mrs: [
+              {
+                ...mrOf("7", SHARED, "merged"),
+                title: "Add the reverted file",
+                sourceBranch: "feature/one",
+                head: sourceHead,
+                mergedSha: mergeSha,
+                mergedAt: "2026-12-14T00:00:00Z",
+              },
+            ],
+          });
+          const reverted = yield* client.start({
+            project: checkout,
+            id: "revert-merge",
+            request: "ci-only-revert-7",
+            input: { mr: mrUrl("7") },
+          });
+          const waiting = yield* until(
+            () => client.run({ runId: reverted.runId }),
+            (view) =>
+              view?.status.status === "complete" ||
+              view?.status.status === "failed" ||
+              (view?.waiting.length ?? 0) > 0,
+          );
+          expect(waiting?.status.status === "failed" ? waiting.status.reason : "").toBe("");
+          yield* client.answer({
+            runId: reverted.runId,
+            decision: "next",
+            request: "ci-only-revert-7-finish",
+            value: "Finish",
+          });
+          const done = yield* until(
+            () => client.run({ runId: reverted.runId }),
+            (view) => view?.status.status === "complete" || view?.status.status === "failed",
+          );
+          expect(done?.status.status).toBe("complete");
+          const opened = Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== "7");
+          expect(opened).toHaveLength(1);
+          expect(opened[0]?.title).toBe("Revert #7: Add the reverted file");
         }).pipe(Effect.orDie),
       [],
     ));

@@ -243,10 +243,11 @@ export default defineWorkflow({
             success: Schema.Array(Schema.String),
             error: WorkflowError,
             execute: Effect.gen(function* () {
-              const owed = owedLocally(yield* host.approved(runId));
-              if (owed.length === 0) {
+              const approved = yield* host.approved(runId);
+              if (approved.length === 0) {
                 return ["no Check is named for this Run, so nothing proves the merge"];
               }
+              const owed = owedLocally(approved);
               const failures: Array<string> = [];
               for (const spec of owed) {
                 const ran = yield* host.verify({ runId, name: spec.name, cwd, pass: "gate" });
