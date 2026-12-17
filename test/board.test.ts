@@ -2566,6 +2566,214 @@ test("a handoff lands a Run only on the same branch, or on a successor's merge r
     }),
   ));
 
+test("a merged merge request settles an earlier branch-only Run on the same worktree and branch even when their project paths differ", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const first = yield* madeRun(dir, {
+        id: "r-first",
+        task: "task-1",
+        project: "/tmp",
+        cwd: "/wt/support/code-mode",
+        state: "stopped",
+        branch: "mk/code-mode",
+        created: "2026-09-14T08:00:00Z",
+        finished: "2026-09-14T08:30:00Z",
+      });
+      const second = yield* madeRun(dir, {
+        id: "r-second",
+        task: "task-1",
+        project: "/home/mk/work/support",
+        cwd: "/wt/support/code-mode",
+        state: "succeeded",
+        branch: "mk/code-mode",
+        mr: M,
+        created: "2026-09-14T08:40:00Z",
+        finished: "2026-09-14T09:30:00Z",
+      });
+      const [card] = yield* board(env, [first, second], {
+        mrStates: new Map([[M_ID, "merged"]]),
+      });
+      expect(card!.landed).toBe(true);
+      expect(sectionOf(card!)).toBe("finished");
+      expect(card!.sentence).toContain("Merged as mk/support!279");
+    }),
+  ));
+
+test("a merged merge request settles a branch-only Run in another worktree when synced branch metadata agrees on the repository", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const first = yield* madeRun(dir, {
+        id: "r-first",
+        task: "task-1",
+        project: "/tmp",
+        cwd: "/wt/one",
+        state: "stopped",
+        branch: "mk/code-mode",
+        created: "2026-09-14T08:00:00Z",
+        finished: "2026-09-14T08:30:00Z",
+      });
+      const second = yield* madeRun(dir, {
+        id: "r-second",
+        task: "task-1",
+        project: "/home/mk/work/support",
+        cwd: "/wt/two",
+        state: "succeeded",
+        branch: "mk/code-mode",
+        mr: M,
+        created: "2026-09-14T08:40:00Z",
+        finished: "2026-09-14T09:30:00Z",
+      });
+      yield* Branches.use((branches) =>
+        branches.put(
+          new Map([
+            [
+              branchKey("/wt/one", "mk/code-mode"),
+              { head: M_HEAD, project: "gitlab.cego.dk/mk/support", movement: null },
+            ],
+          ]),
+        ),
+      );
+      const [card] = yield* board(env, [first, second], {
+        mrStates: new Map([[M_ID, "merged"]]),
+      });
+      expect(card!.landed).toBe(true);
+      expect(sectionOf(card!)).toBe("finished");
+    }),
+  ));
+
+test("a merged merge request does not settle a branch-only Run in a different repository even when both recorded the same project path", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const first = yield* madeRun(dir, {
+        id: "r-first",
+        task: "task-1",
+        project: "/tmp",
+        cwd: "/wt/repo-a",
+        state: "stopped",
+        branch: "mk/fix",
+        created: "2026-09-14T08:00:00Z",
+        finished: "2026-09-14T08:30:00Z",
+      });
+      const second = yield* madeRun(dir, {
+        id: "r-second",
+        task: "task-1",
+        project: "/tmp",
+        cwd: "/wt/repo-b",
+        state: "succeeded",
+        branch: "mk/fix",
+        mr: M,
+        created: "2026-09-14T08:40:00Z",
+        finished: "2026-09-14T09:30:00Z",
+      });
+      yield* Branches.use((branches) =>
+        branches.put(
+          new Map([
+            [
+              branchKey("/wt/repo-a", "mk/fix"),
+              { head: M_HEAD, project: "gitlab.cego.dk/mk/other", movement: null },
+            ],
+            [
+              branchKey("/wt/repo-b", "mk/fix"),
+              { head: M_HEAD, project: "gitlab.cego.dk/mk/support", movement: null },
+            ],
+          ]),
+        ),
+      );
+      const [card] = yield* board(env, [first, second], {
+        mrStates: new Map([[M_ID, "merged"]]),
+      });
+      expect(card!.landed).toBe(false);
+      expect(sectionOf(card!)).toBe("waiting");
+    }),
+  ));
+
+test("a branch-only Run superseded by a merge-request Run in the same Task lands once that merge request merges", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const first = yield* madeRun(dir, {
+        id: "r-old",
+        task: "task-1",
+        state: "stopped",
+        branch: "mk/old",
+        created: "2026-09-14T08:00:00Z",
+        finished: "2026-09-14T08:30:00Z",
+      });
+      const second = yield* madeRun(dir, {
+        id: "r-new",
+        task: "task-1",
+        state: "succeeded",
+        branch: "mk/new",
+        mr: M,
+        created: "2026-09-14T08:40:00Z",
+        finished: "2026-09-14T09:30:00Z",
+      });
+      yield* recordDisposition(first.dir, {
+        at: "2026-09-14T09:00:00Z",
+        by: "mk",
+        kind: "superseded",
+        ref: second.id,
+        note: null,
+      });
+
+      const [open] = yield* board(env, [first, second], unapproved("open"));
+      expect(open!.landed).toBe(false);
+      expect(sectionOf(open!)).toBe("waiting");
+      expect(open!.sentence).toContain("mk/support!279");
+
+      const [merged] = yield* board(env, [first, second], {
+        mrStates: new Map([[M_ID, "merged"]]),
+      });
+      expect(merged!.landed).toBe(true);
+      expect(sectionOf(merged!)).toBe("finished");
+      expect(merged!.sentence).toContain("Merged as mk/support!279");
+      expect(merged!.sentence).not.toContain("Superseded by");
+    }),
+  ));
+
+test("branch-only Runs superseding each other in the same Task do not land the Task", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const first = yield* madeRun(dir, {
+        id: "r-a",
+        task: "task-1",
+        state: "stopped",
+        branch: "mk/a",
+        created: "2026-09-14T08:00:00Z",
+        finished: "2026-09-14T08:30:00Z",
+      });
+      const second = yield* madeRun(dir, {
+        id: "r-b",
+        task: "task-1",
+        state: "stopped",
+        branch: "mk/b",
+        created: "2026-09-14T08:40:00Z",
+        finished: "2026-09-14T09:30:00Z",
+      });
+      yield* recordDisposition(first.dir, {
+        at: "2026-09-14T09:00:00Z",
+        by: "mk",
+        kind: "superseded",
+        ref: second.id,
+        note: null,
+      });
+      yield* recordDisposition(second.dir, {
+        at: "2026-09-14T09:05:00Z",
+        by: "mk",
+        kind: "superseded",
+        ref: first.id,
+        note: null,
+      });
+      const [card] = yield* board(env, [first, second]);
+      expect(card!.landed).toBe(false);
+      expect(sectionOf(card!)).toBe("waiting");
+    }),
+  ));
+
 test("a Task is redrawn when the merge request its superseded line names arrives at another Task's Run", () =>
   runEffect(
     Effect.gen(function* () {
