@@ -62,12 +62,14 @@ const mergeGlobalJson = Effect.fn("Antigravity.mergeGlobalJson")(function* (
         if (raw === null) {
           return;
         }
-        const decoded = Schema.decodeOption(JsonObjectText)(raw);
-        if (Option.isNone(decoded)) {
-          // WARNING: unreadable user config is always left untouched.
-          return;
+        if (Str.trim(raw) !== "") {
+          const decoded = Schema.decodeOption(JsonObjectText)(raw);
+          if (Option.isNone(decoded)) {
+            // WARNING: unreadable user config is always left untouched.
+            return;
+          }
+          current = decoded.value;
         }
-        current = decoded.value;
       }
       const next = update(current);
       if (next === null) {

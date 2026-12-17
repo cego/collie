@@ -234,6 +234,37 @@ describe("ensureAgyConfig and wrapper scripts", () => {
       ),
     ));
 
+  test("populates empty or whitespace-only hooks.json and mcp_config.json while leaving corrupt JSON untouched", () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-empty-" });
+          const cfgDir = `${dir}/.gemini/config`;
+          yield* fs.makeDirectory(cfgDir, { recursive: true });
+          yield* fs.writeFileString(`${cfgDir}/hooks.json`, "  \n");
+          yield* fs.writeFileString(`${cfgDir}/mcp_config.json`, "");
+
+          yield* ensureAgyConfig(dir);
+
+          const hooks = parseJson(
+            Schema.JsonObject,
+            yield* fs.readFileString(`${cfgDir}/hooks.json`),
+          );
+          expect(hooks).toMatchObject({ collie: COLLIE_AGY_HOOKS });
+          const mcp = parseJson(
+            Schema.JsonObject,
+            yield* fs.readFileString(`${cfgDir}/mcp_config.json`),
+          );
+          expect(mcp).toMatchObject({ mcpServers: { collie: COLLIE_AGY_MCP_ENTRY } });
+
+          yield* fs.writeFileString(`${cfgDir}/mcp_config.json`, "{not valid json");
+          yield* ensureAgyConfig(dir);
+          expect(yield* fs.readFileString(`${cfgDir}/mcp_config.json`)).toBe("{not valid json");
+        }),
+      ),
+    ));
+
   test("strips legacy PreToolUse hook from existing collie entry in hooks.json", () =>
     run(
       Effect.scoped(

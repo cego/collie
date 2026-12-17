@@ -326,7 +326,7 @@ const wrapAgyMcpEntry = (existing: Schema.Json | undefined) => {
   return wrapped;
 };
 
-const ensureAgyMcpConfig = Effect.fn("AntigravityDriver.ensureAgyMcpConfig")(function* (
+export const ensureAgyMcpConfig = Effect.fn("AntigravityDriver.ensureAgyMcpConfig")(function* (
   home: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -339,11 +339,13 @@ const ensureAgyMcpConfig = Effect.fn("AntigravityDriver.ensureAgyMcpConfig")(fun
     if (raw === null) {
       return;
     }
-    const decoded = Schema.decodeOption(Schema.fromJsonString(Schema.JsonObject))(raw);
-    if (Option.isNone(decoded)) {
-      return;
+    if (Str.trim(raw) !== "") {
+      const decoded = Schema.decodeOption(Schema.fromJsonString(Schema.JsonObject))(raw);
+      if (Option.isNone(decoded)) {
+        return;
+      }
+      current = decoded.value;
     }
-    current = decoded.value;
   }
   const servers = isJsonObject(current["mcpServers"]) ? current["mcpServers"] : {};
   const nextEntry = wrapAgyMcpEntry(servers["collie"]);
@@ -598,6 +600,7 @@ export const antigravityDriver: (
             const fs = yield* FileSystem.FileSystem;
             yield* fs.makeDirectory(context.dir, { recursive: true });
             yield* fs.writeFileString(bridge, mcpBridgeScript(url, token), { mode: 0o700 });
+            yield* fs.chmod(bridge, 0o700);
             yield* ensureAgyMcpConfig(homedir());
             const forbidsBypass = yield* agyForbidsBypass(homedir());
             let settingsFile: string | null = null;

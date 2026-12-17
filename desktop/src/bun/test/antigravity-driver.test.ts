@@ -3,7 +3,13 @@ import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Stream } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
-import { agyStartState, agyStep, antigravityDriver, mcpBridgeScript } from "../antigravity-driver";
+import {
+  agyStartState,
+  agyStep,
+  antigravityDriver,
+  ensureAgyMcpConfig,
+  mcpBridgeScript,
+} from "../antigravity-driver";
 import type { AntigravityDriverContext } from "../antigravity-driver";
 import type { ChatEndpoint } from "../chat-endpoint";
 import { stringifyJson } from "../../../../src/json";
@@ -325,5 +331,28 @@ for await (const chunk of Bun.stdin.stream()) {
       expect(raw).toContain("claudeOnlyServer");
       expect(Str.split(raw, "Keep replies concise.").length - 1).toBe(2);
       yield* session.close;
+    }).pipe(Effect.scoped),
+  ));
+
+test("ensureAgyMcpConfig populates an empty or whitespace-only mcp_config.json while leaving corrupt JSON untouched", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-empty-mcp-" });
+      const file = `${home}/.gemini/config/mcp_config.json`;
+      yield* fs.makeDirectory(`${home}/.gemini/config`, { recursive: true });
+      yield* fs.writeFileString(file, "");
+
+      yield* ensureAgyMcpConfig(home);
+      const populated = yield* fs.readFileString(file);
+      expect(populated).toContain("COLLIE_AGY_MCP");
+
+      yield* fs.writeFileString(file, "   \n");
+      yield* ensureAgyMcpConfig(home);
+      expect(yield* fs.readFileString(file)).toContain("COLLIE_AGY_MCP");
+
+      yield* fs.writeFileString(file, "{corrupt");
+      yield* ensureAgyMcpConfig(home);
+      expect(yield* fs.readFileString(file)).toBe("{corrupt");
     }).pipe(Effect.scoped),
   ));
