@@ -405,7 +405,15 @@ export function codexUsage(usage: CodexRateLimits) {
   };
 }
 
+const AgyRemaining = Schema.Struct({
+  remainingFraction: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  remaining_fraction: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+});
+
 const AgyQuotaRow = Schema.Struct({
+  id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  bucketId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  window: Schema.optionalKey(Schema.NullOr(Schema.String)),
   label: Schema.optionalKey(Schema.NullOr(Schema.String)),
   model: Schema.optionalKey(Schema.NullOr(Schema.String)),
   modelId: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -415,15 +423,28 @@ const AgyQuotaRow = Schema.Struct({
   remainingPercent: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
   remaining_percent: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
   remainingFraction: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  remaining_fraction: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+  remaining: Schema.optionalKey(Schema.NullOr(AgyRemaining)),
   resetsAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   resets_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
   resetTime: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  reset_time: Schema.optionalKey(Schema.NullOr(Schema.String)),
   reached: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   exhausted: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
 });
 type AgyQuotaRow = typeof AgyQuotaRow.Type;
 
+const AgyUsageGroup = Schema.Struct({
+  name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  displayName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  buckets: Schema.optionalKey(Schema.NullOr(Schema.Array(AgyQuotaRow))),
+});
+type AgyUsageGroup = typeof AgyUsageGroup.Type;
+
 export const AgyUsage = Schema.Struct({
+  status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  error: Schema.optionalKey(Schema.NullOr(Schema.String)),
   account: Schema.optionalKey(Schema.NullOr(Schema.String)),
   email: Schema.optionalKey(Schema.NullOr(Schema.String)),
   plan: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -431,11 +452,70 @@ export const AgyUsage = Schema.Struct({
   windows: Schema.optionalKey(Schema.NullOr(Schema.Array(AgyQuotaRow))),
   quotas: Schema.optionalKey(Schema.NullOr(Schema.Array(AgyQuotaRow))),
   models: Schema.optionalKey(Schema.NullOr(Schema.Array(AgyQuotaRow))),
+  command: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        data: Schema.optionalKey(
+          Schema.NullOr(
+            Schema.Struct({
+              groups: Schema.optionalKey(Schema.NullOr(Schema.Array(AgyUsageGroup))),
+            }),
+          ),
+        ),
+      }),
+    ),
+  ),
 });
 export type AgyUsage = typeof AgyUsage.Type;
 
-function agyWindow(row: AgyQuotaRow) {
-  const model = row.model ?? row.modelId ?? null;
+export interface AgyLoginInfo {
+  readonly account: string | null;
+  readonly accountLabel: string | null;
+  readonly plan?: string | null;
+}
+
+const AGY_SIGNED_IN = /Signed in as\s+([^\s(]+)/i;
+
+export function agyLoginStatus(text: string) {
+  for (const line of Str.split(text, "\n")) {
+    const match = AGY_SIGNED_IN.exec(line);
+    const raw = match?.[1];
+    const email = raw === undefined ? "" : pipe(raw, Str.replace(/[.,]+$/, ""));
+    if (email !== "") {
+      return { account: email, accountLabel: email } satisfies AgyLoginInfo;
+    }
+  }
+  const none: AgyLoginInfo | null = null;
+  return none;
+}
+
+function agyWindowKind(row: AgyQuotaRow, model: string | null) {
+  if (
+    row.kind === "session" ||
+    row.kind === "weekly" ||
+    row.kind === "weekly-model" ||
+    row.kind === "other"
+  ) {
+    return row.kind satisfies UsageWindow["kind"];
+  }
+  const hint = row.window ?? row.label ?? row.id ?? row.bucketId ?? "";
+  if (/5\s*h|five.?hour|session/i.test(hint)) {
+    return "session" as const;
+  }
+  if (/week|7\s*d|seven.?day/i.test(hint)) {
+    return model !== null ? ("weekly-model" as const) : ("weekly" as const);
+  }
+  return model !== null ? ("weekly-model" as const) : ("session" as const);
+}
+
+function agyWindow(row: AgyQuotaRow, groupName: string | null = null) {
+  const model = row.model ?? row.modelId ?? groupName ?? null;
+  const remainingFraction =
+    row.remainingFraction ??
+    row.remaining_fraction ??
+    row.remaining?.remainingFraction ??
+    row.remaining?.remaining_fraction;
   const usedPercent =
     row.usedPercent ??
     row.used_percent ??
@@ -443,38 +523,62 @@ function agyWindow(row: AgyQuotaRow) {
       ? Math.max(0, Math.min(100, 100 - row.remainingPercent))
       : row.remaining_percent != null
         ? Math.max(0, Math.min(100, 100 - row.remaining_percent))
-        : row.remainingFraction != null
-          ? Math.max(0, Math.min(100, (1 - row.remainingFraction) * 100))
+        : remainingFraction != null
+          ? Math.max(0, Math.min(100, (1 - remainingFraction) * 100))
           : 0);
-  const kind: UsageWindow["kind"] =
-    row.kind === "session" ||
-    row.kind === "weekly" ||
-    row.kind === "weekly-model" ||
-    row.kind === "other"
-      ? row.kind
-      : model !== null
-        ? "weekly-model"
-        : "session";
-  const label = row.label ?? (model !== null ? `Quota ${model}` : "Quota");
+  const kind = agyWindowKind(row, model);
+  const windowName = row.window ?? null;
+  const label =
+    row.label ??
+    (groupName !== null && windowName !== null
+      ? `${groupName} (${windowName})`
+      : groupName !== null
+        ? groupName
+        : model !== null
+          ? `Quota ${model}`
+          : "Quota");
   return {
     kind,
     label,
     model,
     usedPercent,
-    resetsAt: row.resetsAt ?? row.resets_at ?? row.resetTime ?? null,
+    resetsAt: row.resetsAt ?? row.resets_at ?? row.resetTime ?? row.reset_time ?? null,
     reached: row.reached === true || row.exhausted === true || usedPercent >= 100,
   } satisfies UsageWindow;
 }
 
-export function agyUsage(usage: AgyUsage) {
-  const rows = usage.windows ?? usage.quotas ?? usage.models ?? [];
+function inferAgyPlan(groups: ReadonlyArray<AgyUsageGroup>) {
+  for (const group of groups) {
+    const desc = group.description ?? "";
+    if (/managed by your administrator/i.test(desc) && /draws from your quota/i.test(desc)) {
+      return "workspace";
+    }
+  }
+  const none: string | null = null;
+  return none;
+}
+
+export function agyUsage(usage: AgyUsage, login?: AgyLoginInfo | null) {
+  const groups = usage.command?.data?.groups ?? null;
+  const windows =
+    groups !== null
+      ? Arr.flatMap(groups, (group) => {
+          const groupName = group.name ?? group.displayName ?? null;
+          return Arr.map(group.buckets ?? [], (bucket) => agyWindow(bucket, groupName));
+        })
+      : Arr.map(usage.windows ?? usage.quotas ?? usage.models ?? [], (row) => agyWindow(row));
+  const account = usage.account ?? login?.account ?? null;
+  const accountLabel =
+    usage.email ?? usage.account ?? login?.accountLabel ?? login?.account ?? null;
+  const plan =
+    usage.plan ?? usage.tier ?? login?.plan ?? (groups !== null ? inferAgyPlan(groups) : null);
   return {
     login: {
-      account: usage.account ?? null,
-      accountLabel: usage.email ?? usage.account ?? null,
-      plan: usage.plan ?? usage.tier ?? null,
+      account,
+      accountLabel,
+      plan,
     } satisfies Login,
-    windows: Arr.map(rows, agyWindow),
+    windows,
   };
 }
 

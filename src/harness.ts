@@ -9,6 +9,7 @@ import { isJsonObject, isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { autoCompactWindowOf, PERMISSION_MODES } from "./settings";
 import type { AutoCompactWindow } from "./settings";
+import { agyForbidsBypass } from "./antigravity";
 import { agyTrust, claudeTrust } from "./trust";
 import type { Trust } from "./trust";
 import { DEFAULT_MODEL, HARNESS_MODELS } from "./harness-choice";
@@ -249,6 +250,7 @@ export const HARNESSES: Harnesses = {
       auto: ["--mode", "auto"],
       bypass: ["--dangerously-skip-permissions"],
     },
+    bypassForbidden: (env) => agyForbidsBypass(env.home),
     trust: agyTrust,
     ...HARNESS_MODELS.antigravity!,
   },

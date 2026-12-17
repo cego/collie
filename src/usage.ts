@@ -35,6 +35,7 @@ import {
   ClaudeUsage,
   CodexAccount,
   CodexRateLimits,
+  agyLoginStatus,
   agyUsage,
   claudeLogin,
   claudeWindows,
@@ -42,7 +43,7 @@ import {
   codexUsage,
   statusLineWindows,
 } from "./usage-model";
-import type { Login, StatusSample, Subscription, UsageReading } from "./usage-model";
+import type { AgyLoginInfo, Login, StatusSample, Subscription, UsageReading } from "./usage-model";
 import { stringifyJson } from "./json";
 
 // WARNING: Claude's endpoint refuses callers who ask more often than this.
@@ -525,13 +526,29 @@ const viaStdio: Effect.Effect<
 }).pipe(Effect.scoped);
 
 export type AgyAsk = Effect.Effect<string | null, Cause.UnknownError>;
+export type AgyLoginAsk = Effect.Effect<AgyLoginInfo | null>;
 
-export const agyReading: (ask: AgyAsk) => Effect.Effect<Asked> = (ask) =>
+export const agyReading: (ask: AgyAsk, login?: AgyLoginAsk) => Effect.Effect<Asked> = (
+  ask,
+  login,
+) =>
   Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
-    const answered = yield* Effect.result(ask);
+    const [answered, loginInfo] = yield* Effect.all(
+      [Effect.result(ask), login ?? Effect.succeed(null)],
+      { concurrency: "unbounded" },
+    );
     if (answered._tag === "Failure") {
-      return { reading: problem("antigravity", now, answered.failure.message), called: true };
+      return {
+        reading: {
+          ...problem("antigravity", now, answered.failure.message),
+          ...(loginInfo !== null && {
+            account: loginInfo.account,
+            accountLabel: loginInfo.accountLabel,
+          }),
+        },
+        called: true,
+      };
     }
     if (answered.success === null) {
       return {
@@ -542,15 +559,34 @@ export const agyReading: (ask: AgyAsk) => Effect.Effect<Asked> = (ask) =>
     const decoded = Option.getOrNull(decodeAgyUsage(answered.success));
     if (decoded === null) {
       return {
-        reading: problem(
-          "antigravity",
-          now,
-          "agy usage --json answered in a shape Collie does not read",
-        ),
+        reading: {
+          ...problem(
+            "antigravity",
+            now,
+            "agy usage --json answered in a shape Collie does not read",
+          ),
+          ...(loginInfo !== null && {
+            account: loginInfo.account,
+            accountLabel: loginInfo.accountLabel,
+          }),
+        },
         called: true,
       };
     }
-    const parsed = agyUsage(decoded);
+    const parsed = agyUsage(decoded, loginInfo);
+    if (decoded.status === "ERROR") {
+      return {
+        reading: {
+          subscription: "antigravity",
+          ...parsed.login,
+          windows: parsed.windows,
+          at: iso(now),
+          source: "agy-usage",
+          problem: decoded.error ?? "agy usage failed",
+        },
+        called: true,
+      };
+    }
     return {
       reading: {
         subscription: "antigravity",
@@ -597,6 +633,34 @@ const viaAgyUsage: Effect.Effect<
   return out;
 }).pipe(Effect.scoped);
 
+const viaAgyLoginStatus: Effect.Effect<
+  AgyLoginInfo | null,
+  never,
+  ChildProcessSpawner.ChildProcessSpawner
+> = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const spawned = yield* spawner
+    .spawn(
+      ChildProcess.make("agy", ["login", "--status"], {
+        stdout: "pipe",
+        stderr: "pipe",
+        extendEnv: true,
+      }),
+    )
+    .pipe(Effect.option);
+  if (Option.isNone(spawned)) {
+    return null;
+  }
+  const [out, code] = yield* Effect.all(
+    [spawned.value.stdout.pipe(Stream.decodeText(), Stream.mkString), spawned.value.exitCode],
+    { concurrency: "unbounded" },
+  ).pipe(Effect.orElseSucceed(() => ["", 1] as const));
+  if (Number(code) !== 0) {
+    return null;
+  }
+  return agyLoginStatus(out);
+}).pipe(Effect.scoped);
+
 export const liveSources = (env: PluginEnv) =>
   Effect.gen(function* () {
     const services = yield* Effect.context<
@@ -612,7 +676,10 @@ export const liveSources = (env: PluginEnv) =>
     const returned: UsageSources = {
       claude: askClaude(login).pipe(Effect.provide(FetchHttpClient.layer)),
       chatgpt: codexReading(codex),
-      antigravity: agyReading(Effect.provideContext(viaAgyUsage, services)),
+      antigravity: agyReading(
+        Effect.provideContext(viaAgyUsage, services),
+        Effect.provideContext(viaAgyLoginStatus, services),
+      ),
       statusLine: (yield* rateLimitsReader(env.stateDir)).newest.pipe(
         Effect.orElseSucceed(() => null),
         Effect.provideContext(services),

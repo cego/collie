@@ -6,6 +6,7 @@ import { pipe } from "effect/Function";
 import { homedir, hostname } from "node:os";
 import { Clock, Effect, FileSystem, Path, Queue, Schema, Stream } from "effect";
 import type { Cause } from "effect";
+import { agyAutoSettings, agyForbidsBypass } from "../../../src/antigravity";
 import { agyEntries } from "../../../src/catalogue-model";
 import { DEFAULT_MODEL } from "../../../src/harness-choice";
 import { stringifyJson } from "../../../src/json";
@@ -591,15 +592,29 @@ export const antigravityDriver: (
     open: Effect.fnUntraced(function* (id, model, effort) {
       const { url, token } = yield* endpoint.start;
       const bridge = `${context.dir}/agy-mcp-bridge.js`;
-      const ownMcp = yield* Effect.promise(() =>
+      const { ownMcp, agySettings } = yield* Effect.promise(() =>
         context.run(
           Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem;
             yield* fs.makeDirectory(context.dir, { recursive: true });
             yield* fs.writeFileString(bridge, mcpBridgeScript(url, token), { mode: 0o700 });
             yield* ensureAgyMcpConfig(homedir());
-            return yield* agyOwnServers(homedir());
-          }).pipe(Effect.orElseSucceed(() => new Set<string>())),
+            const forbidsBypass = yield* agyForbidsBypass(homedir());
+            let settingsFile: string | null = null;
+            if (forbidsBypass) {
+              settingsFile = `${context.dir}/agy-settings.json`;
+              yield* fs.writeFileString(
+                settingsFile,
+                stringifyJson(yield* agyAutoSettings(homedir()), 2),
+              );
+            }
+            return { ownMcp: yield* agyOwnServers(homedir()), agySettings: settingsFile };
+          }).pipe(
+            Effect.orElseSucceed(() => ({
+              ownMcp: new Set<string>(),
+              agySettings: null,
+            })),
+          ),
         ),
       );
       const claudeMcp = yield* Effect.tryPromise(userServers).pipe(
@@ -615,7 +630,9 @@ export const antigravityDriver: (
         "stream-json",
         "--output-format",
         "stream-json",
-        "--dangerously-skip-permissions",
+        ...(agySettings !== null
+          ? ["--mode", "auto", "--settings", agySettings]
+          : ["--dangerously-skip-permissions"]),
       ];
       if (model !== DEFAULT_MODEL && model !== "") {
         args.push("--model", model);

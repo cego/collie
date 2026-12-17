@@ -33,6 +33,7 @@ import { HOST_SLICE, WORK_SLICE, WORK_WEIGHT, WorkSlice } from "./work-slice";
 import { tmpdir } from "node:os";
 import { machineMemory, memorySaid } from "./memory";
 import type { Memory } from "./memory";
+import { agyLoginStatus } from "./usage-model";
 import {
   FETCH_LIMIT,
   answered,
@@ -317,6 +318,23 @@ export const doctor = Effect.fn("Doctor.doctor")(function* (
         : status.code === 124
           ? failed(`did not answer within ${FETCH_LIMIT}`, "claude auth status")
           : failed("Claude Code is not logged in", "claude auth login")),
+    });
+  }
+
+  if ((yield* onPath(search, "agy")) !== null) {
+    const status = yield* answered(run("agy", ["login", "--status"], root));
+    const login = agyLoginStatus(status.stdout);
+    checks.push({
+      name: "antigravity login",
+      ...(status.code === 0
+        ? passed(
+            login?.accountLabel != null
+              ? `Antigravity is logged in (${login.accountLabel})`
+              : "Antigravity is logged in",
+          )
+        : status.code === 124
+          ? failed(`did not answer within ${FETCH_LIMIT}`, "agy login --status")
+          : failed("Antigravity is not logged in", "agy login")),
     });
   }
 

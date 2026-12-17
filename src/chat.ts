@@ -6,20 +6,14 @@ import { Effect, FileSystem, Path, Result, Schema, flow } from "effect";
 import { CommandLine } from "effect/process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { everyAgentText } from "./agents";
-import { agyMcpScript, ensureAgyConfig } from "./antigravity";
+import { agyAutoSettings, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import { autoCompactWindowAsWritten, readConfig, standingDirectionOn } from "./config";
 import { standingDirectionContext } from "./standing-direction";
 import { redact } from "./redact";
 import { NATIVE, newsPath } from "./news";
 import { selfCommand } from "./env";
 import type { PluginEnv } from "./env";
-import {
-  autoCompactWindowFor,
-  claudeForbidsBypass,
-  HARNESSES,
-  harnessBinary,
-  installedHelp,
-} from "./harness";
+import { autoCompactWindowFor, HARNESSES, harnessBinary, installedHelp } from "./harness";
 import { DEFAULT_MODEL } from "./harness-choice";
 import type { Herdr } from "./herdr";
 import { reason } from "./naming";
@@ -98,6 +92,8 @@ export interface ChatArgOptions {
   readonly serverEnv?: Readonly<Record<string, string>>;
   readonly systemPromptText?: string;
   readonly claudeManagedDir?: string;
+  readonly bypassForbidden?: boolean;
+  readonly agySettings?: string;
   readonly resume?: boolean;
 }
 
@@ -117,7 +113,7 @@ export function chatArgs(
     flag === undefined || autoCompactWindow === null ? [] : [flag, String(autoCompactWindow)];
   if (harness === "claude") {
     const permissions =
-      options.claudeManagedDir !== undefined && claudeForbidsBypass(options.claudeManagedDir)
+      options.bypassForbidden === true
         ? ["--permission-mode", "auto"]
         : ["--permission-mode", "bypassPermissions"];
     return [
@@ -158,8 +154,16 @@ export function chatArgs(
     ];
   }
   if (harness === "antigravity") {
+    const permissions =
+      options.bypassForbidden === true
+        ? [
+            "--mode",
+            "auto",
+            ...(options.agySettings !== undefined ? ["--settings", options.agySettings] : []),
+          ]
+        : ["--dangerously-skip-permissions"];
     return [
-      "--dangerously-skip-permissions",
+      ...permissions,
       ...(options.resume
         ? ["--resume", sessionId]
         : ["--prompt-interactive", seedPrompt(files.systemPrompt)]),
@@ -668,6 +672,14 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
   const systemPromptText = yield* fs
     .readFileString(files.systemPrompt)
     .pipe(Effect.orElseSucceed(() => ""));
+  const adapter = HARNESSES[harness];
+  const bypassForbidden =
+    adapter?.bypassForbidden !== undefined ? yield* adapter.bypassForbidden(env) : false;
+  let agySettings: string | undefined;
+  if (harness === "antigravity" && bypassForbidden) {
+    agySettings = path.join(own, "agy-settings.json");
+    yield* fs.writeFileString(agySettings, stringifyJson(yield* agyAutoSettings(env.home), 2));
+  }
   const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();
   return {
     harness,
@@ -681,6 +693,8 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
       serverEnv,
       systemPromptText,
       claudeManagedDir: env.claudeManagedDir,
+      bypassForbidden,
+      ...(agySettings !== undefined && { agySettings }),
     }),
   };
 });
@@ -770,6 +784,16 @@ export const startChat = Effect.fn("Chat.start")(function* (
     .readFileString(files.systemPrompt)
     .pipe(Effect.orElseSucceed(() => ""));
 
+  const bypassForbidden =
+    adapter?.bypassForbidden !== undefined ? yield* adapter.bypassForbidden(env) : false;
+  let agySettings: string | undefined;
+  if (harness === "antigravity" && bypassForbidden) {
+    const path = yield* Path.Path;
+    const settingsFile = path.join(yield* chatDir(env.stateDir, key), "agy-settings.json");
+    yield* fs.writeFileString(settingsFile, stringifyJson(yield* agyAutoSettings(env.home), 2));
+    agySettings = settingsFile;
+  }
+
   const sessionId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
   const failed = yield* herdr
     .agentLaunch({
@@ -781,6 +805,8 @@ export const startChat = Effect.fn("Chat.start")(function* (
           serverEnv,
           systemPromptText,
           claudeManagedDir: env.claudeManagedDir,
+          bypassForbidden,
+          ...(agySettings !== undefined && { agySettings }),
         }),
       ],
       cwd,

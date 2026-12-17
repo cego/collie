@@ -256,26 +256,38 @@ export const probeAntigravity = Effect.fn("Connections.probeAntigravity")(functi
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const tokenFile = path.join(env.home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-  if (!(yield* fs.exists(tokenFile))) {
+  const dir = path.join(env.home, ".gemini", "antigravity-cli");
+  const candidates = [
+    path.join(dir, "antigravity-oauth-token-unified"),
+    path.join(dir, "antigravity-oauth-token"),
+  ];
+  let emptyFile: string | null = null;
+  for (const tokenFile of candidates) {
+    if (!(yield* fs.exists(tokenFile))) {
+      continue;
+    }
+    const text = yield* fs.readFileString(tokenFile).pipe(Effect.orElseSucceed(() => ""));
+    if (Str.trim(text) === "") {
+      emptyFile ??= tokenFile;
+      continue;
+    }
     return {
-      state: "absent",
-      detail: `no Antigravity OAuth token at ${tokenFile}`,
-      fix: "agy login",
+      state: "ok",
+      account: "antigravity",
+      detail: `Antigravity token present at ${tokenFile}`,
     } satisfies Probe;
   }
-  const text = yield* fs.readFileString(tokenFile).pipe(Effect.orElseSucceed(() => ""));
-  if (Str.trim(text) === "") {
+  if (emptyFile !== null) {
     return {
       state: "broken",
-      detail: `${tokenFile} is empty`,
+      detail: `${emptyFile} is empty`,
       fix: "agy login",
     } satisfies Probe;
   }
   return {
-    state: "ok",
-    account: "antigravity",
-    detail: `Antigravity token present at ${tokenFile}`,
+    state: "absent",
+    detail: `no Antigravity OAuth token in ${dir}`,
+    fix: "agy login",
   } satisfies Probe;
 });
 
