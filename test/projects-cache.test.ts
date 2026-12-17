@@ -112,9 +112,9 @@ test("repositoryCheckout matches mixed-case remote slugs case-insensitively and 
       yield* fs.writeFileString(`${repoDir}/.git/HEAD`, "ref: refs/heads/main\n");
       yield* writeConfigValue(rig.userDir, "projects.root", root);
 
-      expect(
-        yield* repositoryCheckout(rig.pluginEnv(), "github.com/myorg/paymentservice"),
-      ).toEqual({ path: repoDir, remote: "origin" });
+      expect(yield* repositoryCheckout(rig.pluginEnv(), "github.com/myorg/paymentservice")).toEqual(
+        { path: repoDir, remote: "origin" },
+      );
       expect(
         yield* repositoryCheckout(rig.pluginEnv(), "https://github.com/myorg/paymentservice/"),
       ).toEqual({ path: repoDir, remote: "origin" });

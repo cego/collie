@@ -394,8 +394,8 @@ test("forwardHeard settles forwarded items in the source news file so they are n
       yield* forwardHeard(env, "inst-here", file, elsewhere, ["r1"]);
       expect(pending(yield* read(file), "forward", Infinity).items).toEqual([]);
       const outbox = `${stateDir}/forward/inst-remote/proj-1.jsonl`;
-      expect(Arr.map(pending(yield* read(outbox), "forward", Infinity).items, (one) => one.key)).toEqual([
-        "r1:asking:q1",
-      ]);
+      expect(
+        Arr.map(pending(yield* read(outbox), "forward", Infinity).items, (one) => one.key),
+      ).toEqual(["r1:asking:q1"]);
     }),
   ));

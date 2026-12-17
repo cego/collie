@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
 import type { Action } from "../src/actions";
 import { connect, frontDoor, socketOf } from "../src/host";
+import { stringifyJson } from "../src/json";
 import { hostInstallation } from "../src/project";
 import { until } from "./support/host";
 import { proves } from "./support/world";
@@ -337,7 +338,7 @@ test("a Manager answering a merge shipping Go into a shared branch obeys merge_s
         );
 
         const runShared = yield* startShip(
-          JSON.stringify({ action: "merge", head: "abc123", target: "feature/checkout-v2" }),
+          stringifyJson({ action: "merge", head: "abc123", target: "feature/checkout-v2" }),
           "s-shared-own",
         );
         const allowed = yield* actAs(
@@ -353,7 +354,7 @@ test("a Manager answering a merge shipping Go into a shared branch obeys merge_s
           "h-ask",
         );
         const runSharedAsk = yield* startShip(
-          JSON.stringify({ action: "merge", head: "abc123", target: "feature/checkout-v2" }),
+          stringifyJson({ action: "merge", head: "abc123", target: "feature/checkout-v2" }),
           "s-shared-ask",
         );
         const refusedShared = yield* actAs(
@@ -370,7 +371,7 @@ test("a Manager answering a merge shipping Go into a shared branch obeys merge_s
           "h-own",
         );
         const runMaster = yield* startShip(
-          JSON.stringify({ action: "merge", head: "abc123", target: "master" }),
+          stringifyJson({ action: "merge", head: "abc123", target: "master" }),
           "s-master",
         );
         const refusedMaster = yield* actAs(
@@ -405,7 +406,7 @@ test("act admits answering a second concurrent open question and empty choiceId 
         })).runId;
         yield* until(
           () => client.run({ runId: run }).pipe(Effect.orDie),
-          (view) => (view?.waiting?.filter((one) => one.answer === null).length ?? 0) === 2,
+          (view) => Arr.filter(view?.waiting ?? [], (one) => one.answer === null).length === 2,
         );
 
         const second = yield* actAs(

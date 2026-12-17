@@ -158,6 +158,7 @@ import {
   managerReply,
   rotateManager,
   wakeManager,
+  wakeManagerDetailed,
 } from "./manager-wake";
 import { fallbackProblem } from "./settings";
 import { stringifyJson } from "./json";
@@ -2542,7 +2543,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (project === null) {
         return failed(`no Project ${action.project} here`);
       }
-      const outcome = yield* wakeManager(env, project.id, "tell", action.words);
+      const outcome = yield* wakeManagerDetailed(env, project.id, "tell", action.words);
       if (outcome === "woke") {
         return {
           state: "applied" as const,
@@ -3689,6 +3690,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       Effect.gen(function* () {
         // WARNING: an unreadable listing keeps every Task, since it cannot prove any is unreachable.
         const store = yield* Effect.serviceOption(Store);
+        const noError: string | null = null;
         const listings = yield* Effect.forEach(
           Arr.filter(yield* listTasks, (task) => !isOpen(task)),
           (task) =>
@@ -3696,7 +3698,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               ? Effect.map(store.value.inTask(task.id), (runs) => ({
                   task,
                   count: runs.length,
-                  unreadable: null as string | null,
+                  unreadable: noError,
                 }))
               : Effect.map(runViews(env, { _tag: "task", task: task.id }), (listing) => ({
                   task,

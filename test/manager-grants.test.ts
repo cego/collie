@@ -563,22 +563,15 @@ export default defineWorkflow({
         const project =
           (yield* actAs(human, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
         const task =
-          (yield* actAs(
-            human,
-            { kind: "create_task", instruction: "Queued work", project },
-            "t-1",
-          ))?.task ?? "";
+          (yield* actAs(human, { kind: "create_task", instruction: "Queued work", project }, "t-1"))
+            ?.task ?? "";
         const edited = yield* actAs(
           human,
           { kind: "task_edit_spec", task, base_revision: 0, text: FIRST_SPEC },
           "t-spec",
         );
         expect(edited?.state).toBe("applied");
-        yield* actAs(
-          human,
-          { kind: "manager_set", project, grants: { start: "ask" } },
-          "h-ask",
-        );
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "ask" } }, "h-ask");
         const manager = yield* doorAs(world, managerVoice(installation, project));
         const started = yield* actAs(
           manager,
@@ -602,11 +595,7 @@ export default defineWorkflow({
         expect(intaked?.state).toBe("skipped");
         expect(intaked?.note).toContain("start grant");
 
-        yield* actAs(
-          human,
-          { kind: "manager_set", project, grants: { start: "own" } },
-          "h-own",
-        );
+        yield* actAs(human, { kind: "manager_set", project, grants: { start: "own" } }, "h-own");
         const shipped = yield* actAs(
           manager,
           {

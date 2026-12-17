@@ -2036,7 +2036,7 @@ export const proposeActions: (
     );
   };
   const allActions =
-    options.escalate !== undefined && typeof options.escalate !== "string"
+    options.escalate !== undefined && !Predicate.isString(options.escalate)
       ? Arr.flatMap(options.escalate.options, (one) => one.actions ?? [])
       : options.actions;
   const firstRun = Option.getOrUndefined(
@@ -2045,8 +2045,9 @@ export const proposeActions: (
       (one): one is Extract<Action, { readonly run: string }> => "run" in one,
     ),
   )?.run;
-  const escalatedTask =
-    typeof options.escalate === "string" ? options.escalate : options.escalate?.task;
+  const escalatedTask = Predicate.isString(options.escalate)
+    ? options.escalate
+    : options.escalate?.task;
   const sent =
     firstRun !== undefined
       ? asksRun(env, firstRun, ask, options.door)

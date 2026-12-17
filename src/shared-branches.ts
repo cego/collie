@@ -210,9 +210,7 @@ export const progressOf = (
     tasks,
     final: own === null ? null : { task: own.id, mr: own.mr },
     ready:
-      behind?.count === 0 &&
-      tasks.length > 0 &&
-      Arr.every(tasks, (one) => one.state === "merged"),
+      behind?.count === 0 && tasks.length > 0 && Arr.every(tasks, (one) => one.state === "merged"),
   };
   return returned;
 };

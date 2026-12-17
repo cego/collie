@@ -82,12 +82,12 @@ test("closed MRs do not block shared branch readiness and an empty shared branch
     tasks: [],
     ready: false,
   });
-  expect(
-    progressOf([into("10", "closed")], projects, projects[0]!, SHARED, current),
-  ).toMatchObject({
-    tasks: [],
-    ready: false,
-  });
+  expect(progressOf([into("10", "closed")], projects, projects[0]!, SHARED, current)).toMatchObject(
+    {
+      tasks: [],
+      ready: false,
+    },
+  );
   expect(
     progressOf(
       [into("10", "closed"), into("11", "merged")],
