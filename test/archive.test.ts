@@ -844,17 +844,19 @@ for (const by of ["age", "hand"] as const) {
           const { dir, env } = yield* scratch();
           const store = yield* Store;
           yield* store.admit(admission({}));
+          yield* appendProposal("j-1", { ...pending, id: `p-confirm-${by}` });
+          yield* appendProposal("j-1", { ...pending, id: `p-decline-${by}` });
           const { run, board } = yield* archivedBy(dir, env, by);
 
           yield* appendProposal("j-1", {
             kind: "confirmed",
-            id: "p-old",
+            id: `p-confirm-${by}`,
             at: "2026-09-15T11:00:00Z",
             by: "mk",
           });
           yield* appendProposal("j-1", {
             kind: "declined",
-            id: "p-old-2",
+            id: `p-decline-${by}`,
             at: "2026-09-15T11:01:00Z",
             by: "mk",
           });

@@ -88,7 +88,7 @@ const hosted = <A, E>(
     ),
   );
 
-const liveRun = (request: string, agents: ReadonlyArray<string>) =>
+const liveRun = (request: string, agents: ReadonlyArray<string>, task: string | null = null) =>
   Effect.gen(function* () {
     const registry = yield* Registry;
     const { runId } = yield* registry.start({
@@ -97,7 +97,7 @@ const liveRun = (request: string, agents: ReadonlyArray<string>) =>
       project: rig.projectDir,
       input: { goal: request },
       text: {},
-      task: null,
+      task,
     });
     yield* until(
       () => registry.view(runId),
@@ -429,24 +429,64 @@ for (const by of ["age", "hand"] as const) {
   test(`an agent of a ${by}-archived Task asking a harness question records it and unarchives the Task without reading unrelated Runs`, () =>
     hosted(
       Effect.gen(function* () {
+        yield* costsTaken(`${rig.root}/costs`);
         const registry = yield* Registry;
         const store = yield* Store;
-        const a = yield* liveRun(`archived-${by}`, ["a-1"]);
-        const b = yield* liveRun(`other-${by}`, ["b-1"]);
-        yield* asks("b-1", `toolu_b_${by}`, "Unrelated question?");
-        const archived =
-          by === "hand" ? { task: a, at: 1000, by: "hand" as const } : { task: a, at: 1000 };
-        yield* CardRows.use((rows) => rows.write([], [], [archived]));
-        expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual([b]);
+        const task = `task-archived-${by}`;
+        const a = yield* liveRun(`archived-${by}`, ["a-1"], task);
+        const archiveTask = (at: number) => {
+          const entry = by === "hand" ? { task, at, by: "hand" as const } : { task, at };
+          return CardRows.use((rows) => rows.write([], [], [entry]));
+        };
+        const tendA = Effect.gen(function* () {
+          const before = { files: filesRead(), rows: rowsRead() };
+          yield* registry.tendQuestions({ runs: [], agents: ["a-1"] });
+          return { files: filesRead() - before.files, rows: rowsRead() - before.rows };
+        });
 
-        yield* asks("a-1", `toolu_a_${by}`, "Which database after archive?");
-        yield* registry.tendQuestions({ runs: [], agents: ["a-1"] });
+        yield* asks("a-1", `toolu_a0_${by}`, "Warm question?");
+        yield* tendA;
+        yield* archiveTask(1000);
+        expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual([]);
+        yield* asks("a-1", `toolu_a1_${by}`, "Alone after archive?");
+        const alone = yield* tendA;
+        expect(yield* tendedFor(a, "Alone after archive?")).toBe(true);
+        expect(
+          (yield* CardRows.use((rows) => rows.archiveOf([task]))).get(task)?.archived,
+        ).toBeNull();
+        yield* archiveTask(1500);
+        yield* tendA;
+        const idleAlone = (yield* tendA).rows;
+
+        const b = yield* liveRun(`other-b-${by}`, ["b-1", "b-2"], `task-b-${by}`);
+        const c = yield* liveRun(`other-c-${by}`, ["c-1", "c-2"], `task-c-${by}`);
+        for (const agent of ["b-1", "b-2"]) {
+          yield* asks(agent, `toolu_${agent}_${by}`, `Unrelated ${agent}?`);
+          yield* typed(agent);
+        }
+        yield* keepQueued(launchDir(dir(), c), {
+          runId: c,
+          request: `queued-c-${by}`,
+          text: "for c-1 when it is free",
+          agent: "c-1",
+          result: null,
+        }).pipe(Effect.orDie);
+
+        expect(Arr.map(yield* store.runs, (row) => row.run)).toEqual([b, c]);
+        yield* until(
+          () => Effect.map(tendA, (read) => read.rows),
+          (rows) => rows === idleAlone,
+        );
+
+        yield* asks("a-1", `toolu_a2_${by}`, "Which database after archive?");
+        const beside = yield* tendA;
 
         expect(yield* tendedFor(a, "Which database after archive?")).toBe(true);
-        const card = (yield* CardRows.use((rows) => rows.archiveOf([a]))).get(a);
+        const card = (yield* CardRows.use((rows) => rows.archiveOf([task]))).get(task);
         expect(card?.archived).toBeNull();
         expect(Arr.map(yield* store.runs, (row) => row.run)).toContain(a);
-        expect(yield* tendedFor(b, "Unrelated question?")).toBe(false);
+        expect(beside.files).toBe(alone.files);
+        expect(yield* tendedFor(b, "Unrelated b-1?")).toBe(false);
       }),
     ));
 }
