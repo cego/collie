@@ -3891,7 +3891,7 @@ const parkInfoOf = (text: string | null) =>
     : Schema.decodeEffect(ParkJson)(text).pipe(Effect.orElseSucceed(() => null));
 export const AWAITING = "awaiting";
 export const USAGE = "usage";
-const AWAITED = "awaited";
+export const AWAITED = "awaited";
 const NOTIFIED = "notified";
 // WARNING: the round the workflow said it began is kept here; a wake is only the offer, so it is never read back from the journal.
 const STARTED_ROUND = "started-round";

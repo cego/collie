@@ -357,3 +357,72 @@ test("a resume that names a particular recovery park on a child still addresses 
       }),
     ),
   ));
+
+test("resuming an independent child of a stopped parent resumes only the child and leaves the parent stopped", () =>
+  runEffect(
+    hosted(
+      Effect.gen(function* () {
+        const registry = yield* Registry;
+        const asks = yield* registry.load(`${fixtures}/asks.workflow.ts`);
+        const { runId: parentId } = yield* registry.start({
+          generation: asks,
+          request: "parent-stop",
+          project: rig.projectDir,
+          input: { goal: "parent" },
+          text: {},
+          task: null,
+        });
+        yield* until(
+          () => registry.view(parentId),
+          (view) => view?.status.status === "suspended",
+        );
+        yield* registry.control({ runId: parentId, control: STOP, set: true, alone: true });
+
+        const { runId: childId } = yield* registry.start({
+          generation: asks,
+          request: "child-independent",
+          project: rig.projectDir,
+          input: { goal: "child" },
+          text: {},
+          task: null,
+          parent: parentId,
+        });
+        yield* until(
+          () => registry.view(childId),
+          (view) => view?.status.status === "suspended",
+        );
+        yield* registry.control({ runId: childId, control: STOP, set: true });
+
+        const childView = yield* registry.view(childId);
+        const resumed = yield* takeUp({ registry, stateDir: env().stateDir }, childView!);
+        expect(resumed).toMatchObject({ runId: childId, applied: true });
+        expect((yield* registry.view(childId))?.controls).not.toContain(STOP);
+        expect((yield* registry.view(parentId))?.controls).toContain(STOP);
+      }),
+    ),
+  ));
+
+test("resuming an actively awaited child still redirects to its awaiting parent", () =>
+  runEffect(
+    hosted(
+      Effect.gen(function* () {
+        const registry = yield* Registry;
+        const generation = yield* registry.load(`${fixtures}/parks-with-findings.workflow.ts`);
+        const { runId: rootId } = yield* registry.start({
+          generation,
+          request: "awaited-root",
+          project: rig.projectDir,
+          input: { role: "parent", findings: 0, mode: "park", cause: "output-absent" },
+          text: {},
+          task: null,
+        });
+        const childId = `${rootId}.kid`;
+        const child = yield* until(
+          () => registry.view(childId),
+          (view) => view?.park != null && view.status.status === "suspended",
+        );
+        const resumed = yield* takeUp({ registry, stateDir: env().stateDir }, child!);
+        expect(resumed).toMatchObject({ runId: rootId, applied: true });
+      }),
+    ),
+  ));
