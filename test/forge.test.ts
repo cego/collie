@@ -2137,6 +2137,168 @@ test("a status context's state counts as a check run's conclusion does", () => {
   });
 });
 
+test("GitHub rollupChecks classifies STALE check runs without spinning as running forever", () => {
+  expect(rollupChecks([{ name: "ci/build", status: "COMPLETED", conclusion: "STALE" }])).toEqual({
+    state: "failed",
+    name: "ci/build",
+  });
+  expect(
+    rollupChecks([
+      { name: "ci/build", status: "COMPLETED", conclusion: "STALE" },
+      { name: "ci/build", status: "COMPLETED", conclusion: "SUCCESS" },
+    ]),
+  ).toEqual({ state: "passed" });
+  expect(
+    rollupChecks([
+      { name: "ci/build", status: "COMPLETED", conclusion: "STALE" },
+      { name: "ci/build", status: "IN_PROGRESS", conclusion: null },
+    ]),
+  ).toEqual({ state: "running" });
+});
+
+test("GitHub details reads inline review thread comments, review bodies, and unresolved status", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const unresolvedPanel = yield* against(
+        "github",
+        model("github", {
+          mrs: [
+            mr("github", {
+              comments: [
+                { id: 41, author: "ann", at: "2026-11-11T09:00:00Z", body: "General note." },
+                {
+                  id: 70,
+                  author: "bob",
+                  at: "2026-11-11T09:05:00Z",
+                  body: "Inline fix needed.",
+                  thread: "70",
+                  file: "src/app.ts",
+                  line: 12,
+                },
+              ],
+              reviews: [
+                {
+                  id: 90,
+                  author: "carol",
+                  state: "CHANGES_REQUESTED",
+                  body: "Please address the inline comment.",
+                  at: "2026-11-11T09:06:00Z",
+                },
+                {
+                  id: 91,
+                  author: "dave",
+                  state: "APPROVED",
+                  body: "",
+                  at: "2026-11-11T09:07:00Z",
+                },
+              ],
+            }),
+          ],
+        }),
+        (run) => FORGES.github.details(ref("github"), "/w", run),
+      );
+      expect(unresolvedPanel._tag).toBe("Details");
+      if (unresolvedPanel._tag === "Details") {
+        expect(unresolvedPanel.unresolved).toBe(true);
+        expect(unresolvedPanel.comments).toEqual([
+          { id: "41", body: "General note." },
+          { id: "70", body: "Inline fix needed." },
+          { id: "90", body: "Please address the inline comment." },
+        ]);
+      }
+
+      const resolvedPanel = yield* against(
+        "github",
+        model("github", {
+          mrs: [
+            mr("github", {
+              comments: [
+                {
+                  id: 70,
+                  author: "bob",
+                  at: "2026-11-11T09:05:00Z",
+                  body: "Inline fix needed.",
+                  thread: "70",
+                  file: "src/app.ts",
+                  line: 12,
+                },
+              ],
+              resolved: ["70"],
+            }),
+          ],
+        }),
+        (run) => FORGES.github.details(ref("github"), "/w", run),
+      );
+      expect(resolvedPanel._tag === "Details" && resolvedPanel.unresolved).toBe(false);
+    }),
+  ));
+
+test("GitHub liveTier and deployed classify compound production and staging environment names", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const stageModel = model("github", {
+        environments: [{ name: "stage-web", tier: "other", deployed: MERGED }],
+      });
+      expect(
+        yield* against("github", stageModel, (run) =>
+          FORGES.github.liveTier(ref("github"), MERGED, "/w", run),
+        ),
+      ).toBe("staging");
+      expect(
+        yield* against("github", stageModel, (run) =>
+          FORGES.github.deployed(ref("github"), "staging", "/w", run),
+        ),
+      ).toEqual({ ok: true, sha: MERGED });
+
+      const prodModel = model("github", {
+        environments: [{ name: "prod-eu", tier: "other", deployed: MERGED }],
+      });
+      expect(
+        yield* against("github", prodModel, (run) =>
+          FORGES.github.liveTier(ref("github"), MERGED, "/w", run),
+        ),
+      ).toBe("production");
+      expect(
+        yield* against("github", prodModel, (run) =>
+          FORGES.github.deployed(ref("github"), "production", "/w", run),
+        ),
+      ).toEqual({ ok: true, sha: MERGED });
+
+      const unrelated = model("github", {
+        environments: [
+          { name: "product-docs", tier: "other", deployed: MERGED },
+          { name: "backstage", tier: "other", deployed: MERGED },
+        ],
+      });
+      expect(
+        yield* against("github", unrelated, (run) =>
+          FORGES.github.liveTier(ref("github"), MERGED, "/w", run),
+        ),
+      ).toBe(null);
+    }),
+  ));
+
+test("hostless GitLab projects preserve their owner/name path in threadRepo / descends", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fake = fakeForge(
+        "gitlab",
+        model("gitlab", {
+          loggedIn: ["gitlab.com"],
+          mrs: [mr("gitlab", { project: "gitlab.com/group/app", head: HEAD })],
+          ancestry: { [HEAD]: ["ancestor-sha"] },
+        }),
+      );
+      const result = yield* gitlab
+        .descends({ project: "group/app", iid: "30" }, "ancestor-sha", HEAD, "/w", fake.run)
+        .pipe(Effect.provide(fake.layer));
+      expect(result).toEqual({ ok: true, value: true });
+      expect(
+        Arr.some(fake.requests, (req) => pipe(req.url, Str.includes("/projects/group%2Fapp/"))),
+      ).toBe(true);
+    }),
+  ));
+
 test("each fake answers the same on PATH, logs what it got, and keeps what was posted", () =>
   runEffect(
     Effect.gen(function* () {
@@ -2739,6 +2901,120 @@ test("a GitLab pipeline of an older head is not this head's CI, and one that was
       });
       expect(pipelineChecks("canceled")).toEqual({ state: "unknown" });
       expect(pipelineChecks("")).toEqual({ state: "none" });
+    }),
+  ));
+
+test("a GitLab merged-results pipeline counts for mrDetails and readReview when built from the MR head", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const MERGE = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+      const TARGET = "0000000000000000000000000000000000000001";
+      const panelAndReview = (ancestry: Record<string, ReadonlyArray<string>>) =>
+        Effect.gen(function* () {
+          const fake = fakeForge(
+            "gitlab",
+            model("gitlab", {
+              mrs: [
+                mr("gitlab", {
+                  head: HEAD,
+                  pipelineAt: MERGE,
+                  checks: [{ name: "test", state: "passed" }],
+                }),
+              ],
+              ancestry,
+            }),
+          );
+          const panel = yield* gitlab
+            .details(ref("gitlab"), "/w", fake.run)
+            .pipe(Effect.provide(fake.layer));
+          const review = yield* gitlab
+            .readReview(ref("gitlab"), "/w", fake.run)
+            .pipe(Effect.provide(fake.layer));
+          return {
+            details: panel._tag === "Details" ? panel.checks : undefined,
+            review: review.ok ? review.pipeline : undefined,
+          };
+        });
+      expect(yield* panelAndReview({ [MERGE]: [TARGET, HEAD] })).toEqual({
+        details: { state: "passed" },
+        review: { state: "passed" },
+      });
+      expect(yield* panelAndReview({ [MERGE]: [TARGET, "an-older-head"] })).toEqual({
+        details: { state: "unknown" },
+        review: { state: "unknown" },
+      });
+      expect(yield* panelAndReview({})).toEqual({
+        details: { state: "unknown" },
+        review: { state: "unknown" },
+      });
+    }),
+  ));
+
+test("a GitLab locked merge request stays open in readReview and fromBranch, not closed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fake = fakeForge(
+        "gitlab",
+        model("gitlab", {
+          mrs: [mr("gitlab", { head: HEAD, sourceBranch: "feat/locked" })],
+        }),
+      );
+      const services = yield* Effect.context<never>();
+      const http = forgeHttpTest(fake.run, (input, init) =>
+        Effect.runPromiseWith(services)(
+          Effect.gen(function* () {
+            const res = yield* Effect.promise(() => fake.fetch(input, init));
+            const text = yield* Effect.promise(() => res.text());
+            const rewritten = pipe(text, Str.replaceAll('"state":"opened"', '"state":"locked"'));
+            return new Response(rewritten, { status: res.status, headers: res.headers });
+          }),
+        ),
+      );
+      const review = yield* gitlab
+        .readReview(ref("gitlab"), "/w", fake.run)
+        .pipe(Effect.provide(http));
+      expect(review.ok).toBe(true);
+      if (review.ok) {
+        expect(review.state).toBe("open");
+        expect(review.locked).toBe(true);
+      }
+      const listed = yield* gitlab
+        .fromBranch(PROJECT.gitlab, "feat/locked", "/w", fake.run)
+        .pipe(Effect.provide(http));
+      expect(listed.ok).toBe(true);
+      if (listed.ok) {
+        expect(listed.mrs[0]?.state).toBe("open");
+      }
+    }),
+  ));
+
+test("the gitlab forge paginates environments and checks per-environment deployments in liveTier", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const reviewEnvs = Array.from({ length: 25 }, (_, i) => ({
+        name: `review/mr-${i + 1}`,
+        tier: "development",
+        deployments: [
+          { sha: `rev-${i}-a`, status: "success" as const },
+          { sha: `rev-${i}-b`, status: "success" as const },
+          { sha: `rev-${i}-c`, status: "success" as const },
+        ],
+      }));
+      const result = yield* against(
+        "gitlab",
+        model("gitlab", {
+          environments: [
+            ...reviewEnvs,
+            {
+              name: "production",
+              tier: "production",
+              deployments: [{ sha: MERGED, status: "success" as const }],
+            },
+          ],
+        }),
+        (run) => gitlab.liveTier(ref("gitlab"), MERGED, "/w", run),
+      );
+      expect(result).toBe("production");
     }),
   ));
 

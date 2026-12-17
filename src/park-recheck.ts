@@ -294,11 +294,17 @@ export const recheckPark = (
           if (!read.ok) {
             return reply(false, read.reason, true);
           }
+          if (read.head !== target.head) {
+            return reply(true, `head moved to ${read.head}`);
+          }
           if (
-            read.head !== target.head ||
             read.state === "missing" ||
             (read.state === "pending" && read.id === null && read.url === null)
           ) {
+            const review = yield* forgeOf(ref).readReview(ref, target.cwd, shell);
+            if (review.ok && review.state !== "open") {
+              return reply(true, `${target.mr} is ${review.state}`);
+            }
             return reply(false, `job ${target.job} absent at ${target.head}`);
           }
         }

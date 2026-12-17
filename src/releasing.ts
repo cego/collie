@@ -526,17 +526,42 @@ const gitOf =
     opts.run("git", args, opts.cwd);
 
 const carries = <R>(
-  git: (args: Array<string>) => Effect.Effect<Ran, never, R>,
+  opts: {
+    readonly cwd: string;
+    readonly ref: MrRef;
+    readonly run: Runner<R>;
+    readonly fetched?: { done: boolean };
+  },
   sha: string,
   ancestor: string,
 ) =>
   Effect.gen(function* () {
-    for (const one of [sha, ancestor]) {
-      if ((yield* git(["cat-file", "-e", `${one}^{commit}`])).code !== 0) {
-        return null;
-      }
+    if (sha === ancestor) {
+      return true;
     }
-    return (yield* git(["merge-base", "--is-ancestor", ancestor, sha])).code === 0;
+    const git = gitOf(opts);
+    const present = () =>
+      Effect.gen(function* () {
+        for (const one of [sha, ancestor]) {
+          if ((yield* git(["cat-file", "-e", `${one}^{commit}`])).code !== 0) {
+            return false;
+          }
+        }
+        return true;
+      });
+    let locally = yield* present();
+    if (!locally && opts.fetched?.done !== true) {
+      if (opts.fetched !== undefined) {
+        opts.fetched.done = true;
+      }
+      yield* git(["fetch", "--quiet", "origin"]);
+      locally = yield* present();
+    }
+    if (locally) {
+      return (yield* git(["merge-base", "--is-ancestor", ancestor, sha])).code === 0;
+    }
+    const remote = yield* forgeOf(opts.ref).descends(opts.ref, ancestor, sha, opts.cwd, opts.run);
+    return remote.ok ? remote.value : null;
   });
 
 const tagOn = <R>(
@@ -606,7 +631,7 @@ const inProduction = <R>(opts: {
     if (!read.ok || read.sha === null) {
       return false;
     }
-    return (yield* carries(gitOf(opts), read.sha, opts.merged)) === true;
+    return (yield* carries(opts, read.sha, opts.merged)) === true;
   });
 
 // WARNING: a manual job waiting to start has not finished, so the tag is not yet proved.
@@ -700,7 +725,10 @@ export const readTag = Effect.fn("Releasing.readTag")(function* <R>(opts: {
     if (!staging.ok) {
       return unproved(`stage could not be read: ${staging.reason}`);
     }
-    const staged = staging.sha === null ? false : yield* carries(git, staging.sha, opts.merged);
+    const staged =
+      staging.sha === null
+        ? false
+        : yield* carries({ cwd: opts.cwd, ref, run: opts.run }, staging.sha, opts.merged);
     if (staged === null) {
       return unproved(
         `stage's ${short(staging.sha ?? "")} could not be compared with the merged commit`,
@@ -854,11 +882,13 @@ export const readStage = Effect.fn("Releasing.readStage")(function* <R>(opts: {
     );
   }
   const uncarried: Array<string> = [];
+  const fetched = { done: false };
   for (const env of reached) {
     if (env.live === opts.head || env.live === commit) {
       continue;
     }
-    const staged = env.live === null ? false : yield* carries(gitOf(opts), env.live, opts.head);
+    const staged =
+      env.live === null ? false : yield* carries({ ...opts, fetched }, env.live, opts.head);
     if (staged === null) {
       return failed(
         `\`${env.name}\`'s ${short(env.live ?? "")} could not be compared with ${short(opts.head)}`,
@@ -884,7 +914,6 @@ export const readRollback = Effect.fn("Releasing.readRollback")(function* <R>(op
   readonly run: Runner<R>;
 }) {
   const unshown: (why: string) => RollbackRead = (why) => ({ _tag: "Unshown", why });
-  const git = gitOf(opts);
   const lives: Array<{ readonly where: string; readonly live: string | null }> = [];
   if (opts.environments === undefined) {
     const staging = yield* deployedOn(opts.ref, "staging", opts.cwd, opts.run);
@@ -922,6 +951,7 @@ export const readRollback = Effect.fn("Releasing.readRollback")(function* <R>(op
     return unshown("production has no successful deployment");
   }
   const why: Array<string> = [];
+  const fetched = { done: false };
   for (const { where, live } of lives) {
     if (live === null) {
       why.push(`stage has no successful deployment${where}`);
@@ -929,7 +959,7 @@ export const readRollback = Effect.fn("Releasing.readRollback")(function* <R>(op
     }
     const still: Array<string> = [];
     for (const head of opts.off) {
-      const carried = yield* carries(git, live, head);
+      const carried = yield* carries({ ...opts, fetched }, live, head);
       if (carried === null) {
         return unshown(`stage's ${short(live)}${where} could not be compared`);
       }
@@ -939,7 +969,7 @@ export const readRollback = Effect.fn("Releasing.readRollback")(function* <R>(op
     }
     if (still.length > 0) {
       why.push(`stage still carries ${Arr.join(still, ", ")}${where}`);
-    } else if ((yield* carries(git, live, production.sha)) !== true) {
+    } else if ((yield* carries({ ...opts, fetched }, live, production.sha)) !== true) {
       why.push(
         `stage's ${short(live)}${where} does not carry production's ${short(production.sha)}`,
       );
