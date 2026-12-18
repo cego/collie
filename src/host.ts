@@ -7819,16 +7819,16 @@ export const followVerify: <E, R, D>(
       ),
       Stream.catchCause((cause) => {
         const taken = check;
-        const returned: Stream.Stream<VerifyEventOf, Followed<E, D>> = taken === null ||
-        Option.exists(Cause.findErrorOption(cause), Schema.is(HostRefused))
-          ? Stream.failCause(cause)
-          : Stream.unwrap(
-              open(dir).pipe(
-                Effect.tap(declare),
-                Effect.map((client) => client.verifyFollow({ check: taken })),
-              ),
-            ).pipe(Stream.retry(reconnectingToHost("500 millis", FOLLOW_FOR)));
-        return returned;
+        if (taken === null || Option.exists(Cause.findErrorOption(cause), Schema.is(HostRefused))) {
+          return Stream.failCause(cause);
+        }
+        const reconnect: Stream.Stream<VerifyEventOf, Followed<E, D>> = Stream.unwrap(
+          open(dir).pipe(
+            Effect.tap(declare),
+            Effect.map((client) => client.verifyFollow({ check: taken })),
+          ),
+        ).pipe(Stream.retry(reconnectingToHost("500 millis", FOLLOW_FOR)));
+        return Stream.unwrap(Effect.interruptible(Effect.void).pipe(Effect.as(reconnect)));
       }),
     );
   });

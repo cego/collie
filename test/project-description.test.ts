@@ -192,6 +192,30 @@ test("a Project is created with its description by a human or chat, and an undec
     }),
   ));
 
+test("project_create and project_describe reject same request ID with distinct descriptions of identical length", () =>
+  onDoors(({ desktop }, payments) =>
+    Effect.gen(function* () {
+      const [firstCreate] = yield* desktop.act({
+        actions: [{ kind: "project_create", name: "Billing", description: "Alpha beta!" }],
+        request: "same-create-req",
+      });
+      expect(firstCreate?.state).toBe("applied");
+
+      const [conflictCreate] = yield* desktop.act({
+        actions: [{ kind: "project_create", name: "Billing", description: "Gamma delta" }],
+        request: "same-create-req",
+      });
+      expect(conflictCreate?.state).toBe("failed");
+
+      const firstDescribe = yield* write(desktop, "same-describe-req", payments, "First text!");
+      expect(firstDescribe?.state).toBe("applied");
+
+      const conflictDescribe = yield* write(desktop, "same-describe-req", payments, "Other text!");
+      expect(conflictDescribe?.state).toBe("failed");
+      expect((yield* about(desktop, payments)).description?.text).toBe("First text!");
+    }),
+  ));
+
 const Proposed = Schema.Struct({
   proposal: Schema.Struct({ id: Schema.String, hash: Schema.String }),
 });

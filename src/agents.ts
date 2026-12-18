@@ -6129,7 +6129,13 @@ const write = (path: string, text: string) =>
     if (at > 0) {
       yield* fs.makeDirectory(pipe(path, Str.slice(0, at)), { recursive: true });
     }
-    yield* fs.writeFileString(path, text);
+    const temporary = `${path}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}.tmp`;
+    yield* fs
+      .writeFileString(temporary, text)
+      .pipe(
+        Effect.andThen(fs.rename(temporary, path)),
+        Effect.ensuring(fs.remove(temporary, { force: true }).pipe(Effect.ignore)),
+      );
   }).pipe(Effect.orDie);
 
 const encodeSettings = flow(

@@ -2,7 +2,7 @@ import type { Records } from "../src/records";
 import { recordsAt } from "./support/records";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Effect, FileSystem } from "effect";
+import { Deferred, Effect, Fiber, FileSystem } from "effect";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import { afterEach, beforeEach, expect, test } from "bun:test";
@@ -24,7 +24,9 @@ import {
   stepStarted,
 } from "../src/proposals";
 import type { Actor, AdmissionContext, ProposalLine } from "../src/proposals";
-import { resetExecutors } from "../src/executors";
+import { registerExecutor, resetExecutors } from "../src/executors";
+import { carryOut } from "../src/run-actions";
+import { readEnv } from "../src/env";
 import type { Action } from "../src/actions";
 import { carryOutProposal } from "../src/operations";
 import type { PluginEnv } from "../src/env";
@@ -889,3 +891,100 @@ test("admit accepts any open question in pendingChoices and sole-question empty 
   expect(admit(sole, ctx({ pendingChoices: ["q1", "q2"] }))).toContain('"q1", "q2"');
   expect(admit(sole, ctx({ pendingChoices: [] }))).toContain("not asking a Choice");
 });
+
+test("concurrent confirm calls on a multi-step proposal execute each step once while crash recovery resumes on a fresh instance", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const env = readEnv({
+        HOME: stateDir,
+        COLLIE_STATE_DIR: stateDir,
+        COLLIE_CWD: stateDir,
+      });
+      const executed: Array<string> = [];
+      const firstStarted = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      registerExecutor("task_archive", (action) =>
+        Effect.gen(function* () {
+          executed.push(action.task);
+          if (action.task === "t-1") {
+            yield* Deferred.succeed(firstStarted, undefined);
+            yield* Deferred.await(releaseFirst);
+          }
+          return { state: "applied" as const, note: `archived ${action.task}` };
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const proposal = yield* record(file, {
+          interpretation: "archive two tasks",
+          targets: [],
+          actions: [
+            { kind: "none", why: "step 0" },
+            { kind: "task_archive", task: "t-1" },
+            { kind: "task_archive", task: "t-2" },
+          ],
+          allowedNow: [],
+          intentVersions: {},
+          by: "evaluator:concurrent-1",
+        });
+
+        const firstFiber = yield* carryOut(env, proposal.id, proposal.content_hash, human).pipe(
+          Effect.provideService(AllowUnstartedProposalResume, true),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(firstStarted);
+
+        const second = yield* carryOut(env, proposal.id, proposal.content_hash, board).pipe(
+          Effect.provideService(AllowUnstartedProposalResume, true),
+          Effect.result,
+        );
+        const direct = yield* confirm(
+          file,
+          proposal.id,
+          proposal.content_hash,
+          board,
+          new Map(),
+        ).pipe(Effect.provideService(AllowUnstartedProposalResume, true));
+
+        yield* Deferred.succeed(releaseFirst, undefined);
+        const first = yield* Fiber.join(firstFiber);
+
+        expect(second._tag).toBe("Failure");
+        if (second._tag === "Failure") {
+          expect(second.failure).toMatchObject({ refused: "not_pending" });
+        }
+        expect(direct).toMatchObject({ refused: "not_pending" });
+        expect(Arr.map(first.results, (step) => step.state)).toEqual([
+          "applied",
+          "applied",
+          "applied",
+        ]);
+        expect(executed).toEqual(["t-1", "t-2"]);
+      }).pipe(Effect.provide(recordsAt(stateDir)));
+
+      executed.length = 0;
+      const crashedId = yield* Effect.gen(function* () {
+        const proposal = yield* record(file, {
+          interpretation: "crash recovery on fresh instance",
+          targets: [],
+          actions: [
+            { kind: "task_archive", task: "t-crash-0" },
+            { kind: "task_archive", task: "t-crash-1" },
+          ],
+          allowedNow: [],
+          intentVersions: {},
+          by: "evaluator:crash-fresh",
+        });
+        yield* confirm(file, proposal.id, proposal.content_hash, human, new Map());
+        yield* stepStarted(file, proposal.id, 0);
+        yield* stepSettled(file, proposal.id, 0, "applied", "archived t-crash-0");
+        return { id: proposal.id, hash: proposal.content_hash };
+      }).pipe(Effect.provide(recordsAt(stateDir)));
+
+      const resumed = yield* carryOut(env, crashedId.id, crashedId.hash, board).pipe(
+        Effect.provide(recordsAt(stateDir)),
+      );
+      expect(Arr.map(resumed.results, (step) => step.state)).toEqual(["applied", "applied"]);
+      expect(executed).toEqual(["t-crash-1"]);
+    }),
+  ));

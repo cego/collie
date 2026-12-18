@@ -1,7 +1,7 @@
 // WARNING: append-only: a revision, a pin or a post is never rewritten, so an older link keeps opening what it recorded.
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import { Context, Effect, Layer, Option, Result, Schema, Semaphore, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -141,7 +141,7 @@ interface CriterionTickRow {
 export interface ContextApi {
   readonly revisions: (task: string) => Effect.Effect<ReadonlyArray<TaskSpec>>;
   readonly revision: (task: string, revision: number) => Effect.Effect<TaskSpec | null>;
-  readonly append: (spec: TaskSpec) => Effect.Effect<TaskSpec>;
+  readonly append: (spec: TaskSpec) => Effect.Effect<TaskSpec | null>;
   readonly pin: (pin: TaskPin) => Effect.Effect<TaskPin>;
   readonly pinned: (run: string) => Effect.Effect<TaskPin | null>;
   readonly posts: (
@@ -149,7 +149,9 @@ export interface ContextApi {
     limit: number,
     before: number | null,
   ) => Effect.Effect<ReadonlyArray<TaskPost>>;
-  readonly add: (post: TaskPost) => Effect.Effect<TaskPost | null>;
+  readonly add: (
+    post: Omit<TaskPost, "seq"> & { readonly seq?: number | undefined },
+  ) => Effect.Effect<TaskPost | null>;
   readonly ticks: (task: string) => Effect.Effect<ReadonlyArray<CriterionTickRow>>;
   readonly tick: (
     row: CriterionTickRow & {
@@ -158,6 +160,10 @@ export interface ContextApi {
       readonly criterion: string;
     },
   ) => Effect.Effect<void>;
+  readonly locked: <A, E, R>(
+    task: string,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   readonly mark: (task: string) => Effect.Effect<number>;
   readonly marksOf?: (tasks: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, number>>;
   readonly readinessOf: (
@@ -181,6 +187,12 @@ export const taskContextLayer = Layer.effect(TaskContext)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
+    const locks = new Map<string, Semaphore.Semaphore>();
+    const lockOf = (task: string) => {
+      const lock = locks.get(task) ?? Semaphore.makeUnsafe(1);
+      locks.set(task, lock);
+      return lock;
+    };
     // WARNING: told by Task, or the board keeps the card whose context mark moved.
     const changed = (task: string) =>
       Effect.andThen(
@@ -200,16 +212,33 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           Effect.orDie,
         ),
       append: (spec) =>
-        sql`
-          INSERT INTO collie_task_specs (task, revision, record, at)
-          VALUES (${spec.task}, ${spec.revision}, ${encodeSpec(spec)}, ${spec.at})
-        `.pipe(Effect.andThen(changed(spec.task)), Effect.as(spec), Effect.orDie),
+        sql
+          .withTransaction(
+            sql<{ readonly revision: number }>`
+              INSERT INTO collie_task_specs (task, revision, record, at)
+              VALUES (${spec.task}, ${spec.revision}, ${encodeSpec(spec)}, ${spec.at})
+              ON CONFLICT (task, revision) DO NOTHING
+              RETURNING revision
+            `,
+          )
+          .pipe(
+            Effect.flatMap((written) =>
+              written.length > 0 ? Effect.as(changed(spec.task), spec) : Effect.succeed(null),
+            ),
+            Effect.orDie,
+          ),
       pin: (pin) =>
-        sql`
-          INSERT INTO collie_task_pins (run, task, revision, record)
-          VALUES (${pin.run}, ${pin.task}, ${pin.revision}, ${encodePin(pin)})
-          ON CONFLICT (run) DO NOTHING
-        `.pipe(Effect.andThen(changed(pin.task)), Effect.as(pin), Effect.orDie),
+        lockOf(pin.task).withPermits(1)(
+          sql
+            .withTransaction(
+              sql`
+                INSERT INTO collie_task_pins (run, task, revision, record)
+                VALUES (${pin.run}, ${pin.task}, ${pin.revision}, ${encodePin(pin)})
+                ON CONFLICT (run) DO NOTHING
+              `,
+            )
+            .pipe(Effect.andThen(changed(pin.task)), Effect.as(pin), Effect.orDie),
+        ),
       pinned: (run) =>
         sql<{ readonly record: string }>`
           SELECT record FROM collie_task_pins WHERE run = ${run}
@@ -229,16 +258,29 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           Effect.orDie,
         ),
       add: (post) =>
-        sql`
-          INSERT INTO collie_task_posts (task, seq, id, at, record)
-          VALUES (${post.task}, ${post.seq}, ${post.id}, ${post.at}, ${encodePost(post)})
-          ON CONFLICT (task, id) DO NOTHING
-          RETURNING id
-        `.pipe(
-          Effect.flatMap((written) =>
-            Effect.as(changed(post.task), written.length > 0 ? post : null),
-          ),
-          Effect.orDie,
+        lockOf(post.task).withPermits(1)(
+          sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const rows = yield* sql<{ readonly seq: number }>`
+                  SELECT COALESCE(MAX(seq), 0) + 1 AS seq
+                  FROM collie_task_posts
+                  WHERE task = ${post.task}
+                `;
+                const next: TaskPost = { ...post, seq: rows[0]?.seq ?? 1 };
+                const written = yield* sql<{ readonly id: string }>`
+                  INSERT INTO collie_task_posts (task, seq, id, at, record)
+                  VALUES (${next.task}, ${next.seq}, ${next.id}, ${next.at}, ${encodePost(next)})
+                  ON CONFLICT (task, id) DO NOTHING
+                  RETURNING id
+                `;
+                return written.length > 0 ? next : null;
+              }),
+            )
+            .pipe(
+              Effect.tap((written) => (written === null ? Effect.void : changed(post.task))),
+              Effect.orDie,
+            ),
         ),
       ticks: (task) =>
         sql<CriterionTickRow>`
@@ -248,12 +290,19 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           )
         `.pipe(Effect.orDie),
       tick: (row) =>
-        sql`
-          INSERT INTO collie_criterion_ticks (task, request, ticket, criterion, key, ticked, name, origin, at)
-          VALUES (${row.task}, ${row.request}, ${row.ticket}, ${row.criterion}, ${row.key},
-                  ${row.ticked}, ${row.name}, ${row.origin}, ${row.at})
-          ON CONFLICT (task, request) DO NOTHING
-        `.pipe(Effect.andThen(changed(row.task)), Effect.orDie),
+        lockOf(row.task).withPermits(1)(
+          sql
+            .withTransaction(
+              sql`
+                INSERT INTO collie_criterion_ticks (task, request, ticket, criterion, key, ticked, name, origin, at)
+                VALUES (${row.task}, ${row.request}, ${row.ticket}, ${row.criterion}, ${row.key},
+                        ${row.ticked}, ${row.name}, ${row.origin}, ${row.at})
+                ON CONFLICT (task, request) DO NOTHING
+              `,
+            )
+            .pipe(Effect.andThen(changed(row.task)), Effect.orDie),
+        ),
+      locked: (task, effect) => Effect.suspend(() => lockOf(task).withPermits(1)(effect)),
       mark: (task) =>
         sql<{ readonly mark: number }>`
           SELECT (SELECT COALESCE(MAX(seq), 0) FROM collie_task_posts WHERE task = ${task})
@@ -386,28 +435,35 @@ export const adoptPlan = Effect.fn("TaskContext.adoptPlan")(function* (input: {
     checks: slice.checks,
     text: Str.trim(byFile.get(slice.file) ?? ""),
   }));
-  const context = yield* contextOf(input.task);
-  const revision = (context.current?.revision ?? 0) + 1;
-  const record: TaskSpec = {
-    task: input.task,
-    revision,
-    at: input.at ?? (yield* nowIso),
-    actor: input.actor,
-    rationale: input.rationale ?? null,
-    text,
-    tickets,
-    source: {
-      kind: "run",
-      run: input.run,
-      machine: input.machine,
-      plan: input.plan,
-      planDigest: digestOf(text, tickets),
-      from: null,
-    },
-    digest: digestOf(text, tickets),
-  };
-  yield* TaskContext.use((context_) => context_.append(record));
-  return { revision, spec: record } as const;
+  return yield* TaskContext.use((context_) =>
+    context_.locked(
+      input.task,
+      Effect.gen(function* () {
+        const context = yield* contextOf(input.task);
+        const revision = (context.current?.revision ?? 0) + 1;
+        const record: TaskSpec = {
+          task: input.task,
+          revision,
+          at: input.at ?? (yield* nowIso),
+          actor: input.actor,
+          rationale: input.rationale ?? null,
+          text,
+          tickets,
+          source: {
+            kind: "run",
+            run: input.run,
+            machine: input.machine,
+            plan: input.plan,
+            planDigest: digestOf(text, tickets),
+            from: null,
+          },
+          digest: digestOf(text, tickets),
+        };
+        yield* context_.append(record);
+        return { revision, spec: record } as const;
+      }),
+    ),
+  );
 });
 
 export interface EditResult {
@@ -424,41 +480,57 @@ export const editSpec = Effect.fn("TaskContext.editSpec")(function* (input: {
   readonly rationale?: string | null | undefined;
   readonly at?: string | undefined;
 }) {
-  const context = yield* contextOf(input.task);
-  const base = context.current;
-  const current = base?.revision ?? 0;
-  if (current !== input.expected) {
-    // WARNING: the editor's draft stays theirs; the host answers what to reconcile it against.
-    const answered: EditResult = {
-      applied: false,
-      refused: "stale",
-      current: base ?? emptySpec(input.task),
-    };
-    return answered;
-  }
-  const parsed = ticketsInSpec(input.text);
-  const tickets = parsed.length > 0 ? parsed : (base?.tickets ?? []);
-  const record: TaskSpec = {
-    task: input.task,
-    revision: current + 1,
-    at: input.at ?? (yield* nowIso),
-    actor: input.actor,
-    rationale: input.rationale ?? null,
-    text: input.text,
-    tickets,
-    source: {
-      kind: "edit",
-      run: null,
-      machine: null,
-      plan: null,
-      planDigest: null,
-      from: base?.revision ?? null,
-    },
-    digest: digestOf(input.text, tickets),
-  };
-  yield* TaskContext.use((context_) => context_.append(record));
-  const answered: EditResult = { applied: true, refused: null, current: record };
-  return answered;
+  return yield* TaskContext.use((context_) =>
+    context_.locked(
+      input.task,
+      Effect.gen(function* () {
+        const context = yield* contextOf(input.task);
+        const base = context.current;
+        const current = base?.revision ?? 0;
+        if (current !== input.expected) {
+          // WARNING: the editor's draft stays theirs; the host answers what to reconcile it against.
+          const answered: EditResult = {
+            applied: false,
+            refused: "stale",
+            current: base ?? emptySpec(input.task),
+          };
+          return answered;
+        }
+        const parsed = ticketsInSpec(input.text);
+        const tickets = parsed.length > 0 ? parsed : (base?.tickets ?? []);
+        const record: TaskSpec = {
+          task: input.task,
+          revision: current + 1,
+          at: input.at ?? (yield* nowIso),
+          actor: input.actor,
+          rationale: input.rationale ?? null,
+          text: input.text,
+          tickets,
+          source: {
+            kind: "edit",
+            run: null,
+            machine: null,
+            plan: null,
+            planDigest: null,
+            from: base?.revision ?? null,
+          },
+          digest: digestOf(input.text, tickets),
+        };
+        const written = yield* context_.append(record);
+        if (written === null) {
+          const latest = (yield* contextOf(input.task)).current;
+          const answered: EditResult = {
+            applied: false,
+            refused: "stale",
+            current: latest ?? emptySpec(input.task),
+          };
+          return answered;
+        }
+        const answered: EditResult = { applied: true, refused: null, current: written };
+        return answered;
+      }),
+    ),
+  );
 });
 
 const emptySpec = (task: string) => {
@@ -711,12 +783,8 @@ export const appendEvent = Effect.fn("TaskContext.appendEvent")(function* (input
   readonly source: TaskPost["source"];
   readonly about?: ReadonlyArray<string> | undefined;
 }) {
-  const last = Option.getOrNull(
-    Arr.last(yield* TaskContext.use((context_) => context_.posts(input.task, 1, null))),
-  );
-  const post: TaskPost = {
+  const post: Omit<TaskPost, "seq"> = {
     task: input.task,
-    seq: (last?.seq ?? 0) + 1,
     id: input.id,
     kind: input.kind,
     at: yield* nowIso,
@@ -741,12 +809,8 @@ export const postTo = Effect.fn("TaskContext.postTo")(function* (input: {
   readonly id?: string | undefined;
 }) {
   const id = input.id ?? (yield* newPostId());
-  const last = Option.getOrNull(
-    Arr.last(yield* TaskContext.use((context) => context.posts(input.task, 1, null))),
-  );
-  const post: TaskPost = {
+  const post: Omit<TaskPost, "seq"> = {
     task: input.task,
-    seq: (last?.seq ?? 0) + 1,
     id,
     kind: input.kind,
     at: yield* nowIso,
@@ -762,7 +826,7 @@ export const postTo = Effect.fn("TaskContext.postTo")(function* (input: {
   const written = yield* TaskContext.use((context) => context.add(post));
   return written === null
     ? ({ state: "already" as const, id } as const)
-    : ({ state: "applied" as const, id, post } as const);
+    : ({ state: "applied" as const, id, post: written } as const);
 });
 
 export const resolvePost = Effect.fn("TaskContext.resolvePost")(function* (input: {
@@ -773,12 +837,8 @@ export const resolvePost = Effect.fn("TaskContext.resolvePost")(function* (input
   readonly text: string;
 }) {
   const id = yield* newPostId();
-  const last = Option.getOrNull(
-    Arr.last(yield* TaskContext.use((context) => context.posts(input.task, 1, null))),
-  );
-  const post: TaskPost = {
+  const post: Omit<TaskPost, "seq"> = {
     task: input.task,
-    seq: (last?.seq ?? 0) + 1,
     id,
     kind: "resolution",
     at: yield* nowIso,
@@ -800,7 +860,7 @@ export const resolvePost = Effect.fn("TaskContext.resolvePost")(function* (input
   const written = yield* TaskContext.use((context) => context.add(post));
   return written === null
     ? ({ state: "already" as const, id } as const)
-    : ({ state: "applied" as const, id, post } as const);
+    : ({ state: "applied" as const, id, post: written } as const);
 });
 
 export const activityOf = Effect.fn("TaskContext.activityOf")(function* (

@@ -13726,6 +13726,14 @@ const makeRegistry: (
       if (releaseMrs.length > 0) {
         const existingClaims = yield* store.releaseClaims(releaseMrs);
         const existingByMr = new Map(Arr.map(existingClaims, (row) => [row.mr, row] as const));
+        const claimedRunIds = Arr.dedupe(
+          Arr.flatMap(existingClaims, (row) =>
+            row.request === requestKey || row.run_id === null ? [] : [row.run_id],
+          ),
+        );
+        const existingRunIds = new Set(
+          Arr.map(yield* store.ofRuns(claimedRunIds), (row) => row.run),
+        );
         const replaceable: Array<ReleaseClaimRow> = [];
         for (const row of existingClaims) {
           if (row.request === requestKey) {
@@ -13736,7 +13744,7 @@ const makeRegistry: (
               reason: `${row.mr} already has a Release start in progress (${row.request})`,
             });
           }
-          if (!(yield* hasEnded(row.run_id))) {
+          if (existingRunIds.has(row.run_id) && !(yield* hasEnded(row.run_id))) {
             return yield* new HostRefused({
               reason: `${row.mr} is already owned by Release Run ${row.run_id}`,
             });

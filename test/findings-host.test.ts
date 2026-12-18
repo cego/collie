@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Store } from "../src/store";
 import { parseJson, stringifyJson } from "../src/json";
-import { Effect, Option, Stream, FileSystem, Schema } from "effect";
+import { Effect, Option, FileSystem, Schema } from "effect";
 import { connect } from "../src/host";
 import { RunRecords } from "../src/run-records";
 import { sectionOf } from "../src/board-model";
@@ -21,7 +21,7 @@ const countOf = (state: string, id: string) =>
   );
 const cardOf = (client: Effect.Success<ReturnType<typeof connect>>, run: string) =>
   Effect.gen(function* () {
-    const first = Option.getOrThrow(yield* client.board().pipe(Stream.runHead));
+    const first = yield* client.boardFresh();
     return first._tag === "Snapshot"
       ? Option.getOrUndefined(Arr.findFirst(first.tasks, (card) => card.run === run))
       : undefined;
