@@ -16,6 +16,7 @@ import {
 } from "effect";
 import { exec } from "./support/command";
 import { connect, ownerOf, frontDoor, socketOf } from "../src/host";
+import type { Declaration } from "../src/board-model";
 import { holderLives } from "../src/lock";
 import { readAudit } from "../src/audit";
 import { HealOutput, passedOver } from "../src/heal";
@@ -975,4 +976,213 @@ test("a Run parked on a mid-turn PERMISSION_DENIED (code 403) stop with no fallb
         expect(yield* healsOf(client, runId)).toEqual([]);
       }),
     ["agent.workflow.ts", "notes.md", "mender.workflow.ts"],
+  ));
+
+const stopAs = (world: World, runId: string, request: string, who: Declaration, reason?: string) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const door = yield* frontDoor(socketOf(world.state));
+      yield* door.declare(who);
+      return yield* door.control(
+        reason === undefined
+          ? { runId, control: "stop", set: true, request }
+          : { runId, control: "stop", set: true, request, reason },
+      );
+    }),
+  ).pipe(Effect.orDie);
+
+const settledHeal = (client: Client, runId: string, healId: string) =>
+  until(
+    () => client.runMetrics({ runId }).pipe(Effect.orDie),
+    (lines) =>
+      Arr.some(
+        lines,
+        (line) =>
+          line.action === "healed" &&
+          line.heal === healId &&
+          line.outcome !== "claimed" &&
+          line.outcome !== "started",
+      ),
+  ).pipe(
+    Effect.map((lines) =>
+      Option.getOrThrow(
+        Arr.findLast(
+          lines,
+          (line) =>
+            line.action === "healed" &&
+            line.heal === healId &&
+            line.outcome !== "claimed" &&
+            line.outcome !== "started",
+        ),
+      ),
+    ),
+  );
+
+test("stopping a running Heal through a human front door records stopped, frees the Heal slot, and starts no second Heal for the same park", () =>
+  proves(
+    "collie-heal-human-stop-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* queued(world, [
+          { writes: [], output: null, status: "working" },
+          { writes: [], output: null, status: "working" },
+          { writes: [], output: null, status: "working" },
+          { writes: [], output: null, status: "working" },
+        ]);
+        const first = yield* started(world, "parks-for", {
+          causes: "unknown",
+          entries: `${world.home}/first`,
+        });
+        yield* started(world, "parks-for", {
+          causes: "unknown",
+          entries: `${world.home}/second`,
+        });
+        const { client } = first;
+        const allHeals = client.runs({ _tag: "live" }).pipe(
+          Effect.map((views) => Arr.filter(views, (view) => view.heals !== undefined)),
+          Effect.orDie,
+        );
+        const [firstHeal] = yield* until(
+          () => allHeals,
+          (heals) => heals.length > 0,
+        );
+        yield* stopAs(
+          world,
+          firstHeal!.runId,
+          "stop-desktop",
+          { frontDoor: "desktop" },
+          "fixing it myself",
+        );
+        const firstSettled = yield* settledHeal(client, firstHeal!.heals!, firstHeal!.runId);
+        expect(firstSettled).toMatchObject({
+          outcome: "stopped",
+          heal: firstHeal!.runId,
+          note: "stopped by Desktop: fixing it myself",
+        });
+        const firstNotified = yield* until(
+          () => notified(world, firstHeal!.heals!),
+          (lines) => lines.includes(`needs-you:heal:${firstSettled.park}`),
+        );
+        expect(firstNotified).toEqual([`needs-you:heal:${firstSettled.park}`]);
+        const twoHeals = yield* until(
+          () => allHeals,
+          (heals) => heals.length === 2,
+        );
+        const secondHeal = Option.getOrThrow(
+          Arr.findFirst(twoHeals, (one) => one.runId !== firstHeal!.runId),
+        );
+        expect(secondHeal.heals).not.toBe(firstHeal!.heals);
+        expect(yield* healsOf(client, firstHeal!.heals!)).toHaveLength(1);
+        const firstView = yield* client.run({ runId: firstHeal!.heals! }).pipe(Effect.orDie);
+        expect(firstView?.park?.healing).toBeUndefined();
+        expect(Arr.join(firstView?.park?.history ?? [], "\n")).toContain(
+          "healed stopped — stopped by Desktop: fixing it myself",
+        );
+
+        yield* stopAs(world, secondHeal.runId, "stop-tty", { frontDoor: "cli-tty" });
+        const secondSettled = yield* settledHeal(client, secondHeal.heals!, secondHeal.runId);
+        expect(secondSettled).toMatchObject({
+          outcome: "stopped",
+          heal: secondHeal.runId,
+          note: "stopped by the CLI",
+        });
+        expect(
+          yield* until(
+            () => notified(world, secondHeal.heals!),
+            (lines) => lines.includes(`needs-you:heal:${secondSettled.park}`),
+          ),
+        ).toEqual([`needs-you:heal:${secondSettled.park}`]);
+
+        const cases: ReadonlyArray<{
+          readonly name: string;
+          readonly who: Declaration;
+          readonly expected: string;
+        }> = [
+          { name: "third", who: { frontDoor: "board" }, expected: "stopped by the board" },
+          {
+            name: "fourth",
+            who: { frontDoor: "chat", said: "stop that heal" },
+            expected: "stopped by chat",
+          },
+        ];
+        for (const item of cases) {
+          const run = yield* started(world, "parks-for", {
+            causes: "unknown",
+            entries: `${world.home}/${item.name}`,
+          });
+          const [heal] = yield* until(
+            () => healsOf(client, run.runId),
+            (heals) => heals.length > 0,
+          );
+          yield* stopAs(world, heal!.runId, `stop-${item.name}`, item.who);
+          const settled = yield* settledHeal(client, run.runId, heal!.runId);
+          expect(settled).toMatchObject({
+            outcome: "stopped",
+            heal: heal!.runId,
+            note: item.expected,
+          });
+        }
+        expect(yield* healsOf(client, firstHeal!.heals!)).toHaveLength(1);
+      }),
+    ["parks-for.workflow.ts", "mender.workflow.ts"],
+  ));
+
+test("human-stopped Heals emit no recovery-failing News after two failures or three human stops, while a third failure still raises it", () =>
+  proves(
+    "collie-heal-human-streak-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* queued(
+          world,
+          Arr.makeBy(7, () => ({ writes: [], output: null, status: "working" })),
+        );
+        const file = yield* newsPath(
+          world.state,
+          yield* herdOf(core.socketPath).pipe(Effect.orDie),
+        );
+        const hasFailingNews = () =>
+          readNews(file).pipe(
+            Effect.map((news) =>
+              Arr.some(pending(news).items, (item) =>
+                Str.startsWith("recovery-failing:")(item.key),
+              ),
+            ),
+          );
+        const runOne = (name: string, by: "human" | "cli") =>
+          Effect.gen(function* () {
+            const { runId, client } = yield* started(world, "parks-for", {
+              causes: "unknown",
+              entries: `${world.home}/${name}`,
+            });
+            const [heal] = yield* until(
+              () => healsOf(client, runId),
+              (heals) => heals.length > 0,
+            );
+            if (by === "human") {
+              yield* stopAs(world, heal!.runId, `stop-${name}`, { frontDoor: "desktop" });
+            } else {
+              expect(
+                (yield* collie(world, ["run", "stop", heal!.runId, "--request-id", `stop-${name}`]))
+                  .envelope.ok,
+              ).toBe(true);
+            }
+            return yield* settledHeal(client, runId, heal!.runId);
+          });
+
+        for (const name of ["human-1", "human-2", "human-3"]) {
+          expect((yield* runOne(name, "human")).outcome).toBe("stopped");
+        }
+        yield* Effect.sleep("300 millis");
+        expect(yield* hasFailingNews()).toBe(false);
+
+        expect((yield* runOne("fail-1", "cli")).outcome).toBe("failed");
+        expect((yield* runOne("fail-2", "cli")).outcome).toBe("failed");
+        expect((yield* runOne("human-4", "human")).outcome).toBe("stopped");
+        yield* Effect.sleep("300 millis");
+        expect(yield* hasFailingNews()).toBe(false);
+
+        expect((yield* runOne("fail-3", "cli")).outcome).toBe("failed");
+        yield* until(hasFailingNews, (raised) => raised);
+      }),
+    ["parks-for.workflow.ts", "mender.workflow.ts"],
   ));

@@ -315,7 +315,7 @@ export function measuresOf(
         kept.healMs += line.value;
         if (line.outcome === "recovered") {
           kept.waits.push(line.value);
-        } else {
+        } else if (line.outcome !== "stopped") {
           kept.escalations += 1;
         }
         if (line.outcome === "false-recovery") {

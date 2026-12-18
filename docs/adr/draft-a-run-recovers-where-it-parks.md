@@ -298,6 +298,10 @@ red target and escalated.)
 - **A recheck round that errors** is skipped and counted.
 - **A Heal that fails or parks** sends its parked Run to you at once, with whatever the Heal
   found.
+- **A Heal a person stops** is recorded as `stopped` naming who stopped it, sends its parked
+  Run to you at once, frees the Machine's Heal slot without starting a second Heal for the
+  same park, and is neutral in the consecutive-failure streak: it neither counts toward nor
+  clears `recovery-failing:<Machine>`. A non-human stop still records `failed`.
 - **Three failed recheck rounds, or three failed Heals, in a row** raise one News item,
   "recovery is failing on <Machine>". It is keyed so it is said once while it holds. Runs
   then wait for people, as they do today.

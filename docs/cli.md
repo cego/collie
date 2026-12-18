@@ -1546,8 +1546,11 @@ make a terminal settle, so they need you with their tries.
 When the Heal settles, the parked Run's facts judge it, never its Output: out of the park is
 `recovered` and raises one `run-healed`; still in it, or parked again for the same cause, is
 `escalated` (`false-recovery` where the Heal said `resumed`) and needs you with its
-diagnosis, actions and `needs_person`; a Heal that failed, stopped or parked is `failed` and
-needs you at once. Its `finding` is kept on the line either way. Three `failed` Heals in a
+diagnosis, actions and `needs_person`; a Heal a person stopped (from Desktop, the board, an
+interactive CLI terminal, or chat speaking on their words) is `stopped`, needs you at once,
+and does not count toward `recovery-failing:<machine>`; a Heal that failed, parked or was
+stopped by anything else is `failed` and needs you at once. Its `finding` is kept on the line
+either way. Three `failed` Heals in a
 row raise the same `recovery-failing:<machine>` News. The claim, start and judgement are
 `healed` recovery lines under one `recoveryId`, so a restarted host neither starts a second
 Heal for the park nor loses one.
