@@ -103,7 +103,9 @@ conversation. Each switch is its own Activity, so a replay never starts a third 
 Waiting for the reset is not offered while another agent has room. Waiting keeps the
 context, but it holds the Run for up to a week.
 
-**D9. Only running out moves work.** These do not move it:
+**D9. Only running out moves work.**
+_Amended: a mid-turn provider authentication or authorization rejection also moves work; see the amendment below._
+These do not move it:
 
 - **A transient rate limit or overload.** The harness retries it, and the window is not
   spent.
@@ -269,3 +271,28 @@ business workspace became one entry, showing whichever reading was newer.
   that has windows is shown whole. Agents keep reading usage per Machine with `collie usage`
   and `collie --machine <m> usage`, and the page adds no action. Usage still never refuses
   work.
+
+## Amended: a mid-turn provider auth or permission stop falls back, or parks as `login-missing`
+
+**Status: accepted.**
+
+D9 kept signed-out harnesses from moving work so a broken login would not be hidden. In
+practice, a running agent whose provider rejects a turn mid-work with HTTP 401/403,
+`PERMISSION_DENIED`, `UNAUTHENTICATED`, or an expired token previously got one `"carry on"`
+on the same failing provider, then parked as `output-absent`, which launched a Heal on that
+same failing harness and hit the same rejection again.
+
+- **Mid-turn auth/permission stops move work when another candidate has room.** When a
+  harness reports a mid-turn stop matching a provider authentication or authorization
+  rejection, Collie skips `"carry on"` and runs D8's mid-work Fallback path: it excludes the
+  rejected Subscription (or the same harness and provider prefix where no Subscription
+  applies) for the rest of the Operation, stops the failing agent once Quiet, builds a
+  Hand-over with its transcript, and launches the next candidate with room. The Run's log and
+  record still record what it fell back from and why (D11), so the broken login stays visible.
+- **When no candidate has room (or during Output repair), the Run parks as `login-missing`.**
+  `login-missing` carries `neverHeals: true`, so recovery raises `needs-you` directly without
+  launching a Heal or entering quota `usageWait`, while keeping Output collection open if a
+  human repairs the login and continues the turn.
+- **Launch-time failures and non-auth stops are unchanged.** A harness that will not start or
+  crashes still parks with its reason, and a non-auth mid-turn stop still gets one `"carry on"`
+  before parking as `output-absent`.

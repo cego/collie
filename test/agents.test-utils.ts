@@ -4533,6 +4533,7 @@ export const register = (share: number) => {
     ));
 
   const EXPIRED = "CodexApiError: Your authentication token has expired";
+  const SERVER_ERROR = "500 Internal Server Error";
   const onPi = { harness: "pi", model: "openai-codex/gpt-5.5" };
 
   interface PiEvent {
@@ -4693,7 +4694,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
             yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON);
@@ -4721,7 +4722,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), [EXPIRED, FILTERED]);
+            yield* stopsOnError(agentFor("r1"), [SERVER_ERROR, FILTERED]);
             yield* until(prompted(CARRY_ON));
             yield* spend(5000);
             expect(yield* carryOns).toHaveLength(1);
@@ -4740,8 +4741,8 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* stopsOnError(agentFor("r1"), FILTERED);
-            yield* stopsOnError(agentFor("r1"), [FILTERED, EXPIRED], CARRY_ON, { apart: 0 });
-            yield* until(parkedSays(EXPIRED));
+            yield* stopsOnError(agentFor("r1"), [FILTERED, SERVER_ERROR], CARRY_ON, { apart: 0 });
+            yield* until(parkedSays(SERVER_ERROR));
             expect(yield* controlOf(PARKED, "r1")).toContain("after it was told to carry on");
             expect(yield* carryOns).toHaveLength(1);
           }),
@@ -4779,7 +4780,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON);
             yield* until(parked("r1"));
             yield* spend(3000);
@@ -4787,8 +4788,8 @@ export const register = (share: number) => {
             yield* core.report(agentFor("r1"), "working");
             yield* until(Effect.map(parked("r1"), (still) => !still));
             expect(yield* read(outputPath("r1"))).toBe("");
-            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
-            yield* until(parkedSays(EXPIRED));
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR, CARRY_ON);
+            yield* until(parkedSays(SERVER_ERROR));
             expect(yield* carryOns).toHaveLength(1);
           }),
           piOver,
@@ -4803,7 +4804,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
             yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, {
@@ -4906,7 +4907,7 @@ export const register = (share: number) => {
             yield* until(prompted("Your task for this step"));
             yield* spend(1000);
             const release = core.hold("terminal.send");
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             // WARNING: core logs the send before it holds it, so this stop comes after the hand-off.
             yield* until(prompted(CARRY_ON));
             yield* stopsOnError(agentFor("r1"), FILTERED);
@@ -4935,7 +4936,7 @@ export const register = (share: number) => {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* until(prompted("Your task for this step"));
             core.refuse("terminal.send", "blocked", "the agent is blocked");
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(
               deliveredTo(dir, "r1").pipe(
                 Effect.orDie,
@@ -4983,7 +4984,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
             yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, { settles: false });
@@ -5009,7 +5010,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
             yield* core.report(agentFor("r1"), "idle");
@@ -5039,7 +5040,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
             yield* core.report(agentFor("r1"), "idle");
@@ -5071,7 +5072,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
             yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON);
@@ -5127,7 +5128,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
           }),
@@ -5199,7 +5200,7 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(prompted(CARRY_ON));
           }),
           piOver,
@@ -5228,9 +5229,9 @@ export const register = (share: number) => {
         const result = yield* session(
           Effect.gen(function* () {
             const fiber = yield* Effect.forkChild(started("r1"));
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
-            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
-            yield* until(parkedSays(EXPIRED));
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR, CARRY_ON);
+            yield* until(parkedSays(SERVER_ERROR));
             yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"carried on"}`);
             return yield* Fiber.join(fiber);
           }),
@@ -5249,9 +5250,9 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
             yield* until(parkedSays("minutes idle"));
-            expect(yield* controlOf(PARKED, "r1")).toContain(EXPIRED);
+            expect(yield* controlOf(PARKED, "r1")).toContain(SERVER_ERROR);
           }),
           {
             ...onPi,
@@ -5270,11 +5271,11 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED, "not usable");
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR, "not usable");
             yield* until(prompted(CARRY_ON));
             expect(yield* isSet(PARKED, "r1")).toBe(false);
-            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
-            yield* until(parkedSays(EXPIRED));
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR, CARRY_ON);
+            yield* until(parkedSays(SERVER_ERROR));
             expect(yield* controlOf(PARKED, "r1")).not.toContain("minutes idle");
           }),
           piOver,
@@ -5290,9 +5291,9 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED, "not usable");
-            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
-            yield* until(parkedSays(EXPIRED));
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR, "not usable");
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR, CARRY_ON);
+            yield* until(parkedSays(SERVER_ERROR));
           }),
           piOver,
         );
@@ -5300,7 +5301,7 @@ export const register = (share: number) => {
         const result = yield* session(
           Effect.gen(function* () {
             const fiber = yield* Effect.forkChild(started("r1"));
-            yield* until(parkedSays(EXPIRED));
+            yield* until(parkedSays(SERVER_ERROR));
             yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"carried on"}`);
             return yield* Fiber.join(fiber);
           }),
@@ -5320,6 +5321,11 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* runsOut(agentFor("r1"));
+            yield* until(
+              read(`${dir}/agents/r1/agents.log`).pipe(
+                Effect.map(Str.includes("nothing has room")),
+              ),
+            );
             yield* recordClaudeEvent(
               yield* controlDir(rig.pluginEnv().stateDir, agentFor("r1")),
               flow(
@@ -5406,6 +5412,211 @@ export const register = (share: number) => {
           why: "rate_limit",
         });
       }).pipe(Effect.scoped),
+    ));
+
+  const claudeAuthStops = (
+    agent: string,
+    details: string,
+    times = 1,
+    transcript = "/home/mk/.claude/projects/p/s-auth.jsonl",
+  ) =>
+    Effect.gen(function* () {
+      const given = rig.calls().pipe(
+        Effect.map((calls) => sent(calls, "Your task for this step") >= times),
+        Effect.orElseSucceed(() => false),
+      );
+      while (!(yield* given)) {
+        yield* TestClock.withLive(Effect.sleep("10 millis"));
+      }
+      yield* recordClaudeEvent(
+        yield* controlDir(rig.pluginEnv().stateDir, agent),
+        flow(
+          Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)),
+          Result.getOrThrow,
+        )({
+          session_id: "s-auth",
+          hook_event_name: "StopFailure",
+          error: "authentication_failed",
+          error_details: details,
+          transcript_path: transcript,
+        }),
+      );
+    }).pipe(Effect.orDie);
+
+  test("a mid-turn PERMISSION_DENIED (code 403) stop skips carry-on, falls back with Hand-over and transcript, and records from and why", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null, { verdict: "clean", note: "finished on claude" }]);
+        yield* Effect.forkScoped(
+          stopsOnError(agentFor("r1"), "PERMISSION_DENIED (code 403)", "Your task for this step"),
+        );
+        const result = yield* session(started("r1"), {
+          ...piOver,
+          fallbacks: Effect.succeed(["claude/opus"]),
+        });
+
+        expect(result._tag === "Success" && result.success.note).toBe("finished on claude");
+        expect(yield* carryOns).toHaveLength(0);
+        const calls = yield* rig.calls();
+        expect(closedPanes(calls)).toHaveLength(1);
+        expect(harnessesStarted(calls)).toEqual(["pi", "claude"]);
+        const successor = agentName("r1", "review", null, 2);
+        const prompt = yield* read(`${dir}/agents/r1/review.r2.prompt.md`);
+        expect(prompt).toContain("## Hand-over (revision 1)");
+        expect(prompt).toContain("Its conversation is at /home/mk/.pi/sessions/one.jsonl");
+        expect(prompt).toContain("PERMISSION_DENIED (code 403)");
+        const records = yield* agentsAt(dir, "r1");
+        expect(Arr.map(records, ({ agent, harness }) => [agent, harness])).toEqual([
+          [agentFor("r1"), "pi"],
+          [successor, "claude"],
+        ]);
+        expect(records[1]).toMatchObject({
+          from: { harness: "pi", model: "openai-codex/gpt-5.5", effort: null },
+          why: "PERMISSION_DENIED (code 403)",
+        });
+      }).pipe(Effect.scoped),
+    ));
+
+  test("a mid-turn expired authentication token after an earlier non-auth carry-on falls back immediately", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([
+          null,
+          null,
+          { verdict: "clean", note: "finished after carry-on" },
+        ]);
+        yield* Effect.forkScoped(
+          Effect.gen(function* () {
+            yield* stopsOnError(agentFor("r1"), SERVER_ERROR);
+            yield* until(prompted(CARRY_ON));
+            yield* spend(1000);
+            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
+          }),
+        );
+        const result = yield* session(started("r1"), {
+          ...piOver,
+          fallbacks: Effect.succeed(["claude/opus"]),
+        });
+
+        expect(result._tag === "Success" && result.success.note).toBe("finished after carry-on");
+        expect(yield* carryOns).toHaveLength(1);
+        const calls = yield* rig.calls();
+        expect(harnessesStarted(calls)).toEqual(["pi", "claude"]);
+      }).pipe(Effect.scoped),
+    ));
+
+  test("a mid-turn auth stop chains to a third candidate when the second provider also rejects auth", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null, null, { verdict: "clean", note: "finished on codex" }]);
+        const second = agentName("r1", "review", null, 2);
+        yield* Effect.forkScoped(
+          Effect.gen(function* () {
+            yield* stopsOnError(
+              agentFor("r1"),
+              "PERMISSION_DENIED (code 403)",
+              "Your task for this step",
+            );
+            yield* claudeAuthStops(second, "401 UNAUTHENTICATED", 2);
+          }),
+        );
+        const result = yield* session(started("r1"), {
+          harness: "pi",
+          model: "google-antigravity/gemini-2.5-pro",
+          collectMs: 3_600_000,
+          pollMs: 1000,
+          fallbacks: Effect.succeed([
+            "pi/google-antigravity/claude-sonnet",
+            "claude/opus",
+            "codex/gpt-5",
+          ]),
+        });
+
+        expect(result._tag === "Success" && result.success.note).toBe("finished on codex");
+        expect(yield* carryOns).toHaveLength(0);
+        const calls = yield* rig.calls();
+        expect(harnessesStarted(calls)).toEqual(["pi", "claude", "codex"]);
+        expect(closedPanes(calls)).toHaveLength(2);
+      }).pipe(Effect.scoped),
+    ));
+
+  test("a mid-turn PERMISSION_DENIED (code 403) stop with no alternative parks immediately as login-missing without carry-on or usageWait, and completes on new turn and late Output", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* rig.queueOutputs([null]);
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* stopsOnError(agentFor("r1"), "PERMISSION_DENIED (code 403)");
+            yield* until(parkedSays("PERMISSION_DENIED (code 403)"));
+            expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("login-missing");
+            const why = yield* controlOf(PARKED, "r1");
+            expect(why).toContain("pi/openai-codex/gpt-5.5");
+            expect(why).toContain("PERMISSION_DENIED (code 403)");
+            expect(yield* carryOns).toHaveLength(0);
+            const wait = `${launchDir(dir, "r1")}/${stemOf(yield* launchOf("r1"))}.usage-wait`;
+            expect(yield* fs.exists(wait)).toBe(false);
+            yield* core.report(agentFor("r1"), "working");
+            yield* until(Effect.map(parked("r1"), (still) => !still));
+            yield* fs.writeFileString(
+              outputPath("r1"),
+              `{"verdict":"clean","note":"resumed after login"}`,
+            );
+            return yield* Fiber.join(fiber);
+          }),
+          { ...piOver, fallbacks: Effect.succeed([]) },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("resumed after login");
+        expect(yield* isSet(PARKED, "r1")).toBe(false);
+      }),
+    ));
+
+  test("a mid-turn 401 UNAUTHENTICATED stop with no alternative completes when late Output is written while parked", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* rig.queueOutputs([null]);
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* stopsOnError(agentFor("r1"), "401 UNAUTHENTICATED");
+            yield* until(parkedSays("401 UNAUTHENTICATED"));
+            expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("login-missing");
+            expect(yield* carryOns).toHaveLength(0);
+            yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"late output"}`);
+            return yield* Fiber.join(fiber);
+          }),
+          { ...piOver, fallbacks: Effect.succeed([]) },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("late output");
+        expect(yield* isSet(PARKED, "r1")).toBe(false);
+      }),
+    ));
+
+  test("a mid-turn 401 UNAUTHENTICATED stop during Output repair recollection parks immediately as login-missing with no carry-on", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* rig.queueOutputs([{ verdict: "maybe" }, null]);
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* stopsOnError(agentFor("r1"), "401 UNAUTHENTICATED", "not usable");
+            yield* until(parkedSays("401 UNAUTHENTICATED"));
+            expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("login-missing");
+            const why = yield* controlOf(PARKED, "r1");
+            expect(why).toContain("pi/openai-codex/gpt-5.5");
+            expect(why).toContain("401 UNAUTHENTICATED");
+            expect(yield* carryOns).toHaveLength(0);
+            yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"repaired"}`);
+            return yield* Fiber.join(fiber);
+          }),
+          { ...piOver, fallbacks: Effect.succeed(["claude/opus"]) },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("repaired");
+        expect(yield* isSet(PARKED, "r1")).toBe(false);
+      }),
     ));
 
   test("a repair after a Fallback goes to the agent that took over, and starts no other", () =>
@@ -7361,6 +7572,53 @@ export const register = (share: number) => {
           Effect.orDie,
         );
         expect(result._tag === "Success" && result.success).toBe("built+fixed");
+        const calls = yield* rig.calls();
+        expect(harnessesStarted(calls)).toEqual(["claude", "codex"]);
+        const successor = agentName("r1", "implementer", null, 2);
+        const fixedBy = Arr.filter(
+          calls,
+          (call) =>
+            call.cmd === "terminal.send" &&
+            call.params?.terminal === successor &&
+            pipe(
+              Option.getOrThrow(Schema.decodeUnknownOption(Schema.String)(call.params?.text)),
+              Str.includes("fix.r2.prompt.md"),
+            ),
+        );
+        expect(fixedBy).toHaveLength(1);
+      }),
+    ));
+
+  test("a reused agent name stays on the replacement after a mid-turn 401 UNAUTHENTICATED fallback", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null, "built", "fixed"]);
+        const implementer = agentName("r1", "implementer", null, 1);
+        const result = yield* Effect.gen(function* () {
+          yield* Effect.forkScoped(claudeAuthStops(implementer, "401 UNAUTHENTICATED"));
+          return yield* handedOn.execute({ runId: "r1", input: {} }).pipe(Effect.result);
+        }).pipe(
+          Effect.provide(
+            handedOnBody.pipe(
+              Layer.provideMerge(
+                agentsLayer({
+                  ...hostOf(),
+                  ...chain,
+                  collectMs: 30_000,
+                }),
+              ),
+              Layer.provideMerge(
+                foundationLayer({
+                  dir,
+                }),
+              ),
+            ),
+          ),
+          Effect.scoped,
+          Effect.orDie,
+        );
+        expect(result._tag === "Success" && result.success).toBe("built+fixed");
+        expect(yield* carryOns).toHaveLength(0);
         const calls = yield* rig.calls();
         expect(harnessesStarted(calls)).toEqual(["claude", "codex"]);
         const successor = agentName("r1", "implementer", null, 2);

@@ -23,6 +23,7 @@ export const RecoveryOutcome = Schema.Literals([
   "recovered",
   "escalated",
   "false-recovery",
+  "stopped",
   "failed",
 ]);
 export type RecoveryOutcome = typeof RecoveryOutcome.Type;

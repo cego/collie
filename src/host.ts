@@ -3698,6 +3698,7 @@ export const frontDoorHandlers = (
       const controlling = new Map<
         string,
         {
+          readonly runId: string;
           readonly operation: string;
           readonly asked: string;
           readonly joined: Effect.Effect<typeof Controlled.Type, HostRefused | RequestConflict>;
@@ -4065,7 +4066,7 @@ export const frontDoorHandlers = (
               HostRefused | RequestConflict
             >();
             const joined = Deferred.await(done);
-            controlling.set(key, { operation, asked, joined });
+            controlling.set(key, { runId, operation, asked, joined });
             return work.pipe(
               Effect.ensuring(Effect.sync(() => controlling.delete(key))),
               Deferred.into(done),
@@ -4277,6 +4278,11 @@ export const frontDoorHandlers = (
               ),
             ),
           host: Context.get(hosted, Host),
+          stopping: (runId) =>
+            Arr.some(
+              [...controlling.values()],
+              (one) => one.runId === runId && one.operation === "stop",
+            ),
         }).pipe(Effect.provideContext(hosted)),
       );
       return ServedFrontDoorRpcs.of({

@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import type { AuditLine } from "../src/audit";
 import { metricsOf, obstacleOf, repeatedFailure } from "../src/metrics";
 import type { FailureLike, Metric } from "../src/metrics";
+import { measuresOf } from "../src/outcomes";
 import { usageLines, usageOf, withChildren } from "../src/usage-ledger-model";
 import type { UsageEntry } from "../src/usage-ledger-model";
 import { compareSets, interventionsIn, trialLines } from "../src/trial-model";
@@ -822,4 +823,38 @@ test("a Slice-path set as zero-touch and merged as the classic one is no worse, 
   const said = Arr.join(trialLines(report), "\n");
   expect(said).toContain("compare A1 (classic):");
   expect(said).toContain("against B1 (slices):");
+});
+
+test("a human-stopped Heal is excluded from escalation counts while failed and escalated Heals are counted", () => {
+  const healed = (recoveryId: string, outcome: Metric["outcome"], value: number) =>
+    line({
+      kind: "recovery",
+      cause: "output-absent",
+      action: "healed",
+      outcome,
+      recoveryId,
+      value,
+    });
+  const measures = measuresOf([
+    {
+      runId: "r1",
+      records: null,
+      metrics: [
+        healed("h-stopped", "stopped", 100),
+        healed("h-failed", "failed", 200),
+        healed("h-escalated", "escalated", 300),
+        healed("h-recovered", "recovered", 400),
+      ],
+    },
+  ]);
+  expect(measures.recoveries.byCause).toEqual([
+    expect.objectContaining({
+      cause: "output-absent",
+      action: "healed",
+      count: 4,
+      recovered: 1,
+      escalations: 2,
+      healMs: 1000,
+    }),
+  ]);
 });

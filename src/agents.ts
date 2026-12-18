@@ -216,7 +216,7 @@ import {
   usedFor,
   UsageWindow,
 } from "./usage-model";
-import type { UsageReading } from "./usage-model";
+import type { ChoiceLike, UsageReading } from "./usage-model";
 import { ownCodexReading, USAGE_INTERVAL_MS } from "./usage";
 import {
   registeredForRuns,
@@ -349,8 +349,16 @@ export type RanOut = typeof RanOut.Type;
 const isRanOut = Schema.is(RanOut);
 const RanOutJson = Schema.fromJsonString(RanOut);
 const encodeRanOut = flow(Schema.encodeResult(RanOutJson), Result.getOrThrow);
+export const AuthStopped = Schema.TaggedStruct("AuthStopped", {
+  why: Schema.String,
+  at: Schema.Finite,
+  transcript: Schema.NullOr(Schema.String),
+});
+export type AuthStopped = typeof AuthStopped.Type;
+const isAuthStopped = Schema.is(AuthStopped);
 type SpentChoice = Pick<RanOut, "why" | "resetsAt" | "observedAt" | "exhaustion"> & {
   readonly on: AgentChoice;
+  readonly auth?: true;
 };
 
 const TurnEnded = Schema.TaggedStruct("TurnEnded", { endedAt: Schema.Finite });
@@ -359,7 +367,7 @@ const CollectedBeforeFallback = Schema.TaggedStruct("CollectedBeforeFallback", {
   text: Schema.String,
 });
 
-export const Collected = Schema.Union([Schema.String, Schema.Null, RanOut, TurnEnded]);
+export const Collected = Schema.Union([Schema.String, Schema.Null, RanOut, AuthStopped, TurnEnded]);
 
 // WARNING: uncertainty is reported, never rounded down to nothing happened; a launch unsure it started parks instead.
 export class AgentUncertain extends Schema.TaggedError<
@@ -481,7 +489,11 @@ export interface AgentsApi {
     launched: Launched,
     since?: number,
     skip?: number,
-  ) => Effect.Effect<{ readonly why: string; readonly at: number } | null>;
+  ) => Effect.Effect<{
+    readonly why: string;
+    readonly at: number;
+    readonly transcript: string | null;
+  } | null>;
   // WARNING: true also for an agent whose harness logs no stop at all.
   readonly turnSettled: (launched: Launched) => Effect.Effect<boolean>;
   readonly carryOn: (
@@ -997,9 +1009,63 @@ export const agentWork: <
       }).pipe(Effect.scoped);
     const stoppedAgain = (on: Launched, why: string) =>
       `${on.agent} stopped before writing ${output}, and again after it was told to carry on: ${harnessSaid(on, why)}`;
-    const parksOnStop = (on: Launched, watch: StopWatch) =>
+    const authParkWhy = (on: Launched, why: string) =>
+      `${on.agent} stopped before writing ${output}: ${harnessSaid(on, why)}`;
+    const parkedOnAuthStop = (on: Launched, initial: AuthStopped) =>
+      Effect.gen(function* () {
+        const watch: StopWatch = {
+          collection: on.at ?? 0,
+          at: initial.at,
+          skip: 1,
+          held: true,
+        };
+        let parkOn: {
+          readonly stop: { readonly at: number };
+          readonly why: string;
+          readonly cause: ParkCause;
+        } | null = {
+          stop: initial,
+          why: authParkWhy(on, initial.why),
+          cause: "login-missing",
+        };
+        for (;;) {
+          if (parkOn === null) {
+            const stop = yield* stopAfter(on, watch);
+            parkOn = isProviderAuthStop(stop.why)
+              ? { stop, why: authParkWhy(on, stop.why), cause: "login-missing" }
+              : { stop, why: stoppedAgain(on, stop.why), cause: "output-absent" };
+          }
+          yield* host.parked(runId, parkOn.why, parkOn.cause);
+          const stoppedTurn: number | null = yield* turnOf(on, parkOn.stop);
+          const next: {
+            readonly why: string;
+            readonly at: number;
+            readonly transcript: string | null;
+          } | null = yield* Effect.raceFirst(
+            untilTurnAfter(on, stoppedTurn).pipe(Effect.as(null)),
+            stopAfter(on, watch),
+          );
+          if (next === null) {
+            watch.held = false;
+            yield* host.parked(runId, null);
+            parkOn = null;
+          } else {
+            parkOn = isProviderAuthStop(next.why)
+              ? { stop: next, why: authParkWhy(on, next.why), cause: "login-missing" }
+              : { stop: next, why: stoppedAgain(on, next.why), cause: "output-absent" };
+          }
+        }
+      });
+    const stopsDuringCollection = (on: Launched, watch: StopWatch) =>
       Effect.gen(function* () {
         const first = yield* stopAfter(on, watch);
+        if (isProviderAuthStop(first.why)) {
+          return AuthStopped.make({
+            why: first.why,
+            at: first.at,
+            transcript: first.transcript,
+          });
+        }
         const behind = first.at + 1 - (yield* Clock.currentTimeMillis);
         // WARNING: a carry-on sent in its trigger's millisecond leaves a replay unable to tell the trigger from a stop after it.
         if (behind > 0 && behind <= agents.pollMs * 2) {
@@ -1022,11 +1088,90 @@ export const agentWork: <
         for (;;) {
           if (parkOn === null) {
             const stop = yield* stopAfter(on, watch);
+            if (isProviderAuthStop(stop.why)) {
+              return AuthStopped.make({
+                why: stop.why,
+                at: stop.at,
+                transcript: stop.transcript,
+              });
+            }
             parkOn = { stop, why: stoppedAgain(on, stop.why) };
           }
           yield* host.parked(runId, parkOn.why, "output-absent");
-          const stoppedTurn = yield* turnOf(on, parkOn.stop);
-          const next = yield* Effect.raceFirst(
+          const stoppedTurn: number | null = yield* turnOf(on, parkOn.stop);
+          const next: {
+            readonly why: string;
+            readonly at: number;
+            readonly transcript: string | null;
+          } | null = yield* Effect.raceFirst(
+            untilTurnAfter(on, stoppedTurn).pipe(Effect.as(null)),
+            stopAfter(on, watch),
+          );
+          if (next === null) {
+            watch.held = false;
+            yield* host.parked(runId, null);
+            parkOn = null;
+          } else if (isProviderAuthStop(next.why)) {
+            return AuthStopped.make({
+              why: next.why,
+              at: next.at,
+              transcript: next.transcript,
+            });
+          } else {
+            parkOn = { stop: next, why: stoppedAgain(on, next.why) };
+          }
+        }
+      });
+    const parksOnStop = (on: Launched, watch: StopWatch, authParks = false) =>
+      Effect.gen(function* () {
+        const first = yield* stopAfter(on, watch);
+        let parkOn: {
+          readonly stop: { readonly at: number };
+          readonly why: string;
+          readonly cause: ParkCause;
+        } | null = null;
+        if (authParks && isProviderAuthStop(first.why)) {
+          parkOn = {
+            stop: first,
+            why: authParkWhy(on, first.why),
+            cause: "login-missing",
+          };
+        } else {
+          const behind = first.at + 1 - (yield* Clock.currentTimeMillis);
+          // WARNING: a carry-on sent in its trigger's millisecond leaves a replay unable to tell the trigger from a stop after it.
+          if (behind > 0 && behind <= agents.pollMs * 2) {
+            yield* Effect.sleep(Duration.millis(behind));
+          }
+          const carried = yield* agents.carryOn(on, first.why, watch.collection);
+          if ("refused" in carried) {
+            parkOn = {
+              stop: first,
+              why: `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`,
+              cause: "output-absent",
+            };
+          } else {
+            if (carried.already || carried.sentAt > watch.at) {
+              watch.at = carried.sentAt;
+              watch.skip = 0;
+            }
+            watch.held = false;
+          }
+        }
+        for (;;) {
+          if (parkOn === null) {
+            const stop = yield* stopAfter(on, watch);
+            parkOn =
+              authParks && isProviderAuthStop(stop.why)
+                ? { stop, why: authParkWhy(on, stop.why), cause: "login-missing" }
+                : { stop, why: stoppedAgain(on, stop.why), cause: "output-absent" };
+          }
+          yield* host.parked(runId, parkOn.why, parkOn.cause);
+          const stoppedTurn: number | null = yield* turnOf(on, parkOn.stop);
+          const next: {
+            readonly why: string;
+            readonly at: number;
+            readonly transcript: string | null;
+          } | null = yield* Effect.raceFirst(
             untilTurnAfter(on, stoppedTurn).pipe(Effect.as(null)),
             stopAfter(on, watch),
           );
@@ -1035,7 +1180,10 @@ export const agentWork: <
             yield* host.parked(runId, null);
             parkOn = null;
           } else {
-            parkOn = { stop: next, why: stoppedAgain(on, next.why) };
+            parkOn =
+              authParks && isProviderAuthStop(next.why)
+                ? { stop: next, why: authParkWhy(on, next.why), cause: "login-missing" }
+                : { stop: next, why: stoppedAgain(on, next.why), cause: "output-absent" };
           }
         }
       });
@@ -1124,7 +1272,7 @@ export const agentWork: <
                 ),
             ),
           ),
-          parksOnStop(on, watch),
+          waiting === undefined ? stopsDuringCollection(on, watch) : parksOnStop(on, watch),
         ),
       );
       const ended = agents
@@ -1424,11 +1572,16 @@ export const agentWork: <
     );
     // WARNING: each agent that ran out is closed and replaced by its own Activity, so a replay starts no third agent.
     const spent: Array<SpentChoice> = [];
-    for (let n = 1; isRanOut(collected); n++) {
-      const out: RanOut = collected;
+    for (let n = 1; isRanOut(collected) || isAuthStopped(collected); n++) {
+      const out = collected;
+      const auth = isAuthStopped(out);
       const on = choiceOfLaunch(current);
-      spent.push({ ...out, on });
-      yield* agents.usageWaiting(current, out);
+      if (isAuthStopped(out)) {
+        spent.push({ on, why: out.why, auth: true });
+      } else {
+        spent.push({ ...out, on });
+        yield* agents.usageWaiting(current, out);
+      }
       const next = yield* Activity.make({
         name: `${work.operation}.fallback-${n}.agent`,
         success: AgentChoiceSchema,
@@ -1436,6 +1589,40 @@ export const agentWork: <
         execute: agents.choose(layers, fallbackWork, spent),
       });
       if (nothingHasRoom(next)) {
+        if (isAuthStopped(out)) {
+          collected = yield* Activity.make({
+            name: `${work.operation}.fallback-${n}.collect`,
+            success: Collected,
+            error: AgentUncertain,
+            execute: agents
+              .say(
+                runId,
+                `${work.operation}: ${said(on)} stopped on auth (${out.why}); ${next.why}`,
+              )
+              .pipe(
+                Effect.andThen(awaitOutput(runId, current.agent, current.output, problemIn)),
+                Effect.andThen(
+                  stoppable(
+                    parkedWhenStuck(
+                      agents.collectedDuring(
+                        current,
+                        Effect.raceFirst(
+                          untilWritten(current, currentAsk),
+                          parkedOnAuthStop(current, out),
+                        ),
+                      ),
+                      host,
+                      work.runId,
+                    ),
+                    host,
+                    work.runId,
+                    agents.untilStopped(work.runId),
+                  ),
+                ),
+              ),
+          });
+          break;
+        }
         const room = untilUsageRoom(
           Effect.map(
             agents.choose(layers, fallbackWork, spent),
@@ -1485,14 +1672,16 @@ export const agentWork: <
         success: HandOver,
         execute: handOverNow,
       });
-      const ranOutWhy = `its subscription ran out (${out.why}) on ${said(on)}`;
+      const fallbackWhy = auth
+        ? `its harness stopped on an auth error (${out.why}) on ${said(on)}`
+        : `its subscription ran out (${out.why}) on ${said(on)}`;
       const nextAsk: Types.Mutable<AgentAsk> = {
         ...currentAsk,
         harness: next.harness,
         model: next.model,
         effort: next.effort,
         sequence,
-        prompt: renderPrompt({ ...parts, handover: handing(handed, ranOutWhy) }).text,
+        prompt: renderPrompt({ ...parts, handover: handing(handed, fallbackWhy) }).text,
         // WARNING: the chain's first agent, which a later ask for this agent may still name.
         from: currentAsk.from ?? on,
         why: out.why,
@@ -1507,13 +1696,17 @@ export const agentWork: <
         execute: parkedWhenStuck(
           agents.retire(
             current,
-            `${work.operation}: ${said(on)} ran out (${out.why}) — continuing on ${said(next)} as ${successor}`,
+            auth
+              ? `${work.operation}: ${said(on)} stopped on auth (${out.why}) — continuing on ${said(next)} as ${successor}`
+              : `${work.operation}: ${said(on)} ran out (${out.why}) — continuing on ${said(next)} as ${successor}`,
           ),
           host,
           work.runId,
         ),
       });
-      yield* agents.usageWaiting(current, null);
+      if (!auth) {
+        yield* agents.usageWaiting(current, null);
+      }
       const replacement = yield* Activity.make({
         name: `${work.operation}.fallback-${n}.launch`,
         success: Schema.Union([Launched, CollectedBeforeFallback]),
@@ -1532,7 +1725,7 @@ export const agentWork: <
             yield* host.parked(runId, null);
             return CollectedBeforeFallback.make({ text: late });
           }
-          nextAsk.prompt = yield* dispatching(handed, handOverNow, successor, ranOutWhy);
+          nextAsk.prompt = yield* dispatching(handed, handOverNow, successor, fallbackWhy);
           return yield* launching(nextAsk);
         }),
       });
@@ -1631,7 +1824,7 @@ export const agentWork: <
                       Effect.raceFirst(
                         Effect.raceFirst(
                           recollecting(unusable, since),
-                          parksOnStop(current, stopWatch(current, since)),
+                          parksOnStop(current, stopWatch(current, since), true),
                         ),
                         recovering(current, currentAsk, unusable),
                       ),
@@ -2056,6 +2249,39 @@ const choiceOfLaunch: (launched: Launched) => AgentChoice = (launched) => {
 const nothingHasRoom = (chosen: ChosenAgent) =>
   chosen.from === undefined && chosen.why !== undefined;
 
+const AUTH_STOP_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:PERMISSION_DENIED|UNAUTHENTICATED|authentication_failed|authentication_error|permission_error|invalid_api_key)\b/i,
+  /\binvalid\s+(?:api\s+key|x-api-key|credentials)\b/i,
+  /\b(?:unauthorized|forbidden|access\s+denied|not\s+logged\s+in|bad\s+credentials|login\s+expired|please\s+run\s+\/login)\b/i,
+  /\b(?:oauth|authentication)\s+token\s+has\s+expired\b/i,
+  /(?:^\s*|\bhttp(?:\/\d(?:\.\d)?)?\s+|\b(?:status(?:[_ ]?code)?|code)\s*[:=]?\s*)40[13]\b/i,
+  /\(\s*40[13]\s*\)|\[\s*40[13]\s*\]/,
+  /\b40[13]\s+(?:unauthorized|forbidden|unauthenticated|permission[_ ]denied)\b/i,
+];
+
+export const isProviderAuthStop = (why: string) =>
+  Arr.some(AUTH_STOP_PATTERNS, (pattern) => pattern.test(why));
+
+const providerPrefix = (model: string) => {
+  const slash = Option.getOrElse(pipe(model, Str.indexOf("/")), () => -1);
+  return slash > 0 ? pipe(model, Str.slice(0, slash)) : null;
+};
+
+export const sameAuthProvider = (one: ChoiceLike, other: ChoiceLike) => {
+  const drawn = subscriptionOf(one);
+  if (drawn !== null) {
+    return drawn === subscriptionOf(other);
+  }
+  if (one.harness !== other.harness) {
+    return false;
+  }
+  if (one.model === other.model) {
+    return true;
+  }
+  const prefix = providerPrefix(one.model);
+  return prefix !== null && prefix === providerPrefix(other.model);
+};
+
 const sameUsage = (one: AgentChoice, other: AgentChoice) => {
   const drawn = subscriptionOf(one);
   return said(one) === said(other) || (drawn !== null && drawn === subscriptionOf(other));
@@ -2104,6 +2330,9 @@ const legacyRetryAvailable = (
 };
 
 const usageRecovered = (spent: SpentChoice, readings: ReadonlyArray<UsageReading>, now: number) => {
+  if (spent.auth === true) {
+    return false;
+  }
   const resetPassed = (at: string | null | undefined) =>
     at != null && Number.isFinite(epochMs(at)) && epochMs(at) <= now;
   const held = spent.exhaustion;
@@ -5520,7 +5749,10 @@ const makeAgents: (
             const ran = Option.getOrUndefined(
               Arr.findFirst(
                 out,
-                (one) => sameUsage(one.on, choice) && !usageRecovered(one, readings, now),
+                (one) =>
+                  (one.auth === true
+                    ? sameAuthProvider(one.on, choice)
+                    : sameUsage(one.on, choice)) && !usageRecovered(one, readings, now),
               ),
             );
             return judged.room && ran !== undefined ? { room: false, why: ran.why } : judged;
@@ -5662,7 +5894,7 @@ const makeAgents: (
         Effect.gen(function* () {
           const dir = yield* controlDir(host.env.stateDir, launched.agent);
           const stop = yield* stoppedSince(dir, since ?? launched.at ?? 0, skip);
-          return stop === null ? null : { why: stop.why, at: stop.at };
+          return stop === null ? null : { why: stop.why, at: stop.at, transcript: stop.transcript };
         }).pipe(Effect.orDie),
       ),
     turnSettled: (launched) =>

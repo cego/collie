@@ -10,6 +10,8 @@ import type { PluginEnv } from "./env";
 import { configValue, readConfig } from "./config";
 import { appendMetric, readMetrics, recoveriesIn } from "./metrics";
 import type { Metric } from "./metrics";
+import { lastAudit, whoActed } from "./audit";
+import { speaksForHuman } from "./proposals";
 import { conflictFacts, recheckPark } from "./park-recheck";
 import { PARK_CAUSES, healInFlight } from "./park-cause";
 import type { ParkCause } from "./park-cause";
@@ -367,6 +369,7 @@ export const healParks = <E, R, E2, R2>(opts: {
     key: string,
   ) => Effect.Effect<void>;
   readonly host: HostApi;
+  readonly stopping?: (runId: string) => boolean;
 }) =>
   Effect.gen(function* () {
     const every = yield* Config.Duration("COLLIE_RECOVERY_EVERY").pipe(
@@ -384,7 +387,11 @@ export const healParks = <E, R, E2, R2>(opts: {
       Effect.gen(function* () {
         const ended = Arr.filter(
           judged,
-          (line) => line.action === "healed" && !healInFlight(line) && line.outcome !== "skipped",
+          (line) =>
+            line.action === "healed" &&
+            !healInFlight(line) &&
+            line.outcome !== "skipped" &&
+            line.outcome !== "stopped",
         ).sort((a, b) => Str.localeCompare(b.at)(a.at));
         const last = ended.slice(-3);
         if (last.length === 0) {
@@ -431,7 +438,7 @@ export const healParks = <E, R, E2, R2>(opts: {
             continue;
           }
           const heal = byId.get(claim.heal ?? "");
-          if (heal !== undefined && unsettled(heal)) {
+          if (heal !== undefined && (unsettled(heal) || opts.stopping?.(heal.runId) === true)) {
             flying = true;
             continue;
           }
@@ -439,6 +446,27 @@ export const healParks = <E, R, E2, R2>(opts: {
           const ended = yield* Clock.currentTimeMillis;
           const took = { value: Math.max(0, ended - epochMs(heal?.created ?? claim.at)) };
           if (heal === undefined || heal.status.status !== "complete") {
+            const stop =
+              heal !== undefined && heal.parked === null && heal.status.status !== "failed"
+                ? Option.getOrUndefined(
+                    yield* lastAudit(`${opts.env.stateDir}/runs/${heal.runId}`, ["stop"]).pipe(
+                      Effect.orElseSucceed(() => Option.none()),
+                    ),
+                  )
+                : undefined;
+            if (stop !== undefined && speaksForHuman(stop.actor)) {
+              const reason =
+                stop.reason === undefined || stop.reason === "" ? "" : `: ${stop.reason}`;
+              const note = `stopped by ${whoActed(stop.actor)}${reason}`;
+              all.push(yield* close(view, claim, { ...took, outcome: "stopped", note }));
+              yield* opts.notify(
+                view.runId,
+                "needs-you",
+                `${view.parked ?? "It parked"}\nIts Heal ${claim.heal} was stopped (${note})`,
+                `heal:${claim.park}`,
+              );
+              continue;
+            }
             const why =
               heal?.parked ??
               (heal?.status.status === "failed" ? heal.status.reason : "it was stopped");
