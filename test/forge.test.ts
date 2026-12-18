@@ -508,6 +508,62 @@ for (const name of ["gitlab", "github"] as const) {
       );
     });
 
+    test("maps issue assignees from both open listings and by-number reads", () =>
+      runEffect(
+        Effect.gen(function* () {
+          const fake = fakeForge(
+            name,
+            model(name, {
+              issues: [
+                {
+                  project: PROJECT[name],
+                  number: 1,
+                  title: "Owned",
+                  body: "Assigned to alice and bob",
+                  state: "open",
+                  assignees: ["alice", "bob"],
+                },
+                {
+                  project: PROJECT[name],
+                  number: 2,
+                  title: "Unowned",
+                  body: "No assignee",
+                  state: "open",
+                },
+              ],
+            }),
+          );
+          const listed = yield* forge
+            .issues(PROJECT[name], "/w", fake.run)
+            .pipe(Effect.provide(fake.layer));
+          expect(listed).toEqual({
+            ok: true,
+            issues: [
+              {
+                number: 1,
+                title: "Owned",
+                body: "Assigned to alice and bob",
+                url: `https://${PROJECT[name]}/${name === "gitlab" ? "-/issues" : "issues"}/1`,
+                assignees: ["alice", "bob"],
+              },
+              {
+                number: 2,
+                title: "Unowned",
+                body: "No assignee",
+                url: `https://${PROJECT[name]}/${name === "gitlab" ? "-/issues" : "issues"}/2`,
+              },
+            ],
+          });
+          const byNumber = yield* forge
+            .issues(PROJECT[name], "/w", fake.run, [1])
+            .pipe(Effect.provide(fake.layer));
+          expect(byNumber).toMatchObject({
+            ok: true,
+            issues: [{ number: 1, assignees: ["alice", "bob"] }],
+          });
+        }),
+      ));
+
     test("files an issue over HTTP from a cold login", () => {
       const fake = fakeForge(name, model(name));
       return runEffect(

@@ -58,6 +58,7 @@ import {
   launchesOfAgents,
   readLaunches,
   recordLaunch,
+  reviewerRoundIn,
   sameSession,
   StartedWith,
   withRelaunchLock,
@@ -3383,6 +3384,11 @@ const makeAgents: (
             if (ask.outputSubmit !== undefined) {
               landed.outputSubmit = ask.outputSubmit;
             }
+            if (ask.role === "reviewer") {
+              const found = reviewerRoundIn(ask.prompt);
+              landed.round = found?.round ?? null;
+              landed.of = found?.of ?? null;
+            }
             landed.at = yield* Clock.currentTimeMillis;
             fellBack(landed, ask.from, ask.why);
             if (ask.next !== undefined) {
@@ -4128,15 +4134,25 @@ const makeAgents: (
                 refreshBaseline();
                 return host.herdr.agentTurn(launched.agent);
               }).pipe(
-                Effect.map(
-                  (core) =>
+                Effect.map((core) => {
+                  refreshBaseline();
+                  return (
                     isSettled(core.status) &&
-                    (deliveredTurn === undefined || core.turn > deliveredTurn),
-                ),
+                    (deliveredTurn === undefined || core.turn > deliveredTurn)
+                  );
+                }),
                 Effect.orElseSucceed(() => false),
               )
             : Effect.succeed(false),
         );
+        const stillSameBaseline = Effect.gen(function* () {
+          const baseline = deliveredTurn;
+          if (!(yield* may)) {
+            return false;
+          }
+          refreshBaseline();
+          return deliveredTurn === baseline;
+        });
         const next = yield* wakesOf(launched);
         for (;;) {
           refreshBaseline();
@@ -4154,6 +4170,8 @@ const makeAgents: (
             (yield* absent) &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
             (yield* settled) &&
+            // WARNING: re-check after `settled` so a stop or carry-on that raced an earlier `may` cannot fire a reminder.
+            (yield* stillSameBaseline) &&
             // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
             (yield* absent)
           ) {

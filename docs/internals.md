@@ -644,9 +644,29 @@ branch `git branch -d` refuses is what is left to look at, so the board says whi
 and what git said about it, for as long as a removal is news.
 
 Note what condition 2 does not do on its own: a checkout is still only removed once 3, 4
-and 5 hold too. Never `--force`, never `-D`: git's refusals are the last guard, so a wrong judgement here can only
-fail to clean, never delete work. Only paths some run recorded with `created_by_collie`
-are candidates.
+and 5 hold too. Never `--force`, never `-D` for normal settlement: git's refusals are the last
+guard, so a wrong judgement here can only fail to clean, never delete work. Only paths some run
+recorded with `created_by_collie` are candidates.
+
+Long-abandoned Collie-created checkouts follow
+[ADR-draft-abandoned-worktrees-are-archived-before-reclamation](adr/draft-abandoned-worktrees-are-archived-before-reclamation.md):
+when no live Run, live agent or unlisted server, active Check, or open Merge Request holds the
+checkout—and it is not a repository main checkout, Collie's plugin root, or the Host's `cwd`—clean,
+pushed checkouts past `worktree_abandon_clean_days` (default 14 days) are removed with
+`git worktree remove -- <path>` (without `--force`) and `git branch -d -- <branch>`. Dirty or
+unpushed checkouts past `worktree_abandon_dirty_days` (default 30 days) are first archived into
+`${stateDir}/worktree-archives/<slug>-<timestamp>/` (`bundle.git`, `working.patch`,
+`untracked.tar.gz`, `manifest.json`) and verified (`git bundle verify --`, `tar -tzf`, patch size,
+and manifest decode) before `git worktree remove --force -- <path>` runs without mutating any
+source repository ref or stash. Verification failure aborts removal. The archive path is logged in
+`cleanup.jsonl`, and `worktreeArchivesSweeper` expires archives after 30 days.
+
+Defunct `collie_agents` rows are swept by `registeredAgentsSweeper` (`src/cleanup.ts`), pruning
+orphaned rows, settled or archived legacy Herdr 1 rows, and dead `core` rows past the listing
+race-guard and 1-hour grace TTL while preserving live rows. `collie doctor`'s `onHerdrOne` check
+remains read-only and caps its output at 5 entries plus `"…and M more"`. `collie_installation`
+renders cleanup output through `cleanupSummaryLines` to group and cap large `kept` backlogs while
+`collie cleanup` keeps per-item output via `cleanupLines`.
 
 Pruning is the worktree kind of the host's cleanup sweep (`src/cleanup.ts`), which runs
 every ten minutes beside its merge watch and News, so it happens with no pane open. A
@@ -1443,11 +1463,60 @@ findings shares one; the Runs, the workspaces and every checkout's remotes are r
 on every check. Building the inventory propagates
 inspection failures, and taking longer than a minute refuses the issue. Git's common directory decides which
 checkouts belong to the Run's own repository. Remote paths and host-qualified identities
-are checked, including URLs with ports and SCP syntax. The registry lends each workflow
-its Machine report using the same Run views and `reportOf` reading as the CLI, including
-Run identity, parent and status.
+are checked, including URLs with ports and SCP syntax. The registry lends each workflow its Machine report through the same `Registry.report` read
+that the Host `report` RPC serves to the CLI and MCP tools, including Run identity, parent,
+and status.
 Recovered workflows read reports after every saved generation has been registered, the same
 gate a Run's lookup of its own generation waits on.
+
+### Materialized outcome summaries and the report RPC
+
+Migration `68_run_outcome_summaries` adds `collie_run_outcome_summaries` to `host.db` as a
+normal `ROWID` table keyed by `run` and indexed on `(admitted, run)`. Each row stores one
+Run's pre-aggregated report fields (`workflow`, `parent`, `project`, `status`, `status_text`,
+`mr`, `stopped`, decision and verification counts, reviewer rounds, Disposition, steering and
+verification tallies, peak context, and compact JSON `detail_json` for issue closes, question
+rows, parks, and recoveries) together with `dirty` and `version` columns. Both `reportOf`
+(`src/report.ts`) and `readReport` (`src/outcome-summaries.ts`) share `summarizeRunReport`,
+`reportFromSummaries`, `summarizeRunMeasures`, and `measuresFromSummaries`.
+
+Reviewer rounds are captured at agent launch time in `src/agents.ts` (`landedOn`) using
+`reviewerRoundIn` (`src/launches.ts`) and persisted on the `collie_launches` record (`round`
+and `of`). `roundsOfLaunches` (`src/outcomes.ts`) reads those launch fields directly with zero
+`.prompt.md` disk reads, falling back to `.prompt.md` only for legacy pre-upgrade launches
+where `round` is absent.
+
+When a Run settles in `ended` (`src/engine.ts`), the host materializes its summary row after
+`oversight.finish(runId)` completes. Pre-existing settled History Runs without a summary row
+are backfilled lazily in chunks on the first report read that includes them and persisted with
+`dirty = 0`. Reports never call `engine.poll()` for already-settled History Runs: `readReport`
+(`src/outcome-summaries.ts`) reads clean summaries directly by `admitted` window, and when
+recomputing a missing or dirty row it trusts `terminal.json` before falling back to
+`resolveStatus`. Verification briefs are read from `collie_run_lines` without decompressing
+`collie_run_blobs`.
+
+Post-settlement mutations bump the Run's in-process mutation epoch and mark its summary row
+dirty (`dirty = 1, version = version + 1`) inside the mutating transaction. Summary writes
+snapshot each Run's epoch and row `version` before reading records, skip persistence when the
+epoch advances mid-compute, and guard updates with `WHERE run = ? AND version = ?` so a
+concurrent mutation is never overwritten as clean:
+
+- Appending to `operations.jsonl`, `steering/disposition.jsonl`,
+  `evidence/steering/verifications.jsonl`, `steps.jsonl`, or `evidence/metrics.jsonl`
+  (`src/run-records.ts`).
+- Updating `merge-request` or `terminal.json` facts or setting the `stop` control
+  (`src/run-records.ts`).
+- Recording a reviewer launch (`src/launches.ts`), appending a `correction` delivery
+  (`src/steering.ts`), mutating decisions (`src/store.ts`), or calling `Store.revive`
+  (`src/store.ts`).
+
+`Store.retire` deletes the Run's row from `collie_run_outcome_summaries` in the same
+transaction that retires the Run.
+
+`FrontDoorRpcs` (`src/board-model.ts`) exposes a single `report` RPC (`{ since } -> Report`)
+handled by `src/host.ts` via `Registry.report` (`src/engine.ts`). `reportFor`
+(`src/lifecycle.ts`) routes `collie run report` and `collie_report` through that single RPC,
+and `self-improve` reads its Machine report through the same `Registry.report` path.
 
 An adapter runs its commands through a `Runner` (`src/mr.ts`), the same seam the tests
 fake. `test/support/forge.ts` is a fake of each forge built on one model of a forge, with

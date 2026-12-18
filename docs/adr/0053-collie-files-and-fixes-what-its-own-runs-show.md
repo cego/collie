@@ -84,8 +84,9 @@ Collie's own files.
 **D5. An Improvement is one merge request's worth of issues.** It runs as `plan`
 (child of this Run, own Task, `then=implement`) → `implement`.
 
-- **Grouping:** the triager groups the new issues it filed into Improvements. Each is one
-  issue, or several that one change should close together.
+- **Grouping:** the triager groups the new issues it filed — and high-frequency recurring
+  findings on open, unowned issues (see the amendment of 2026-12-18) — into Improvements.
+  Each is one issue, or several that one change should close together.
 - **How many:** up to `improvements` start, in the triager's order. It is an Input, 3 by
   default, and 0 files without building. They start together.
 - **Each one:** a `plan` child of this Run that is a Task of its own (D6), started with
@@ -97,8 +98,10 @@ Collie's own files.
   menu that nobody is there to answer.
 - **What is not built:**
   - issues beyond the bound stay filed;
-  - a finding that matched an issue already open is commented on and never built, because
-    that issue may already be someone's work.
+  - a finding matching a closed `releasedFix` issue, a human-assigned issue, an issue with
+    an active Run or open merge request, an issue inside the recent failed-Improvement
+    cooldown, or a single-occurrence `commented` finding is commented on and not promoted
+    (see the amendment of 2026-12-18).
 - **The end:** the Run waits for its Improvements, then ends with a summary in its
   directory. The summary lists each issue filed or commented, each Improvement's Run and
   how it ended, and each finding left out, with the reason.
@@ -248,3 +251,31 @@ and one a Run or merge request was already fixing.
   whether the fix reduced the failure.
 - **Cost:** `collie run metrics` adds every child Run's tokens, Improvements and the Runs they
   started, to the Run's own, and lists each.
+
+## Amended 2026-12-18: recurring unowned open issues can be promoted into Improvements
+
+Previously, D5 only promoted newly `filed` findings, so chronic open issues that nobody had
+picked up stalled on repeated "seen again" comments. At the same time, underway detection
+ignored `#n` references in open merge requests and read a legacy disk `intent.json` that no
+longer existed.
+
+- **Underway detection:** open merge requests populate `underway.issues` by parsing `#n`
+  and closing keywords (`Closes #n`, `Fixes #n`, `Resolves #n`, etc.) from both title and
+  body. Active Runs (`pending` or `suspended`) populate `underway` from Host SQLite report
+  records (`closes` and `goal`, plus any `plan/*.md` files) rather than disk `intent.json`.
+- **Issue ownership:** the Forge `Issue` shape carries optional `assignees` (mapped in both
+  GitHub and GitLab adapters). Any open issue with a human assignee is treated as owned.
+- **Promoting recurring open issues:** a `commented` finding is eligible for Improvement
+  promotion alongside newly `filed` findings within the `improvements` bound only when all
+  of the following hold:
+  - the matched issue is **open** (strictly excluding closed `releasedFix` issues, which
+    continue to receive regression-effect comments without being promoted);
+  - the issue is **unowned** (no human `assignees`, no active Run targeting it, and no open
+    merge request referencing or closing it);
+  - the issue is outside the **7-day failed-Improvement cooldown** (no prior failed
+    Improvement in `improvements.json` and no failed project Run closing `#n` in the
+    lookback window; `failed to start` entries remain handled by restarts);
+  - the finding is **high-frequency** in the window (at least two distinct Runs).
+- **Prioritization:** pure newly `filed` Improvements keep the triager's order; recurring
+  `commented` Improvements fill their slots ordered by distinct window-Run frequency
+  descending, all within the Run's `improvements` cap.

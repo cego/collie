@@ -22,7 +22,7 @@ import { writeConfigValue } from "../src/config";
 import { withGitlabHost } from "../src/commands/shared";
 import manifest from "../package.json";
 import hcPin from "../hc-pin.json";
-import { registerAgent } from "../src/registry";
+import { everyRegistered, registerAgent } from "../src/registry";
 import type { AgentEntry } from "../src/registry";
 import { openHost } from "./support/host";
 import { recordsAt } from "./support/records";
@@ -419,6 +419,42 @@ test("with nothing registered on Herdr 1, doctor reports none", () =>
         detail: "nothing on this Machine is registered on Herdr 1",
         fix: "",
       });
+    }),
+  ));
+
+test("many Herdr 1 rows are capped with a summary count and doctor leaves the registry untouched", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* healthy();
+      yield* Effect.gen(function* () {
+        for (let i = 1; i <= 12; i += 1) {
+          yield* registerAgent(
+            { session: null, workspaceId: "1", cwd: rig.root },
+            {
+              role: "builder",
+              agent: `builder-${i}`,
+              paneId: `1-${i}`,
+              workspaceId: "1",
+              runId: `run-builder-${i}`,
+              workflow: "implement",
+              at: "2026-10-31T00:00:00.000Z",
+              incarnation: { terminalId: `term-builder-${i}`, agentSession: null },
+            },
+          );
+        }
+      }).pipe(Effect.provide(recordsAt(rig.stateDir)));
+
+      yield* openHost(rig.stateDir);
+      const result = yield* report();
+      const found = check(result, "herdr 1");
+
+      expect(found.ok).toBe(true);
+      expect(found.detail).toContain("builder-1 (run run-builder-1)");
+      expect(found.detail).toContain("…and 7 more");
+      expect(found.detail).not.toContain("builder-12 (run run-builder-12)");
+
+      const after = yield* everyRegistered.pipe(Effect.provide(recordsAt(rig.stateDir)));
+      expect(after).toHaveLength(12);
     }),
   ));
 

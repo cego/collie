@@ -20,7 +20,7 @@ import type { RunStep } from "./board-model";
 import { StepPlace } from "./steps";
 import { ClaudeSubagents } from "./subagents";
 import { HeldRecords, StoreWrites } from "./store-writes";
-import { markWorked } from "./run-records";
+import { markOutcomeSummaryDirty, markWorked } from "./run-records";
 import { reviveCardsOf } from "./archive";
 
 export const LaunchedIn = Schema.Struct({
@@ -62,8 +62,17 @@ export const Launched = Schema.Struct({
   step: Schema.optionalKey(LaunchedIn),
   // WARNING: Fixed at launch: its tool server cannot change afterwards.
   outputSubmit: Schema.optionalKey(Schema.Literals(["file", "tool"])),
+  round: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  of: Schema.optionalKey(Schema.NullOr(Schema.Int)),
 });
 export type Launched = typeof Launched.Type;
+
+const REVIEWER_ITERATION = /Iteration (\d+) of at most (\d+)\./;
+
+export const reviewerRoundIn = (prompt: string) => {
+  const found = REVIEWER_ITERATION.exec(prompt);
+  return found === null ? null : { round: Number(found[1]), of: Number(found[2]) };
+};
 
 // WARNING: Holds no credential: the environment and authority are read again at restart.
 export const StartedWith = Schema.Struct({
@@ -223,6 +232,9 @@ export const launchesLayer = Layer.effect(Launches)(
         `.pipe(
           Effect.andThen(markWorked(launched.runId)),
           Effect.andThen(reviveCardsOf([launched.runId])),
+          Effect.andThen(
+            launched.role === "reviewer" ? markOutcomeSummaryDirty(launched.runId) : Effect.void,
+          ),
           sql.withTransaction,
           Effect.provideService(SqlClient.SqlClient, sql),
           Effect.provideService(Reactivity.Reactivity, reactivity),

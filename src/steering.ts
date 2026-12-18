@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import { Context, Data, Effect, FileSystem, Layer, Path, Schema, flow, Result } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
-import { markWorked } from "./run-records";
+import { markOutcomeSummaryDirty, markWorked } from "./run-records";
 import { reviveCardsOf, touchCardsOf } from "./archive";
 import { readJournal } from "./journal";
 import type { Journal } from "./journal";
@@ -185,6 +185,11 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
                 Effect.provideService(SqlClient.SqlClient, sql),
                 Effect.provideService(Reactivity.Reactivity, reactivity),
               );
+              if (line.cause.kind === "correction") {
+                yield* markOutcomeSummaryDirty(line.run).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                );
+              }
             }
           }).pipe(sql.withTransaction);
           const runs = isDelivery(line)

@@ -18,6 +18,7 @@ export const CATEGORIES = [
 ] as const;
 
 export const MAX_FINDINGS = 10;
+export const RECURRING_PROMOTION_RUNS = 2;
 
 const Key = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/));
 
@@ -42,7 +43,9 @@ export type Finding = typeof Finding.Type;
 
 export const Improvement = Schema.Struct({
   name: Key.annotate({ description: "kebab-case; names the plan it starts" }),
-  keys: Schema.Array(Key).annotate({ description: "the new findings it fixes together" }),
+  keys: Schema.Array(Key).annotate({
+    description: "the new or recurring unowned open findings it fixes together",
+  }),
   why: Schema.String.annotate({ description: "why one change should fix them together" }),
 });
 export type Improvement = typeof Improvement.Type;
@@ -64,6 +67,7 @@ export interface OpenIssue {
   readonly title: string;
   readonly url: string;
   readonly keys: ReadonlyArray<string>;
+  readonly assignees?: ReadonlyArray<string>;
 }
 
 const MARKER = /<!-- collie-finding: ([a-z0-9-]+) -->/g;
@@ -103,6 +107,12 @@ export interface Matching {
 const NOTHING_MATCHED: Matching = { closed: [], releases: [], underway: [] };
 
 const msOf = (iso: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(iso));
+
+const ISSUE_REF = /(?<!&)#([1-9]\d*)(?!\w)/g;
+
+export const issueNumbersIn = (text: string) => [
+  ...new Set(Arr.map([...pipe(text, Str.matchAll(ISSUE_REF))], (match) => Number(match[1]))),
+];
 
 export const namedIn = (
   text: string,
@@ -233,15 +243,111 @@ export type Outcome =
   | { readonly kind: "commented"; readonly number: number; readonly url: string }
   | { readonly kind: "refused"; readonly reason: string };
 
+export interface PromotionContext {
+  readonly findings?: ReadonlyArray<Finding>;
+  readonly open?: ReadonlyArray<OpenIssue>;
+  readonly underway?: ReadonlyArray<Underway>;
+  readonly cooldown?: ReadonlySet<number>;
+}
+
+export const cooledDownIssues = (
+  earlier: ReadonlyArray<{ readonly created: string; readonly ended: ReadonlyArray<Ended> }>,
+  since: ReadonlyArray<{
+    readonly created: string;
+    readonly closes: ReadonlyArray<number>;
+    readonly status?: string;
+  }> = [],
+) => {
+  const numbers = new Set<number>();
+  for (const { ended } of earlier) {
+    for (const one of ended) {
+      if (one.ended !== "succeeded" && !pipe(one.ended, Str.startsWith(FAILED_TO_START))) {
+        for (const issue of one.issues) {
+          numbers.add(issue);
+        }
+      }
+    }
+  }
+  for (const run of since) {
+    if (run.status === "failed") {
+      for (const issue of run.closes) {
+        numbers.add(issue);
+      }
+    }
+  }
+  const returned: ReadonlySet<number> = numbers;
+  return returned;
+};
+
 export const chosen = (
   improvements: ReadonlyArray<Improvement>,
   outcomes: ReadonlyMap<string, Outcome>,
   bound: number,
-) =>
-  Arr.filter(
-    improvements,
-    ({ keys }) => keys.length > 0 && Arr.every(keys, (key) => outcomes.get(key)?.kind === "filed"),
+  context: PromotionContext = {},
+) => {
+  const findingsByKey = new Map(
+    Arr.map(context.findings ?? [], (finding) => [finding.key, finding] as const),
+  );
+  const openByNumber = new Map(
+    Arr.map(context.open ?? [], (issue) => [issue.number, issue] as const),
+  );
+  const underway = context.underway ?? [];
+  const cooldown = context.cooldown ?? new Set<number>();
+
+  const isEligibleKey = (key: string) => {
+    const outcome = outcomes.get(key);
+    if (outcome === undefined) {
+      return false;
+    }
+    if (outcome.kind === "filed") {
+      return true;
+    }
+    if (outcome.kind !== "commented") {
+      return false;
+    }
+    const openIssue = openByNumber.get(outcome.number);
+    if (openIssue === undefined) {
+      return false;
+    }
+    if ((openIssue.assignees?.length ?? 0) > 0) {
+      return false;
+    }
+    if (
+      Arr.some(underway, (one) => one.keys.includes(key) || one.issues.includes(outcome.number))
+    ) {
+      return false;
+    }
+    if (cooldown.has(outcome.number)) {
+      return false;
+    }
+    const finding = findingsByKey.get(key);
+    return finding !== undefined && new Set(finding.runs).size >= RECURRING_PROMOTION_RUNS;
+  };
+
+  const eligible = Arr.filter(
+    Arr.map(improvements, (improvement, index) => {
+      const hasCommented = Arr.some(
+        improvement.keys,
+        (key) => outcomes.get(key)?.kind === "commented",
+      );
+      const frequency = new Set(
+        Arr.flatMap(improvement.keys, (key) => findingsByKey.get(key)?.runs ?? []),
+      ).size;
+      return { improvement, index, hasCommented, frequency };
+    }),
+    ({ improvement: { keys } }) => keys.length > 0 && Arr.every(keys, isEligibleKey),
+  );
+
+  const recurring = Arr.sort(
+    Arr.filter(eligible, ({ hasCommented }) => hasCommented),
+    (a: (typeof eligible)[number], b: (typeof eligible)[number]) =>
+      Num.sign(b.frequency - a.frequency || a.index - b.index),
+  );
+  let recurringAt = 0;
+  return Arr.map(eligible, (one) =>
+    one.hasCommented ? recurring[recurringAt++]!.improvement : one.improvement,
   ).slice(0, bound);
+};
 
 export const goalOf = (
   issues: ReadonlyArray<{

@@ -6,6 +6,7 @@ export const Issue = Schema.Struct({
   body: Schema.String,
   url: Schema.String,
   closedAt: Schema.optionalKey(Schema.String),
+  assignees: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type Issue = typeof Issue.Type;
 export interface IssueRef {

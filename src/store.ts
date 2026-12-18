@@ -37,6 +37,7 @@ import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import {
+  markOutcomeSummariesDirty,
   PROJECTIONS_MIGRATION,
   projectPushesAndDispositions,
   PUSHES_MIGRATION,
@@ -935,6 +936,55 @@ export const migrations = (imports: {
     yield* sql`
       CREATE INDEX IF NOT EXISTS collie_proposals_manager ON collie_proposals (manager)
       WHERE manager IS NOT NULL
+    `;
+  }),
+  "68_run_outcome_summaries": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_outcome_summaries (
+        run TEXT PRIMARY KEY,
+        admitted TEXT NOT NULL,
+        workflow TEXT NOT NULL,
+        parent TEXT,
+        project TEXT NOT NULL,
+        status TEXT NOT NULL,
+        status_text TEXT,
+        mr TEXT,
+        stopped INTEGER NOT NULL DEFAULT 0,
+        answered INTEGER NOT NULL DEFAULT 0,
+        open INTEGER NOT NULL DEFAULT 0,
+        rework INTEGER NOT NULL DEFAULT 0,
+        verifications_pass INTEGER NOT NULL DEFAULT 0,
+        verifications_fail INTEGER NOT NULL DEFAULT 0,
+        verifications_unstable INTEGER NOT NULL DEFAULT 0,
+        rounds_reached INTEGER,
+        rounds_cap INTEGER,
+        disposition TEXT,
+        steering_steer INTEGER NOT NULL DEFAULT 0,
+        steering_followup INTEGER NOT NULL DEFAULT 0,
+        steering_deliver INTEGER NOT NULL DEFAULT 0,
+        steering_correction INTEGER NOT NULL DEFAULT 0,
+        steering_human INTEGER NOT NULL DEFAULT 0,
+        steering_chat INTEGER NOT NULL DEFAULT 0,
+        steering_agent INTEGER NOT NULL DEFAULT 0,
+        steering_host INTEGER NOT NULL DEFAULT 0,
+        verifications_total INTEGER NOT NULL DEFAULT 0,
+        verifications_agent INTEGER NOT NULL DEFAULT 0,
+        verifications_collie INTEGER NOT NULL DEFAULT 0,
+        verifications_repeated INTEGER NOT NULL DEFAULT 0,
+        verifications_executable_only INTEGER NOT NULL DEFAULT 0,
+        peak_context_tokens INTEGER,
+        peak_context_agent TEXT,
+        records_readable INTEGER NOT NULL DEFAULT 1,
+        detail_json TEXT NOT NULL,
+        dirty INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_run_outcome_summaries_admitted
+      ON collie_run_outcome_summaries (admitted, run)
     `;
   }),
   "67_release_claims": Effect.gen(function* () {
@@ -2042,7 +2092,14 @@ function makeStore(stateDir: string | undefined) {
         Effect.ensuring(
           sql.withTransaction(
             Effect.tap(effect, () =>
-              touchCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+              Effect.andThen(
+                touchCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+                topic === "decisions"
+                  ? markOutcomeSummariesDirty(runs).pipe(
+                      Effect.provideService(SqlClient.SqlClient, sql),
+                    )
+                  : Effect.void,
+              ),
             ),
           ),
           wrote(runs, topic),
@@ -2368,6 +2425,9 @@ function makeStore(stateDir: string | undefined) {
               yield* reviveCardsOf([question.run]).pipe(
                 Effect.provideService(SqlClient.SqlClient, sql),
                 Effect.provideService(Reactivity.Reactivity, reactivity),
+              );
+              yield* markOutcomeSummariesDirty([question.run]).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
               );
             }),
           );
@@ -2730,6 +2790,9 @@ function makeStore(stateDir: string | undefined) {
                 yield* sql`DELETE FROM collie_run_recovery_state WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );
+                yield* sql`DELETE FROM collie_run_outcome_summaries WHERE run = ${run}`.pipe(
+                  Effect.orDie,
+                );
                 yield* sql`DELETE FROM collie_run_usage_events WHERE run = ${run}`.pipe(
                   Effect.orDie,
                 );
@@ -2779,7 +2842,11 @@ function makeStore(stateDir: string | undefined) {
       moved: (told) => Effect.sync(() => void moving.add(told)),
       liveOf,
       revive: (runs) =>
-        reviveCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
+        reviveCardsOf(runs).pipe(
+          Effect.andThen(markOutcomeSummariesDirty(runs)),
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.orDie,
+        ),
       related: (run, also) =>
         selected(sql`
           WITH own AS MATERIALIZED (

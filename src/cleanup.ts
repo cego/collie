@@ -39,11 +39,19 @@ import type { StillArchived } from "./store";
 import type { TaskRecord } from "./task";
 import { appendJournal, readJournal } from "./journal";
 import { mrIdIn, projectHere, shell, whatItSaid } from "./mr";
+import { everyRegistered, liveEntries, removeRegistered } from "./registry";
 import type { AgentEntry } from "./registry";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { epochMs, nowIso, took } from "./time";
-import { isDestinationLock, isTheOneMade, judgeWorktrees, onBranch, PRUNE_FILE } from "./worktree";
+import {
+  isDestinationLock,
+  isTheOneMade,
+  judgeWorktrees,
+  onBranch,
+  PRUNE_FILE,
+  WORKTREE_ARCHIVES_DIR,
+} from "./worktree";
 import type { Landed, Settling } from "./worktree";
 import { Branches, branchKey } from "./branches";
 import { mrOf, readForge, readMrStates } from "./merges";
@@ -84,14 +92,33 @@ export interface Sweeper {
   >;
   readonly remove: (
     item: CleanupItem,
-  ) => Effect.Effect<{ freed: number } | { kept: string }, never, PlatformServices | Records>;
+  ) => Effect.Effect<
+    { freed: number; archive?: string } | { kept: string },
+    never,
+    PlatformServices | Records
+  >;
+  readonly removeBatch?: (
+    items: ReadonlyArray<CleanupItem>,
+  ) => Effect.Effect<
+    ReadonlyArray<{ freed: number; archive?: string } | { kept: string }>,
+    never,
+    PlatformServices | Records
+  >;
 }
 
 export const sweepingWith = (fs: FileSystem.FileSystem) => (sweeper: Sweeper) => {
-  const returned: Sweeper = {
+  const base: Sweeper = {
     kind: sweeper.kind,
     judge: Effect.provideService(sweeper.judge, FileSystem.FileSystem, fs),
     remove: (item) => Effect.provideService(sweeper.remove(item), FileSystem.FileSystem, fs),
+  };
+  if (sweeper.removeBatch === undefined) {
+    return base;
+  }
+  const batch = sweeper.removeBatch;
+  const returned: Sweeper = {
+    ...base,
+    removeBatch: (items) => Effect.provideService(batch(items), FileSystem.FileSystem, fs),
   };
   return returned;
 };
@@ -376,6 +403,69 @@ export const cleanupLines = (report: CleanupReport, applied: boolean) =>
     "\n",
   );
 
+const SUMMARY_SAMPLE = 3;
+const SUMMARY_GROUPS = 12;
+
+export const cleanupSummaryLines = (
+  report: CleanupReport,
+  applied: boolean,
+  opts?: { readonly sample?: number; readonly maxGroups?: number },
+) => {
+  const sample = opts?.sample ?? SUMMARY_SAMPLE;
+  const maxGroups = opts?.maxGroups ?? SUMMARY_GROUPS;
+  const groups = new Map<
+    string,
+    { readonly kind: string; readonly reason: string; readonly targets: Array<string> }
+  >();
+  for (const item of report.keep) {
+    const key = `${item.kind}\0${item.reason}`;
+    const existing = groups.get(key);
+    if (existing !== undefined) {
+      existing.targets.push(item.target);
+    } else {
+      groups.set(key, { kind: item.kind, reason: item.reason, targets: [item.target] });
+    }
+  }
+  const ordered = [...groups.values()].sort((a, b) => b.targets.length - a.targets.length);
+  const shownGroups = ordered.slice(0, maxGroups);
+  const hiddenGroups = ordered.slice(maxGroups);
+  const keptLines = Arr.map(shownGroups, (group) => {
+    if (group.targets.length === 1) {
+      return Arr.join(["kept", group.kind, group.targets[0]!, group.reason], "\t");
+    }
+    const shown = group.targets.slice(0, sample);
+    const more = group.targets.length - shown.length;
+    const targets =
+      more > 0
+        ? `${group.targets.length} items (${Arr.join(shown, ", ")}, …and ${more} more)`
+        : `${group.targets.length} items (${Arr.join(shown, ", ")})`;
+    return Arr.join(["kept", group.kind, targets, group.reason], "\t");
+  });
+  if (hiddenGroups.length > 0) {
+    const hiddenItems = Arr.reduce(hiddenGroups, 0, (sum, group) => sum + group.targets.length);
+    keptLines.push(`kept\t…and ${hiddenGroups.length} more groups (${hiddenItems} items)`);
+  }
+  return Arr.join(
+    [
+      ...Arr.map(report.remove, (item) =>
+        Arr.join(
+          [
+            applied ? "removed" : "would remove",
+            item.kind,
+            item.target,
+            humanBytes(item.bytes),
+            item.reason,
+          ],
+          "\t",
+        ),
+      ),
+      ...keptLines,
+      `${applied ? "freed" : "would free"}\t${humanBytes(report.bytes)}`,
+    ],
+    "\n",
+  );
+};
+
 const SLOW_CLEANUP_MS = 2000;
 
 type Sweepers<E, R> = ReadonlyArray<Sweeper> | Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
@@ -473,10 +563,16 @@ const JournalLine = Schema.Struct({
   target: Schema.String,
   bytes: Schema.Finite,
   reason: Schema.String,
+  archive: Schema.optionalKey(Schema.String),
 });
 const JournalJson = Schema.fromJsonString(JournalLine);
 
-const DB_SWEEPER_KINDS: ReadonlySet<string> = new Set(["task", "usage-events", "cluster-messages"]);
+const DB_SWEEPER_KINDS: ReadonlySet<string> = new Set([
+  "task",
+  "usage-events",
+  "cluster-messages",
+  "registered-agent",
+]);
 
 export const sweep = <E = never, R = never>(
   sweepers: Sweepers<E, R>,
@@ -494,26 +590,44 @@ export const sweep = <E = never, R = never>(
         const judged = yield* judgeOf(sweeper);
         const retried = new Set(Arr.map(judged.retry ?? [], (item) => item.target));
         keep.push(...Arr.filter(judged.keep, (one) => !retried.has(one.target)));
-        for (const item of [...judged.remove, ...(judged.retry ?? [])]) {
-          const outcome = yield* sweeper.remove(item);
-          if ("kept" in outcome) {
-            keep.push({
-              kind: item.kind,
-              target: item.target,
-              reason: outcome.kept,
-            });
-            continue;
+        const todo = [...judged.remove, ...(judged.retry ?? [])];
+        const recordOutcome = (
+          item: CleanupItem,
+          outcome: { freed: number; archive?: string } | { kept: string },
+        ) =>
+          Effect.gen(function* () {
+            if ("kept" in outcome) {
+              keep.push({
+                kind: item.kind,
+                target: item.target,
+                reason: outcome.kept,
+              });
+              return;
+            }
+            if (DB_SWEEPER_KINDS.has(item.kind)) {
+              freedDbRows = true;
+            }
+            const reason =
+              outcome.archive !== undefined && !pipe(item.reason, Str.includes(outcome.archive))
+                ? `${item.reason} (archived to ${outcome.archive})`
+                : item.reason;
+            const gone = { ...item, bytes: outcome.freed, reason };
+            removed.push(gone);
+            const entry: typeof JournalLine.Type =
+              outcome.archive === undefined
+                ? { at: yield* nowIso, by, ...gone }
+                : { at: yield* nowIso, by, ...gone, archive: outcome.archive };
+            yield* appendJournal(journal, JournalJson, entry).pipe(Effect.ignore);
+          });
+        if (sweeper.removeBatch !== undefined && todo.length > 0) {
+          const outcomes = yield* sweeper.removeBatch(todo);
+          for (let at = 0; at < todo.length; at += 1) {
+            yield* recordOutcome(todo[at]!, outcomes[at] ?? { kept: "already gone" });
           }
-          if (DB_SWEEPER_KINDS.has(item.kind)) {
-            freedDbRows = true;
+        } else {
+          for (const item of todo) {
+            yield* recordOutcome(item, yield* sweeper.remove(item));
           }
-          const gone = { ...item, bytes: outcome.freed };
-          removed.push(gone);
-          yield* appendJournal(journal, JournalJson, {
-            at: yield* nowIso,
-            by,
-            ...gone,
-          }).pipe(Effect.ignore);
         }
       }
       if (freedDbRows) {
@@ -925,6 +1039,9 @@ export const worktreesSweeper: (opts: {
   runs: ReadonlyArray<RunFacts>;
   registered: ReadonlyArray<AgentEntry>;
   cwd: string;
+  now?: number | undefined;
+  abandonCleanMs?: number | undefined;
+  abandonDirtyMs?: number | undefined;
   // WARNING: read when judging, so a Task closed earlier in the same sweep counts as closed.
   settling?: Effect.Effect<Settling, never, PlatformServices | Records>;
   kept?: KeptVerdicts;
@@ -1019,7 +1136,9 @@ export const worktreesSweeper: (opts: {
           Arr.findFirst(round.judged, (judged) => judged.path === item.target),
         );
         if (one?.removed === true) {
-          return { freed: bytes };
+          return one.archive === undefined
+            ? { freed: bytes }
+            : { freed: bytes, archive: one.archive };
         }
         return {
           kept: one?.keep ?? (round.busy ? "another sweep is removing it" : "gone"),
@@ -1060,6 +1179,7 @@ const KEPT_KINDS = new Set([
   "renovate-repositories",
   "measurements",
   "uploads",
+  WORKTREE_ARCHIVES_DIR,
   "files",
   "claude.json.bak",
   "running-checks",
@@ -2320,7 +2440,7 @@ export const buildCachesSweeper: (
   };
 };
 
-const RETAIN_MS = 365 * DAY_MS;
+const RETAIN_MS = 30 * DAY_MS;
 const USAGE_EVENTS_KEEP_MS = 30 * DAY_MS;
 const USAGE_EVENTS_BATCH = 50;
 const CLUSTER_KEEP_MS = 7 * DAY_MS;
@@ -2981,6 +3101,267 @@ export const checksSweeper: (checks: CheckProcessesApi) => Sweeper = (checks) =>
         return (yield* checks.endLeftover(leftover)) === "still running"
           ? { kept: "still running after SIGKILL" }
           : { freed: 0 };
+      }),
+  };
+};
+
+export const REGISTERED_AGENT_GRACE_MS = 60 * 60_000;
+
+export const registeredAgentsSweeper: (opts: {
+  runs: ReadonlyArray<RunFacts>;
+  sessions: ReadonlyArray<Pick<Herdr, "agentList">>;
+  archived?: ReadonlyMap<string, Archived>;
+  graceMs?: number;
+}) => Sweeper = (opts) => {
+  const kind = "registered-agent";
+  const graceMs = opts.graceMs ?? REGISTERED_AGENT_GRACE_MS;
+  const runById = new Map(Arr.map(opts.runs, (run) => [run.id, run]));
+  const targetOf = (entry: AgentEntry) => `${entry.runId}:${entry.agent}:${entry.paneId}`;
+
+  const listAlive = Effect.gen(function* () {
+    const listedAt = yield* Clock.currentTimeMillis;
+    const agents: Array<AgentInfo> = [];
+    for (const session of opts.sessions) {
+      const listed = yield* session.agentList().pipe(Effect.option);
+      if (Option.isNone(listed)) {
+        return { alive: null, listedAt };
+      }
+      agents.push(...listed.value);
+    }
+    return { alive: agents, listedAt };
+  });
+
+  const verdictOf = (
+    entry: AgentEntry,
+    alive: ReadonlyArray<AgentInfo> | null,
+    listedAt: number,
+    now: number,
+  ) => {
+    const run = runById.get(entry.runId);
+    if (run === undefined) {
+      const returned: { remove: string } | { keep: string } = {
+        remove: "its Run no longer exists",
+      };
+      return returned;
+    }
+    const isArchived = opts.archived?.get(run.task ?? run.id)?.archived != null;
+    if (!settled(run) && !isArchived) {
+      const returned: { remove: string } | { keep: string } = {
+        keep: "its Run is still active",
+      };
+      return returned;
+    }
+    if (entry.incarnation?.backend !== "core") {
+      const returned: { remove: string } | { keep: string } = {
+        remove: isArchived
+          ? "registered on Herdr 1 for an archived Run"
+          : "registered on Herdr 1 for a settled Run",
+      };
+      return returned;
+    }
+    if (alive === null) {
+      const returned: { remove: string } | { keep: string } = {
+        keep: "could not ask core what is live",
+      };
+      return returned;
+    }
+    if (liveEntries([entry], alive).length > 0) {
+      const returned: { remove: string } | { keep: string } = {
+        keep: "its agent is still live in core",
+      };
+      return returned;
+    }
+    const atMs = epochMs(entry.at);
+    if (atMs >= listedAt) {
+      const returned: { remove: string } | { keep: string } = {
+        keep: "registered after core was listed",
+      };
+      return returned;
+    }
+    const finishedMs = run.finished === null ? 0 : epochMs(run.finished);
+    const referenceMs = Math.max(atMs, finishedMs);
+    if (now - referenceMs < graceMs) {
+      const returned: { remove: string } | { keep: string } = {
+        keep: "within dead-agent grace period",
+      };
+      return returned;
+    }
+    const returned: { remove: string } | { keep: string } = {
+      remove: "its Run settled and core no longer lists its agent",
+    };
+    return returned;
+  };
+
+  let snapshot: {
+    readonly byTarget: ReadonlyMap<string, AgentEntry>;
+    readonly alive: ReadonlyArray<AgentInfo> | null;
+    readonly listedAt: number;
+  } | null = null;
+
+  const removeMany = (items: ReadonlyArray<CleanupItem>) =>
+    Effect.gen(function* () {
+      const current = snapshot;
+      snapshot = null;
+      const byTarget =
+        current !== null
+          ? current.byTarget
+          : new Map(Arr.map(yield* everyRegistered, (entry) => [targetOf(entry), entry] as const));
+      const listing = current !== null ? current : yield* listAlive;
+      const now = yield* Clock.currentTimeMillis;
+
+      const outcomes: Array<{ freed: number } | { kept: string }> = [];
+      const toDelete: Array<{
+        readonly index: number;
+        readonly agent: string;
+        readonly runId: string;
+        readonly paneId: string;
+      }> = [];
+
+      for (const item of items) {
+        const entry = byTarget.get(item.target);
+        if (entry === undefined) {
+          outcomes.push({ kept: "already gone" });
+          continue;
+        }
+        const verdict = verdictOf(entry, listing.alive, listing.listedAt, now);
+        if ("keep" in verdict) {
+          outcomes.push({ kept: verdict.keep });
+          continue;
+        }
+        const index = outcomes.length;
+        outcomes.push({ freed: 0 });
+        toDelete.push({ index, agent: entry.agent, runId: entry.runId, paneId: entry.paneId });
+      }
+
+      if (toDelete.length > 0) {
+        const removed = yield* removeRegistered(
+          Arr.map(toDelete, ({ agent, runId, paneId }) => ({ agent, runId, paneId })),
+        );
+        if (removed === 0) {
+          for (const one of toDelete) {
+            outcomes[one.index] = { kept: "already gone" };
+          }
+        }
+      }
+      return outcomes;
+    });
+
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      const entries = yield* everyRegistered;
+      const { alive, listedAt } = yield* listAlive;
+      const now = yield* Clock.currentTimeMillis;
+      snapshot = {
+        byTarget: new Map(Arr.map(entries, (entry) => [targetOf(entry), entry] as const)),
+        alive,
+        listedAt,
+      };
+      const remove: Array<CleanupItem> = [];
+      const keep: Array<CleanupKept> = [];
+      for (const entry of entries) {
+        const verdict = verdictOf(entry, alive, listedAt, now);
+        const target = targetOf(entry);
+        if ("remove" in verdict) {
+          remove.push({ kind, target, bytes: 0, reason: verdict.remove });
+        } else {
+          keep.push({ kind, target, reason: verdict.keep });
+        }
+      }
+      return { remove, keep };
+    }),
+    remove: (item) =>
+      Effect.map(removeMany([item]), (outcomes) => outcomes[0] ?? { kept: "already gone" }),
+    removeBatch: removeMany,
+  };
+};
+
+const WORKTREE_ARCHIVE_KEEP_MS = 30 * DAY_MS;
+const ArchiveManifestTimestamp = Schema.fromJsonString(
+  Schema.Struct({ archived_at: Schema.String }),
+);
+const decodeArchiveTimestamp = Schema.decodeUnknownOption(ArchiveManifestTimestamp);
+
+export const worktreeArchivesSweeper: (stateDir: string, keepMs?: number) => Sweeper = (
+  stateDir,
+  keepMs = WORKTREE_ARCHIVE_KEEP_MS,
+) => {
+  const kind = "worktree-archive";
+  const root = `${stateDir}/${WORKTREE_ARCHIVES_DIR}`;
+
+  const archivedAtOf = (dir: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const manifest = yield* fs.readFileString(`${dir}/manifest.json`).pipe(Effect.option);
+      if (Option.isSome(manifest)) {
+        const parsed = decodeArchiveTimestamp(manifest.value);
+        if (Option.isSome(parsed)) {
+          const ts = epochMs(parsed.value.archived_at);
+          if (Number.isFinite(ts) && ts > 0) {
+            return ts;
+          }
+        }
+      }
+      const stat = yield* fs.stat(dir).pipe(Effect.option);
+      return Option.isSome(stat) && Option.isSome(stat.value.mtime)
+        ? stat.value.mtime.value.getTime()
+        : null;
+    });
+
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const entries = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
+      const now = yield* Clock.currentTimeMillis;
+      const remove: Array<CleanupItem> = [];
+      const keep: Array<CleanupKept> = [];
+      for (const name of entries) {
+        const target = `${root}/${name}`;
+        const info = yield* fs.stat(target).pipe(Effect.option);
+        if (Option.isNone(info) || info.value.type !== "Directory") {
+          continue;
+        }
+        const at = yield* archivedAtOf(target);
+        if (at === null) {
+          keep.push({ kind, target, reason: "could not read archive timestamp" });
+          continue;
+        }
+        const ageMs = now - at;
+        const days = Math.max(0, Math.floor(ageMs / DAY_MS));
+        if (ageMs < keepMs) {
+          keep.push({ kind, target, reason: `archived ${days} day(s) ago` });
+          continue;
+        }
+        remove.push({
+          kind,
+          target,
+          bytes: yield* sizeOf(target),
+          reason: `recovery archive expired (${days}d old)`,
+        });
+      }
+      return { remove, keep };
+    }),
+    remove: (item) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        if (!(yield* fs.exists(item.target).pipe(Effect.orElseSucceed(() => false)))) {
+          return { kept: "already gone" };
+        }
+        const at = yield* archivedAtOf(item.target);
+        const now = yield* Clock.currentTimeMillis;
+        if (at === null) {
+          return { kept: "could not read archive timestamp" };
+        }
+        if (now - at < keepMs) {
+          const days = Math.max(0, Math.floor((now - at) / DAY_MS));
+          return { kept: `archived ${days} day(s) ago` };
+        }
+        const bytes = yield* sizeOf(item.target);
+        yield* fs.remove(item.target, { recursive: true, force: true }).pipe(Effect.ignore);
+        return (yield* fs.exists(item.target).pipe(Effect.orElseSucceed(() => true)))
+          ? { kept: "could not remove archive directory" }
+          : { freed: bytes };
       }),
   };
 };

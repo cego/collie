@@ -15,6 +15,12 @@ D1 and D5 are amended by
 [ADR-draft-a-worktrees-build-cache-goes-once-no-live-run-works-in-it](draft-a-worktrees-build-cache-goes-once-no-live-run-works-in-it.md):
 a worktree's build cache goes once no live Run works in it.
 
+D1, D4, and D5 are amended by
+[ADR-draft-abandoned-worktrees-are-archived-before-reclamation](draft-abandoned-worktrees-are-archived-before-reclamation.md):
+defunct `collie_agents` rows are swept automatically, and long-abandoned Collie-created worktrees
+are reclaimed after abandonment TTLs—with dirty or unpushed worktrees archived into verified
+recovery bundles before removal.
+
 ## What was true before
 
 Collie made things and never removed them. On 2026-10-07 vm-mk's root filesystem was at

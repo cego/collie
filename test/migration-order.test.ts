@@ -16,6 +16,7 @@ test("an upgrade cannot skip a missing migration or choose between two with the 
   runEffect(
     Effect.gen(function* () {
       expect(yield* problem(host)).toBeNull();
+      expect("68_run_outcome_summaries" in host).toBe(true);
       expect(yield* problem({ ...host, "60_competing": Effect.void })).toBe(
         "duplicate migration 60",
       );

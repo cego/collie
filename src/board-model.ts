@@ -20,6 +20,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import { IntentSeedSchema } from "./intent-model";
 import { stringifyJson } from "./json";
 import { DescriptionSources, ProjectAbout, SharedBranches } from "./project-model";
+import { ReportSchema } from "./report-model";
 import { ScheduleChange, ScheduleChanged, ScheduleListing } from "./schedule-model";
 import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
@@ -2183,6 +2184,11 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("board", { success: BoardMessage, stream: true }),
   Rpc.make("faces", { success: BoardMessage, stream: true }),
   Rpc.make("boardFresh", { success: BoardMessage }),
+  Rpc.make("report", {
+    payload: { since: Schema.NullOr(Schema.String) },
+    success: ReportSchema,
+    error: HostRefused,
+  }),
   Rpc.make("cardDetail", {
     payload: { task: Schema.String, held: Schema.optionalKey(Schema.String) },
     success: Schema.Union([CardDetail, CardUnchanged, Schema.Null]),

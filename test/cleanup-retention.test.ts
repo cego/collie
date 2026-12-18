@@ -103,12 +103,12 @@ const madeIn = (path: string) => ({
   root_pane_id: null,
 });
 
-test("a Task archived 366 days ago is forgotten: its rows, then its files", () =>
+test("a Task archived 31 days ago is forgotten: its rows, then its files", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       forgotten.length = 0;
-      const archived = yield* arranged(366);
+      const archived = yield* arranged(31);
       yield* CardRows.use((rows) => rows.write([], [], [{ task: "task-1", at: 1 }]));
 
       const report = yield* sweep([sweeper(archived)], rig.stateDir, "host");
@@ -117,7 +117,7 @@ test("a Task archived 366 days ago is forgotten: its rows, then its files", () =
           kind: "task",
           target: "task-1",
           bytes: expect.any(Number),
-          reason: "archived 366 days ago",
+          reason: "archived 31 days ago",
         },
       ]);
       expect(forgotten).toEqual([["r1"]]);
@@ -161,14 +161,14 @@ test("a forgotten Task's deliveries go with its rows, and a ledger another Run s
     }),
   ));
 
-test("a Task archived 364 days ago is kept, saying when", () =>
+test("a Task archived 29 days ago is kept, saying when", () =>
   runEffect(
     Effect.gen(function* () {
-      const archived = yield* arranged(364);
+      const archived = yield* arranged(29);
       const judged = yield* sweeper(archived).judge;
       expect(judged).toEqual({
         remove: [],
-        keep: [{ kind: "task", target: "task-1", reason: "archived 364 day(s) ago" }],
+        keep: [{ kind: "task", target: "task-1", reason: "archived 29 day(s) ago" }],
       });
     }),
   ));
