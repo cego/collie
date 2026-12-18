@@ -7,7 +7,9 @@ import { taskFlowOf } from "../src/board";
 import { readEnv } from "../src/env";
 import { frontDoor, socketOf } from "../src/host";
 import { recordLaunch } from "../src/launches";
-import { appendStepLine } from "../src/steps";
+import { recordsReadLayer } from "../src/records";
+import { RunRecords } from "../src/run-records";
+import { appendStepLine, readStepLines } from "../src/steps";
 import { writeTask } from "../src/task";
 import { readTaskRuns } from "../src/task-record";
 import { epochMs } from "../src/time";
@@ -652,4 +654,128 @@ test("a running workflow Step with queued expected later-Wave runs offers pause 
         expect(second[1]?.operation).toBe("wave2");
       }),
     ["wave-pause.workflow.ts"],
+  ));
+
+test("host records waited leave stamps and excludes step_times for hold, park, and watch while keeping clean Steps", () =>
+  proves(
+    "collie-step-waits-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(`${world.home}/outputs.json`, encodeJson([null, null]));
+        const readLines = (runId: string) =>
+          readStepLines(`${world.state}/runs/${runId}`).pipe(
+            Effect.provide(recordsReadLayer(world.state)),
+          );
+        const workSamples = () =>
+          RunRecords.use((records) => records.stepSamples).pipe(
+            Effect.map((rows) =>
+              Arr.filter(rows, (row) => row.workflow === "step-waits" && row.step === "work"),
+            ),
+            Effect.provide(recordsReadLayer(world.state)),
+          );
+
+        const cleanStart = yield* collie(world, [
+          "run",
+          "start",
+          "step-waits",
+          "--input",
+          "mode=clean",
+        ]);
+        expect(cleanStart.envelope.ok).toBe(true);
+        const cleanRun = runIdOf(cleanStart.envelope.data).runId;
+        const cleanLaunch = (yield* until(
+          () => launchesAt(world.state, cleanRun),
+          (rows) => rows.length === 1,
+        ))[0]!;
+        yield* fs.writeFileString(cleanLaunch.output, encodeJson("done"));
+        const cleanLines = yield* until(
+          () => readLines(cleanRun),
+          (lines) => Arr.some(lines, (line) => line.kind === "leave" && line.key === "work"),
+        );
+        const cleanLeave = Option.getOrUndefined(
+          Arr.findFirst(cleanLines, (line) => line.kind === "leave" && line.key === "work"),
+        );
+        expect(cleanLeave?.kind === "leave" ? cleanLeave.waited : undefined).toBeUndefined();
+        expect((yield* workSamples()).length).toBe(1);
+
+        const holdStart = yield* collie(world, [
+          "run",
+          "start",
+          "step-waits",
+          "--input",
+          "mode=hold",
+        ]);
+        expect(holdStart.envelope.ok).toBe(true);
+        const holdRun = runIdOf(holdStart.envelope.data).runId;
+        const holdLaunch = (yield* until(
+          () => launchesAt(world.state, holdRun),
+          (rows) => rows.length === 1,
+        ))[0]!;
+        const held = yield* collie(world, ["run", "hold", holdRun]);
+        expect(held.envelope.ok).toBe(true);
+        const released = yield* collie(world, ["run", "release", holdRun]);
+        expect(released.envelope.ok).toBe(true);
+        yield* fs.writeFileString(holdLaunch.output, encodeJson("done"));
+        const holdLines = yield* until(
+          () => readLines(holdRun),
+          (lines) => Arr.some(lines, (line) => line.kind === "leave" && line.key === "work"),
+        );
+        expect(Arr.some(holdLines, (line) => line.kind === "wait" && line.cause === "hold")).toBe(
+          true,
+        );
+        const holdLeave = Option.getOrUndefined(
+          Arr.findFirst(holdLines, (line) => line.kind === "leave" && line.key === "work"),
+        );
+        expect(holdLeave?.kind === "leave" ? holdLeave.waited : undefined).toBe(true);
+        expect((yield* workSamples()).length).toBe(1);
+
+        const parkStart = yield* collie(world, [
+          "run",
+          "start",
+          "step-waits",
+          "--input",
+          "mode=park",
+        ]);
+        expect(parkStart.envelope.ok).toBe(true);
+        const parkRun = runIdOf(parkStart.envelope.data).runId;
+        const parkLines = yield* until(
+          () => readLines(parkRun),
+          (lines) => Arr.some(lines, (line) => line.kind === "leave" && line.key === "work"),
+        );
+        expect(Arr.some(parkLines, (line) => line.kind === "wait" && line.cause === "park")).toBe(
+          true,
+        );
+        const parkLeave = Option.getOrUndefined(
+          Arr.findFirst(parkLines, (line) => line.kind === "leave" && line.key === "work"),
+        );
+        expect(parkLeave?.kind === "leave" ? parkLeave.waited : undefined).toBe(true);
+        expect((yield* workSamples()).length).toBe(1);
+
+        const watchStart = yield* collie(world, [
+          "run",
+          "start",
+          "step-waits",
+          "--input",
+          "mode=watch",
+        ]);
+        expect(watchStart.envelope.ok).toBe(true);
+        const watchRun = runIdOf(watchStart.envelope.data).runId;
+        const watchLines = yield* until(
+          () => readLines(watchRun),
+          (lines) =>
+            Arr.some(
+              lines,
+              (line) => line.kind === "wait" && line.cause === "wait" && line.key === "work",
+            ),
+        );
+        expect(
+          Arr.some(
+            watchLines,
+            (line) => line.kind === "wait" && line.cause === "wait" && line.key === "work",
+          ),
+        ).toBe(true);
+        yield* collie(world, ["run", "stop", watchRun]);
+      }),
+    ["step-waits.workflow.ts"],
   ));
