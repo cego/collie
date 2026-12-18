@@ -4,7 +4,7 @@ import * as Order from "effect/Order";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Clock, Duration, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
+import { Clock, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import { Agents, agentsLayer } from "../src/agents";
 import type { AgentHost, Launched } from "../src/agents";
 import { AskResult, ReplyResult, ThreadsResult } from "../src/collaboration-model";
@@ -17,7 +17,7 @@ import { stringifyJson } from "../src/json";
 import { CollieTools, ROLE_TOOLS, describeTool } from "../src/toolkit";
 import { TOOLS } from "../src/tools";
 import { sendsTo } from "./manager.test-utils";
-import { runEffect } from "./support/effect";
+import { fastForward, runEffect } from "./support/effect";
 import type { FakeHc } from "./support/fake-hc";
 import { forgeHttpOnPath } from "./support/forge";
 import { until } from "./support/host";
@@ -396,11 +396,9 @@ test("waiting_on_thread pauses the collect idle timeout clock while an unblocked
           mkLaunched("r2", "r2-build"),
           null,
           undefined,
-          250,
+          500,
         );
         expect(controlResult).toBeNull();
-
-        yield* Effect.sleep(Duration.millis(350));
         expect(waiterCollect.pollUnsafe()).toBeUndefined();
 
         yield* collab.reply(
@@ -413,5 +411,5 @@ test("waiting_on_thread pauses the collect idle timeout clock while an unblocked
         const afterReply = yield* Fiber.join(waiterCollect);
         expect(afterReply).toBeNull();
       }).pipe(Effect.provide(layer));
-    }).pipe(Effect.scoped),
+    }).pipe(fastForward, Effect.scoped),
   ));

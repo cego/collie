@@ -1961,6 +1961,10 @@ export const migrations = (imports: {
       ON collie_threads (status, updated_at, id)
     `;
     yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_status_last_seq
+      ON collie_threads (status, last_seq, id)
+    `;
+    yield* sql`
       CREATE INDEX IF NOT EXISTS collie_threads_task_status
       ON collie_threads (task, status, last_seq)
     `;
@@ -2006,7 +2010,7 @@ export const migrations = (imports: {
     `;
     yield* sql`
       CREATE INDEX IF NOT EXISTS collie_thread_messages_request
-      ON collie_thread_messages (request, kind)
+      ON collie_thread_messages (request, kind, from_origin, from_name)
       WHERE request IS NOT NULL
     `;
   }),

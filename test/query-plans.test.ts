@@ -1080,12 +1080,12 @@ test("collie_threads and collie_thread_messages hot queries use indexed plans wi
             sql,
             `SELECT id, task, project, subject, status, delivery_state, owner, requester_origin, requester_name, requester_run, requester_agent, waiting_run, waiting_agent, turn_count, hop_count, last_seq, created_at, updated_at
              FROM collie_threads
-             WHERE status = ?
-             ORDER BY updated_at DESC, id DESC
+             WHERE status = ? AND last_seq > ?
+             ORDER BY last_seq ASC, id ASC
              LIMIT ?`,
-            ["open", 50],
+            ["open", 0, 50],
           ),
-          { requireSubstrings: ["collie_threads_status_updated"] },
+          { requireSubstrings: ["collie_threads_status_last_seq"] },
         );
         assertIndexed(
           "Threads.byTaskAndStatus",
@@ -1093,10 +1093,10 @@ test("collie_threads and collie_thread_messages hot queries use indexed plans wi
             sql,
             `SELECT id, task, project, subject, status, delivery_state, owner, requester_origin, requester_name, requester_run, requester_agent, waiting_run, waiting_agent, turn_count, hop_count, last_seq, created_at, updated_at
              FROM collie_threads
-             WHERE task = ? AND status = ?
-             ORDER BY last_seq DESC
+             WHERE task = ? AND status = ? AND last_seq > ?
+             ORDER BY last_seq ASC
              LIMIT ?`,
-            ["task-1", "waiting", 50],
+            ["task-1", "waiting", 0, 50],
           ),
           { requireSubstrings: ["collie_threads_task_status"] },
         );
@@ -1106,10 +1106,10 @@ test("collie_threads and collie_thread_messages hot queries use indexed plans wi
             sql,
             `SELECT id, task, project, subject, status, delivery_state, owner, requester_origin, requester_name, requester_run, requester_agent, waiting_run, waiting_agent, turn_count, hop_count, last_seq, created_at, updated_at
              FROM collie_threads
-             WHERE project = ? AND status = ?
-             ORDER BY last_seq DESC
+             WHERE project = ? AND status = ? AND last_seq > ?
+             ORDER BY last_seq ASC
              LIMIT ?`,
-            ["project-1", "open", 50],
+            ["project-1", "open", 0, 50],
           ),
           { requireSubstrings: ["collie_threads_project_status"] },
         );
@@ -1153,9 +1153,9 @@ test("collie_threads and collie_thread_messages hot queries use indexed plans wi
             sql,
             `SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent, to_target, body, request, decision, spec_revision, at
              FROM collie_thread_messages
-             WHERE request = ? AND kind = 'ask'
+             WHERE request = ? AND kind = 'ask' AND from_origin = ? AND from_name = ? AND from_run IS ? AND from_agent IS ?
              LIMIT 1`,
-            ["req-1"],
+            ["req-1", "agent", "a1", "run-1", "a1"],
           ),
           { requireSubstrings: ["collie_thread_messages_request"] },
         );

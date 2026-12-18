@@ -19,6 +19,7 @@ export type ThreadStatus = typeof ThreadStatus.Type;
 export const DeliveryState = Schema.Literals([
   "queued",
   "delivered",
+  "failed",
   "answered",
   "escalated",
   "timed_out",

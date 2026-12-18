@@ -272,6 +272,12 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         FROM collie_threads
       `.pipe(Effect.map((rows) => rows[0]?.next_seq ?? 1));
 
+      const sameActor = (row: RawMessageRow, actor: ThreadActor) =>
+        row.from_origin === actor.origin &&
+        row.from_name === actor.name &&
+        row.from_run === actor.run &&
+        row.from_agent === actor.agent;
+
       const latestReplyFor = (threadId: string, turn: number) =>
         sql<RawMessageRow>`
           SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
@@ -311,12 +317,34 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                   SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
                          to_target, body, request, decision, spec_revision, at
                   FROM collie_thread_messages
-                  WHERE request = ${ctx.request} AND kind = 'ask'
+                  WHERE request = ${ctx.request}
+                    AND kind = 'ask'
+                    AND from_origin = ${ctx.actor.origin}
+                    AND from_name = ${ctx.actor.name}
+                    AND from_run IS ${ctx.actor.run}
+                    AND from_agent IS ${ctx.actor.agent}
                   LIMIT 1
                 `.pipe(Effect.orDie);
                 if (priorOpen[0] !== undefined) {
                   const priorThread = yield* readThread(priorOpen[0].thread);
                   if (priorThread !== null) {
+                    const requestedSubject =
+                      input.subject !== undefined && Str.trim(input.subject) !== ""
+                        ? Str.trim(input.subject)
+                        : null;
+                    const sameArgs =
+                      priorOpen[0].to_target === to &&
+                      priorOpen[0].body === question &&
+                      priorThread.subject === requestedSubject &&
+                      priorThread.task === (input.task ?? null) &&
+                      priorThread.project === (input.project ?? null);
+                    if (!sameArgs) {
+                      return {
+                        _tag: "conflict" as const,
+                        id: priorThread.id,
+                        reason: `Request ${ctx.request} was already used with different ask arguments.`,
+                      };
+                    }
                     return {
                       _tag: "ok" as const,
                       opened: false,
@@ -339,6 +367,18 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                 LIMIT 1
               `.pipe(Effect.orDie);
               if (prior[0] !== undefined && existing !== null) {
+                const sameArgs =
+                  prior[0].kind === "ask" &&
+                  sameActor(prior[0], ctx.actor) &&
+                  prior[0].to_target === to &&
+                  prior[0].body === question;
+                if (!sameArgs) {
+                  return {
+                    _tag: "conflict" as const,
+                    id: createdId,
+                    reason: `Request ${ctx.request} was already used on thread ${createdId} with different arguments.`,
+                  };
+                }
                 return {
                   _tag: "ok" as const,
                   opened: false,
@@ -411,6 +451,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         if (recorded._tag === "not_found") {
           return yield* new ThreadNotFound({ thread: recorded.id });
         }
+        if (recorded._tag === "conflict") {
+          return yield* new ThreadConflict({ thread: recorded.id, reason: recorded.reason });
+        }
 
         if (recorded.duplicate) {
           const already = yield* latestReplyFor(recorded.thread.id, recorded.message.turn).pipe(
@@ -447,7 +490,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         return yield* Effect.ensuring(
           Effect.gen(function* () {
             let resolvedTarget = recorded.thread.owner;
-            if (!recorded.duplicate) {
+            if (!recorded.duplicate || recorded.thread.deliveryState === "failed") {
               const sent = yield* deliverer.deliver({
                 target: to,
                 text: inquiryPrompt(recorded.thread, recorded.message),
@@ -484,7 +527,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                     const deliveredSeq = yield* nextSeq;
                     yield* sql`
                       UPDATE collie_threads
-                      SET delivery_state = CASE WHEN delivery_state = 'queued' THEN 'delivered' ELSE delivery_state END,
+                      SET delivery_state = CASE WHEN delivery_state IN ('queued', 'failed') THEN 'delivered' ELSE delivery_state END,
                           owner = ${resolvedTarget},
                           last_seq = ${deliveredSeq},
                           updated_at = ${deliveredAt}
@@ -604,6 +647,16 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                 LIMIT 1
               `;
               if (prior[0] !== undefined) {
+                const sameArgs =
+                  prior[0].kind === "reply" &&
+                  sameActor(prior[0], ctx.actor) &&
+                  prior[0].body === answer;
+                if (!sameArgs) {
+                  return {
+                    _tag: "conflict" as const,
+                    reason: `Request ${ctx.request} was already used on thread ${threadId} with different arguments.`,
+                  };
+                }
                 return {
                   _tag: "ok" as const,
                   duplicate: true,
@@ -736,7 +789,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                        created_at, updated_at
                 FROM collie_threads
                 WHERE task = ${input.task} AND status = ${statuses[0]!} AND last_seq > ${lastSeq}
-                ORDER BY last_seq DESC
+                ORDER BY last_seq ASC
                 LIMIT ${limit}
               `;
           }
@@ -748,7 +801,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                        created_at, updated_at
                 FROM collie_threads
                 WHERE project = ${input.project} AND status = ${statuses[0]!} AND last_seq > ${lastSeq}
-                ORDER BY last_seq DESC
+                ORDER BY last_seq ASC
                 LIMIT ${limit}
               `;
           }
@@ -783,7 +836,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                        created_at, updated_at
                 FROM collie_threads
                 WHERE status = ${statuses[0]!} AND last_seq > ${lastSeq}
-                ORDER BY updated_at DESC, id DESC
+                ORDER BY last_seq ASC, id ASC
                 LIMIT ${limit}
               `;
           }

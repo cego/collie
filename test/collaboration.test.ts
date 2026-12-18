@@ -467,3 +467,160 @@ test("status transitions without a new message advance last_seq so delta reads o
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));
+
+test("opening-ask request idempotency is scoped to the requester and rejects changed arguments", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const layer = makeTestLayer(deliveries);
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const fromA = yield* collab.ask(
+          { to: "run:run-b", question: "Question from A", task: "task-scope", waitSeconds: 0 },
+          { request: "ask-1", actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" } },
+        );
+        const fromC = yield* collab.ask(
+          { to: "run:run-x", question: "Question from C", task: "task-scope", waitSeconds: 0 },
+          { request: "ask-1", actor: { origin: "agent", name: "c1", run: "run-c", agent: "c1" } },
+        );
+
+        expect(fromC.thread).not.toBe(fromA.thread);
+        expect(deliveries).toHaveLength(2);
+        expect(yield* waitingOnThreadOf("run-a", "a1")).not.toBeNull();
+        expect(yield* waitingOnThreadOf("run-c", "c1")).not.toBeNull();
+
+        const conflict = yield* collab
+          .ask(
+            {
+              to: "run:run-b",
+              question: "Different question with same request id",
+              task: "task-scope",
+              waitSeconds: 0,
+            },
+            { request: "ask-1", actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" } },
+          )
+          .pipe(Effect.flip);
+        expect(conflict._tag).toBe("ThreadConflict");
+
+        const targetConflict = yield* collab
+          .ask(
+            {
+              to: "run:run-z",
+              question: "Question from A",
+              task: "task-scope",
+              waitSeconds: 0,
+            },
+            { request: "ask-1", actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" } },
+          )
+          .pipe(Effect.flip);
+        expect(targetConflict._tag).toBe("ThreadConflict");
+
+        yield* collab.reply(
+          { thread: fromA.thread, answer: "Answer for A" },
+          {
+            request: "reply-1",
+            actor: { origin: "agent", name: "b1", run: "run-b", agent: "b1" },
+          },
+        );
+        const replyConflict = yield* collab
+          .reply(
+            { thread: fromA.thread, answer: "Changed answer with same request id" },
+            {
+              request: "reply-1",
+              actor: { origin: "agent", name: "b1", run: "run-b", agent: "b1" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(replyConflict._tag).toBe("ThreadConflict");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("retrying an ask after delivery failure re-attempts delivery and never parks on an undelivered Thread", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      let available = false;
+      const layer = makeTestLayer(deliveries, {
+        deliver: (opts) => Effect.succeed({ delivered: available, resolvedTarget: opts.target }),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const firstFailure = yield* collab
+          .ask(
+            { to: "agent:flaky", question: "Are you up?", waitSeconds: 0 },
+            {
+              request: "req-flaky",
+              actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(firstFailure._tag).toBe("ThreadTargetUnavailable");
+        expect(yield* waitingOnThreadOf("run-a", "a1")).toBeNull();
+
+        const retryWhileDown = yield* collab
+          .ask(
+            { to: "agent:flaky", question: "Are you up?", waitSeconds: 0 },
+            {
+              request: "req-flaky",
+              actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(retryWhileDown._tag).toBe("ThreadTargetUnavailable");
+        expect(yield* waitingOnThreadOf("run-a", "a1")).toBeNull();
+        expect(deliveries).toHaveLength(2);
+
+        available = true;
+        const retryWhenUp = yield* collab.ask(
+          { to: "agent:flaky", question: "Are you up?", waitSeconds: 0 },
+          {
+            request: "req-flaky",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(retryWhenUp.status).toBe("waiting");
+        expect(deliveries).toHaveLength(3);
+        const listed = yield* collab.threads({ thread: retryWhenUp.thread });
+        expect(listed.threads[0]!.thread.deliveryState).toBe("delivered");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("status-filtered delta reads paginate ascending by last_seq without skipping Threads", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const layer = makeTestLayer(deliveries);
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const t1 = yield* collab.ask(
+          { to: "run:r1", question: "Q1", task: "task-page", project: "proj-page", waitSeconds: 0 },
+          { request: "p-1", actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" } },
+        );
+        const t2 = yield* collab.ask(
+          { to: "run:r2", question: "Q2", task: "task-page", project: "proj-page", waitSeconds: 0 },
+          { request: "p-2", actor: { origin: "agent", name: "a2", run: "run-2", agent: "a2" } },
+        );
+        const t3 = yield* collab.ask(
+          { to: "run:r3", question: "Q3", task: "task-page", project: "proj-page", waitSeconds: 0 },
+          { request: "p-3", actor: { origin: "agent", name: "a3", run: "run-3", agent: "a3" } },
+        );
+
+        const expected = [t1.thread, t2.thread, t3.thread];
+
+        for (const filter of [
+          { task: "task-page", status: ["waiting"] as const },
+          { project: "proj-page", status: ["waiting"] as const },
+          { status: ["waiting"] as const },
+        ]) {
+          const page1 = yield* collab.threads({ ...filter, limit: 2 });
+          expect(page1.threads).toHaveLength(2);
+          const page2 = yield* collab.threads({ ...filter, lastSeq: page1.lastSeq, limit: 2 });
+          expect(page2.threads).toHaveLength(1);
+          const seen = Arr.map([...page1.threads, ...page2.threads], (entry) => entry.thread.id);
+          expect(seen).toEqual(expected);
+        }
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
