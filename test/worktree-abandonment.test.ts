@@ -272,6 +272,59 @@ test("clean pushed Collie worktree past 14d TTL is removed without --force while
     }),
   ));
 
+test("main checkout is never reclaimed even when a Collie worktree record points at it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { repo } = yield* initRepoWithRemote;
+      const repoGitStat = yield* fs.stat(path.join(repo, ".git"));
+      const repoMade = Option.getOrThrow(repoGitStat.mtime).getTime();
+
+      const runs = [
+        worktreeRun({
+          id: "r-main-only",
+          task: "t-main-only",
+          repo,
+          wtPath: repo,
+          branch: "main",
+          madeAt: repoMade,
+          createdByCollie: true,
+        }),
+      ];
+
+      const commands: Array<ReadonlyArray<string>> = [];
+      const trackingRun: typeof shell = (cmd, args, cwd) => {
+        if (cmd === "git") {
+          commands.push(args);
+        }
+        return shell(cmd, args, cwd);
+      };
+
+      const herdr = new Herdr(rig.pluginEnv());
+      const round = yield* judgeWorktrees({
+        herdr,
+        stateDir: rig.stateDir,
+        runs,
+        registered: [],
+        cwd: rig.root,
+        settling: NOTHING_SETTLING,
+        now: repoMade + WORKTREE_ABANDON_DIRTY_MS + DAY_MS,
+        run: trackingRun,
+      });
+
+      expect(yield* fs.exists(repo)).toBe(true);
+      expect(yield* fs.readFileString(path.join(repo, "README.md"))).toBe("hello\n");
+      expect(Arr.some(round.judged, (j) => j.path === repo)).toBe(false);
+      expect(
+        Arr.some(
+          commands,
+          (args) => args[0] === "worktree" && args[1] === "remove" && Arr.contains(args, repo),
+        ),
+      ).toBe(false);
+    }),
+  ));
+
 test("abandonment reclamation keeps worktrees held by open Tasks, owed Tasks, and resumable stopped runs past 30d TTL", () =>
   runEffect(
     Effect.gen(function* () {
