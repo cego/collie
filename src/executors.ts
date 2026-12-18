@@ -6,7 +6,7 @@ import type { Action, ActionKind } from "./actions";
 import type { Actor } from "./proposals";
 import type { PluginEnv } from "./env";
 import type { Filing } from "./task";
-import type { ManagerOpened, RunRevision, TaskChatOpened } from "./board-model";
+import type { ManagerOpened, RepositoryMismatch, RunRevision, TaskChatOpened } from "./board-model";
 
 export interface ExecutionResult {
   readonly state: "applied" | "failed" | "skipped";
@@ -19,6 +19,7 @@ export interface ExecutionResult {
   readonly chat?: TaskChatOpened;
   readonly manager?: ManagerOpened;
   readonly run?: string;
+  readonly mismatch?: RepositoryMismatch;
   // WARNING: the act found things already as it asked, so there is nothing of its to undo.
   readonly unchanged?: true;
   readonly mark?: string;

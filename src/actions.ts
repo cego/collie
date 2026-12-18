@@ -96,6 +96,8 @@ export const ActionSchema = Schema.Union([
     workspace: Schema.optionalKey(Schema.String),
     // WARNING: a Task named here is started into, never a new one opened beside it.
     task: Schema.optionalKey(Schema.String),
+    project: Schema.optionalKey(Schema.Union([Schema.String, ProjectRefSchema])),
+    fit: Schema.optionalKey(Schema.Boolean),
     title: Schema.optionalKey(Schema.String),
     verify: Schema.optionalKey(Schema.Array(VerifySpecSchema)),
     attachments: Schema.optionalKey(Attachments),
@@ -105,8 +107,10 @@ export const ActionSchema = Schema.Union([
     kind: Schema.Literal("create_task"),
     instruction: Schema.String,
     label: Schema.optionalKey(Schema.String),
+    workspace: Schema.optionalKey(Schema.String),
     // WARNING: a Task filed as it is queued can be opened on its Project straight away.
-    project: Schema.optionalKey(Schema.String),
+    project: Schema.optionalKey(Schema.Union([Schema.String, ProjectRefSchema])),
+    fit: Schema.optionalKey(Schema.Boolean),
     onto: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({

@@ -16,7 +16,7 @@ import { answering, cliDoor, mutating, requestIdFlag, root } from "./shared";
 import { PROJECTS_ROOT_OPTION } from "../projects";
 import { currentEnv } from "../env";
 import { HAND_OVER_WORKFLOW } from "../task-hand-over";
-import { parseInputPairs } from "./run";
+import { parseInputPairs, parseProjectInput } from "./run";
 
 // WARNING: a pending answer is told apart, so its request id is asked again rather than replayed.
 const unsettled = (note: string) =>
@@ -105,8 +105,20 @@ const create = Command.make(
       Flag.optional,
     ),
     project: Flag.String("project").pipe(
-      Flag.withDescription("The Project on this Machine to file it in as it is queued"),
+      Flag.withDescription(
+        "The Project to file it in as it is queued: its id on this Machine, or `<installation>:<id>` for a Project another Machine owns",
+      ),
       Flag.optional,
+    ),
+    workspace: Flag.String("workspace").pipe(
+      Flag.withDescription("The checkout or directory the Task is for, or projects-root"),
+      Flag.optional,
+    ),
+    fit: Flag.Boolean("fit").pipe(
+      Flag.withDescription(
+        "File into --project only when the target repository matches it; refuse otherwise",
+      ),
+      Flag.withDefault(false),
     ),
     onto: Flag.String("onto").pipe(
       Flag.withDescription(
@@ -116,7 +128,7 @@ const create = Command.make(
     ),
     requestId: requestIdFlag,
   },
-  ({ instruction, label, project, onto, requestId }) =>
+  ({ instruction, label, project, workspace, fit, onto, requestId }) =>
     mutating(
       {
         operation: "create_task",
@@ -125,6 +137,8 @@ const create = Command.make(
           instruction,
           label: label._tag === "Some" ? label.value : "",
           project: project._tag === "Some" ? project.value : "",
+          workspace: workspace._tag === "Some" ? workspace.value : "",
+          fit,
           onto: onto._tag === "Some" ? onto.value : "",
         },
       },
@@ -140,7 +154,13 @@ const create = Command.make(
             action.label = label.value;
           }
           if (project._tag === "Some") {
-            action.project = project.value;
+            action.project = parseProjectInput(project.value);
+          }
+          if (workspace._tag === "Some") {
+            action.workspace = workspace.value;
+          }
+          if (fit) {
+            action.fit = true;
           }
           if (onto._tag === "Some") {
             action.onto = onto.value;
@@ -151,7 +171,11 @@ const create = Command.make(
             request: id,
           });
           if (done === undefined || done.state !== "applied" || done.task === undefined) {
-            return err("operation_failed", done?.note || "The host did not queue a Task.");
+            return err(
+              "operation_failed",
+              done?.note || "The host did not queue a Task.",
+              done?.mismatch === undefined ? undefined : { mismatch: done.mismatch },
+            );
           }
           return {
             ok: true as const,

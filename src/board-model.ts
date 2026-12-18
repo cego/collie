@@ -1751,6 +1751,7 @@ export const Started = Schema.Struct({
   fresh: Schema.Boolean,
   followed: Schema.optionalKey(Schema.String),
   redacted: Schema.optionalKey(Schema.Array(Schema.String)),
+  joinedTask: Schema.optionalKey(Schema.Boolean),
 });
 
 export const CarriedWork = Schema.Struct({
@@ -1856,6 +1857,12 @@ export const ManagerOpened = Schema.Struct({
 });
 export type ManagerOpened = typeof ManagerOpened.Type;
 
+export const RepositoryMismatch = Schema.Struct({
+  target: Schema.String,
+  project: Schema.String,
+});
+export type RepositoryMismatch = typeof RepositoryMismatch.Type;
+
 export const ActionResult = Schema.Struct({
   kind: Schema.String,
   state: Schema.String,
@@ -1875,6 +1882,7 @@ export const ActionResult = Schema.Struct({
   // WARNING: every kind the Project keeps, its own and a later host's, with each known one's effective value.
   grants: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   run: Schema.optionalKey(Schema.String),
+  mismatch: Schema.optionalKey(RepositoryMismatch),
 });
 export type ActionResult = typeof ActionResult.Type;
 
@@ -2211,6 +2219,8 @@ export const FrontDoorRpcs = RpcGroup.make(
       options: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       task: Schema.optional(Schema.String),
       taskLabel: Schema.optional(Schema.String),
+      taskProject: Schema.optional(Schema.Union([Schema.String, ProjectRef])),
+      fit: Schema.optional(Schema.Boolean),
       parent: Schema.optional(Schema.String),
       intent: Schema.optional(IntentSeedSchema),
       verify: Schema.optional(Schema.Array(VerifySpecSchema)),

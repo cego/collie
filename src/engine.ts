@@ -2,6 +2,7 @@ import { syncerClock } from "./costs";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
 import {
+  ProjectRef as ProjectRefSchema,
   grantOf,
   hostInstallation,
   isArchived,
@@ -9363,6 +9364,7 @@ const Placing = Schema.Struct({
   closes: Schema.optional(Schema.Literal("reported")),
   from: Schema.String,
   taskLabel: Schema.NullOr(Schema.String),
+  taskProject: Schema.optionalKey(ProjectRefSchema),
   root: Schema.optionalKey(Schema.NullOr(Schema.String)),
   workspace: Schema.optionalKey(Schema.NullOr(Schema.String)),
   checkout: Schema.optionalKey(Schema.NullOr(Cut)),
@@ -10032,6 +10034,7 @@ export interface StartOptions {
   readonly options?: Readonly<Record<string, string>>;
   readonly task?: string | null;
   readonly taskLabel?: string | undefined;
+  readonly taskProject?: ProjectRef | undefined;
   readonly parent?: string | null;
   readonly continues?: ConsumedCard | undefined;
   readonly intent?: IntentSeed;
@@ -10046,6 +10049,7 @@ export interface Admitted {
   readonly execution: string;
   readonly fresh: boolean;
   readonly followed?: string;
+  readonly joinedTask?: boolean;
 }
 
 export type CrashPoint =
@@ -10788,6 +10792,7 @@ const makeRegistry: (
     readonly options: Readonly<Record<string, string>>;
     readonly task: string | null;
     readonly taskLabel?: string | undefined;
+    readonly taskProject?: ProjectRef | undefined;
     readonly workspace?: string | null | undefined;
     readonly checkout?: Cut | null | undefined;
     readonly record: (receipt: Partial<Placing>) => Effect.Effect<void>;
@@ -10947,13 +10952,13 @@ const makeRegistry: (
           }),
         ).pipe(Effect.orElseSucceed(() => queued));
       }
-      return { placed, task: ask.task };
+      return { placed, task: ask.task, joined: false };
     }
     // WARNING: a start about a Task's work joins that Task's workspace, wherever it came from.
     if (ask.workspace === undefined && opened === null) {
       const joined = yield* taskWorking(generation, ask, placed, pointed);
       if (joined !== null) {
-        return { placed, task: joined.id };
+        return { placed, task: joined.id, joined: true };
       }
     }
     const label = opened?.label ?? ask.taskLabel;
@@ -10962,20 +10967,26 @@ const makeRegistry: (
     const rootPane = opened === null ? null : (placed.worktree?.root_pane_id ?? null);
     const known =
       ask.workspace === undefined ? null : yield* taskOfWorkspace(workspace).pipe(Effect.orDie);
-    const task =
-      known ??
-      (yield* newTask({
-        workspace,
-        label,
-        cwd: placed.cwd,
-        rootPane,
-        herd: yield* machineHerd(placing.env).pipe(Effect.orElseSucceed(() => null)),
-      }).pipe(
-        Effect.flatMap(filedIn),
-        Effect.flatMap((made) => writeTask(made)),
-        Effect.orDie,
-      ));
-    return { placed, task: task.id };
+    if (known !== null) {
+      return { placed, task: known.id, joined: true };
+    }
+    const task = yield* newTask({
+      workspace,
+      label,
+      cwd: placed.cwd,
+      rootPane,
+      herd: yield* machineHerd(placing.env).pipe(Effect.orElseSucceed(() => null)),
+    }).pipe(
+      Effect.map((made) =>
+        ask.taskProject === undefined
+          ? made
+          : { ...made, project: ask.taskProject, membership_seq: 1 },
+      ),
+      Effect.flatMap(filedIn),
+      Effect.flatMap((made) => writeTask(made)),
+      Effect.orDie,
+    );
+    return { placed, task: task.id, joined: false };
   }, Effect.provideContext(bun));
 
   const taskWorking = Effect.fn("Engine.taskWorking")(function* (
@@ -11061,7 +11072,7 @@ const makeRegistry: (
     }
     const placing = decodePlacing(row.placing ?? "");
     if (!unplaced(row) || generation === undefined || Option.isNone(placing)) {
-      return row;
+      return { row, joined: false };
     }
     let receipt = placing.value;
     const strings = (text: string | null) =>
@@ -11081,6 +11092,7 @@ const makeRegistry: (
         options,
         task: row.task,
         taskLabel: placing.value.taskLabel ?? undefined,
+        taskProject: placing.value.taskProject,
         workspace: placing.value.workspace,
         checkout: placing.value.checkout,
         record: (change) => {
@@ -11096,7 +11108,9 @@ const makeRegistry: (
       ),
     );
     const attach = (task: string | null) =>
-      store.place(row.run, { checkout: encodePlaced(placement.placed), task });
+      store
+        .place(row.run, { checkout: encodePlaced(placement.placed), task })
+        .pipe(Effect.map((placedRow) => ({ row: placedRow, joined: placement.joined })));
     const joined = placement.task;
     if (joined === null) {
       return yield* attach(null);
@@ -11116,7 +11130,14 @@ const makeRegistry: (
           label: placing.value.taskLabel ?? row.workflow,
           cwd: placement.placed.cwd,
           herd: yield* herdHere,
-        }).pipe(Effect.flatMap(writeTask));
+        }).pipe(
+          Effect.map((created) =>
+            placing.value.taskProject === undefined
+              ? created
+              : { ...created, project: placing.value.taskProject, membership_seq: 1 },
+          ),
+          Effect.flatMap(writeTask),
+        );
         return yield* attach(made.id);
       }),
     ).pipe(Effect.orDie, Effect.provideContext(bun));
@@ -11161,13 +11182,13 @@ const makeRegistry: (
 
   const placeAdmission = Effect.fn("Engine.placeAdmission")(function* (admission: Admission) {
     const claimed = yield* store.admit(admission);
-    const row = yield* placeClaimed(claimed.row, claimed.fresh);
+    const { row, joined } = yield* placeClaimed(claimed.row, claimed.fresh);
     yield* finishTaken(row);
     if (claimed.fresh || liveExecutions.has(row.execution)) {
       remember(row);
     }
     yield* pinToTask(row);
-    return { row, fresh: claimed.fresh };
+    return { row, fresh: claimed.fresh, joined };
   });
 
   const claimAndPlace = (admission: Admission) =>
@@ -11499,7 +11520,11 @@ const makeRegistry: (
         Effect.flatMap((now) =>
           now === null || now.accepted !== null
             ? Effect.succeed(false)
-            : placeClaimed(now, false).pipe(Effect.tap(finishTaken), Effect.flatMap(handOver)),
+            : placeClaimed(now, false).pipe(
+                Effect.map(({ row }) => row),
+                Effect.tap(finishTaken),
+                Effect.flatMap(handOver),
+              ),
         ),
         Effect.catchTag("HostRefused", (failure) =>
           Effect.logWarning(`${row.run} was not started: ${failure.reason}`).pipe(Effect.as(false)),
@@ -13818,6 +13843,7 @@ const makeRegistry: (
           closes: generation.closes,
           from: request.kind === "existing" ? request.path : options.project,
           taskLabel: options.taskLabel ?? null,
+          ...(options.taskProject !== undefined && { taskProject: options.taskProject }),
           root: options.root ?? null,
           ...(options.continues !== undefined && { continues: options.continues }),
         }),
@@ -13868,6 +13894,7 @@ const makeRegistry: (
       registration: claimed.row.generation,
       execution: claimed.row.execution,
       fresh: claimed.fresh,
+      ...(claimed.joined && options.taskProject !== undefined && { joinedTask: true }),
     };
   });
 
