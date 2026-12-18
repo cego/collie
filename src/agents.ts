@@ -2560,12 +2560,7 @@ const makeAgents: (
         );
       }
       const id = outcome.id;
-      if (outcome.turn !== undefined) {
-        expectedCoreTurn.set(
-          about.agent,
-          Math.max(expectedCoreTurn.get(about.agent) ?? 0, outcome.turn + 1),
-        );
-      }
+      recordExpectedTurn(entry.incarnation?.terminalId ?? about.terminalId, outcome.turn);
       if (delivery.kind === "step" || delivery.kind === "repair") {
         if (outcome.submission === "observed" && outcome.turn !== undefined) {
           turnBaseline.set(about.agent, outcome.turn);
@@ -3488,7 +3483,12 @@ const makeAgents: (
             yield* orderLaunch(ask);
           }
           turnBaseline.set(launched.agent, 0);
-          expectedCoreTurn.set(launched.agent, 1);
+          if (launched.terminalId !== undefined) {
+            expectedCoreTurn.set(launched.terminalId, 1);
+            yield* RunRecords.use((records) =>
+              records.put(ask.runId, `steering/at-launch.${launched.terminalId}`, "1"),
+            ).pipe(Effect.ignore({ log: "Unhandled" }));
+          }
           yield* write(sentPath(launched, "step"), pointer);
           yield* log(
             ask.runId,
@@ -4334,6 +4334,13 @@ const makeAgents: (
   >();
   const turnBaseline = new Map<string, number>();
   const expectedCoreTurn = new Map<string, number>();
+  const recordExpectedTurn = (terminalId: string | undefined, turn: number | undefined) => {
+    if (terminalId === undefined) {
+      return;
+    }
+    const prev = expectedCoreTurn.get(terminalId) ?? 0;
+    expectedCoreTurn.set(terminalId, turn === undefined ? prev + 1 : Math.max(prev, turn + 1));
+  };
   const resuming = Semaphore.makeUnsafe(1);
 
   const posting: (base: string, session: string, password: string | null) => DeliveringHerdr = (
@@ -4463,7 +4470,10 @@ const makeAgents: (
       const told = step === null || !resumed ? step : `${RESUMED}\n\n${step}`;
       if (atLaunch) {
         turnBaseline.set(agent, 0);
-        expectedCoreTurn.set(agent, 1);
+        expectedCoreTurn.set(incarnation.terminalId, 1);
+        yield* RunRecords.use((records) =>
+          records.put(runId, `steering/at-launch.${incarnation.terminalId}`, "1"),
+        ).pipe(Effect.ignore({ log: "Unhandled" }));
       }
       const openedSession = opened?.session ?? session?.id ?? null;
       let now = latest;
@@ -4815,6 +4825,9 @@ const makeAgents: (
           }),
         );
         if (outcome.ok || (outcome.held !== undefined && SENT_STATES.has(outcome.held))) {
+          if (outcome.ok) {
+            recordExpectedTurn(entry.incarnation?.terminalId, outcome.turn);
+          }
           yield* log(options.runId, `handed to ${entry.agent} of ${entry.runId}`);
           return handed;
         }
@@ -5783,20 +5796,17 @@ const makeAgents: (
               .agentTurn(target.agent)
               .pipe(Effect.orElseSucceed(() => null));
             if (live !== null) {
-              let expected = expectedCoreTurn.get(target.agent);
-              if (expected === undefined) {
-                const lines = yield* readLedger(target.terminalId);
-                const deliveries = [...newestById(lines).values()];
-                const sent = Arr.filter(deliveries, (one) => SENT_STATES.has(one.state)).length;
-                const hasStep = Arr.some(deliveries, (one) => one.cause.kind === "step");
-                const fs = yield* FileSystem.FileSystem;
-                const atLaunchStep =
-                  !hasStep &&
-                  (yield* fs
-                    .exists(sentPath(target, "step"))
-                    .pipe(Effect.orElseSucceed(() => false)));
-                expected = sent + (atLaunchStep ? 1 : 0);
-              }
+              const lines = yield* readLedger(target.terminalId);
+              const deliveries = [...newestById(lines).values()];
+              const sent = Arr.filter(deliveries, (one) => SENT_STATES.has(one.state)).length;
+              const atLaunchStep =
+                (yield* RunRecords.use((records) =>
+                  records.fact(runId, `steering/at-launch.${target.terminalId}`),
+                ).pipe(Effect.orElseSucceed(() => null))) !== null;
+              const expected = Math.max(
+                expectedCoreTurn.get(target.terminalId) ?? 0,
+                sent + (atLaunchStep ? 1 : 0),
+              );
               if (live.turn > expected) {
                 return { ...target, backend: "core" as const, unattributedTurn: live.turn };
               }

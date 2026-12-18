@@ -353,7 +353,6 @@ import {
   appendLine,
   DELIVERIES,
   deliveriesOf,
-  overrideActive,
   overriddenRuns,
   DeliverySchema,
   herdDir,
@@ -6404,21 +6403,6 @@ export const frontDoorHandlers = (
                       new HostRefused({
                         reason: `${runId} has no live agent on core`,
                       }),
-                  ),
-                  Effect.tap((at) =>
-                    at.core === undefined
-                      ? Effect.void
-                      : Effect.gen(function* () {
-                          const existing = yield* readLedger(at.core);
-                          if (!overrideActive(existing)) {
-                            yield* appendLine({
-                              kind: "manual_override",
-                              at: yield* nowIso,
-                              incarnation: at.core,
-                              by: "interactive_attachment",
-                            });
-                          }
-                        }).pipe(Effect.ignore({ log: "Unhandled" })),
                   ),
                 ),
               );

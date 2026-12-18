@@ -458,7 +458,7 @@ const noticeOverride = Effect.fn("Oversight.noticeOverride")(function* (
   const records = yield* RunRecords;
   const run = runOfDir(at.runDir);
   if (to.unattributedTurn !== undefined) {
-    const countedTurn = `steering/core-turns.${to.agent}`;
+    const countedTurn = `steering/core-turns.${to.terminalId}`;
     const beforeTurn = Number((yield* records.fact(run, countedTurn)) ?? "0");
     if (to.unattributedTurn > beforeTurn) {
       yield* records.put(run, countedTurn, String(to.unattributedTurn));

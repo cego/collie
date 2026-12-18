@@ -485,12 +485,11 @@ const send = Effect.fn("Dispatcher.send")(function* (
     );
     if (sent.success === "observed") {
       yield* appendLine({ ...line, state: "acknowledged", note: TURN_STARTED });
-      const turn = deps.herdr.promptedTurn?.(entry.agent);
-      return turn === undefined
-        ? { ok: true as const, id, submission: sent.success }
-        : { ok: true as const, id, submission: sent.success, turn };
     }
-    return { ok: true as const, id, submission: sent.success };
+    const turn = deps.herdr.promptedTurn?.(entry.agent);
+    return turn === undefined
+      ? { ok: true as const, id, submission: sent.success }
+      : { ok: true as const, id, submission: sent.success, turn };
   }
   // WARNING: a refusal herdr answered with is a fact; a transport that never answered is not.
   const why = herdrFailureReason(sent.failure);

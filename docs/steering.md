@@ -277,9 +277,9 @@ recorded live-probe `attribution` row on Claude and Antigravity is still `unprov
 filtered `UserPromptSubmit` / `PreInvocation` hooks make them eligible for default
 **boundary** Drift Corrections without `exclusive_steering`, while non-core incarnations of
 harnesses without filtered hooks still need `exclusive_steering`). On `herdr-core`
-incarnations, focusing a pane interactively records `manual_override` immediately, and
-unattributed turns on non-hook harnesses (`codex`, `opencode`, `pi`) trigger
-`manual_override` as well. Claude's `UserPromptSubmit` hook used to record turns Claude
+incarnations, simply viewing an agent's pane does not trigger an override, while human
+input (unattributed turns on `codex`, `opencode`, `pi`, or filtered hooks on `claude`,
+`antigravity`) records `manual_override` and logs it to the Run. Claude's `UserPromptSubmit` hook used to record turns Claude
 injects itself, such as a task notification, as external, so oversight could read one as a
 manual override; it now records them as `harness`. The probe decides attribution from the
 hook's own record: its delivery is recorded as `collie`, and the agent's count of external

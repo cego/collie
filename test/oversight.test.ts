@@ -1048,6 +1048,162 @@ test("human input or interactive attachment triggers Manual override and suppres
     }),
   ));
 
+test("a Collie-only sequence on core (including pressed submission and restart) stays un-overridden", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* repository();
+      yield* intended("r1", [
+        SRC_ONLY,
+        {
+          id: "no-tmp",
+          kind: "rule",
+          text: "do not leave .tmp files",
+          severity: "block",
+          source: "human",
+          since: 1,
+          rule: { kind: "protected_paths", globs: ["src/*.ts", "notes.txt"] },
+        },
+      ]);
+      yield* fs.writeFileString(`${dir}/notes.txt`, "outside src\n");
+
+      const core = yield* rig.startCore();
+      const terminalId = yield* rig.addAgent("r1-build", dir, { run: "r1" });
+      core.stallNextSend();
+
+      const result = yield* session(
+        Effect.gen(function* () {
+          yield* registerAgent(scopeFor(dir), {
+            role: "implementer",
+            agent: "r1-build",
+            paneId: terminalId,
+            workspaceId: null,
+            runId: "r1",
+            workflow: "implement",
+            at: "2026-12-18T10:00:00Z",
+            incarnation: { terminalId, agentSession: null, backend: "core" },
+          });
+          yield* recordLaunch({
+            agent: "r1-build",
+            output: `${dir}/agents/r1/build.json`,
+            reused: false,
+            runId: "r1",
+            operation: "build",
+            role: "implementer",
+            workflow: "implement",
+            harness: "codex",
+            terminalId,
+          });
+          yield* (yield* Oversight).drift("r1", "build-1", "boundary");
+          yield* Effect.sleep("350 millis");
+          const active = yield* (yield* Agents).atWork("r1");
+          yield* fs.makeDirectory(`${dir}/src`, { recursive: true });
+          yield* fs.writeFileString(`${dir}/src/scratch.tmp`, "temp\n");
+          yield* (yield* Oversight).drift("r1", "build-2", "boundary");
+          yield* Effect.sleep("350 millis");
+          return {
+            active,
+            ledger: yield* readLedger(terminalId),
+            deliveries: yield* deliveriesOf("r1"),
+          };
+        }),
+      );
+
+      expect(result.active?.unattributedTurn).toBeUndefined();
+      expect(overrideActive(result.ledger)).toBe(false);
+      expect(Arr.filter(result.deliveries, (d) => d.cause.kind === "correction").length).toBe(2);
+
+      const restarted = yield* session(
+        Effect.gen(function* () {
+          return yield* (yield* Agents).atWork("r1");
+        }),
+      );
+      expect(restarted?.unattributedTurn).toBeUndefined();
+    }),
+  ));
+
+test("human input on a relaunched core incarnation triggers manual_override at a lower turn", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* repository();
+      yield* intended("r1", [SRC_ONLY]);
+      yield* fs.writeFileString(`${dir}/notes.txt`, "outside src\n");
+
+      const core = yield* rig.startCore();
+      const firstId = yield* rig.addAgent("r1-build", dir, { run: "r1" });
+      yield* core.turnEnds("r1-build");
+      yield* core.turnEnds("r1-build");
+      yield* core.turnEnds("r1-build");
+
+      const first = yield* session(
+        Effect.gen(function* () {
+          yield* registerAgent(scopeFor(dir), {
+            role: "implementer",
+            agent: "r1-build",
+            paneId: firstId,
+            workspaceId: null,
+            runId: "r1",
+            workflow: "implement",
+            at: "2026-12-18T10:00:00Z",
+            incarnation: { terminalId: firstId, agentSession: null, backend: "core" },
+          });
+          yield* recordLaunch({
+            agent: "r1-build",
+            output: `${dir}/agents/r1/build.json`,
+            reused: false,
+            runId: "r1",
+            operation: "build",
+            role: "implementer",
+            workflow: "implement",
+            harness: "codex",
+            terminalId: firstId,
+          });
+          yield* (yield* Oversight).drift("r1", "build-1", "boundary");
+          return yield* readLedger(firstId);
+        }),
+      );
+      expect(overrideActive(first)).toBe(true);
+
+      yield* core.exit("r1-build", 0);
+      const secondId = yield* rig.addAgent("r1-build", dir, { run: "r1" });
+      yield* core.turnEnds("r1-build");
+
+      const second = yield* session(
+        Effect.gen(function* () {
+          yield* registerAgent(scopeFor(dir), {
+            role: "implementer",
+            agent: "r1-build",
+            paneId: secondId,
+            workspaceId: null,
+            runId: "r1",
+            workflow: "implement",
+            at: "2026-12-18T10:05:00Z",
+            incarnation: { terminalId: secondId, agentSession: null, backend: "core" },
+          });
+          yield* recordLaunch({
+            agent: "r1-build",
+            output: `${dir}/agents/r1/build.json`,
+            reused: false,
+            runId: "r1",
+            operation: "build",
+            role: "implementer",
+            workflow: "implement",
+            harness: "codex",
+            terminalId: secondId,
+          });
+          yield* (yield* Oversight).drift("r1", "build-2", "boundary");
+          return {
+            ledger: yield* readLedger(secondId),
+            deliveries: yield* deliveriesOf("r1"),
+          };
+        }),
+      );
+      expect(overrideActive(second.ledger)).toBe(true);
+      expect(second.deliveries).toEqual([]);
+    }),
+  ));
+
 test("a finishing Run runs what it was granted, and offers what is still blocking as a follow-up", () =>
   runEffect(
     Effect.gen(function* () {

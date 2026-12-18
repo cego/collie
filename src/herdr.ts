@@ -715,6 +715,7 @@ export class Herdr {
           return "observed";
         }
         if (sent.started !== false) {
+          promptedTurns.set(target, sent.status === "working" ? sent.turn + 1 : sent.turn);
           return "unobserved";
         }
         // WARNING: the text is already typed, so a refused Enter is unanswered: retrying it as a send would type a second copy.
@@ -727,7 +728,7 @@ export class Herdr {
           ),
           answeredWithin("terminal.keys"),
         );
-        promptedTurns.set(target, pressed.turn);
+        promptedTurns.set(target, pressed.status === "working" ? pressed.turn + 1 : pressed.turn);
         return "pressed";
       }),
     );

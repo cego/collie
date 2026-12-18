@@ -43,10 +43,10 @@ test("a legacy registration cannot focus a core terminal that reuses its agent n
     }),
   ));
 
-test("focusing a Run's live core agent records manual_override for interactive attachment", () =>
+test("focusing a Run's live core agent to view its pane does not record manual_override", () =>
   hosted("collie-core-focus-override-", ({ world, env }) =>
     Effect.gen(function* () {
-      const run = yield* hostedRun(world, "attach to a core pane");
+      const run = yield* hostedRun(world, "view a core pane");
       const name = "core-implementer";
       const liveId = yield* new Herdr(env).agentLaunch({
         name,
@@ -72,6 +72,6 @@ test("focusing a Run's live core agent records manual_override for interactive a
       const focused = yield* client.focus({ runId: run.id, request: "attach-1" });
       expect(focused.core).toBe(liveId);
       const ledger = yield* readLedger(liveId).pipe(Effect.provide(recordsAt(world.state)));
-      expect(overrideActive(ledger)).toBe(true);
+      expect(overrideActive(ledger)).toBe(false);
     }),
   ));
