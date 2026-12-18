@@ -8268,7 +8268,7 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   hostEnv: Readonly<Record<string, string>>,
   build: string,
 ) {
-  const first = yield* answeringOwner(dir).pipe(Effect.result);
+  const first = yield* ask(dir).pipe(Effect.result);
   if (first._tag === "Success") {
     return first.success;
   }
@@ -8319,7 +8319,7 @@ const awaitStarter = Effect.fn("Host.awaitStarter")(function* (
   // WARNING: A released marker is none, to be claimed again; only the deadline is a timeout.
   const answered =
     left > 0
-      ? yield* answeringOwner(dir).pipe(
+      ? yield* ask(dir).pipe(
           retryingOnHost("100 millis", { while: () => held }),
           Effect.option,
           Effect.timeoutOption(Duration.millis(left)),
@@ -8339,7 +8339,7 @@ const startRunning = Effect.fn("Host.startRunning")(function* (
   hostEnv: Readonly<Record<string, string>>,
   build: string,
 ) {
-  const answered = yield* answeringOwner(dir).pipe(Effect.result);
+  const answered = yield* ask(dir).pipe(Effect.result);
   if (answered._tag === "Success") {
     return answered.success;
   }
@@ -8368,7 +8368,7 @@ const startRunning = Effect.fn("Host.startRunning")(function* (
         host.isRunning.pipe(Effect.orElseSucceed(() => true)),
         liveOwner(dir),
       ]).pipe(Effect.map(([running, owner]) => running || owner !== null));
-      return yield* answeringOwner(dir).pipe(retryingOnHost("20 millis", { while: () => coming }));
+      return yield* ask(dir).pipe(retryingOnHost("20 millis", { while: () => coming }));
     }),
   );
   return yield* started.pipe(
