@@ -1932,6 +1932,79 @@ export const migrations = (imports: {
         )
     `;
   }),
+  "68_collaboration_threads": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_threads (
+        id TEXT PRIMARY KEY,
+        task TEXT,
+        project TEXT,
+        subject TEXT,
+        status TEXT NOT NULL,
+        delivery_state TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        requester_origin TEXT NOT NULL,
+        requester_name TEXT NOT NULL,
+        requester_run TEXT,
+        requester_agent TEXT,
+        waiting_run TEXT,
+        waiting_agent TEXT,
+        turn_count INTEGER NOT NULL DEFAULT 0,
+        hop_count INTEGER NOT NULL DEFAULT 0,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_status_updated
+      ON collie_threads (status, updated_at, id)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_task_status
+      ON collie_threads (task, status, last_seq)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_project_status
+      ON collie_threads (project, status, last_seq)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_owner_status
+      ON collie_threads (owner, status, updated_at)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_waiting_run
+      ON collie_threads (waiting_run, waiting_agent)
+      WHERE waiting_run IS NOT NULL
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_last_seq
+      ON collie_threads (last_seq, id)
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_thread_messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread TEXT NOT NULL,
+        turn INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        from_origin TEXT NOT NULL,
+        from_name TEXT NOT NULL,
+        from_run TEXT,
+        from_agent TEXT,
+        to_target TEXT NOT NULL,
+        body TEXT NOT NULL,
+        request TEXT,
+        decision TEXT,
+        spec_revision INTEGER,
+        at TEXT NOT NULL,
+        UNIQUE (thread, request)
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_thread_messages_thread_seq
+      ON collie_thread_messages (thread, seq)
+    `;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>

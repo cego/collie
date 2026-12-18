@@ -1,6 +1,15 @@
 // WARNING: no I/O and no Bun-only import: a browser bundle imports this too.
 import { NarrativeReport } from "./narrative-model";
 import {
+  AskInput,
+  AskResult,
+  CollaborationError,
+  ReplyInput,
+  ReplyResult,
+  ThreadsInput,
+  ThreadsResult,
+} from "./collaboration-model";
+import {
   Artefact,
   ArtefactCollection,
   ArtefactMatches,
@@ -2613,6 +2622,21 @@ export const FrontDoorRpcs = RpcGroup.make(
     },
     success: ManagerReport,
     error: HostRefused,
+  }),
+  Rpc.make("threadAsk", {
+    payload: { ...AskInput.fields, request: Schema.String },
+    success: AskResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
+  Rpc.make("threadReply", {
+    payload: { ...ReplyInput.fields, request: Schema.String },
+    success: ReplyResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
+  Rpc.make("threadList", {
+    payload: ThreadsInput.fields,
+    success: ThreadsResult,
+    error: Schema.Union([HostRefused, CollaborationError]),
   }),
   Rpc.make("focus", {
     payload: {

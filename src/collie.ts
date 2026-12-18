@@ -22,6 +22,7 @@ import { onboard } from "./commands/onboard";
 import { verify } from "./commands/verify";
 import { measure } from "./commands/measure";
 import { confirm, decline, proposal, steer } from "./commands/steer";
+import { ask, reply, threads } from "./commands/thread";
 import { chat, mcp, tools } from "./commands/chat";
 import { board } from "./commands/board";
 import { workflow } from "./commands/workflow";
@@ -43,6 +44,9 @@ export const app = root.pipe(
     project,
     settings,
     steer,
+    ask,
+    reply,
+    threads,
     confirm,
     decline,
     proposal,

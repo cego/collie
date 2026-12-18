@@ -255,6 +255,7 @@ import { ClaudeSubagents, readSubagents, subagentSettings, subagentVersion } fro
 import { Collecting, collectingLayer } from "./collecting";
 import type { CollectingApi } from "./collecting";
 import { holdsBudgetOf, waitForMemory } from "./memory-wait";
+import { waitingOnThreadOf } from "./collaboration";
 import { machineShare, threadEnv } from "./cores";
 import {
   appendLine,
@@ -4028,6 +4029,9 @@ const makeAgents: (
                 if (yield* holdsBudgetOf(launched.runId, launched.agent)) {
                   return false;
                 }
+                if ((yield* waitingOnThreadOf(launched.runId, launched.agent)) !== null) {
+                  return false;
+                }
                 return yield* turnOver;
               }),
               usable: usable ?? (() => true),
@@ -4149,6 +4153,7 @@ const makeAgents: (
             (yield* unasked) &&
             (yield* may) &&
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
+            (yield* waitingOnThreadOf(launched.runId, launched.agent)) === null &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
             // WARNING: an Output already written needs no confirming read from core.
             (yield* absent) &&

@@ -112,6 +112,9 @@ import {
 } from "./host-metrics";
 import { Host } from "./sdk";
 import * as Scheduler from "effect/Scheduler";
+import { Collaboration, collaborationLayer } from "./collaboration";
+import type { ThreadDeliverer } from "./collaboration";
+import type { ThreadActor } from "./collaboration-model";
 import {
   EntryError,
   REFUSED_INPUT,
@@ -4279,6 +4282,77 @@ export const frontDoorHandlers = (
           host: Context.get(hosted, Host),
         }).pipe(Effect.provideContext(hosted)),
       );
+      const threadActorOf: (client: { readonly id: number }) => ThreadActor = (client) => {
+        const stamp = stampIn(declared, client);
+        const run = stamp.from?.run ?? null;
+        const agent = stamp.from?.agent ?? null;
+        return {
+          origin: stamp.origin,
+          name: agent ?? run ?? stamp.origin,
+          run,
+          agent,
+        };
+      };
+      const threadDeliverer: ThreadDeliverer = {
+        deliver: ({ target, text, request, actor }) =>
+          Effect.gen(function* () {
+            let runId: string | null = null;
+            let agentName: string | undefined = undefined;
+            if (Str.startsWith("run:")(target)) {
+              const rest = Str.slice(4)(target);
+              const colon = Str.indexOf(":")(rest);
+              if (Option.isSome(colon)) {
+                runId = Str.slice(0, colon.value)(rest);
+                agentName = Str.slice(colon.value + 1)(rest);
+              } else {
+                runId = rest;
+              }
+            } else if (Str.startsWith("agent:")(target)) {
+              const wanted = Str.slice(6)(target);
+              const found = (yield* registeredNamed([wanted])).at(-1);
+              if (found !== undefined) {
+                runId = found.runId;
+                agentName = found.agent;
+              }
+            } else if (Str.startsWith("run-")(target)) {
+              runId = target;
+            }
+            if (runId === null) {
+              return { delivered: false, resolvedTarget: target, why: `unknown target ${target}` };
+            }
+            const resolvedTarget = `run:${runId}`;
+            const asker: Asker =
+              actor.origin === "agent" && actor.run !== null && actor.agent !== null
+                ? {
+                    origin: "agent",
+                    from: {
+                      run: actor.run,
+                      agent: actor.agent,
+                      machine: { installation, name: machineName() },
+                    },
+                  }
+                : { origin: "host" };
+            const steered = yield* registry
+              .steer({
+                runId,
+                text,
+                request,
+                ...(agentName !== undefined && { agent: agentName }),
+                actor: asker,
+              })
+              .pipe(Effect.result);
+            if (Result.isFailure(steered)) {
+              return { delivered: false, resolvedTarget, why: steered.failure.reason };
+            }
+            return { delivered: true, resolvedTarget };
+          }).pipe(Effect.provideContext(hosted), Effect.orDie),
+      };
+      const collaboration = Context.get(
+        yield* Layer.buildWithScope(collaborationLayer(threadDeliverer), layerScope).pipe(
+          Effect.provideContext(hosted),
+        ),
+        Collaboration,
+      );
       return ServedFrontDoorRpcs.of({
         declare: (
           { frontDoor, session: _herdrSession, from, stamp: stamped, step, ...voice },
@@ -6222,6 +6296,34 @@ export const frontDoorHandlers = (
               ([report, log]) => ({ ...report, log }),
             ),
           ),
+        threadAsk: ({ request, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            let task = input.task;
+            let project = input.project;
+            if ((task === undefined || project === undefined) && actor.run !== null) {
+              const view = yield* registry.view(actor.run);
+              if (view !== null) {
+                if (task === undefined && view.task !== null) {
+                  task = view.task;
+                }
+                if (project === undefined && view.project !== "") {
+                  project = view.project;
+                }
+              }
+            }
+            return yield* collaboration.ask(
+              {
+                ...input,
+                ...(task !== undefined && { task }),
+                ...(project !== undefined && { project }),
+              },
+              { request, actor },
+            );
+          }),
+        threadReply: ({ request, ...input }, { client }) =>
+          collaboration.reply(input, { request, actor: threadActorOf(client) }),
+        threadList: (input) => collaboration.threads(input),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {

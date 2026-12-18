@@ -10,6 +10,7 @@ import { ActionSchema, Escalate } from "./actions";
 import { DEFAULT_LIMIT, ListState } from "./run-list";
 import { DEFAULT_LINES } from "./text-lines";
 import { RegisterArtefact } from "./artefact-model";
+import { AskInput, ReplyInput, ThreadsInput } from "./collaboration-model";
 import {
   ASKED_KINDS,
   ENDED_AGENT,
@@ -801,6 +802,33 @@ export const CollieTools = Toolkit.make(
       "Only the human or chat carrying their words answers with collie_do confirm, option id and optional words.",
     parameters: ProposeInput,
   }),
+  collieTool("collie_ask", {
+    readOnly: false,
+    title: "Ask another agent on a Collaboration Thread",
+    description:
+      "Ask a live Run or agent a question on a host-owned Collaboration Thread. Pass `thread` to " +
+      "continue an existing multi-turn Thread. Blocks briefly inline (up to `waitSeconds`, default 60s) " +
+      'and returns the reply directly if answered in time; otherwise returns `{ status: "waiting", ' +
+      "thread, waitingOn }` and places the asking step in `waiting_on_thread` until Delivery wakes it " +
+      "with the answer.",
+    parameters: AskInput,
+  }),
+  collieTool("collie_reply", {
+    readOnly: false,
+    title: "Answer an open Collaboration Thread",
+    description:
+      "Answer an open Collaboration Thread by its `thread` id. Settles the current turn, clears " +
+      "the requester's wait state, and wakes the asking agent directly (inline or via host Delivery).",
+    parameters: ReplyInput,
+  }),
+  collieTool("collie_threads", {
+    readOnly: true,
+    title: "List or read Collaboration Threads",
+    description:
+      "Read Collaboration Threads filtered by `thread`, `task`, `project`, `run`, or `status`, " +
+      "with incremental `lastSeq` (`seq > lastSeq`) delta reads so you never replay full transcripts.",
+    parameters: ThreadsInput,
+  }),
 );
 
 export type ToolName = keyof typeof CollieTools.tools;
@@ -818,9 +846,41 @@ export const SubmitTool = collieTool("collie_submit", {
 });
 
 export const ROLE_TOOLS = new Map<string, ReadonlyArray<ToolName>>([
-  ["implementer", ["collie_run", "collie_artefacts", "collie_report", "collie_do"]],
-  ["reviewer", ["collie_run", "collie_artefacts", "collie_report"]],
-  ["healer", ["collie_do", "collie_artefacts", "collie_report", "collie_run"]],
+  [
+    "implementer",
+    [
+      "collie_run",
+      "collie_artefacts",
+      "collie_report",
+      "collie_do",
+      "collie_ask",
+      "collie_reply",
+      "collie_threads",
+    ],
+  ],
+  [
+    "reviewer",
+    [
+      "collie_run",
+      "collie_artefacts",
+      "collie_report",
+      "collie_ask",
+      "collie_reply",
+      "collie_threads",
+    ],
+  ],
+  [
+    "healer",
+    [
+      "collie_do",
+      "collie_artefacts",
+      "collie_report",
+      "collie_run",
+      "collie_ask",
+      "collie_reply",
+      "collie_threads",
+    ],
+  ],
 ]);
 
 export const TAKES: Record<ToolName, string> = {
@@ -850,6 +910,11 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"actions": [...]}, and every action has to be one of the kinds in the schema. An action with no "run" acts on the board\'s selection.',
   collie_propose:
     'It takes {"interpretation": "...", "actions": [...]}, and every action has to be one of the kinds in the schema.',
+  collie_ask:
+    'It takes {"to": "run:<id>", "question": "..."}, with optional "thread", "subject", "task", "project", "waitSeconds" (0-120), and "request_id".',
+  collie_reply: 'It takes {"thread": "<thread id>", "answer": "..."}, with optional "request_id".',
+  collie_threads:
+    'It takes optional "thread", "task", "project", "run", "status" (array), "lastSeq", and "limit".',
 };
 
 const HERD_CARDS = 40;
