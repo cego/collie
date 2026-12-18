@@ -11,6 +11,7 @@ import { Clock, Effect, FileSystem, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { Rig } from "./support/recorder";
+import { stringifyJson } from "../src/json";
 import { exec } from "./support/command";
 import { runEffect as runShared } from "./support/effect";
 import { issued, overHost } from "./support/records";
@@ -705,7 +706,7 @@ test("a passing semantic judgement over newer work auto-resolves prior open sema
       yield* edited();
       yield* intended("r1", [SMALL]);
       const herd = { socketPath: `${rig.root}/herd.sock`, pluginRoot: rig.root };
-      const warning = JSON.stringify({
+      const warning = stringifyJson({
         result: {
           reports: [
             {
@@ -731,7 +732,6 @@ test("a passing semantic judgement over newer work auto-resolves prior open sema
         Arr.map(currentReports(yield* readDrift(runDir(dir, "r1"))), (r) => r.resolution),
       ).toEqual(["open"]);
 
-      // Agent fixes the work; subsequent passing semantic judgement resolves the warning.
       yield* fs.writeFileString(`${dir}/src/work.ts`, "export const work = 2;\n");
       yield* evaluatorAnswering(`cat > /dev/null\necho '{"result":{"reports":[]}}'`);
       yield* session(boundaryThenCard, herd);
@@ -904,7 +904,6 @@ test("a Collie-owned herdr-core incarnation with default authority receives a ho
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       yield* repository();
-      // Default authority: auto_correct=true, exclusive_steering=false, now/interrupt/stop=false.
       yield* intended("r1", [SRC_ONLY]);
       yield* fs.writeFileString(`${dir}/notes.txt`, "outside src\n");
 
@@ -943,7 +942,9 @@ test("a Collie-owned herdr-core incarnation with default authority receives a ho
       );
 
       expect(deliveries.length).toBeGreaterThan(0);
-      const correction = deliveries.find((d) => d.cause.kind === "correction");
+      const correction = Option.getOrUndefined(
+        Arr.findFirst(deliveries, (d) => d.cause.kind === "correction"),
+      );
       expect(correction).toBeDefined();
       expect(correction!.mode).toBe("boundary");
       expect(correction!.actor).toEqual({ origin: "host" });
@@ -968,13 +969,13 @@ test("human input or interactive attachment triggers Manual override and suppres
       yield* intended("r2", [SRC_ONLY]);
       yield* fs.writeFileString(`${dir}/notes.txt`, "outside src\n");
 
-      // Case 1: external human input via telemetry hook on a hosted core incarnation.
       const terminalId = yield* rig.addAgent("r1-build", dir, { run: "r1" });
       const ctrl = yield* controlDir(dir, "r1-build");
       yield* fs.makeDirectory(ctrl, { recursive: true });
+      const now = yield* Clock.currentTimeMillis;
       yield* fs.writeFileString(
         `${ctrl}/events.jsonl`,
-        `${JSON.stringify({ at: Date.now(), session: "s1", kind: "session" })}\n${JSON.stringify({ at: Date.now(), session: "s1", kind: "submit", reason: "external" })}\n`,
+        `${stringifyJson({ at: now, session: "s1", kind: "session" })}\n${stringifyJson({ at: now, session: "s1", kind: "submit", reason: "external" })}\n`,
       );
       const { ledger, deliveries } = yield* session(
         Effect.gen(function* () {
@@ -1009,7 +1010,6 @@ test("human input or interactive attachment triggers Manual override and suppres
       expect(overrideActive(ledger)).toBe(true);
       expect(deliveries).toEqual([]);
 
-      // Case 2: interactive attachment on a core incarnation triggers Manual override immediately.
       const sent: Array<string> = [];
       const attached: Correcting = {
         agent: {

@@ -383,13 +383,19 @@ const prioritizeBlocks = (
     const scoped = Arr.some(scopedPaths, (pattern) => matchesConstraintPath(pattern, block.path));
     const recent =
       previousDigests !== undefined && previousDigests[block.path] !== digests[block.path];
-    if (scoped && recent) return 0;
-    if (scoped) return 1;
-    if (recent) return 2;
+    if (scoped && recent) {
+      return 0;
+    }
+    if (scoped) {
+      return 1;
+    }
+    if (recent) {
+      return 2;
+    }
     return 3;
   };
   return Arr.map(
-    [...Arr.map(blocks, (block, index) => ({ block, index, rank: rank(block) }))].sort(
+    Arr.map(blocks, (block, index) => ({ block, index, rank: rank(block) })).sort(
       (a, b) => a.rank - b.rank || a.index - b.index,
     ),
     (one) => one.block,

@@ -739,7 +739,7 @@ test("a large diff at a work boundary judges a prioritized slice of constraint-s
       const dir = yield* checkout("hw-judge-prioritized-");
       const files: Record<string, string> = {};
       for (let i = 0; i < MAX_FILES + 5; i += 1) {
-        files[`f${String(i).padStart(2, "0")}.ts`] = `export const v = ${i};\n`;
+        files[`f${Str.padStart(2, "0")(String(i))}.ts`] = `export const v = ${i};\n`;
       }
       files["z-scoped.ts"] = "export const scoped = 1;\n";
       const base = yield* committed(dir, files);
@@ -777,10 +777,8 @@ test("a large diff at a work boundary judges a prioritized slice of constraint-s
       });
       const firstPack = yield* evaluator.pack;
       expect(first.judged).toEqual({ semantic: true, truncated: true });
-      // z-scoped.ts is alphabetically last (past MAX_FILES), so it only appears if prioritized.
       expect(firstPack).toContain("--- z-scoped.ts");
 
-      // Now touch a late-alphabetical file after boundary 1; boundary 2 must prioritize it.
       yield* fs.writeFileString(`${dir}/z-recent.ts`, "export const recent = 99;\n");
       const second = yield* judge(judgementDeps(dir), intent, {
         runDir: dir,

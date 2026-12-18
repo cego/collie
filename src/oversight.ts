@@ -253,12 +253,13 @@ const JudgedJson = Schema.fromJsonString(
   }),
 );
 type StoredJudged = Schema.Schema.Type<typeof JudgedJson>;
+const EMPTY_JUDGED: StoredJudged = NOT_JUDGED;
 const JUDGED = "steering/judged.json";
 
 const judgedOf = (at: Watched) =>
   RunRecords.use((records) => records.fact(runOfDir(at.runDir), JUDGED)).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(JudgedJson)),
-    Effect.orElseSucceed((): StoredJudged => NOT_JUDGED),
+    Effect.orElseSucceed(() => EMPTY_JUDGED),
   );
 
 export const ruleFacts = Effect.fn("Oversight.ruleFacts")(function* (at: Watched) {

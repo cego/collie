@@ -99,18 +99,21 @@ test("an evaluator binary without optional --restricted is not skipped and is in
       const seenArgs = `${dir}/args.txt`;
       yield* fs.writeFileString(
         `${bin}/claude`,
-        [
-          "#!/bin/sh",
-          `printf '%s\\n' "$@" > ${seenArgs}`,
-          'for arg in "$@"; do',
-          '  if [ "$arg" = "--restricted" ]; then',
-          '    echo "error: unknown option --restricted" >&2',
-          "    exit 1",
-          "  fi",
-          "done",
-          "cat > /dev/null",
-          `echo '{"result":{"reports":[]}}'`,
-        ].join("\n"),
+        Arr.join(
+          [
+            "#!/bin/sh",
+            `printf '%s\\n' "$@" > ${seenArgs}`,
+            'for arg in "$@"; do',
+            '  if [ "$arg" = "--restricted" ]; then',
+            '    echo "error: unknown option --restricted" >&2',
+            "    exit 1",
+            "  fi",
+            "done",
+            "cat > /dev/null",
+            `echo '{"result":{"reports":[]}}'`,
+          ],
+          "\n",
+        ),
       );
       yield* fs.chmod(`${bin}/claude`, 0o755);
       const withoutRestricted = Arr.join(
@@ -150,7 +153,6 @@ test("an evaluator binary without optional --restricted is not skipped and is in
       expect(invoked).toContain("--tools");
       expect(invoked).toContain("--strict-mcp-config");
 
-      // When --restricted is advertised in --help, call includes it.
       const withRestricted = {
         ...deps,
         help: Effect.succeed(`${withoutRestricted} --restricted`),
