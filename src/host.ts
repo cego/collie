@@ -4311,6 +4311,14 @@ export const frontDoorHandlers = (
 
       const platform = yield* Effect.context<PlatformServices>();
       const hostStore = yield* Store;
+      const threadIdFromDecision = (decision: string | null) => {
+        if (decision === null || !Str.startsWith("thread:")(decision)) {
+          return null;
+        }
+        const rest = Str.slice(7)(decision);
+        const colon = Str.indexOf(":")(rest);
+        return Option.isSome(colon) ? Str.slice(0, colon.value)(rest) : rest;
+      };
       const threadDeliverer: ThreadDeliverer = {
         deliver: ({
           target,
@@ -4318,6 +4326,8 @@ export const frontDoorHandlers = (
           request,
           actor,
           thread,
+          turn,
+          hopCount,
           task,
           project,
           grant,
@@ -4341,7 +4351,6 @@ export const frontDoorHandlers = (
                 : { origin: "host" };
 
             const deliverHuman = Effect.gen(function* () {
-              const decisionName = `thread:${thread}`;
               let decisionRun = requesterRun ?? actor.run;
               if (decisionRun === null && task !== null && task !== undefined) {
                 const taskRuns = yield* hostStore.runs;
@@ -4349,7 +4358,22 @@ export const frontDoorHandlers = (
                   Option.getOrUndefined(Arr.findLast(taskRuns, (one) => one.task === task))?.run ??
                   null;
               }
+              let decisionName: string | null = null;
               if (decisionRun !== null) {
+                const baseName = `thread:${thread}:t${turn ?? 0}:h${hopCount ?? 0}`;
+                const existingDecisions = yield* hostStore.asked(decisionRun);
+                let candidate = baseName;
+                let suffix = 2;
+                while (
+                  Arr.some(
+                    existingDecisions,
+                    (one) => one.decision === candidate && one.answer !== null,
+                  )
+                ) {
+                  candidate = `${baseName}:${suffix}`;
+                  suffix += 1;
+                }
+                decisionName = candidate;
                 const humansSay =
                   grant === "merge_default" || grant === "release" || grant === "stage"
                     ? grant
@@ -4563,11 +4587,29 @@ export const frontDoorHandlers = (
             const isReplyWake =
               Str.includes(":wake:")(request) || Str.startsWith("timeout-wake:")(request);
             if (!isReplyWake && isReminder !== true && targetView !== null) {
+              const callerProject =
+                actor.run !== null
+                  ? yield* projectIdOfTask((yield* registry.view(actor.run))?.task)
+                  : null;
+              if (
+                callerProject !== null &&
+                project !== null &&
+                project !== undefined &&
+                project !== "" &&
+                project !== callerProject
+              ) {
+                return yield* new ThreadCrossProject({
+                  fromProject: callerProject || "unsorted",
+                  targetProject: project,
+                  target,
+                  reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                });
+              }
               const fromProject =
-                project !== null && project !== undefined && project !== ""
-                  ? project
-                  : actor.run !== null
-                    ? yield* projectIdOfTask((yield* registry.view(actor.run))?.task)
+                callerProject !== null
+                  ? callerProject
+                  : project !== null && project !== undefined && project !== ""
+                    ? project
                     : "";
               const targetProject = yield* projectIdOfTask(targetView.task);
               if (
@@ -4882,16 +4924,17 @@ export const frontDoorHandlers = (
                 result: Answered,
               },
               registry.answer({ runId, decision, value, request, by: whoOf(client) }).pipe(
-                Effect.tap(() =>
-                  decision !== null && Str.startsWith("thread:")(decision)
+                Effect.tap(() => {
+                  const linkedThread = threadIdFromDecision(decision);
+                  return linkedThread !== null
                     ? collaboration
                         .reply(
-                          { thread: Str.slice(7)(decision), answer: value },
+                          { thread: linkedThread, answer: value },
                           { request: `${request}:thread-decision`, actor: threadActorOf(client) },
                         )
                         .pipe(Effect.ignore)
-                    : Effect.void,
-                ),
+                    : Effect.void;
+                }),
                 Effect.map(saying(removed)),
               ),
             ),
@@ -6635,13 +6678,40 @@ export const frontDoorHandlers = (
             const actor = threadActorOf(client);
             let task = input.task;
             let project = input.project;
-            if (task === undefined && actor.run !== null) {
+            if (actor.run !== null) {
               const view = yield* registry.view(actor.run);
-              if (view !== null && view.task !== null) {
-                task = view.task;
+              const callerTask = view?.task ?? null;
+              const callerProject =
+                callerTask !== null
+                  ? yield* projectIdOfTask(callerTask).pipe(Effect.provideContext(hosted))
+                  : "";
+              if (project !== undefined && project !== "" && project !== callerProject) {
+                return yield* new ThreadCrossProject({
+                  fromProject: callerProject || "unsorted",
+                  targetProject: project,
+                  target: input.to,
+                  reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                });
               }
-            }
-            if (project === undefined && task !== undefined) {
+              if (task !== undefined && task !== "") {
+                const suppliedTaskProject = yield* projectIdOfTask(task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (suppliedTaskProject !== callerProject) {
+                  return yield* new ThreadCrossProject({
+                    fromProject: callerProject || "unsorted",
+                    targetProject: suppliedTaskProject || "unsorted",
+                    target: input.to,
+                    reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot ask under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                  });
+                }
+              } else if (callerTask !== null) {
+                task = callerTask;
+              }
+              if (project === undefined && callerProject !== "") {
+                project = callerProject;
+              }
+            } else if (project === undefined && task !== undefined) {
               const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
               if (taskProject !== "") {
                 project = taskProject;

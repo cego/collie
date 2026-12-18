@@ -12,7 +12,7 @@ import { Collaboration, collaborationLayer, waitingOnThreadOf } from "../src/col
 import { foundationLayer } from "../src/engine";
 import type { PluginEnv } from "../src/env";
 import { Herdr } from "../src/herdr";
-import { connect } from "../src/host";
+import { connect, frontDoor, socketOf } from "../src/host";
 import { stringifyJson } from "../src/json";
 import { CollieTools, ROLE_TOOLS, describeTool } from "../src/toolkit";
 import { TOOLS } from "../src/tools";
@@ -785,6 +785,253 @@ test("core working -> idle transitions send one reminder then time out peer, and
         expect(esc2.hopCount).toBe(2);
         expect(esc2.owner).toBe("human");
         expect(esc2.decision).not.toBeNull();
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("multi-turn human Thread creates distinct answerable Decisions per turn and omits decision when Task has no Runs", () =>
+  proves(
+    "collie-collab-human-turns-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "HumanTurns" }, "ht-1"))?.project ??
+          "";
+        const emptyTask =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Task without runs", project },
+            "ht-empty",
+          ))?.task ?? "";
+
+        const noRunAsk = yield* collie(world, [
+          "ask",
+          "human",
+          "No run yet, ok?",
+          "--task",
+          emptyTask,
+          "--project",
+          project,
+          "--wait-seconds",
+          "0",
+        ]);
+        expect(noRunAsk.envelope.ok).toBe(true);
+        const noRunData = yield* decodeAsk(noRunAsk.envelope.data).pipe(Effect.orDie);
+        expect(noRunData.status).toBe("waiting");
+        if (noRunData.status === "waiting") {
+          expect(noRunData.decision).toBeUndefined();
+        }
+
+        const task =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Multi-turn human task", project },
+            "ht-t1",
+          ))?.task ?? "";
+        const worker = yield* startLiveAgentInTask(world, core, "worker", task);
+
+        const turn1 = yield* collie(
+          world,
+          ["ask", "human", "First human question?", "--wait-seconds", "0"],
+          { COLLIE_RUN: worker.runId, COLLIE_AGENT: worker.agent },
+        );
+        expect(turn1.envelope.ok).toBe(true);
+        const turn1Data = yield* decodeAsk(turn1.envelope.data).pipe(Effect.orDie);
+        expect(turn1Data.status).toBe("waiting");
+        const dec1 = turn1Data.status === "waiting" ? turn1Data.decision : undefined;
+        expect(dec1).toBeDefined();
+
+        const ans1 = yield* collie(world, [
+          "run",
+          "answer",
+          worker.runId,
+          "First answer",
+          "--decision",
+          dec1!,
+        ]);
+        expect(ans1.envelope.ok).toBe(true);
+
+        const turn2 = yield* collie(
+          world,
+          [
+            "ask",
+            "human",
+            "Second human question?",
+            "--thread",
+            turn1Data.thread,
+            "--wait-seconds",
+            "0",
+          ],
+          { COLLIE_RUN: worker.runId, COLLIE_AGENT: worker.agent },
+        );
+        expect(turn2.envelope.ok).toBe(true);
+        const turn2Data = yield* decodeAsk(turn2.envelope.data).pipe(Effect.orDie);
+        expect(turn2Data.status).toBe("waiting");
+        const dec2 = turn2Data.status === "waiting" ? turn2Data.decision : undefined;
+        expect(dec2).toBeDefined();
+        expect(dec2).not.toBe(dec1);
+
+        const ans2 = yield* collie(world, [
+          "run",
+          "answer",
+          worker.runId,
+          "Second answer",
+          "--decision",
+          dec2!,
+        ]);
+        expect(ans2.envelope.ok).toBe(true);
+
+        const listed = yield* collie(world, ["threads", "--thread", turn1Data.thread]);
+        expect(listed.envelope.ok).toBe(true);
+        expect(stringifyJson(listed.envelope.data)).toContain("Second answer");
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("peer same-Project boundary refuses spoofed project or task ids from another Project", () =>
+  proves(
+    "collie-collab-spoof-proj-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const projectA =
+          (yield* act(world, { kind: "project_create", name: "ProjA" }, "sp-a"))?.project ?? "";
+        const projectB =
+          (yield* act(world, { kind: "project_create", name: "ProjB" }, "sp-b"))?.project ?? "";
+        const taskA =
+          (yield* act(world, { kind: "create_task", instruction: "A", project: projectA }, "sp-ta"))
+            ?.task ?? "";
+        const taskB =
+          (yield* act(world, { kind: "create_task", instruction: "B", project: projectB }, "sp-tb"))
+            ?.task ?? "";
+
+        const a = yield* startLiveAgentInTask(world, core, "a", taskA);
+        const b = yield* startLiveAgentInTask(world, core, "b", taskB);
+
+        const spoofProject = yield* collie(
+          world,
+          [
+            "ask",
+            `run:${b.runId}`,
+            "Spoofing project B",
+            "--project",
+            projectB,
+            "--wait-seconds",
+            "0",
+          ],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(spoofProject.envelope.ok).toBe(false);
+        expect(spoofProject.envelope.error?.message).toContain("Cross-Project");
+
+        const spoofTask = yield* collie(
+          world,
+          ["ask", `run:${b.runId}`, "Spoofing task B", "--task", taskB, "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(spoofTask.envelope.ok).toBe(false);
+        expect(spoofTask.envelope.error?.message).toContain("Cross-Project");
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("maxHops = 2 and maxTurns = 6 cap breaches auto-escalate to human Decisions end-to-end", () =>
+  proves(
+    "collie-collab-caps-e2e-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Caps" }, "caps-1"))?.project ?? "";
+        const pmTerminal = `collie-manager-${project}`;
+        core.reportedOnly([pmTerminal]);
+        const task =
+          (yield* act(world, { kind: "create_task", instruction: "Caps task", project }, "caps-t1"))
+            ?.task ?? "";
+        const a = yield* startLiveAgentInTask(world, core, "asker", task);
+        const b = yield* startLiveAgentInTask(world, core, "peer", task);
+
+        const hopAsk = yield* collie(
+          world,
+          ["ask", `run:${b.runId}`, "Escalate chain test", "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(hopAsk.envelope.ok).toBe(true);
+        const hopThread = (yield* decodeAsk(hopAsk.envelope.data).pipe(Effect.orDie)).thread;
+
+        const openedChat = yield* act(world, { kind: "task_chat", task }, "caps-chat-open");
+        expect(openedChat?.state).toBe("applied");
+        if (openedChat?.chat !== undefined) {
+          core.reportedOnly([openedChat.chat.terminal]);
+        }
+        const hop1 = yield* collie(world, ["escalate", hopThread, "task", "Ask task chat"], {
+          COLLIE_RUN: b.runId,
+          COLLIE_AGENT: b.agent,
+        });
+        expect(hop1.envelope).toMatchObject({ ok: true });
+        const hop1Data = yield* decodeEscalate(hop1.envelope.data).pipe(Effect.orDie);
+        expect(hop1Data.hopCount).toBe(1);
+        expect(hop1Data.owner).toBe(`task:${task}`);
+
+        const hop2 = yield* collie(world, ["escalate", hopThread, "pm", "Try PM at hop 2"], {
+          COLLIE_RUN: b.runId,
+          COLLIE_AGENT: b.agent,
+        });
+        expect(hop2.envelope).toMatchObject({ ok: true });
+        const hop2Data = yield* decodeEscalate(hop2.envelope.data).pipe(Effect.orDie);
+        expect(hop2Data.hopCount).toBe(2);
+        expect(hop2Data.owner).toBe("human");
+        expect(hop2Data.decision).not.toBeNull();
+
+        const askerDoor = yield* frontDoor(socketOf(world.state));
+        yield* askerDoor.declare({
+          frontDoor: "agent",
+          from: { run: a.runId, agent: a.agent },
+        });
+        const peerDoor = yield* frontDoor(socketOf(world.state));
+        yield* peerDoor.declare({
+          frontDoor: "agent",
+          from: { run: b.runId, agent: b.agent },
+        });
+        let capThread: string | undefined;
+        for (let turn = 1; turn <= 6; turn++) {
+          const asked = yield* askerDoor.threadAsk({
+            to: `run:${b.runId}`,
+            ...(capThread !== undefined && { thread: capThread }),
+            question: `Cap turn ${turn}`,
+            waitSeconds: 0,
+            request: `caps-e2e-ask-${turn}`,
+          });
+          capThread = asked.thread;
+          yield* peerDoor.threadReply({
+            thread: capThread,
+            answer: `Reply ${turn}`,
+            request: `caps-e2e-reply-${turn}`,
+          });
+        }
+
+        const seventh = yield* collie(
+          world,
+          ["ask", `run:${b.runId}`, "Turn 7 breach", "--thread", capThread!, "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(seventh.envelope.ok).toBe(true);
+        const seventhData = yield* decodeAsk(seventh.envelope.data).pipe(Effect.orDie);
+        expect(seventhData.status).toBe("waiting");
+        if (seventhData.status === "waiting") {
+          expect(seventhData.waitingOn).toBe("human");
+          expect(seventhData.decision).toBeDefined();
+          const ans = yield* collie(world, [
+            "run",
+            "answer",
+            a.runId,
+            "Human resolved cap breach",
+            "--decision",
+            seventhData.decision!,
+          ]);
+          expect(ans.envelope.ok).toBe(true);
+        }
       }),
     ["attended.workflow.ts"],
   ));

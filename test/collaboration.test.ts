@@ -1039,6 +1039,22 @@ test("locked human-only grants (merge_default, release, stage) route to human an
             .pipe(Effect.flip);
           expect(denied._tag).toBe("ThreadGrantLocked");
 
+          const deniedChat = yield* collab
+            .reply(
+              { thread: asked.thread, answer: "Approved by chat" },
+              {
+                request: `grant-reply-chat-${grant}`,
+                actor: {
+                  origin: "chat",
+                  name: "chat",
+                  run: null,
+                  agent: null,
+                },
+              },
+            )
+            .pipe(Effect.flip);
+          expect(deniedChat._tag).toBe("ThreadGrantLocked");
+
           const allowed = yield* collab.reply(
             { thread: asked.thread, answer: "Approved by human" },
             {
@@ -1047,7 +1063,258 @@ test("locked human-only grants (merge_default, release, stage) route to human an
             },
           );
           expect(allowed.status).toBe("answered");
+
+          const continued = yield* collab.ask(
+            {
+              thread: asked.thread,
+              to: "pm",
+              question: `Follow-up on ${grant} without repeating grant`,
+              waitSeconds: 0,
+            },
+            {
+              request: `grant-ask-continue-${grant}`,
+              actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+            },
+          );
+          expect(continued.status).toBe("waiting");
+          if (continued.status === "waiting") {
+            expect(continued.waitingOn).toBe("human");
+          }
+          expect(deliveries.at(-1)?.target).toBe("human");
         }
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("maxHops = 2 auto-escalates peer -> task -> pm directly to human without exceeding hopCount 2", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+            });
+            if (opts.target === "task") {
+              return {
+                delivered: true,
+                resolvedTarget: "task:task-hops",
+                ownerRung: "task" as const,
+                ownerAgent: "task-hops-chat",
+              };
+            }
+            if (opts.target === "pm") {
+              return {
+                delivered: true,
+                resolvedTarget: "pm:project-hops",
+                ownerRung: "pm" as const,
+                ownerAgent: "collie-manager-project-hops",
+              };
+            }
+            if (opts.target === "human") {
+              return {
+                delivered: true,
+                resolvedTarget: "human",
+                ownerRung: "human" as const,
+                ownerAgent: null,
+                decision: `thread:${opts.thread}:t${opts.turn ?? 1}:h${opts.hopCount ?? 2}`,
+              };
+            }
+            return {
+              delivered: true,
+              resolvedTarget: opts.target,
+              ownerRung: "peer" as const,
+              ownerAgent: "peer-1",
+            };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const asked = yield* collab.ask(
+          {
+            to: "run:run-peer",
+            question: "Can we change the wire protocol?",
+            task: "task-hops",
+            project: "project-hops",
+            waitSeconds: 0,
+          },
+          {
+            request: "hop-ask-1",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(asked.status).toBe("waiting");
+
+        const hop1 = yield* collab.escalate(
+          { thread: asked.thread, to: "task", reason: "Needs task planner review" },
+          {
+            request: "hop-esc-1",
+            actor: { origin: "agent", name: "peer-1", run: "run-peer", agent: "peer-1" },
+          },
+        );
+        expect(hop1.hopCount).toBe(1);
+        expect(hop1.owner).toBe("task:task-hops");
+
+        const hop2 = yield* collab.escalate(
+          { thread: asked.thread, to: "pm", reason: "Needs broader policy" },
+          {
+            request: "hop-esc-2",
+            actor: { origin: "agent", name: "task-hops-chat", run: null, agent: "task-hops-chat" },
+          },
+        );
+        expect(hop2.hopCount).toBe(MAX_THREAD_HOPS);
+        expect(hop2.owner).toBe("human");
+        expect(hop2.decision).not.toBeNull();
+        expect(deliveries.at(-1)?.target).toBe("human");
+        expect(deliveries.at(-1)?.text).toContain("maxHops");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("concurrent 7th-turn asks serialize under the Thread lock and escalate to human exactly once", () =>
+  runEffect(
+    Effect.gen(function* () {
+      let humanDeliveries = 0;
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.gen(function* () {
+            yield* Effect.yieldNow;
+            if (opts.target === "human") {
+              humanDeliveries += 1;
+              return {
+                delivered: true,
+                resolvedTarget: "human",
+                ownerRung: "human" as const,
+                ownerAgent: null,
+                decision: `thread:${opts.thread}:human-${humanDeliveries}`,
+              };
+            }
+            return {
+              delivered: true,
+              resolvedTarget: opts.target,
+              ownerRung: "peer" as const,
+              ownerAgent: "b1",
+            };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        let threadId: string | undefined;
+        for (let turn = 1; turn <= MAX_THREAD_TURNS; turn++) {
+          const asked = yield* collab.ask(
+            {
+              to: "run:run-b",
+              ...(threadId !== undefined && { thread: threadId }),
+              question: `Turn ${turn}`,
+              waitSeconds: 0,
+            },
+            {
+              request: `conc-ask-${turn}`,
+              actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+            },
+          );
+          threadId = asked.thread;
+          yield* collab.reply(
+            { thread: threadId, answer: `Reply ${turn}` },
+            {
+              request: `conc-reply-${turn}`,
+              actor: { origin: "agent", name: "b1", run: "run-b", agent: "b1" },
+            },
+          );
+        }
+
+        const [first, second] = yield* Effect.all(
+          [
+            collab.ask(
+              { thread: threadId!, to: "run:run-b", question: "Concurrent 7a", waitSeconds: 0 },
+              {
+                request: "conc-ask-7a",
+                actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+              },
+            ),
+            collab.ask(
+              { thread: threadId!, to: "run:run-b", question: "Concurrent 7b", waitSeconds: 0 },
+              {
+                request: "conc-ask-7b",
+                actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+              },
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(first.status).toBe("waiting");
+        expect(second.status).toBe("waiting");
+        expect(humanDeliveries).toBe(1);
+
+        const listed = yield* collab.threads({ thread: threadId! });
+        const escalates = Arr.filter(listed.threads[0]!.messages, (m) => m.kind === "escalate");
+        expect(escalates).toHaveLength(1);
+        expect(listed.threads[0]!.thread.hopCount).toBe(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("idle reply reminder on a run-owned Thread preserves ownerAgent in the delivery target", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+            });
+            return {
+              delivered: true,
+              resolvedTarget: "run:run-multi",
+              ownerRung: "peer" as const,
+              ownerAgent: "worker-2",
+            };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const asked = yield* collab.ask(
+          { to: "run:run-multi:worker-2", question: "Need worker-2 status", waitSeconds: 0 },
+          {
+            request: "rem-agent-ask-1",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(asked.status).toBe("waiting");
+
+        yield* collab.onAgentIdle("worker-2");
+        expect(deliveries).toHaveLength(2);
+        expect(deliveries[1]!.target).toBe("run:run-multi:worker-2");
+        expect(deliveries[1]!.text).toContain(asked.thread);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));
