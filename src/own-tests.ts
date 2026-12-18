@@ -88,8 +88,18 @@ export interface RedBeforeGreenInput {
 }
 
 const BUN_TEST_FILE = /[._](?:test|spec)\.[cm]?[jt]sx?$/;
-const NEW_TESTS_CLAIM =
-  /\b(?:add(?:ed|ing)?|wr(?:ote|iting)|introduc(?:ed|ing)|new|creat(?:ed|ing))\b[^.!?\n]{0,40}\b(?:unit |integration |regression |e2e )?tests?\b/i;
+const CLAUSE_SPLIT = /[.!?\n;]+/;
+const CLAUSE_CONJUNCTION = /(?:,|\b(?:and|but|while|though|although)\b)/gi;
+const NEGATION_BEFORE =
+  /\b(?:no|not|never|without|neither|nor|zero|none|skip(?:ped|ping)?|omit(?:ted|ting)?|avoid(?:ed|ing)?)\b|\b(?:did|do|does|was|were|have|has|had|would|could|should)n't\b/i;
+const AFFIRMATIVE_VERB_TESTS =
+  /(?:^|[\s(,;:])(?:add(?:ed|ing)?|wr(?:ote|iting)|introduc(?:ed|ing)|creat(?:ed|ing))\s+(?:(?:a|an|the|some|more|new|unit|integration|regression|e2e|end-to-end|targeted|failing|missing|red-before-green|bun|additional|extra|focused|\d+|and)\s+){0,5}(?:tests?|specs?)\b/i;
+const NEW_TESTS_PHRASE =
+  /(?:^|[\s(,;:])new\s+(?:(?:unit|integration|regression|e2e|end-to-end|targeted|bun)\s+){0,3}(?:tests?|specs?)\b/i;
+const NON_CLAIM_AFTER_NEW =
+  /^\s+(?:were|are|is)\s+(?:not\s+)?(?:needed|required|necessary|added)\b|^\s+(?:needed|required|necessary)\b/i;
+const DISCLAIMS_NEW_TESTS =
+  /\b(?:no\s+(?:new\s+|additional\s+|modified\s+)?(?:unit\s+|integration\s+|regression\s+|e2e\s+)?(?:tests?|specs?)|(?:did|do|does|have|has|had)\s+not\s+(?:add|write|introduce|create|modify|change)(?:ed|ing)?\s+(?:any\s+)?(?:new\s+)?(?:tests?|specs?)|(?:didn't|don't|doesn't|haven't|hasn't)\s+(?:add|write|introduce|create|modify|change)\s+(?:any\s+)?(?:new\s+)?(?:tests?|specs?)|without\s+(?:adding|writing|new)\s+(?:any\s+)?(?:tests?|specs?)|(?:new\s+)?(?:tests?|specs?)\s+(?:were|are)\s+not\s+(?:added|written|needed|required|changed))\b/i;
 const UNMEASURED_FINGERPRINTS = new Set(["", "unstable:too-large", "unstable:unmeasured"]);
 const NON_PARSEABLE_RUNNERS: ReadonlySet<string> = new Set([
   "pytest",
@@ -134,35 +144,92 @@ export interface BuilderClaims {
     readonly summary?: string;
     readonly note?: string;
   }>;
+  readonly disputed?: ReadonlyArray<
+    | string
+    | {
+        readonly title?: string;
+        readonly reason?: string;
+        readonly detail?: string;
+        readonly note?: string;
+      }
+  >;
 }
 
-const textClaimsNewTests = (value: string | undefined) =>
-  value !== undefined && (NEW_TESTS_CLAIM.test(value) || BUN_TEST_FILE.test(value));
-
-export const claimsNewTestsIn = (claims: BuilderClaims | undefined) => {
-  if (claims === undefined) {
-    return false;
-  }
-  if (textClaimsNewTests(claims.changed) || textClaimsNewTests(claims.summary)) {
-    return true;
-  }
-  if (
-    claims.fixed_on_the_way !== undefined &&
-    Arr.some(claims.fixed_on_the_way, textClaimsNewTests)
-  ) {
-    return true;
-  }
-  return (
-    claims.fixed !== undefined &&
-    Arr.some(
-      claims.fixed,
-      (one) =>
-        textClaimsNewTests(one.title) ||
-        textClaimsNewTests(one.summary) ||
-        textClaimsNewTests(one.note),
-    )
-  );
+const negatedBefore = (clause: string, index: number) => {
+  const before = pipe(clause, Str.slice(0, index));
+  const parts = Str.split(before, CLAUSE_CONJUNCTION);
+  const tail = parts.at(-1) ?? "";
+  return NEGATION_BEFORE.test(tail);
 };
+
+const clauseClaimsNewTests = (clause: string) => {
+  const verb = AFFIRMATIVE_VERB_TESTS.exec(clause);
+  if (verb !== null && !negatedBefore(clause, verb.index)) {
+    return true;
+  }
+  const phrase = NEW_TESTS_PHRASE.exec(clause);
+  if (phrase !== null && !negatedBefore(clause, phrase.index)) {
+    const after = pipe(clause, Str.slice(phrase.index + phrase[0].length));
+    return !NON_CLAIM_AFTER_NEW.test(after);
+  }
+  return false;
+};
+
+const textClaimsNewTests = (value: string | undefined) =>
+  value !== undefined && Arr.some(Str.split(value, CLAUSE_SPLIT), clauseClaimsNewTests);
+
+const textDisclaimsNewTests = (value: string | undefined) =>
+  value !== undefined && DISCLAIMS_NEW_TESTS.test(value);
+
+const ownProseOf = (claims: BuilderClaims | undefined) => {
+  if (claims === undefined) {
+    return [];
+  }
+  const parts: Array<string> = [];
+  if (claims.changed !== undefined) {
+    parts.push(claims.changed);
+  }
+  if (claims.summary !== undefined) {
+    parts.push(claims.summary);
+  }
+  if (claims.fixed_on_the_way !== undefined) {
+    parts.push(...claims.fixed_on_the_way);
+  }
+  if (claims.fixed !== undefined) {
+    for (const one of claims.fixed) {
+      if (one.summary !== undefined) {
+        parts.push(one.summary);
+      }
+      if (one.note !== undefined) {
+        parts.push(one.note);
+      }
+    }
+  }
+  if (claims.disputed !== undefined) {
+    for (const one of claims.disputed) {
+      if (Str.isString(one)) {
+        parts.push(one);
+        continue;
+      }
+      if (one.reason !== undefined) {
+        parts.push(one.reason);
+      }
+      if (one.detail !== undefined) {
+        parts.push(one.detail);
+      }
+      if (one.note !== undefined) {
+        parts.push(one.note);
+      }
+    }
+  }
+  return parts;
+};
+
+export const claimsNewTestsIn = (claims: BuilderClaims | undefined) =>
+  Arr.some(ownProseOf(claims), textClaimsNewTests);
+
+export const disclaimsNewTestsIn = (claims: BuilderClaims | undefined) =>
+  Arr.some(ownProseOf(claims), textDisclaimsNewTests);
 
 const isNonParseableTestCommand = (executable: string, argv: ReadonlyArray<string>) => {
   const tool = Str.split(executable, "/").at(-1) ?? executable;

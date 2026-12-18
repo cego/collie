@@ -1090,6 +1090,11 @@ export const runReview = (requested: ReviewRequest) =>
         handOff = false;
         continue;
       }
+      const fixBase = yield* Activity.make({
+        name: `${operation}-base`,
+        success: Schema.String,
+        execute: host.reviewedHead({ target: "", cwd: reviewed.cwd }),
+      });
       const forge = yield* host.mr({ cwd: reviewed.cwd });
       const fixWith = (fixOperation: string, findings: string) =>
         agentWork({
@@ -1130,6 +1135,7 @@ export const runReview = (requested: ReviewRequest) =>
       const unopened = yield* checkedBeforeReview({
         name: `${operation}-before-review`,
         cwd: reviewed.cwd,
+        base: fixBase === "" ? null : fixBase,
         builderClaims: fixed,
         fix: fixWith,
       });

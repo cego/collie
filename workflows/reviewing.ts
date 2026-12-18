@@ -13,6 +13,7 @@ import {
   WorkflowError,
   agentWork,
   claimsNewTestsIn,
+  disclaimsNewTestsIn,
   contentOf,
   conflictingDispositions,
   findingKey,
@@ -583,7 +584,7 @@ const changedPathsIn = (cwd: string, base: string | null) =>
 type CheckedBeforeReview = (ask: {
   readonly name: string;
   readonly cwd: string;
-  readonly base?: string;
+  readonly base?: string | null;
   readonly builderClaims?: BuilderClaims;
   readonly fix: (
     operation: string,
@@ -624,10 +625,13 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
             }),
           );
           const evidence = yield* host.evidence(runId, ask.cwd);
-          const changedPaths = yield* changedPathsIn(
-            ask.cwd,
-            ask.base && ask.base !== "" ? ask.base : (evidence.mergeBase ?? null),
-          );
+          const diffBase =
+            ask.base === null
+              ? null
+              : ask.base !== undefined && ask.base !== ""
+                ? ask.base
+                : (evidence.mergeBase ?? null);
+          const changedPaths = yield* changedPathsIn(ask.cwd, diffBase);
           const rbg = redBeforeGreenGap({
             changedPaths,
             verifications: evidence.verifications,
@@ -658,7 +662,11 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
         };
       }
       const fixed = yield* ask.fix(`${ask.name}-fix-${attempt}`, formatFindings(failed), failed);
-      claimedNewTests = claimedNewTests || claimsNewTestsIn(fixed);
+      if (claimsNewTestsIn(fixed)) {
+        claimedNewTests = true;
+      } else if (disclaimsNewTestsIn(fixed)) {
+        claimedNewTests = false;
+      }
     }
   });
 

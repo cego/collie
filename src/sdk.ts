@@ -293,6 +293,7 @@ export { checkProof, owedLocally, type CheckProof, type Unmatched } from "./chec
 /** Host-side red-before-green proof check for parseable test runners. */
 export {
   claimsNewTestsIn,
+  disclaimsNewTestsIn,
   isBunTestFile,
   redBeforeGreenGap,
   type BuilderClaims,

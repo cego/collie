@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { isGenuineBunTestFailure } from "../src/bun-tests";
-import { isBunTestFile, ownTests, redBeforeGreenGap } from "../src/own-tests";
+import {
+  claimsNewTestsIn,
+  disclaimsNewTestsIn,
+  isBunTestFile,
+  ownTests,
+  redBeforeGreenGap,
+} from "../src/own-tests";
 import type { Verification } from "../src/verify-model";
 
 const CHANGE = {
@@ -212,4 +218,49 @@ test("isBunTestFile and redBeforeGreenGap recognize _test and _spec bun test fil
   });
   expect(gap).not.toBeNull();
   expect(gap).toContain("test/auth_test.ts");
+});
+
+test("claimsNewTestsIn ignores negations, unrelated clauses, and echoed finding titles", () => {
+  expect(claimsNewTestsIn({ changed: "No new tests were needed; existing coverage holds." })).toBe(
+    false,
+  );
+  expect(claimsNewTestsIn({ changed: "Did not add tests because the change is docs-only." })).toBe(
+    false,
+  );
+  expect(claimsNewTestsIn({ changed: "Added a null guard; existing tests cover it." })).toBe(false);
+  expect(claimsNewTestsIn({ summary: "Didn't write new tests; covered by existing suite." })).toBe(
+    false,
+  );
+  expect(
+    claimsNewTestsIn({
+      fixed: [
+        {
+          title: "Branch-added tests lacked failing-first runs",
+          note: "No new tests were added; existing coverage holds.",
+        },
+        {
+          title: "new or modified bun tests lack red-before-green verification",
+          note: "Existing tests cover this.",
+        },
+      ],
+    }),
+  ).toBe(false);
+
+  expect(claimsNewTestsIn({ changed: "Added unit tests for parser" })).toBe(true);
+  expect(claimsNewTestsIn({ summary: "Wrote 2 regression tests so it does not regress" })).toBe(
+    true,
+  );
+  expect(
+    claimsNewTestsIn({
+      fixed: [{ title: "Missing coverage", note: "Added a new integration test for checkout." }],
+    }),
+  ).toBe(true);
+
+  expect(
+    disclaimsNewTestsIn({ summary: "No new tests were added; existing coverage holds." }),
+  ).toBe(true);
+  expect(
+    disclaimsNewTestsIn({ changed: "Did not add tests because the change is docs-only." }),
+  ).toBe(true);
+  expect(disclaimsNewTestsIn({ summary: "Fixed the review findings." })).toBe(false);
 });
