@@ -19,6 +19,7 @@ export interface ExecutionResult {
   readonly chat?: TaskChatOpened;
   readonly manager?: ManagerOpened;
   readonly run?: string;
+  readonly joinedTask?: boolean;
   readonly mismatch?: RepositoryMismatch;
   // WARNING: the act found things already as it asked, so there is nothing of its to undo.
   readonly unchanged?: true;

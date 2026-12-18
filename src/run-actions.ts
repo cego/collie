@@ -835,6 +835,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       return {
         state: "applied" as const,
         run: started.runId,
+        ...(started.joinedTask === true && { joinedTask: true }),
         ...((started.followed !== undefined || !started.fresh) && { unchanged: true as const }),
         note: withNotice(note, started.redacted, "; "),
       };
@@ -4644,6 +4645,25 @@ export const projectTarget = (env: PluginEnv, given: string | ProjectRef) =>
       project: found.project,
     };
   });
+
+export const workspaceRepository = Effect.fn("RunActions.workspaceRepository")(function* (
+  env: PluginEnv,
+  workspace: string,
+) {
+  if (Str.trim(workspace) === "") {
+    return null;
+  }
+  const resolved = yield* startIn(env, workspace);
+  if ("error" in resolved || resolved.atRoot) {
+    return null;
+  }
+  if (resolved.where !== null && "error" in resolved.where) {
+    return null;
+  }
+  const targetCwd = resolved.where?.found.cwd ?? env.cwd;
+  const identity = yield* forgeIdentity(env, targetCwd);
+  return "error" in identity ? null : identity.repository;
+});
 
 export const repositoryFit = (
   env: PluginEnv,

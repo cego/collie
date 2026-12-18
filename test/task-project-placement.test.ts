@@ -551,6 +551,7 @@ test("start refuses task+project together, and joining an existing Task keeps it
           request: "start-join-mr",
         });
         expect(joined?.state).toBe("applied");
+        expect(joined?.joinedTask).toBe(true);
         expect(joined?.note).toContain("kept its Project");
         const joinedCard = yield* taskForRun(door, joined?.run ?? "");
         expect(joinedCard?.id).toBe(originalCard?.id);
@@ -739,4 +740,22 @@ test("CLI collie task create leaves an unreachable-peer refusal unsettled so ret
         }),
       [],
     ),
+  ));
+
+test("workspaceRepository resolves a checkout to its repository and returns null for projects-root or a non-repo", () =>
+  proves(
+    "collie-workspace-repository-",
+    (world) =>
+      Effect.gen(function* () {
+        const apiDir = `${world.home}/api`;
+        const plainDir = `${world.home}/plain`;
+        yield* initCheckout(apiDir, "https://github.com/cego/api.git");
+        yield* FileSystem.FileSystem.use((fs) => fs.makeDirectory(plainDir, { recursive: true }));
+
+        const door = yield* hostOf(world);
+        expect(yield* door.workspaceRepository({ workspace: apiDir })).toBe("github.com/cego/api");
+        expect(yield* door.workspaceRepository({ workspace: "projects-root" })).toBeNull();
+        expect(yield* door.workspaceRepository({ workspace: plainDir })).toBeNull();
+      }),
+    [],
   ));

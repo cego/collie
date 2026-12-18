@@ -237,6 +237,7 @@ const machine = (
           proposals: [],
         };
       }),
+    workspaceRepository: () => Effect.succeed(null),
     projectDescriptionSources: (payload) =>
       Effect.sync(() => {
         note("projectDescriptionSources", payload);
@@ -4511,6 +4512,12 @@ const guardrailFlock = (
               repository: "gitlab.example/team/api",
               tasks: ["t-1", "t-2"],
             },
+            {
+              key: "repo:gitlab.example/team/payments",
+              name: "Billing Cleanup",
+              repository: "gitlab.example/team/payments",
+              tasks: ["t-3"],
+            },
           ],
         },
         door: {
@@ -4551,6 +4558,14 @@ const guardrailFlock = (
         door: {
           ...vm.door,
           ...(opts.vmAct !== undefined && { act: opts.vmAct }),
+          workspaceRepository: ({ workspace }: { readonly workspace: string }) =>
+            Effect.succeed(
+              workspace === "/src/api"
+                ? "gitlab.example/team/api"
+                : workspace === "/src/payments"
+                  ? "gitlab.example/team/payments"
+                  : null,
+            ),
           projectAbout: ({ project }) =>
             Effect.succeed({
               project,
@@ -4703,8 +4718,12 @@ test("create_task and start with no project and no Open Project are refused with
       }).pipe(Effect.provide(platformLayer));
       expect(created).toContain("create_task: failed");
       expect(created).toContain("AskUserQuestion");
-      expect(created).toContain("mk-pc:p-pay");
+      expect(created).toContain("gitlab.example/team/api");
       expect(created).toContain("vm-mk:p-api");
+      expect(created).toContain("API Cleanup");
+      expect(created).not.toContain("mk-pc:p-pay");
+      expect(created).not.toContain("mk-pc:p-notes");
+      expect(created).not.toContain("Billing Cleanup");
       expect(Arr.filter(asked, ({ op }) => op === "act")).toEqual([]);
 
       asked.length = 0;
@@ -4720,9 +4739,67 @@ test("create_task and start with no project and no Open Project are refused with
       }).pipe(Effect.provide(platformLayer));
       expect(started).toContain("start: failed");
       expect(started).toContain("AskUserQuestion");
-      expect(started).toContain("mk-pc:p-pay");
+      expect(started).toContain("gitlab.example/team/api");
       expect(started).toContain("vm-mk:p-api");
+      expect(started).toContain("API Cleanup");
+      expect(started).not.toContain("mk-pc:p-pay");
+      expect(started).not.toContain("mk-pc:p-notes");
+      expect(started).not.toContain("Billing Cleanup");
       expect(Arr.filter(asked, ({ op }) => op === "act")).toEqual([]);
+
+      asked.length = 0;
+      const untargeted = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "create_task",
+            instruction: "Sketch quarterly roadmap",
+            machine: "vm-mk",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(untargeted).toContain("create_task: failed");
+      expect(untargeted).toContain("AskUserQuestion");
+      expect(untargeted).toContain("mk-pc:p-pay");
+      expect(untargeted).toContain("mk-pc:p-notes");
+      expect(untargeted).toContain("vm-mk:p-api");
+      expect(untargeted).toContain("API Cleanup");
+      expect(untargeted).toContain("Billing Cleanup");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toEqual([]);
+    }),
+  ));
+
+test("a start in an Open Project that joins an existing Task does not claim to have filed it in the Open Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = guardrailFlock(asked, {
+        open: { installation: "inst-mk-pc", id: "p-pay" },
+        vmAct: (payload) =>
+          Effect.sync(() => {
+            asked.push({ machine: "vm-mk", op: "act", payload });
+            return [
+              {
+                kind: "start",
+                state: "applied",
+                note: "started run-9",
+                run: "run-9",
+                joinedTask: true,
+              },
+            ];
+          }),
+      });
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/payments",
+            inputs: {},
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toBe("start: applied — started run-9");
+      expect(said).not.toContain("filed in Project");
     }),
   ));
 

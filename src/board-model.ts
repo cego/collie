@@ -1882,6 +1882,7 @@ export const ActionResult = Schema.Struct({
   // WARNING: every kind the Project keeps, its own and a later host's, with each known one's effective value.
   grants: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   run: Schema.optionalKey(Schema.String),
+  joinedTask: Schema.optionalKey(Schema.Boolean),
   mismatch: Schema.optionalKey(RepositoryMismatch),
 });
 export type ActionResult = typeof ActionResult.Type;
@@ -2545,6 +2546,11 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("workflows", {
     payload: { project: Schema.String },
     success: Schema.Array(Startable),
+    error: HostRefused,
+  }),
+  Rpc.make("workspaceRepository", {
+    payload: { workspace: Schema.String },
+    success: Schema.NullOr(Schema.String),
     error: HostRefused,
   }),
   Rpc.make("taskContext", {

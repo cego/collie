@@ -112,6 +112,8 @@ export const chatDoor = (door: Door) => ({
   upload: (asked: Parameters<Door["upload"]>[0]) => door.upload(asked),
   read: (asked: Parameters<Door["read"]>[0]) => door.read(asked),
   projectAbout: (asked: Parameters<Door["projectAbout"]>[0]) => door.projectAbout(asked),
+  workspaceRepository: (asked: Parameters<Door["workspaceRepository"]>[0]) =>
+    door.workspaceRepository(asked),
   projectDescriptionSources: (asked: Parameters<Door["projectDescriptionSources"]>[0]) =>
     door.projectDescriptionSources(asked),
   progress: (asked: Parameters<Door["progress"]>[0]) => door.progress(asked),
@@ -1238,10 +1240,30 @@ const projects = Effect.fn("FlockTools.projects")(function* (flock: FlockChat) {
   return yield* projectSections(known);
 });
 
-const outsideProjectRefusal = Effect.fnUntraced(function* (known: Boards) {
-  const listing = yield* projectSections(known);
+const decodeJsonRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json));
+
+const workspaceOf = (action: JsonObject) => {
+  const direct = textAt(action, "workspace");
+  if (direct !== "") {
+    return direct;
+  }
+  const inputs = decodeJsonRecord(action.inputs);
+  return Option.isSome(inputs) ? textAt(inputs.value, "workspace") : "";
+};
+
+const targetRepository = Effect.fnUntraced(function* (machine: ChatMachine, action: JsonObject) {
+  const workspace = workspaceOf(action);
+  if (workspace === "" || workspace === "projects-root" || machine.door === undefined) {
+    return undefined;
+  }
+  const resolved = yield* answered(machine, machine.door.workspaceRepository({ workspace }));
+  return Result.isSuccess(resolved) ? (resolved.success ?? undefined) : undefined;
+});
+
+const outsideProjectRefusal = Effect.fnUntraced(function* (known: Boards, repository?: string) {
+  const listing = yield* projectSections(known, repository);
   return (
-    "The human is outside any Project, so nothing was created. " +
+    `The human is outside any Project${repository === undefined ? "" : ` (target repository ${repository})`}, so nothing was created. ` +
     "Ask the human with AskUserQuestion which Project this belongs to (or to create one, or without a project), " +
     'then retry with project set to "<machine>:<id>" or "none".' +
     (listing === "" ? "" : `\n\n${listing}`)
@@ -2141,7 +2163,8 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
     if (guarded) {
       const open = resolveOpenProject(flock, known);
       if (open === null) {
-        said.push(`${kind}: failed — ${yield* outsideProjectRefusal(known)}`);
+        const repository = yield* targetRepository(machine, local);
+        said.push(`${kind}: failed — ${yield* outsideProjectRefusal(known, repository)}`);
         break;
       }
       autoPlaced = open;
@@ -2192,7 +2215,7 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
     } else if (
       autoPlaced !== null &&
       done.state === "applied" &&
-      !Str.includes("kept its Project")(done.note)
+      !("joinedTask" in done && done.joinedTask === true)
     ) {
       const placed = `filed in Project ${autoPlaced.project.name} (${autoPlaced.machine.name}:${autoPlaced.project.id})`;
       said.push(`${kind}: ${done.state} — ${done.note ? `${done.note}; ${placed}` : placed}`);

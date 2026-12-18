@@ -400,6 +400,7 @@ import {
   startIn,
   projectTarget,
   repositoryFit,
+  workspaceRepository,
   taskChatWhere,
   handOverReady,
   planningSource,
@@ -4711,6 +4712,11 @@ export const frontDoorHandlers = (
             Effect.mapError((cause) =>
               Schema.is(HostRefused)(cause) ? cause : new HostRefused({ reason: reason(cause) }),
             ),
+            Effect.provideContext(bun),
+          ),
+        workspaceRepository: ({ workspace }) =>
+          workspaceRepository(env, workspace).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
         taskContext: ({ task, revision, before, limit, compare }) =>
