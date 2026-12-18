@@ -4128,15 +4128,20 @@ const makeAgents: (
                 refreshBaseline();
                 return host.herdr.agentTurn(launched.agent);
               }).pipe(
-                Effect.map(
-                  (core) =>
-                    isSettled(core.status) &&
-                    (deliveredTurn === undefined || core.turn > deliveredTurn),
+                Effect.map((core) =>
+                  isSettled(core.status) &&
+                  (deliveredTurn === undefined || core.turn > deliveredTurn)
+                    ? core.turn
+                    : null,
                 ),
-                Effect.orElseSucceed(() => false),
+                Effect.orElseSucceed(() => null),
               )
-            : Effect.succeed(false),
+            : Effect.succeed(null),
         );
+        const stillPast = (turn: number) => {
+          refreshBaseline();
+          return deliveredTurn === undefined || turn > deliveredTurn;
+        };
         const next = yield* wakesOf(launched);
         for (;;) {
           refreshBaseline();
@@ -4151,13 +4156,19 @@ const makeAgents: (
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
             // WARNING: an Output already written needs no confirming read from core.
-            (yield* absent) &&
-            // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
-            (yield* settled) &&
-            // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
             (yield* absent)
           ) {
-            return;
+            // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
+            const endedTurn = yield* settled;
+            if (
+              endedTurn !== null &&
+              (yield* may) &&
+              stillPast(endedTurn) &&
+              // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
+              (yield* absent)
+            ) {
+              return;
+            }
           }
           yield* next;
         }

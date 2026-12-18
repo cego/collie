@@ -403,9 +403,29 @@ const reviewRequests = (host: string, login: string, cwd: string) =>
 const Environments = Schema.Array(
   Schema.Struct({ name: Schema.String, tier: optionalText, external_url: optionalText }),
 );
-const Deployments = Schema.Array(
-  Schema.Struct({ sha: Schema.String, environment: Schema.Struct({ name: Schema.String }) }),
-);
+const DeploymentItem = Schema.Struct({
+  id: Schema.optionalKey(Schema.Finite),
+  created_at: optionalText,
+  sha: Schema.String,
+  environment: Schema.Struct({ name: Schema.String }),
+});
+const Deployments = Schema.Array(DeploymentItem);
+const DEPLOYMENT_MAX_PAGES = 10;
+const isNewerDeployment = (
+  candidate: typeof DeploymentItem.Type,
+  current: typeof DeploymentItem.Type,
+) => {
+  const candidateTime = candidate.created_at ? epochMs(candidate.created_at) : Number.NaN;
+  const currentTime = current.created_at ? epochMs(current.created_at) : Number.NaN;
+  if (
+    Number.isFinite(candidateTime) &&
+    Number.isFinite(currentTime) &&
+    candidateTime !== currentTime
+  ) {
+    return candidateTime > currentTime;
+  }
+  return (candidate.id ?? -1) > (current.id ?? -1);
+};
 const MergeBase = Schema.Struct({ id: optionalText });
 
 export function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
@@ -556,24 +576,41 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
     if (names.size === 0) {
       return { ok: true, sha: null };
     }
-    for (let page = 1; ; page++) {
+    if (names.size > 1) {
+      for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
+        const newest = yield* rest(
+          Deployments,
+          `deployments?status=success&order_by=created_at&sort=desc&per_page=100&page=${page}`,
+        );
+        if (!newest.ok) {
+          return newest;
+        }
+        const found = Option.getOrUndefined(
+          Arr.findFirst(newest.value, (one) => names.has(one.environment.name)),
+        );
+        if (found !== undefined) {
+          return { ok: true, sha: found.sha };
+        }
+        if (newest.value.length < 100) {
+          return { ok: true, sha: null };
+        }
+      }
+    }
+    let best: typeof DeploymentItem.Type | null = null;
+    for (const name of names) {
       const newest = yield* rest(
         Deployments,
-        `deployments?status=success&order_by=created_at&sort=desc&per_page=100&page=${page}`,
+        `deployments?environment=${encodeURIComponent(name)}&status=success&order_by=created_at&sort=desc&per_page=1`,
       );
       if (!newest.ok) {
         return newest;
       }
-      const found = Option.getOrUndefined(
-        Arr.findFirst(newest.value, (one) => names.has(one.environment.name)),
-      );
-      if (found !== undefined) {
-        return { ok: true, sha: found.sha };
-      }
-      if (newest.value.length < 100) {
-        return { ok: true, sha: null };
+      const found = newest.value[0];
+      if (found !== undefined && (best === null || isNewerDeployment(found, best))) {
+        best = found;
       }
     }
+    return { ok: true, sha: best?.sha ?? null };
   });
   return returned;
 }
@@ -633,7 +670,11 @@ function stagingEnvironments<R>(
     for (const name of names) {
       let live: string | null = null;
       let hasCommit = false;
-      for (let page = 1; live === null || (commit !== null && !hasCommit); page++) {
+      for (
+        let page = 1;
+        page <= DEPLOYMENT_MAX_PAGES && (live === null || (commit !== null && !hasCommit));
+        page++
+      ) {
         const newest = yield* api.rest(
           Schema.Array(EnvironmentDeployment),
           `deployments?environment=${encodeURIComponent(name)}&order_by=created_at&sort=desc&per_page=100&page=${page}`,
@@ -642,6 +683,9 @@ function stagingEnvironments<R>(
           return unread(newest.reason);
         }
         for (const one of newest.value) {
+          if (live !== null && (commit === null || hasCommit)) {
+            break;
+          }
           if (live === null && one.status === "success") {
             live = one.sha;
           }

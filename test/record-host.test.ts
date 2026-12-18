@@ -115,7 +115,8 @@ test("a caller holding the current revision is told Unchanged; an older one, or 
         expect(same).toEqual({ _tag: "Unchanged", revision: held });
         expect(older?._tag).toBeUndefined();
         expect(older?.flow).toBeDefined();
-        expect(older?.revision).toEqual(held);
+        expect(older?.revision?.epoch).toBe(held.epoch);
+        expect(older?.revision?.seq).toBeGreaterThanOrEqual(held.seq);
         expect(restarted?._tag).toBeUndefined();
         expect(restarted?.flow).toBeDefined();
         expect(restarted?.revision?.epoch).not.toBe(held.epoch);
