@@ -18,7 +18,9 @@ import type * as RealDefinitions from "${repoRoot}/src/definitions.ts";
 import type * as RealSdk from "${repoRoot}/src/sdk.ts";
 
 type AssertTrue<T extends true> = T;
-type AssertNotNever<T> = [T] extends [never] ? false : true;
+type AssertAllTrue<T extends Readonly<Record<string, true>>> = T;
+type AssertNotUnknown<T> = [unknown] extends [T] ? false : true;
+
 type SameKeys<A, B> = [Exclude<keyof A, keyof B>, Exclude<keyof B, keyof A>] extends [never, never]
   ? true
   : {
@@ -32,33 +34,18 @@ type AssignableBothWays<A, B> = [A] extends [B]
     : { readonly realNotAssignableToDeclared: [B, "not assignable to", A] }
   : { readonly declaredNotAssignableToReal: [A, "not assignable to", B] };
 
+// Exact equality catches optional-field additions/removals and readonly drift that mutual assignability misses.
+type ExactEqual<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
+    ? true
+    : { readonly notExactEqual: [A, B] };
+
 type NormalizeService<R> = R extends Declared.Run | RealSdk.Run
   ? "collie/Run"
   : R extends Declared.Host | RealSdk.Host
     ? "collie/Host"
     : R;
 
-type NormalizeStep<S> = S extends {
-  readonly meta: infer M;
-  (work: Effect.Effect<string, number, never>, place?: infer P): Effect.Effect<infer A, infer E, infer R>;
-}
-  ? {
-      readonly props: { readonly [K in keyof S]: S[K] };
-      readonly meta: M;
-      readonly place: P;
-      readonly A: A;
-      readonly E: E;
-      readonly R: NormalizeService<R>;
-    }
-  : never;
-
-type NormalizePath<P> = P extends ReadonlyArray<infer S>
-  ? ReadonlyArray<NormalizeStep<S>>
-  : P;
-
-type NormalizeDeclarations<D extends { readonly path?: unknown }> = Omit<D, "path"> & {
-  readonly path?: NormalizePath<D["path"]>;
-};
 type NormalizeTaggedError<E> = E extends { readonly _tag: "WorkflowError"; readonly reason: infer R }
   ? { readonly _tag: "WorkflowError"; readonly reason: R }
   : E extends { readonly _tag: "AgentUncertain"; readonly operation: infer O; readonly reason: infer R }
@@ -68,7 +55,7 @@ type NormalizeTaggedError<E> = E extends { readonly _tag: "WorkflowError"; reado
       : E;
 
 type NormalizeReturn<T> = T extends Effect.Effect<infer A, infer E, infer R>
-  ? { readonly A: A; readonly E: NormalizeTaggedError<E>; readonly R: R }
+  ? { readonly A: A; readonly E: NormalizeTaggedError<E>; readonly R: NormalizeService<R> }
   : T;
 
 type MethodParity<
@@ -87,31 +74,76 @@ type MethodParity<
       >;
     };
 
-// 1. AgentsApi methods declared in SDK_DECLARATIONS match src/agents.ts
-type _revive = AssertTrue<MethodParity<RealAgents.AgentsApi["revive"], Declared.AgentsApi["revive"]>>;
-type _collect = AssertTrue<MethodParity<RealAgents.AgentsApi["collect"], Declared.AgentsApi["collect"]>>;
-type _halt = AssertTrue<MethodParity<RealAgents.AgentsApi["halt"], Declared.AgentsApi["halt"]>>;
-type _launch = AssertTrue<MethodParity<RealAgents.AgentsApi["launch"], Declared.AgentsApi["launch"]>>;
-type _repair = AssertTrue<MethodParity<RealAgents.AgentsApi["repair"], Declared.AgentsApi["repair"]>>;
-type _steer = AssertTrue<MethodParity<RealAgents.AgentsApi["steer"], Declared.AgentsApi["steer"]>>;
+type MemberParities<Real, Declared, Keys extends keyof Real & keyof Declared> = {
+  readonly [K in Keys]: Real[K] extends (...args: never[]) => unknown
+    ? Declared[K] extends (...args: never[]) => unknown
+      ? MethodParity<Real[K], Declared[K]>
+      : { readonly kindMismatch: K }
+    : ExactEqual<Declared[K], Real[K]>;
+};
+
+// 1. Every AgentsApi member declared in SDK_DECLARATIONS exists on and matches src/agents.ts
+type _agentsApiKeys = AssertTrue<
+  Exclude<keyof Declared.AgentsApi, keyof RealAgents.AgentsApi> extends never ? true : false
+>;
+type _agentsApiMembers = AssertAllTrue<
+  MemberParities<RealAgents.AgentsApi, Declared.AgentsApi, keyof RealAgents.AgentsApi & keyof Declared.AgentsApi>
+>;
 type _steerOptionKeys = AssertTrue<
   SameKeys<Parameters<RealAgents.AgentsApi["steer"]>[0], Parameters<Declared.AgentsApi["steer"]>[0]>
 >;
-type _outputFor = AssertTrue<MethodParity<RealAgents.AgentsApi["outputFor"], Declared.AgentsApi["outputFor"]>>;
-type _skills = AssertTrue<MethodParity<RealAgents.AgentsApi["skills"], Declared.AgentsApi["skills"]>>;
-type _askRoute = AssertTrue<MethodParity<RealAgents.AgentsApi["askRoute"], Declared.AgentsApi["askRoute"]>>;
-type _lastLaunch = AssertTrue<MethodParity<RealAgents.AgentsApi["lastLaunch"], Declared.AgentsApi["lastLaunch"]>>;
-type _handOff = AssertTrue<MethodParity<RealAgents.AgentsApi["handOff"], Declared.AgentsApi["handOff"]>>;
-type _pollMs = AssertTrue<AssignableBothWays<Declared.AgentsApi["pollMs"], RealAgents.AgentsApi["pollMs"]>>;
 
 // 2. AgentAsk and Launched have exact key and type parity with src/agents.ts
 type _agentAskKeys = AssertTrue<SameKeys<RealAgents.AgentAsk, Declared.AgentAsk>>;
-type _agentAskTypes = AssertTrue<AssignableBothWays<Declared.AgentAsk, RealAgents.AgentAsk>>;
+type _agentAskTypes = AssertTrue<ExactEqual<Declared.AgentAsk, RealAgents.AgentAsk>>;
 type _launchedKeys = AssertTrue<SameKeys<RealAgents.Launched, Declared.Launched>>;
-type _launchedTypes = AssertTrue<AssignableBothWays<Declared.Launched, RealAgents.Launched>>;
+type _launchedTypes = AssertTrue<ExactEqual<Declared.Launched, RealAgents.Launched>>;
 
-// 3. HostApi.measure and BenchmarkPlan align with src/sdk.ts
-type _measure = AssertTrue<MethodParity<RealSdk.HostApi["measure"], Declared.HostApi["measure"]>>;
+// 3. Every HostApi member declared in SDK_DECLARATIONS matches src/sdk.ts
+type _hostApiKeys = AssertTrue<SameKeys<RealSdk.HostApi, Declared.HostApi>>;
+type _hostApiMembers = AssertAllTrue<
+  MemberParities<
+    RealSdk.HostApi,
+    Declared.HostApi,
+    Exclude<keyof RealSdk.HostApi & keyof Declared.HostApi, "claim">
+  >
+>;
+type ProbeErr = { readonly __probeErr: true };
+type ProbeEnv = { readonly __probeEnv: true };
+declare function invokeDeclaredClaim(
+  fn: Declared.HostApi["claim"],
+  opts: {
+    readonly runId: string;
+    readonly cwd: string;
+    readonly adopting: Effect.Effect<boolean, ProbeErr, ProbeEnv>;
+    readonly say: (line: string) => Effect.Effect<void, ProbeErr, ProbeEnv>;
+    readonly deploys?: {
+      readonly applications: ReadonlyArray<string>;
+      readonly jobs: ReadonlyArray<string>;
+    };
+    readonly free?: boolean;
+  },
+): ReturnType<typeof fn<ProbeErr, ProbeEnv>>;
+declare function invokeRealClaim(
+  fn: RealSdk.HostApi["claim"],
+  opts: {
+    readonly runId: string;
+    readonly cwd: string;
+    readonly adopting: Effect.Effect<boolean, ProbeErr, ProbeEnv>;
+    readonly say: (line: string) => Effect.Effect<void, ProbeErr, ProbeEnv>;
+    readonly deploys?: {
+      readonly applications: ReadonlyArray<string>;
+      readonly jobs: ReadonlyArray<string>;
+    };
+    readonly free?: boolean;
+  },
+): ReturnType<typeof fn<ProbeErr, ProbeEnv>>;
+type _hostClaim = AssertTrue<
+  AssignableBothWays<
+    NormalizeReturn<ReturnType<typeof invokeDeclaredClaim>>,
+    NormalizeReturn<ReturnType<typeof invokeRealClaim>>
+  >
+>;
 type _measurePlan = AssertTrue<
   AssignableBothWays<
     Parameters<Declared.HostApi["measure"]>[0]["plan"],
@@ -120,58 +152,90 @@ type _measurePlan = AssertTrue<
 >;
 type _benchmarkPlanType = AssertTrue<AssignableBothWays<Declared.BenchmarkPlan, RealSdk.BenchmarkPlan>>;
 
-// 4. Declarations (including path, outcome, actions, hints) match src/sdk.ts
+// 4. Declarations (including path, outcome, actions, hints) match src/sdk.ts with exact keys/optionality
 type _inputStrategy = AssertTrue<
-  AssignableBothWays<Declared.InputStrategy, RealDefinitions.InputStrategy>
+  ExactEqual<Declared.InputStrategy, RealDefinitions.InputStrategy>
 >;
-type _outcomeContract = AssertTrue<
-  AssignableBothWays<Declared.OutcomeContract, RealSdk.OutcomeContract>
->;
-type _actionProvider = AssertTrue<
-  AssignableBothWays<Declared.ActionProvider, RealSdk.ActionProvider>
->;
-type _stepMeta = AssertTrue<AssignableBothWays<Declared.StepMeta, RealSdk.StepMeta>>;
-type _stepCall = AssertTrue<AssignableBothWays<Declared.StepCall, RealSdk.StepCall>>;
-type _stepNormalizedDeclared = AssertTrue<AssertNotNever<NormalizeStep<Declared.Step>>>;
-type _stepNormalizedReal = AssertTrue<AssertNotNever<NormalizeStep<RealSdk.Step>>>;
+type _outcomeContractKeys = AssertTrue<SameKeys<RealSdk.OutcomeContract, Declared.OutcomeContract>>;
+type _outcomeContract = AssertTrue<ExactEqual<Declared.OutcomeContract, RealSdk.OutcomeContract>>;
+type _actionFactsKeys = AssertTrue<SameKeys<RealSdk.ActionFacts, Declared.ActionFacts>>;
+type _actionFacts = AssertTrue<ExactEqual<Declared.ActionFacts, RealSdk.ActionFacts>>;
+type _actionProviderKeys = AssertTrue<SameKeys<RealSdk.ActionProvider, Declared.ActionProvider>>;
+type _actionProvider = AssertTrue<ExactEqual<Declared.ActionProvider, RealSdk.ActionProvider>>;
+type _followUpKeys = AssertTrue<SameKeys<RealSdk.FollowUp, Declared.FollowUp>>;
+type _followUp = AssertTrue<ExactEqual<Declared.FollowUp, RealSdk.FollowUp>>;
+type _stepMetaKeys = AssertTrue<SameKeys<RealSdk.StepMeta, Declared.StepMeta>>;
+type _stepMeta = AssertTrue<ExactEqual<Declared.StepMeta, RealSdk.StepMeta>>;
+type _stepCall = AssertTrue<ExactEqual<Declared.StepCall, RealSdk.StepCall>>;
+type _stepKeys = AssertTrue<SameKeys<RealSdk.Step, Declared.Step>>;
+
+// Instantiate Step's generic call signature with a concrete ProbeEnv so R never collapses to unknown.
+const callDeclaredStep = (
+  step: Declared.Step,
+  work: Effect.Effect<string, number, ProbeEnv>,
+  place?: Declared.StepCall,
+) => step(work, place);
+const callRealStep = (
+  step: RealSdk.Step,
+  work: Effect.Effect<string, number, ProbeEnv>,
+  place?: RealSdk.StepCall,
+) => step(work, place);
+type DeclaredStepOut = NormalizeReturn<ReturnType<typeof callDeclaredStep>>;
+type RealStepOut = NormalizeReturn<ReturnType<typeof callRealStep>>;
+type _stepRNotUnknownDeclared = AssertTrue<AssertNotUnknown<DeclaredStepOut["R"]>>;
+type _stepRNotUnknownReal = AssertTrue<AssertNotUnknown<RealStepOut["R"]>>;
+type _stepCallParity = AssertTrue<ExactEqual<DeclaredStepOut, RealStepOut>>;
+
 type _declarationsKeys = AssertTrue<SameKeys<RealSdk.Declarations, Declared.Declarations>>;
-type _declarationsAll = AssertTrue<
-  AssignableBothWays<
-    NormalizeDeclarations<Declared.Declarations>,
-    NormalizeDeclarations<RealSdk.Declarations>
+type _declarationsPathOptional = AssertTrue<
+  ExactEqual<
+    undefined extends Declared.Declarations["path"] ? true : false,
+    undefined extends RealSdk.Declarations["path"] ? true : false
   >
+>;
+type _declarationsPathElement = AssertTrue<
+  SameKeys<
+    NonNullable<RealSdk.Declarations["path"]>[number],
+    NonNullable<Declared.Declarations["path"]>[number]
+  >
+>;
+type _declarationsRest = AssertTrue<
+  ExactEqual<Omit<Declared.Declarations, "path">, Omit<RealSdk.Declarations, "path">>
 >;
 
 export type Checked = [
-  _revive,
-  _collect,
-  _halt,
-  _launch,
-  _repair,
-  _steer,
+  _agentsApiKeys,
+  _agentsApiMembers,
   _steerOptionKeys,
-  _outputFor,
-  _skills,
-  _askRoute,
-  _lastLaunch,
-  _handOff,
-  _pollMs,
   _agentAskKeys,
   _agentAskTypes,
   _launchedKeys,
   _launchedTypes,
-  _measure,
+  _hostApiKeys,
+  _hostApiMembers,
+  _hostClaim,
   _measurePlan,
   _benchmarkPlanType,
   _inputStrategy,
+  _outcomeContractKeys,
   _outcomeContract,
+  _actionFactsKeys,
+  _actionFacts,
+  _actionProviderKeys,
   _actionProvider,
+  _followUpKeys,
+  _followUp,
+  _stepMetaKeys,
   _stepMeta,
   _stepCall,
-  _stepNormalizedDeclared,
-  _stepNormalizedReal,
+  _stepKeys,
+  _stepRNotUnknownDeclared,
+  _stepRNotUnknownReal,
+  _stepCallParity,
   _declarationsKeys,
-  _declarationsAll,
+  _declarationsPathOptional,
+  _declarationsPathElement,
+  _declarationsRest,
 ];
 `;
 

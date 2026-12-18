@@ -673,6 +673,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export interface Snapshot {
     readonly head_sha: string;
     readonly fingerprint: string;
+    readonly unmeasured?: string;
+  }
+
+  export interface MovedPath {
+    readonly path: string;
+    readonly change: "added" | "modified" | "deleted" | "type-changed";
+    readonly class: "tracked" | "untracked" | "lockfile";
   }
 
   /** One test of a check, as its runner named it: the file, and the name with \` > \` between describes. */
@@ -685,22 +692,46 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export interface Verification {
     /** What a log line or a merge request names it by. */
     readonly id: string;
+    readonly run: string;
     readonly name: string;
     /** As PATH resolved it when it ran, so the record says what ran. */
     readonly executable: string;
+    readonly asked?: string;
     readonly argv: ReadonlyArray<string>;
     readonly cwd: string;
     readonly start: Snapshot;
     readonly end: Snapshot;
     readonly exit: number;
+    readonly seconds: number;
+    readonly tail: { readonly stdout: string; readonly stderr: string };
     readonly expect: "pass" | "fail";
     readonly result: "pass" | "fail" | "unstable";
+    readonly moved?: ReadonlyArray<MovedPath>;
     readonly at: string;
     readonly by: "agent" | "collie";
-    /** What it ran with outside the tree; absent on a record from before environments were. */
-    readonly environment?: string;
+    readonly step?: string | undefined;
+    readonly place?: StepPlace | null | undefined;
     /** Why Collie ran it; absent on an agent's. A \`rerun\` is never its check's own run. */
     readonly pass?: "gate" | "rerun" | "recheck" | "fix" | "baseline" | "finish" | "ci" | "check";
+    readonly round?: number;
+    readonly answered?: ReadonlyArray<{
+      readonly by: "agent" | "collie";
+      readonly pass?: "gate" | "rerun" | "recheck" | "fix" | "baseline" | "finish" | "ci" | "check";
+      readonly round?: number;
+    }>;
+    readonly log?: string;
+    readonly isolated?: {
+      readonly checkout: string;
+      readonly prepare?: {
+        readonly executable: string;
+        readonly argv: ReadonlyArray<string>;
+        readonly exit: number;
+        readonly seconds: number;
+      };
+    };
+    readonly stage?: "prepare" | "lost";
+    /** What it ran with outside the tree; absent on a record from before environments were. */
+    readonly environment?: string;
     /** The tests a failing check's output names, where it could be read whole. */
     readonly failed?: ReadonlyArray<FailedTest>;
     /** The one test a \`rerun\` ran. */
@@ -1120,7 +1151,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly branch: string;
     readonly at: string;
     readonly url: string | null;
-    readonly tests: ReadonlyArray<FailedTest>;
+    readonly tests: ReadonlyArray<{ readonly name: string; readonly file: string | null }>;
     /** The failed jobs compared, each failing there too; null where the failure is the Run's own. */
     readonly jobs: ReadonlyArray<string> | null;
   }
@@ -1256,7 +1287,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /** Records that its work waits on a Subscription to reset; null says it no longer does. */
     readonly usageWait: (runId: string, wait: { readonly account: string; readonly resetsAt: string | null } | null) => Effect.Effect<void>;
     /** Records where the Run's work is among its Steps; \`step\` and \`forecast\` call it. */
-    readonly step: (runId: string, note: { readonly kind: string } & Record<string, unknown>) => Effect.Effect<void>;
+    readonly step: (runId: string, note: StepNote) => Effect.Effect<void>;
     /** Records what an implementer says it has done with a ticket, carded while it works. */
     readonly checkpoint: (runId: string, checkpoint: { readonly ticket: string; readonly status: "started" | "done"; readonly claims: ReadonlyArray<string> }) => Effect.Effect<void>;
     /** Why this Run parked its own work, shown beside its status; null clears it. No cause is \`unknown\`. */
@@ -1272,14 +1303,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       asker?: string,
     ) => Effect.Effect<string | null>;
     /** Every question this run has been asked, oldest first, with its answer once it has one. */
-    readonly asked: (
-      runId: string,
-    ) => Effect.Effect<ReadonlyArray<{
-      readonly name: string;
-      readonly answer: string | null;
-      /** Who answered it, where the Run's audit says: a front door, and for chat the human's words that turn. */
-      readonly by?: { readonly origin: string; readonly said?: string };
-    }>>;
+    readonly asked: (runId: string) => Effect.Effect<ReadonlyArray<AskedQuestion>>;
     /** Answers an open question with \`value\` as Collie, waking nothing that waits on it. */
     readonly close: (runId: string, decision: string, value: string) => Effect.Effect<void>;
     /** What has been verified for this run, and the tree in front of it now. */
@@ -1701,10 +1725,72 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export const Host: Context.Service<HostApi, HostApi>;
   export interface IssueRef { readonly number: number; readonly url: string; }
   export interface Issue extends IssueRef { readonly title: string; readonly body: string; }
+  export interface Counted {
+    readonly count: number;
+    readonly runs: ReadonlyArray<string>;
+  }
+
+  export interface Measures {
+    readonly rounds: {
+      readonly runs: ReadonlyArray<{ runId: string; reached: number; cap: number }>;
+      readonly median: number | null;
+      readonly atCap: Counted;
+    };
+    readonly dispositions: Record<
+      "merged" | "superseded" | "abandoned",
+      Counted & { readonly share: number | null }
+    >;
+    readonly steering: {
+      readonly runs: ReadonlyArray<
+        { runId: string } & Record<"steer" | "followup" | "deliver" | "correction", number> & {
+          byOrigin: Record<"human" | "chat" | "agent" | "host", number>;
+        }
+      >;
+      readonly byOrigin: Record<"human" | "chat" | "agent" | "host", Counted>;
+    };
+    readonly verifications: {
+      readonly total: number;
+      readonly runs: ReadonlyArray<{ runId: string; total: number; agent: number; collie: number }>;
+      readonly byCollector: { readonly agent: number; readonly collie: number };
+      readonly repeated: Counted;
+      readonly executableOnly: Counted;
+    };
+    readonly parks: {
+      readonly byCause: ReadonlyArray<
+        Counted & {
+          readonly cause: ParkCause;
+          readonly toNextStep: { readonly median: number; readonly max: number } | null;
+          readonly humanResumes: number;
+        }
+      >;
+      readonly byReason: ReadonlyArray<Counted & { readonly reason: string }>;
+      readonly collectExpiries: Counted;
+    };
+    readonly recoveries: {
+      readonly byCause: ReadonlyArray<
+        Counted & {
+          readonly cause: ParkCause;
+          readonly action: "reminded" | "rechecked" | "resumed" | "healed";
+          readonly recovered: number;
+          readonly toRecover: number | null;
+          readonly falseRecoveries?: number;
+          readonly escalations?: number;
+          readonly healMs?: number;
+        }
+      >;
+    };
+    readonly peakContext: ReadonlyArray<{
+      runId: string;
+      tokens: number | null;
+      agent: string | null;
+    }>;
+  }
+
   export interface WorkflowTally {
     readonly workflow: string;
     readonly total: number;
     readonly complete: number;
+    readonly ended: number;
     readonly failed: number;
     readonly suspended: number;
     readonly pending: number;
@@ -1731,7 +1817,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly parent: string | null;
       readonly project: string;
       readonly created: string;
-      readonly status: "pending" | "suspended" | "complete" | "failed";
+      readonly status: "pending" | "suspended" | "ended" | "complete" | "failed";
       /** The issues its input says \`Closes #n\` for. */
       readonly closes: ReadonlyArray<number>;
       readonly mr: string | null;
@@ -1749,6 +1835,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       mr: string | null;
     }>;
     readonly stopped: ReadonlyArray<{ runId: string; workflow: string }>;
+    readonly measures: Measures;
   }
 
   export type Host = HostApi;
@@ -2155,6 +2242,22 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** A schema that decodes an agent's Output without services of its own. */
   export type OutputContract = Schema.Codec<unknown, unknown, never, never>;
+
+  export type StepNote =
+    | { readonly kind: "forecast"; readonly steps: ReadonlyArray<StepMeta> }
+    | {
+        readonly kind: "enter";
+        readonly key: string;
+        readonly step: StepMeta;
+        readonly place: StepPlace | null;
+        readonly log?: number | undefined;
+      }
+    | { readonly kind: "leave"; readonly key: string }
+    | { readonly kind: "fail"; readonly key: string; readonly why: string }
+    | { readonly kind: "entry"; readonly cause: "restarted" | "resumed" | null }
+    | { readonly kind: "question"; readonly key: string; readonly name: string }
+    | { readonly kind: "child"; readonly key: string; readonly run: string }
+    | { readonly kind: "check"; readonly key: string; readonly name: string };
 
   export type StepPlace =
     | { readonly round: number; readonly of: number | null }
@@ -2634,6 +2737,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     note?: string;
     file?: string;
     line?: number;
+    end?: number;
+    side?: "old" | "new";
+    quote?: string;
     severity: string;
     title: string;
     detail?: string;
@@ -2914,18 +3020,49 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   /** Backoff for a failure that clears on its own: from 5 s, doubling, at most 5 min apart, for an hour. */
   export const TRANSIENT: Schedule.Schedule<unknown>;
 
+  export interface DecodedFinding {
+    readonly id?: string;
+    readonly status?: "open" | "fixed" | "disputed" | "obsolete";
+    readonly head?: string;
+    readonly note?: string;
+    readonly file?: string;
+    readonly line?: number;
+    readonly end?: number;
+    readonly side?: "old" | "new";
+    readonly quote?: string;
+    readonly severity: string;
+    readonly title: string;
+    readonly detail?: string;
+    readonly internal?: boolean;
+    readonly forge?: boolean;
+    readonly rebuttal?: string;
+    readonly reason?: string;
+  }
+
+  export interface DecodedFixed {
+    readonly file?: string;
+    readonly title: string;
+    readonly note?: string;
+  }
+
   /** A decoded review: the lists are the decoder's, not the reader's to change. */
-  export interface ReviewReport extends Judgement {
+  export interface ReviewReport {
     readonly verdict: "clean" | "findings";
-    readonly findings: ReadonlyArray<Finding>;
-    readonly disputed: ReadonlyArray<Finding>;
+    readonly findings: ReadonlyArray<DecodedFinding>;
+    readonly disputed: ReadonlyArray<DecodedFinding>;
+    readonly scope_met?: boolean;
+    readonly behavior_preserved?: boolean;
+    readonly supported?: boolean;
+    readonly accurate?: boolean;
+    readonly compatible?: boolean;
+    readonly measurement_valid?: boolean;
   }
 
   export interface SynthesisReport extends ReviewReport {
     readonly summary: string;
     readonly public_summary?: string;
-    readonly dropped: ReadonlyArray<Finding>;
-    readonly fixed: ReadonlyArray<Fixed>;
+    readonly dropped: ReadonlyArray<DecodedFinding>;
+    readonly fixed: ReadonlyArray<DecodedFixed>;
   }
 
   /**
