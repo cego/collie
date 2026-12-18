@@ -343,6 +343,15 @@ const SliceSchema = Schema.Struct({
   prerequisites: Schema.Array(Schema.Struct({ run: text, change: Schema.NullOr(text) })),
 });
 
+// WARNING: older Runs journaled tickets.N as an array of Slices; decode both shapes on replay.
+export const TicketsReadingSchema = Schema.Union([
+  Schema.Array(SliceSchema),
+  Schema.Struct({
+    plan: text,
+    tickets: Schema.Array(SliceSchema),
+  }),
+]);
+
 const Checked = Schema.Struct({
   head: text,
   failures: Schema.Array(
@@ -1290,10 +1299,7 @@ export const slicePath = (ask: {
       readings += 1;
       return Activity.make({
         name: `tickets.${readings}`,
-        success: Schema.Struct({
-          plan: Schema.String,
-          tickets: Schema.Array(SliceSchema),
-        }),
+        success: TicketsReadingSchema,
         execute: Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const own = `${place.dir}/plan`;
@@ -1310,7 +1316,9 @@ export const slicePath = (ask: {
           return { plan: dir, tickets: rows };
         }),
       }).pipe(
-        Effect.map(({ plan, tickets: rows }) => {
+        Effect.map((reading) => {
+          const rows = "plan" in reading ? reading.tickets : reading;
+          const plan = "plan" in reading ? reading.plan : source.value;
           if (plan !== source.value) {
             source = { ...source, value: plan };
             told = { ...told, inputs: { ...told.inputs, plan } };

@@ -489,7 +489,7 @@ import {
 import { readCheckpoints } from "./cards";
 import { planDirOf } from "./run-detail";
 import { workSourceOf } from "./strategies";
-import { syncPlanDirTickets } from "./task-hand-over";
+import { plansOf, syncPlanDirTickets } from "./task-hand-over";
 import type { TaskSpec } from "./task-context";
 import { factsOfView, newestFirst, settled } from "./runs";
 import type { RunFacts } from "./runs";
@@ -4742,7 +4742,11 @@ export const frontDoorHandlers = (
               continue;
             }
             const facts = factsOfView(env.stateDir, view);
-            if (workSourceOf(facts.settled) === null) {
+            const workSource = workSourceOf(facts.settled);
+            if (
+              workSource === null ||
+              !Str.startsWith(`${plansOf(env.stateDir, task)}/`)(workSource.value)
+            ) {
               continue;
             }
             const sourcePlanDir = yield* planDirOf(facts).pipe(Effect.orElseSucceed(() => null));

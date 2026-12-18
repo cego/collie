@@ -1534,3 +1534,157 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
       }),
     ["attended.workflow.ts", "hand-over.workflow.ts"],
   ));
+
+test("live spec amendment skips Implement Runs whose work source is outside task-chats/<task>/plans/", () =>
+  proves(
+    "collie-collab-spec-sync-scope-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "SyncScope" }, "ss-proj-1"))
+            ?.project ?? "";
+        const task =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Sync scope task", project },
+            "ss-task-1",
+          ))?.task ?? "";
+        const advisor = yield* startLiveAgentInTask(world, core, "advisor", task);
+
+        const specV1 = Arr.join(
+          [
+            "# Scope Plan",
+            "",
+            "## Tickets",
+            "",
+            "### 01: Core",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Core v1",
+            "",
+            "### 02: Next",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Next v1",
+          ],
+          "\n",
+        );
+
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.declare({ frontDoor: "cli-tty" });
+
+        const seedAsk = yield* collie(world, [
+          "ask",
+          `run:${advisor.runId}`,
+          "Seed spec?",
+          "--task",
+          task,
+          "--wait-seconds",
+          "0",
+          "--request-id",
+          "ss-ask-0",
+        ]);
+        expect(seedAsk.envelope.ok).toBe(true);
+        const seedThread = (yield* decodeAsk(seedAsk.envelope.data).pipe(Effect.orDie)).thread;
+        yield* door.threadReply({
+          thread: seedThread,
+          answer: "Seeded.",
+          spec_revision: { text: specV1, expected: 0 },
+          request: "ss-seed-1",
+        });
+
+        const [handed] = yield* door.act({
+          actions: [{ kind: "task_start", task, revision: 1, workspace: world.project }],
+          request: "ss-hand-over",
+        });
+        expect(handed?.state).toBe("applied");
+        const handedRunId = yield* until(
+          () =>
+            Effect.map(door.boardFresh(), (msg) =>
+              msg._tag === "Snapshot"
+                ? (Option.getOrUndefined(Arr.findFirst(msg.tasks, (t) => t.id === task))?.handOver
+                    ?.started ?? undefined)
+                : undefined,
+            ),
+          (id) => id !== undefined,
+        );
+        expect(handedRunId).toBeString();
+
+        const externalPlanDir = path.join(world.state, "runs", "plan-run-external", "plan");
+        const externalIssuesDir = path.join(externalPlanDir, "issues");
+        yield* fs.makeDirectory(externalIssuesDir, { recursive: true });
+        yield* fs.writeFileString(path.join(externalPlanDir, "SPEC.md"), "# External plan\n");
+        const externalTicketContent = "# 02: Keep external work\n\nDo not overwrite me.\n";
+        yield* fs.writeFileString(
+          path.join(externalIssuesDir, "02-keep-external.md"),
+          externalTicketContent,
+        );
+
+        const startedExt = yield* collie(world, [
+          "run",
+          "start",
+          "implement",
+          "--task",
+          task,
+          "--input",
+          `plan=${externalPlanDir}`,
+        ]);
+        expect(startedExt.envelope.ok).toBe(true);
+        const { runId: extRunId } = yield* decodeStarted(startedExt.envelope.data).pipe(
+          Effect.orDie,
+        );
+
+        const specV2 = Arr.join(
+          [
+            "# Scope Plan",
+            "",
+            "## Tickets",
+            "",
+            "### 01: Core",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Core v1",
+            "",
+            "### 02: Next",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Next v2 amended",
+          ],
+          "\n",
+        );
+        const amendAsk = yield* collie(world, [
+          "ask",
+          `run:${advisor.runId}`,
+          "Amend spec?",
+          "--task",
+          task,
+          "--wait-seconds",
+          "0",
+          "--request-id",
+          "ss-ask-1",
+        ]);
+        expect(amendAsk.envelope.ok).toBe(true);
+        const amendThread = (yield* decodeAsk(amendAsk.envelope.data).pipe(Effect.orDie)).thread;
+        yield* door.threadReply({
+          thread: amendThread,
+          answer: "Amended.",
+          spec_revision: { text: specV2, expected: 1 },
+          request: "ss-amend-1",
+        });
+
+        expect(
+          yield* fs.readFileString(
+            path.join(world.state, "runs", handedRunId!, "plan", "issues", "02-next.md"),
+          ),
+        ).toContain("Next v2 amended");
+
+        expect(yield* fs.exists(path.join(world.state, "runs", extRunId, "plan"))).toBe(false);
+        expect(yield* fs.readFileString(path.join(externalIssuesDir, "02-keep-external.md"))).toBe(
+          externalTicketContent,
+        );
+      }),
+    ["attended.workflow.ts", "hand-over.workflow.ts"],
+  ));
