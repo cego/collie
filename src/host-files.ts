@@ -242,11 +242,14 @@ export const grepFiles = Effect.fn("HostFiles.grep")(function* (
 ) {
   const root = yield* searchRoot(asked.path, boundary);
   const shut = yield* searchFilter(boundary);
+  const mode = asked.outputMode ?? "files_with_matches";
   const hasContext =
-    asked.before !== undefined || asked.after !== undefined || asked.context !== undefined;
+    mode === "content" &&
+    (asked.before !== undefined || asked.after !== undefined || asked.context !== undefined);
+  const forceLineNumbers = hasContext && shut.files.length > 0 && !asked.lineNumbers;
+  const searchAsked = forceLineNumbers ? { ...asked, lineNumbers: true } : asked;
   // WARNING: A line names its file first, then a separator that varies with the mode.
   const keep = (line: string) => !lineWithin(line, shut, hasContext);
-  const mode = asked.outputMode ?? "files_with_matches";
   const rg = Bun.which("rg");
   // WARNING: A file is no working directory: a search of one file runs beside it.
   const cwd = (yield* (yield* FileSystem.FileSystem).stat(root).pipe(
@@ -258,16 +261,22 @@ export const grepFiles = Effect.fn("HostFiles.grep")(function* (
   const limit = Math.min(asked.headLimit ?? FOUND_LIMIT, FOUND_LIMIT);
   const found = yield* (
     rg === null
-      ? searched("grep", [...grepArgs(asked, mode), root], cwd, limit, bound, keep)
-      : searched(rg, [...rgArgs(asked, mode), root], cwd, limit, bound, keep)
+      ? searched("grep", [...grepArgs(searchAsked, mode), root], cwd, limit, bound, keep)
+      : searched(rg, [...rgArgs(searchAsked, mode), root], cwd, limit, bound, keep)
   ).pipe(Effect.mapError((cause) => refused(`the search of ${root} failed: ${String(cause)}`)));
   // WARNING: Exit 1 is nothing matched; above it with matches, some files could not be read.
   if (found.code > 1 && found.lines.length === 0) {
     return yield* refused(`the search of ${root} failed (exit ${found.code})`);
   }
+  const stripLineNumber = (line: string) =>
+    line === "--" || !pipe_(line, Str.startsWith(root))
+      ? line
+      : `${root}${pipe_(line, Str.slice(root.length), Str.replace(/([:-])\d+\1/, "$1"))}`;
   return {
     text: Arr.join(
-      Arr.map(found.lines, (line) => pipe_(line, Str.slice(0, LINE_LIMIT))),
+      Arr.map(found.lines, (line) =>
+        pipe_(forceLineNumbers ? stripLineNumber(line) : line, Str.slice(0, LINE_LIMIT)),
+      ),
       "\n",
     ),
     omitted: found.omitted,

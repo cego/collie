@@ -44,7 +44,9 @@ export const lineWithin = (line: string, filter: SearchFilter, context = false) 
       line === top ||
       pipe_(line, Str.startsWith(`${top}/`)) ||
       pipe_(line, Str.startsWith(`${top}:`)) ||
-      (context && pipe_(line, Str.startsWith(`${top}-`)))
+      (context &&
+        pipe_(line, Str.startsWith(`${top}-`)) &&
+        /^\d+-/.test(pipe_(line, Str.slice(top.length + 1))))
     );
   });
 
@@ -157,10 +159,10 @@ export const searchFilter = Effect.fn("PathBoundaries.searchFilter")(function* (
   const files: Array<string> = [];
   for (const root of roots) {
     const info = yield* fs.stat(root).pipe(Effect.option);
-    if (info._tag === "Some" && info.value.type === "Directory") {
-      dirs.push(root);
-    } else {
+    if (info._tag === "Some" && info.value.type !== "Directory") {
       files.push(root);
+    } else {
+      dirs.push(root);
     }
   }
   return { roots, dirs, files } satisfies SearchFilter;

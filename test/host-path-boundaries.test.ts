@@ -377,6 +377,51 @@ test("grep enforces directory boundaries on sibling prefix directories", () =>
         expect(parentSearch.text).toContain("projects-extra/public.txt");
         expect(parentSearch.text).not.toContain("PREFIX_NEEDLE_SECRET");
 
+        const missingStoreSibling = `${world.home}/.codex/sessions-extra`;
+        yield* fs.makeDirectory(missingStoreSibling, { recursive: true });
+        yield* fs.writeFileString(
+          `${missingStoreSibling}/public.txt`,
+          "BEFORE_MISSING_SIBLING\nPREFIX_NEEDLE_CODEX\nAFTER_MISSING_SIBLING\n",
+        );
+
+        const closedFile = `${world.home}/.claude/history.jsonl`;
+        const closedFileSibling = `${world.home}/.claude/history.jsonl-extra`;
+        yield* fs.writeFileString(
+          closedFile,
+          "SECRET_HISTORY_BEFORE\nPREFIX_NEEDLE_HISTORY_SECRET\nSECRET_HISTORY_AFTER\n",
+        );
+        yield* fs.writeFileString(
+          closedFileSibling,
+          "PUBLIC_HISTORY_BEFORE\nPREFIX_NEEDLE_HISTORY_PUBLIC\nPUBLIC_HISTORY_AFTER\n",
+        );
+
+        for (const lineNumbers of [false, true]) {
+          const codexContext = yield* chat.grep({
+            pattern: "PREFIX_NEEDLE_CODEX",
+            path: `${world.home}/.codex`,
+            outputMode: "content",
+            context: 1,
+            lineNumbers,
+          });
+          expect(codexContext.text).toContain("sessions-extra/public.txt");
+          expect(codexContext.text).toContain("BEFORE_MISSING_SIBLING");
+          expect(codexContext.text).toContain("PREFIX_NEEDLE_CODEX");
+
+          const historyContext = yield* chat.grep({
+            pattern: "PREFIX_NEEDLE_HISTORY",
+            path: `${world.home}/.claude`,
+            outputMode: "content",
+            context: 1,
+            lineNumbers,
+          });
+          expect(historyContext.text).toContain("history.jsonl-extra");
+          expect(historyContext.text).toContain("PUBLIC_HISTORY_BEFORE");
+          expect(historyContext.text).toContain("PREFIX_NEEDLE_HISTORY_PUBLIC");
+          expect(historyContext.text).not.toContain("SECRET_HISTORY_BEFORE");
+          expect(historyContext.text).not.toContain("PREFIX_NEEDLE_HISTORY_SECRET");
+          expect(historyContext.text).not.toContain("SECRET_HISTORY_AFTER");
+        }
+
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["plain.workflow.ts"],
