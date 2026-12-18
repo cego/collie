@@ -459,7 +459,10 @@ export interface RunRecordsApi {
     entries: ReadonlyArray<UsageEntry>,
     healAgent?: string,
   ) => Effect.Effect<void>;
-  readonly pruneUsageEvents?: (runs: ReadonlyArray<string>) => Effect.Effect<number>;
+  readonly pruneUsageEvents?: (
+    runs: ReadonlyArray<string>,
+    archivedBefore: number,
+  ) => Effect.Effect<number>;
   readonly usageEventsPrunable?: (
     runs: ReadonlyArray<string>,
     limit: number,
@@ -470,7 +473,10 @@ export interface RunRecordsApi {
   ) => Effect.Effect<
     ReadonlyArray<{ readonly run: string; readonly execution: string; readonly bytes: number }>
   >;
-  readonly pruneClusterExecution?: (execution: string) => Effect.Effect<number>;
+  readonly pruneClusterExecution?: (
+    execution: string,
+    archivedBefore: number,
+  ) => Effect.Effect<number>;
   readonly reclaimSpace?: (pages?: number) => Effect.Effect<void>;
 }
 
@@ -1822,12 +1828,23 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                 `;
               }
             }).pipe(sql.withTransaction, Effect.orDie),
-      pruneUsageEvents: (runs) =>
+      pruneUsageEvents: (runs, archivedBefore) =>
         runs.length === 0
           ? Effect.succeed(0)
           : sql
               .withTransaction(
-                sql`DELETE FROM collie_run_usage_events WHERE run IN ${sql.in(runs)}`.pipe(
+                sql`
+                  DELETE FROM collie_run_usage_events
+                  WHERE run IN ${sql.in(runs)}
+                    AND EXISTS (
+                      SELECT 1
+                      FROM collie_runs r
+                      JOIN collie_archive a ON a.task = COALESCE(r.task, r.run)
+                      WHERE r.run = collie_run_usage_events.run
+                        AND a.archived_at IS NOT NULL
+                        AND a.archived_at <= ${archivedBefore}
+                    )
+                `.pipe(
                   Effect.andThen(sql<{ readonly n: number }>`SELECT changes() AS n`),
                   Effect.map(([row]) => row?.n ?? 0),
                 ),
@@ -1908,7 +1925,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               }
               return found;
             }).pipe(Effect.orDie),
-      pruneClusterExecution: (execution) =>
+      pruneClusterExecution: (execution, archivedBefore) =>
         Effect.gen(function* () {
           const tables = yield* sql<{ readonly name: string }>`
             SELECT name FROM sqlite_master
@@ -1921,6 +1938,18 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           const hasReplies = Arr.some(tables, (table) => table.name === "cluster_replies");
           return yield* sql.withTransaction(
             Effect.gen(function* () {
+              const eligible = yield* sql<{ readonly ok: number }>`
+                SELECT 1 AS ok
+                FROM collie_runs r
+                JOIN collie_archive a ON a.task = COALESCE(r.task, r.run)
+                WHERE r.execution = ${execution}
+                  AND a.archived_at IS NOT NULL
+                  AND a.archived_at <= ${archivedBefore}
+                LIMIT 1
+              `;
+              if (eligible.length === 0) {
+                return 0;
+              }
               const pending = yield* sql<{ readonly id: number }>`
                 SELECT id FROM cluster_messages
                 WHERE entity_id = ${execution} AND processed = 0

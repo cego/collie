@@ -41,6 +41,7 @@ import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
 import { actorOf, askerKey, once, readAudit, whoActed } from "./audit";
+import { sha256Hex } from "./attachments";
 import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { executorFor, registerExecutor, registeredKinds } from "./executors";
@@ -969,7 +970,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           operation: "project_create",
           request: by.requestId,
           ...by,
-          asked: description === undefined ? { ...given, name } : { ...given, name, length },
+          asked:
+            description === undefined
+              ? { ...given, name }
+              : { ...given, name, description: sha256Hex(description) },
           result: Schema.Struct({
             project: Schema.String,
             note: Schema.optionalKey(Schema.String),
@@ -3147,7 +3151,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           ...by,
           asked: {
             project: action.project,
-            length,
+            description: sha256Hex(action.text),
             base: action.base ?? null,
             source: action.source ?? null,
           },

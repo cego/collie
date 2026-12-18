@@ -73,23 +73,86 @@ export const readUsageTotals = Effect.fn("UsageLedger.readTotals")(function* (ru
 
 export const readUsage = Effect.fn("UsageLedger.read")(function* (runDir: string) {
   const run = runOfDir(runDir);
-  const rawEvents = yield* RunRecords.use((records) =>
-    records.usageEvents !== undefined ? records.usageEvents(run) : Effect.succeed([]),
-  );
-  if (rawEvents.length > 0) {
-    const entries: Array<UsageEntry> = [];
-    for (const raw of rawEvents) {
-      const parsed = decodeUsage(raw);
-      if (Option.isSome(parsed)) {
-        entries.push(parsed.value);
-      }
+  const [rawEvents, totals] = yield* Effect.all([
+    RunRecords.use((records) =>
+      records.usageEvents !== undefined ? records.usageEvents(run) : Effect.succeed([]),
+    ),
+    RunRecords.use((records) =>
+      records.usageTotals !== undefined ? records.usageTotals(run) : Effect.succeed([]),
+    ),
+  ]);
+  const entries: Array<UsageEntry> = [];
+  for (const raw of rawEvents) {
+    const parsed = decodeUsage(raw);
+    if (Option.isSome(parsed)) {
+      entries.push(parsed.value);
     }
+  }
+  if (totals.length === 0) {
     return entries;
   }
-  const totals = yield* RunRecords.use((records) =>
-    records.usageTotals !== undefined ? records.usageTotals(run) : Effect.succeed([]),
-  );
-  return totals.length > 0 ? summaryEntriesOf(totals) : [];
+  if (entries.length === 0) {
+    return summaryEntriesOf(totals);
+  }
+  const rawByModel = new Map<
+    string,
+    {
+      requests: number;
+      input: number;
+      output: number;
+      cacheRead: number;
+      cacheWrite: number;
+      reasoning: number;
+    }
+  >();
+  for (const entry of entries) {
+    if (entry.what !== "request") {
+      continue;
+    }
+    const model = entry.model ?? "";
+    const acc = rawByModel.get(model) ?? {
+      requests: 0,
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      reasoning: 0,
+    };
+    acc.requests += entry.count ?? 1;
+    acc.input += entry.input ?? 0;
+    acc.output += entry.output ?? 0;
+    acc.cacheRead += entry.cacheRead ?? 0;
+    acc.cacheWrite += entry.cacheCreation ?? 0;
+    acc.reasoning += entry.reasoning ?? 0;
+    rawByModel.set(model, acc);
+  }
+  const prunedTotals: Array<UsageTotalRow> = [];
+  for (const row of totals) {
+    const raw = rawByModel.get(row.model);
+    const remainder: UsageTotalRow =
+      raw === undefined
+        ? row
+        : {
+            ...row,
+            requests: Math.max(0, row.requests - raw.requests),
+            input_tokens: Math.max(0, row.input_tokens - raw.input),
+            output_tokens: Math.max(0, row.output_tokens - raw.output),
+            cache_read_tokens: Math.max(0, row.cache_read_tokens - raw.cacheRead),
+            cache_write_tokens: Math.max(0, row.cache_write_tokens - raw.cacheWrite),
+            reasoning_tokens: Math.max(0, row.reasoning_tokens - raw.reasoning),
+          };
+    if (
+      remainder.requests > 0 ||
+      remainder.input_tokens > 0 ||
+      remainder.output_tokens > 0 ||
+      remainder.cache_read_tokens > 0 ||
+      remainder.cache_write_tokens > 0 ||
+      remainder.reasoning_tokens > 0
+    ) {
+      prunedTotals.push(remainder);
+    }
+  }
+  return prunedTotals.length > 0 ? [...summaryEntriesOf(prunedTotals), ...entries] : entries;
 });
 
 const STATE = "ledger.json";

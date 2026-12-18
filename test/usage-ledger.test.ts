@@ -2,11 +2,13 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Clock, Effect, FileSystem } from "effect";
-import { runEffect } from "./support/effect";
+import { memoryRecords, runEffect } from "./support/effect";
 import { fakeChannel } from "./support/compaction";
 import { runFacts } from "./support/records";
 import { readMetrics } from "../src/metrics";
-import { readUsage, readUsageTotals, recordFrom } from "../src/usage-ledger";
+import { appendUsage, readUsage, readUsageTotals, recordFrom } from "../src/usage-ledger";
+import { CardRows } from "../src/card-rows";
+import { Store } from "../src/store";
 import { usageOf } from "../src/usage-ledger-model";
 import type { Source } from "../src/usage-ledger-model";
 import { sweep, usageLedgerSweeper } from "../src/cleanup";
@@ -300,7 +302,23 @@ test("token ledger totals survive 30-day raw event pruning and readUsage falls b
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
+      const store = yield* Store;
+      const cardRows = yield* CardRows;
       const root = yield* fs.makeTempDirectoryScoped();
+      yield* store.admit({
+        request: "req-r1",
+        run: "r1",
+        workflow: "implement",
+        project: "/project",
+        input: {},
+        provenance: {},
+        options: {},
+        generation: "implement@1",
+        execution: "exec-r1",
+        task: "task-r1",
+        parent: null,
+      });
+      yield* store.accepted("r1");
       yield* recordFrom(
         { dir: root },
         { run: "r1", agent: "build" },
@@ -314,9 +332,8 @@ test("token ledger totals survive 30-day raw event pruning and readUsage falls b
 
       const now = yield* Clock.currentTimeMillis;
       const dayMs = 24 * 60 * 60_000;
-      const archived = new Map<string, Archived>([
-        ["task-r1", { archived: now - 31 * dayMs, revived: null }],
-      ]);
+      yield* cardRows.write([], [], [{ task: "task-r1", at: now - 31 * dayMs }]);
+      const archived = yield* cardRows.archive;
       const report = yield* sweep(
         [
           usageLedgerSweeper({
@@ -335,5 +352,87 @@ test("token ledger totals survive 30-day raw event pruning and readUsage falls b
       ).toEqual([]);
       const after = usageOf(yield* readUsage(`${root}/evidence/r1`));
       expect(after.totals).toEqual(before.totals);
-    }),
+    }).pipe(Effect.provide(memoryRecords)),
+  ));
+
+test("readUsage merges preserved totals with post-prune raw usage events after a pruned Run runs again", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const store = yield* Store;
+      const cardRows = yield* CardRows;
+      const root = yield* fs.makeTempDirectoryScoped();
+      yield* store.admit({
+        request: "req-r1",
+        run: "r1",
+        workflow: "implement",
+        project: "/project",
+        input: {},
+        provenance: {},
+        options: {},
+        generation: "implement@1",
+        execution: "exec-r1",
+        task: "task-r1",
+        parent: null,
+      });
+      yield* store.accepted("r1");
+      yield* recordFrom(
+        { dir: root },
+        { run: "r1", agent: "build" },
+        { harness: "codex", cwd: root, dir: `${root}/controls` },
+        [at("codex.jsonl")],
+      );
+
+      const now = yield* Clock.currentTimeMillis;
+      const dayMs = 24 * 60 * 60_000;
+      yield* cardRows.write([], [], [{ task: "task-r1", at: now - 31 * dayMs }]);
+      const archived = yield* cardRows.archive;
+      yield* sweep(
+        [
+          usageLedgerSweeper({
+            facts: Effect.succeed({
+              archived,
+              runs: [runFacts({ id: "r1", task: "task-r1", state: "succeeded" })],
+            }),
+          }),
+        ],
+        root,
+        "host",
+      );
+      expect(
+        yield* RunRecords.use((records) => records.usageEvents?.("r1") ?? Effect.succeed([])),
+      ).toEqual([]);
+
+      // Steered follow-up turn records new raw events on the same Run after pruning.
+      yield* appendUsage(`${root}/evidence/r1`, {
+        what: "request",
+        key: "post-prune-1",
+        at: "2026-10-01T00:00:00.000Z",
+        agent: "build",
+        session: "s-follow",
+        parent: null,
+        step: "build",
+        harness: "codex",
+        model: "gpt-5.4",
+        effort: null,
+        head: null,
+        input: 100,
+        cacheRead: 400,
+        cacheCreation: 50,
+        output: 200,
+        reasoning: 30,
+      });
+
+      const merged = usageOf(yield* readUsage(`${root}/evidence/r1`));
+      // codex.jsonl (3 reqs, 750 in, 3600 cacheRead, 150 cacheCreation, 600 out, 170 reasoning)
+      // + post-prune-1 (1 req, 100 in, 400 cacheRead, 50 cacheCreation, 200 out, 30 reasoning)
+      expect(merged.totals).toEqual({
+        requests: 4,
+        input: 850,
+        cacheRead: 4000,
+        cacheCreation: 200,
+        output: 800,
+        reasoning: 200,
+      });
+    }).pipe(Effect.provide(memoryRecords)),
   ));

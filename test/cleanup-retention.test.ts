@@ -5,7 +5,15 @@ import { Clock, Effect, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { CardRows } from "../src/card-rows";
 import type { Archived } from "../src/card-rows";
-import { clusterMessagesSweeper, keptVerdicts, retentionSweeper, sweep } from "../src/cleanup";
+import {
+  clusterMessagesSweeper,
+  keptVerdicts,
+  retentionSweeper,
+  sweep,
+  usageLedgerSweeper,
+} from "../src/cleanup";
+import { RunRecords } from "../src/run-records";
+import { appendUsage } from "../src/usage-ledger";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { KeptVerdicts } from "../src/cleanup";
 import { Herdr } from "../src/herdr";
@@ -542,12 +550,18 @@ test("clusterMessagesSweeper prunes terminal Archived Runs > 7d and leaves stopp
         VALUES (11, 1, '{}'), (12, 2, '{}'), (13, 3, '{}'), (14, 4, '{}')
       `;
       const now = yield* Clock.currentTimeMillis;
-      const archived = new Map<string, Archived>([
-        ["task-r-term", { archived: now - 10 * DAY_MS, revived: null }],
-        ["task-r-stop", { archived: now - 10 * DAY_MS, revived: null }],
-        ["task-r-park", { archived: now - 10 * DAY_MS, revived: null }],
-        ["task-r-fresh", { archived: now - 3 * DAY_MS, revived: null }],
-      ]);
+      const cardRows = yield* CardRows;
+      yield* cardRows.write(
+        [],
+        [],
+        [
+          { task: "task-r-term", at: now - 10 * DAY_MS },
+          { task: "task-r-stop", at: now - 10 * DAY_MS },
+          { task: "task-r-park", at: now - 10 * DAY_MS },
+          { task: "task-r-fresh", at: now - 3 * DAY_MS },
+        ],
+      );
+      const archived = yield* cardRows.archive;
       const runs: ReadonlyArray<RunFacts> = [
         runFacts({ id: "r-term", task: "task-r-term", state: "succeeded" }),
         runFacts({ id: "r-stop", task: "task-r-stop", state: "stopped" }),
@@ -576,6 +590,121 @@ test("clusterMessagesSweeper prunes terminal Archived Runs > 7d and leaves stopp
           (row) => row.request_id,
         ),
       ).toEqual([2, 3, 4]);
+    }).pipe(
+      Effect.provide(
+        recordsLayer.pipe(
+          Layer.provideMerge(storeLayer()),
+          Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+          Layer.provide(Reactivity.layer),
+        ),
+      ),
+    ),
+  ));
+
+test("reviving a Run between sweeper discovery and execution skips deleting cluster messages and usage events and reports freed: 0", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const cardRows = yield* CardRows;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS cluster_messages (
+          id INTEGER PRIMARY KEY,
+          entity_type TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          processed BOOLEAN NOT NULL DEFAULT FALSE,
+          request_id INTEGER NOT NULL,
+          payload TEXT
+        )
+      `;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS cluster_replies (
+          id INTEGER PRIMARY KEY,
+          request_id INTEGER NOT NULL,
+          payload TEXT NOT NULL
+        )
+      `;
+      yield* store.admit({
+        request: "req-r-revived",
+        run: "r-revived",
+        workflow: "implement",
+        project: "/project",
+        input: {},
+        provenance: {},
+        options: {},
+        generation: "implement@1",
+        execution: "exec-revived",
+        task: "task-r-revived",
+        parent: null,
+      });
+      yield* store.accepted("r-revived");
+      yield* sql`
+        INSERT INTO cluster_messages (id, entity_type, entity_id, processed, request_id, payload)
+        VALUES (1, 'Workflow/implement@1', 'exec-revived', 1, 1, '{"done":true}')
+      `;
+      yield* sql`
+        INSERT INTO cluster_replies (id, request_id, payload)
+        VALUES (11, 1, '{"ok":true}')
+      `;
+      yield* appendUsage(`${rig.stateDir}/evidence/r-revived`, {
+        what: "request",
+        key: "req-1",
+        at: "2026-09-01T00:00:00.000Z",
+        agent: "build",
+        session: "s1",
+        parent: null,
+        step: "build",
+        harness: "codex",
+        model: "gpt-5",
+        effort: null,
+        head: null,
+        input: 100,
+        cacheRead: 200,
+        cacheCreation: 50,
+        output: 80,
+        reasoning: 10,
+      });
+
+      const now = yield* Clock.currentTimeMillis;
+      yield* cardRows.write([], [], [{ task: "task-r-revived", at: now - 31 * DAY_MS }]);
+      const archived = yield* cardRows.archive;
+      const runs: ReadonlyArray<RunFacts> = [
+        runFacts({ id: "r-revived", task: "task-r-revived", state: "succeeded" }),
+      ];
+
+      const clusterSweeper = clusterMessagesSweeper({
+        facts: Effect.succeed({ archived, runs }),
+      });
+      const usageSweeper = usageLedgerSweeper({
+        facts: Effect.succeed({ archived, runs }),
+      });
+
+      const clusterJudged = yield* clusterSweeper.judge;
+      const usageJudged = yield* usageSweeper.judge;
+      expect(clusterJudged.remove).toHaveLength(1);
+      expect(usageJudged.remove).toHaveLength(1);
+      expect(clusterJudged.remove[0]!.bytes).toBeGreaterThan(0);
+      expect(usageJudged.remove[0]!.bytes).toBeGreaterThan(0);
+
+      // Revive the Run between candidate discovery and execution.
+      yield* cardRows.revive(["task-r-revived"]);
+
+      const clusterOutcome = yield* clusterSweeper.remove(clusterJudged.remove[0]!);
+      const usageOutcome = yield* usageSweeper.remove(usageJudged.remove[0]!);
+
+      expect(clusterOutcome).toEqual({ freed: 0 });
+      expect(usageOutcome).toEqual({ freed: 0 });
+      expect(
+        yield* sql<{ readonly entity_id: string }>`SELECT entity_id FROM cluster_messages`,
+      ).toEqual([{ entity_id: "exec-revived" }]);
+      expect(
+        yield* sql<{ readonly request_id: number }>`SELECT request_id FROM cluster_replies`,
+      ).toEqual([{ request_id: 1 }]);
+      expect(
+        yield* RunRecords.use(
+          (records) => records.usageEvents?.("r-revived") ?? Effect.succeed([]),
+        ),
+      ).toHaveLength(1);
     }).pipe(
       Effect.provide(
         recordsLayer.pipe(

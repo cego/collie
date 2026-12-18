@@ -2367,11 +2367,15 @@ export const clusterMessagesSweeper: (opts: {
       };
     }),
     remove: (item) =>
-      RunRecords.use((records) =>
-        records.pruneClusterExecution !== undefined
-          ? records.pruneClusterExecution(item.target)
-          : Effect.succeed(0),
-      ).pipe(Effect.as({ freed: item.bytes })),
+      Effect.gen(function* () {
+        const cutoff = (yield* Clock.currentTimeMillis) - CLUSTER_KEEP_MS;
+        const deleted = yield* RunRecords.use((records) =>
+          records.pruneClusterExecution !== undefined
+            ? records.pruneClusterExecution(item.target, cutoff)
+            : Effect.succeed(0),
+        );
+        return { freed: deleted > 0 ? item.bytes : 0 };
+      }),
   };
 };
 
@@ -2411,11 +2415,15 @@ export const usageLedgerSweeper: (opts: {
       };
     }),
     remove: (item) =>
-      RunRecords.use((records) =>
-        records.pruneUsageEvents !== undefined
-          ? records.pruneUsageEvents([item.target])
-          : Effect.succeed(0),
-      ).pipe(Effect.as({ freed: item.bytes })),
+      Effect.gen(function* () {
+        const cutoff = (yield* Clock.currentTimeMillis) - USAGE_EVENTS_KEEP_MS;
+        const deleted = yield* RunRecords.use((records) =>
+          records.pruneUsageEvents !== undefined
+            ? records.pruneUsageEvents([item.target], cutoff)
+            : Effect.succeed(0),
+        );
+        return { freed: deleted > 0 ? item.bytes : 0 };
+      }),
   };
 };
 

@@ -7818,6 +7818,9 @@ export const followVerify: <E, R, D>(
         }),
       ),
       Stream.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return Stream.failCause(cause);
+        }
         const taken = check;
         const returned: Stream.Stream<VerifyEventOf, Followed<E, D>> = taken === null ||
         Option.exists(Cause.findErrorOption(cause), Schema.is(HostRefused))
