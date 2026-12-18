@@ -54,6 +54,25 @@ export const judged = (small: Sample, large: Sample) => [
   ]),
 ];
 
+const TIMING_FAILURE = /^(?:host_cpu_ms|first_board_ms|build_p99_ms)\b/;
+
+export const timingOnly = (failures: ReadonlyArray<string>) =>
+  failures.length > 0 && Arr.every(failures, (failure) => TIMING_FAILURE.test(failure));
+
+export const gated = (
+  take: () => { readonly small: Sample; readonly large: Sample },
+  onRetry?: (failures: ReadonlyArray<string>) => void,
+) => {
+  const first = take();
+  const failures = judged(first.small, first.large);
+  if (!timingOnly(failures)) {
+    return { ...first, failures };
+  }
+  onRetry?.(failures);
+  const second = take();
+  return { ...second, failures: judged(second.small, second.large) };
+};
+
 const sampled = (history: number, env: Record<string, string>) => {
   const ran = Bun.spawnSync(
     [process.execPath, `${root}bench/history-size/run.ts`, "--history", String(history)],
@@ -79,9 +98,14 @@ if (import.meta.main) {
     process.exit(2);
   }
   const env = { COLLIE_COSTS_PLANT_HISTORY: values.plant ? "true" : "false" };
-  const small = sampled(1000, env);
-  const large = sampled(10_000, env);
-  const failures = judged(small, large);
+  const { small, large, failures } = gated(
+    () => ({ small: sampled(1000, env), large: sampled(10_000, env) }),
+    (firstFailures) => {
+      for (const failure of firstFailures) {
+        console.error(`history-size gate: confirming timing-only failure (${failure})`);
+      }
+    },
+  );
   console.log(stringifyJson({ small, large, failures }));
   for (const failure of failures) {
     console.error(`history-size gate: ${failure}`);

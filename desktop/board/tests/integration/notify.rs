@@ -131,6 +131,22 @@ fn the_bell_lists_what_was_posted_newest_first_and_opening_it_clears_the_unseen_
 }
 
 #[test]
+fn flooding_notices_keeps_only_the_latest_bounded_bell_history() {
+    use collie_desktop_board::shell::titlebar::BELL_MAX;
+
+    let mut app = App::default();
+    for at in 0..(BELL_MAX + 50) {
+        app.notified(notice(&format!("Parked {at}"), "A body"));
+    }
+    assert_eq!(app.nav.bell.posted.len(), BELL_MAX);
+    assert_eq!(app.nav.bell.posted[0].0.title, "Parked 50");
+    assert_eq!(
+        app.nav.bell.posted.last().unwrap().0.title,
+        format!("Parked {}", BELL_MAX + 49)
+    );
+}
+
+#[test]
 fn many_long_notices_keep_the_bell_list_under_the_bell_inside_the_window() {
     let mut app = App::default();
     let long = "Keep editorial game lists in Content parked: the build could not reach the \

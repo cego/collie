@@ -458,10 +458,30 @@ impl App {
     /// One `flock` item: folded into the Flock, and what the board holds settled against it.
     pub fn apply(&mut self, item: FlockItem) {
         let seen = self.board.focus_seen.borrow().clone();
+        let live_before: Vec<(String, bool)> = self
+            .machines
+            .iter()
+            .map(|m| (m.machine.profile.clone(), self.is_live(m)))
+            .collect();
+        let lost_before: Vec<String> = self.board.flock.lost.keys().map(str::to_string).collect();
         self.pages.machines.heard(&item);
         let was_live = self.record_live();
         let manager = self.scoped_manager().cloned();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
+        let returned: Vec<String> = self
+            .machines
+            .iter()
+            .filter(|m| {
+                let profile = &m.machine.profile;
+                let was_live = live_before
+                    .iter()
+                    .any(|(known, live)| known == profile && *live);
+                let was_lost = lost_before.contains(profile);
+                (self.is_live(m) && !was_live) || (was_lost && !self.board.flock.lost.has(profile))
+            })
+            .map(|m| m.machine.profile.clone())
+            .collect();
+        self.pages.settings.catalogues_returned(&returned);
         self.manager_heard(manager);
         if !was_live && self.record_live() {
             self.route_returned();

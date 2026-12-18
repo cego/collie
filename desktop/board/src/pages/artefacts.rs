@@ -18,7 +18,7 @@ use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance, TextInput,
 };
 use serde_json::json;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const PEEK_BYTES: usize = 2048;
@@ -33,7 +33,11 @@ const ROLES: [&str; 6] = [
 ];
 const ANY_ROLE: &str = "Any role";
 const OTHER_ROLE: &str = "Other role…";
-const STUCK: &str = "A host sent the same page again. Collie stopped loading more.";
+pub const STUCK: &str = "A host sent the same page again. Collie stopped loading more.";
+const TOO_MANY_PAGES: &str = "A host kept sending more pages. Collie stopped loading more.";
+pub const MAX_PAGES: usize = 100;
+pub const TASK_SEARCH_AT_ONCE: usize = 4;
+pub const TASK_SEARCH_MAX: usize = 24;
 
 pub struct Found {
     pub found: FoundArtefact,
@@ -63,7 +67,9 @@ pub struct Artefacts {
     /// The filters the shown results answer.
     shown: Option<ArtefactSearchPayload>,
     task_runs: HashSet<String>,
+    task_queue: VecDeque<(ArtefactSearchPayload, String)>,
     task_searches: usize,
+    task_active: usize,
     task_notes: BTreeSet<String>,
     /// Installations whose host last said it keeps Project artefacts.
     capable: HashSet<String>,
@@ -413,6 +419,16 @@ impl App {
     }
 
     fn seen_pages(&self, asked: ArtefactSearchPayload, machine: String) {
+        self.seen_page(asked, machine, HashSet::new(), 1);
+    }
+
+    fn seen_page(
+        &self,
+        asked: ArtefactSearchPayload,
+        machine: String,
+        mut visited: HashSet<String>,
+        pages: usize,
+    ) {
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -429,14 +445,20 @@ impl App {
                     }
                 };
                 let coverage = run_note(&page, &asked, &machine);
+                let next_cursor = page.next;
                 for one in page.items {
                     let revision = one.item.revision;
                     app.send_seen(one, Some(revision));
                 }
-                if let Some(next) = app.onward(&asked, page.next) {
-                    app.seen_pages(next, machine);
+                let had_next = next_cursor.is_some();
+                let next = app.onward_page(&asked, next_cursor, &mut visited, pages);
+                let stopped = had_next && next.is_none();
+                if let Some(next) = next {
+                    app.seen_page(next, machine.clone(), visited, pages + 1);
                 }
-                if let Some(why) = coverage {
+                if let Some(why) = coverage
+                    && !stopped
+                {
                     app.pages.artefacts.failed =
                         Some(format!("Mark all seen is incomplete. {why}"));
                 }
@@ -460,7 +482,42 @@ impl App {
         })
     }
 
+    fn onward_page(
+        &mut self,
+        asked: &ArtefactSearchPayload,
+        next: Option<String>,
+        visited: &mut HashSet<String>,
+        pages: usize,
+    ) -> Option<ArtefactSearchPayload> {
+        let next = next?;
+        if asked.cursor.as_ref().and_then(Option::as_ref) == Some(&next) || visited.contains(&next)
+        {
+            self.pages.artefacts.failed = Some(STUCK.into());
+            return None;
+        }
+        if pages >= MAX_PAGES {
+            self.pages.artefacts.failed = Some(TOO_MANY_PAGES.into());
+            return None;
+        }
+        visited.insert(next.clone());
+        Some(ArtefactSearchPayload {
+            cursor: Some(Some(next)),
+            ..asked.clone()
+        })
+    }
+
     fn ask_by_task(&self, asked: ArtefactSearchPayload, machine: String, ask: u64) {
+        self.ask_by_task_page(asked, machine, ask, HashSet::new(), 1);
+    }
+
+    fn ask_by_task_page(
+        &self,
+        asked: ArtefactSearchPayload,
+        machine: String,
+        ask: u64,
+        mut visited: HashSet<String>,
+        pages: usize,
+    ) {
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -468,43 +525,86 @@ impl App {
             "artefactSearch",
             asked.clone(),
             move |app: &mut App, answer: Result<FlockArtefacts, _>| {
-                let state = &mut app.pages.artefacts;
-                if state.asks != ask {
+                if app.pages.artefacts.asks != ask {
                     return;
                 }
                 let page = match answer {
                     Ok(page) => page,
                     Err(why) => {
-                        state.task_searches -= 1;
-                        state
+                        app.pages
+                            .artefacts
                             .task_notes
                             .insert(format!("Search on {machine} failed. {why}"));
+                        app.finish_task_search(ask);
                         return;
                     }
                 };
-                if let Some(why) = run_note(&page, &asked, &machine) {
-                    state.task_notes.insert(why);
-                }
-                for one in page.items {
-                    state.keep_found(one);
+                let note = run_note(&page, &asked, &machine);
+                let next_cursor = page.next;
+                {
+                    let state = &mut app.pages.artefacts;
+                    if let Some(why) = note {
+                        state.task_notes.insert(why);
+                    }
+                    for one in page.items {
+                        state.keep_found(one);
+                    }
                 }
                 app.reselect();
-                if let Some(next) = app.onward(&asked, page.next) {
-                    app.ask_by_task(next, machine, ask);
-                } else {
-                    app.pages.artefacts.task_searches -= 1;
+                match app.onward_page(&asked, next_cursor, &mut visited, pages) {
+                    Some(next) => app.ask_by_task_page(next, machine, ask, visited, pages + 1),
+                    None => app.finish_task_search(ask),
                 }
             },
         );
     }
 
+    fn finish_task_search(&mut self, ask: u64) {
+        {
+            let state = &mut self.pages.artefacts;
+            if state.asks != ask {
+                return;
+            }
+            state.task_searches = state.task_searches.saturating_sub(1);
+            state.task_active = state.task_active.saturating_sub(1);
+        }
+        self.start_queued_tasks(ask);
+    }
+
+    fn start_queued_tasks(&mut self, ask: u64) {
+        loop {
+            if self.pages.artefacts.asks != ask {
+                return;
+            }
+            if self.core.is_none() {
+                let state = &mut self.pages.artefacts;
+                state.task_searches = 0;
+                state.task_active = 0;
+                state.task_queue.clear();
+                return;
+            }
+            if self.pages.artefacts.task_active >= TASK_SEARCH_AT_ONCE {
+                return;
+            }
+            let Some((asked, machine)) = self.pages.artefacts.task_queue.pop_front() else {
+                return;
+            };
+            self.pages.artefacts.task_active += 1;
+            self.ask_by_task(asked, machine, ask);
+        }
+    }
+
     fn search_task_names(&mut self, filters: &ArtefactSearchPayload, ask: u64) {
-        self.pages.artefacts.task_runs.clear();
-        self.pages.artefacts.task_notes.clear();
+        let state = &mut self.pages.artefacts;
+        state.task_runs.clear();
+        state.task_notes.clear();
+        state.task_queue.clear();
+        state.task_active = 0;
         let Some(query) = filters.query.as_ref().and_then(Option::as_deref) else {
             return;
         };
-        for placed in model::placed(&self.machines)
+        let mut queued = 0;
+        'placed: for placed in model::placed(&self.machines)
             .into_iter()
             .filter(|p| named(query, &p.task.name))
         {
@@ -517,22 +617,26 @@ impl App {
                 .into_iter()
                 .filter(|run| matches_run(filters, placed.installation, machine, run))
             {
+                if queued >= TASK_SEARCH_MAX {
+                    break 'placed;
+                }
                 let run = format!("{}:{run}", placed.installation);
                 if !self.pages.artefacts.task_runs.insert(run.clone()) {
                     continue;
                 }
+                queued += 1;
                 self.pages.artefacts.task_searches += 1;
-                self.ask_by_task(
+                self.pages.artefacts.task_queue.push_back((
                     ArtefactSearchPayload {
                         query: None,
                         run: Some(Some(run)),
                         ..filters.clone()
                     },
                     machine.to_string(),
-                    ask,
-                );
+                ));
             }
         }
+        self.start_queued_tasks(ask);
     }
 
     fn ask_artefacts(&mut self, asked: ArtefactSearchPayload, more: bool) {
@@ -543,6 +647,8 @@ impl App {
         if !more {
             state.asks += 1;
             state.task_searches = 0;
+            state.task_active = 0;
+            state.task_queue.clear();
         }
         state.searching = true;
         state.failed = None;

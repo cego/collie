@@ -27,13 +27,16 @@ const TOOLBAR_BAND_GAP: f32 = 16.0;
 const ICON_BUTTON: f32 = 24.0;
 
 /// Which toolbar controls show their icon alone, and how wide each usage entry may be.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Fit {
     pub new_task_icon: bool,
     pub switcher_icon: bool,
     pub new_project_icon: bool,
     /// An entry's widest point; zero hides usage entries in the button, keeping its summary.
     pub usage_entry_max: f32,
+    machines: Vec<MachineRow>,
+    entries: Vec<UsageEntry>,
+    waiting: usize,
 }
 
 impl Fit {
@@ -47,13 +50,24 @@ impl Fit {
         let pad = if side.is_open() { TOOLBAR_PAD } else { 80.0 };
         let leading = ICON_BUTTON + 4.0 + crumb_min_width(app, k);
         let budget = toolbar - pad - TOOLBAR_PAD - TOOLBAR_BAND_GAP - leading - 4.0;
-        let entries = app.usage_entries();
+        let machines = rows(app);
+        let live: Vec<String> = machines
+            .iter()
+            .filter(|one| one.state.is_live())
+            .map(|one| one.profile.clone())
+            .collect();
+        let entries = super::usage::usage_entries(
+            &app.pages.usage.machines,
+            &live,
+            app.board.now(),
+            super::usage::zone(),
+        );
         let entry_widths: Vec<f32> = entries
             .iter()
             .map(|entry| rune::text::advance(&entry.text, entry_font(k, entry)))
             .collect();
         let dots = {
-            let n = rows(app).len() as f32;
+            let n = machines.len() as f32;
             if n == 0.0 {
                 0.0
             } else {
@@ -117,12 +131,6 @@ impl Fit {
         let fits = |new_task, switcher, new_project, status: f32| {
             fixed(new_task, switcher, new_project) + status <= budget
         };
-        let mut fit = Fit {
-            new_task_icon: true,
-            switcher_icon: true,
-            new_project_icon: true,
-            usage_entry_max: f32::INFINITY,
-        };
         let folded = window < TOOLBAR_FOLDS;
         let mut candidates = vec![(folded, folded && !rail, false)];
         for one in [
@@ -134,21 +142,30 @@ impl Fit {
                 candidates.push(one);
             }
         }
-        for (new_task, switcher, new_project) in candidates {
-            if fits(new_task, switcher, new_project, status_full) {
-                fit.new_task_icon = new_task;
-                fit.switcher_icon = switcher;
-                fit.new_project_icon = new_project;
-                return fit;
+        let (new_task_icon, switcher_icon, new_project_icon, usage_entry_max) = 'fit: {
+            for (new_task, switcher, new_project) in candidates {
+                if fits(new_task, switcher, new_project, status_full) {
+                    break 'fit (new_task, switcher, new_project, f32::INFINITY);
+                }
             }
-        }
-        let room = budget - fixed(true, true, true) - (20.0 + dots) - entries.len() as f32 * 6.0;
-        fit.usage_entry_max = if entries.is_empty() || room <= 0.0 {
-            0.0
-        } else {
-            room / entries.len() as f32
+            let room =
+                budget - fixed(true, true, true) - (20.0 + dots) - entries.len() as f32 * 6.0;
+            let usage_entry_max = if entries.is_empty() || room <= 0.0 {
+                0.0
+            } else {
+                room / entries.len() as f32
+            };
+            (true, true, true, usage_entry_max)
         };
-        fit
+        Fit {
+            new_task_icon,
+            switcher_icon,
+            new_project_icon,
+            usage_entry_max,
+            machines,
+            entries,
+            waiting,
+        }
     }
 }
 
@@ -158,6 +175,8 @@ fn entry_font(k: &Kit, entry: &UsageEntry) -> TextStyle {
         _ => k.ty.ui,
     }
 }
+
+pub const BELL_MAX: usize = 100;
 
 /// What Desktop posted this session, oldest first with when it came, kept only in memory.
 #[derive(Default)]
@@ -279,6 +298,10 @@ impl App {
     pub fn notified(&mut self, notice: Notice) {
         let at = self.board.now();
         self.nav.bell.posted.push((notice, at));
+        if self.nav.bell.posted.len() > BELL_MAX {
+            let old = self.nav.bell.posted.len() - BELL_MAX;
+            self.nav.bell.posted.drain(..old);
+        }
         self.nav.bell.unseen = true;
     }
 
@@ -847,12 +870,12 @@ fn window_line(k: &Kit, window: &WindowView) -> El {
 /// One button for the Flock and usage: a glyph for each Machine's reach and each account's busiest
 /// window, opening a popover with each Machine's reach and each account's windows.
 pub fn status_button(app: &App, k: &Kit, fit: &Fit, layer: &mut Vec<El>) -> El {
-    let machines = rows(app);
-    let (reached, _) = reach(&machines);
-    let entries = app.usage_entries();
+    let machines = &fit.machines;
+    let entries = &fit.entries;
+    let (reached, _) = reach(machines);
     let mut shown = row().gap(6.0).center_y().a11y_hidden();
     let mut dots = row().gap(3.0).center_y();
-    for one in &machines {
+    for one in machines {
         let state = reach_status(&one.state);
         dots = dots.child(
             glyph(state, 10.0, k)
@@ -861,7 +884,7 @@ pub fn status_button(app: &App, k: &Kit, fit: &Fit, layer: &mut Vec<El>) -> El {
         );
     }
     shown = shown.child(dots);
-    for entry in &entries {
+    for entry in entries {
         if fit.usage_entry_max <= 0.0 {
             break;
         }
@@ -908,6 +931,22 @@ pub fn status_button(app: &App, k: &Kit, fit: &Fit, layer: &mut Vec<El>) -> El {
         button = button.help(titles.join("\n"));
     }
     let close = |app: &mut App| app.nav.status_open = false;
+    let popover = Popover::new("status-popover")
+        .label("Flock and usage")
+        .trigger(button)
+        .open(open)
+        .on_close(close);
+    match status_body(app, k, fit) {
+        Some(body) => popover.child(body).build(k, layer),
+        None => popover.build(k, layer),
+    }
+}
+
+fn status_body(app: &App, k: &Kit, fit: &Fit) -> Option<El> {
+    if !app.nav.status_open {
+        return None;
+    }
+    let machines = &fit.machines;
     let to = |page: Page| {
         move |app: &mut App| {
             app.nav.status_open = false;
@@ -945,7 +984,7 @@ pub fn status_button(app: &App, k: &Kit, fit: &Fit, layer: &mut Vec<El>) -> El {
                     .key("status-machines"),
             ),
     );
-    for one in &machines {
+    for one in machines {
         body = body.child(machine_line(one, k));
     }
     for section in &usage.sections {
@@ -974,13 +1013,7 @@ pub fn status_button(app: &App, k: &Kit, fit: &Fit, layer: &mut Vec<El>) -> El {
             .build(k)
             .key("status-usage"),
     );
-    Popover::new("status-popover")
-        .label("Flock and usage")
-        .trigger(button)
-        .open(open)
-        .on_close(close)
-        .child(body)
-        .build(k, layer)
+    Some(body)
 }
 
 /// The notifications Desktop posted this session, newest first, with a dot while some are unseen.
@@ -1019,6 +1052,23 @@ pub fn bell(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if bell.open {
         trigger = trigger.fill(k.c.pressed);
     }
+    let popover = Popover::new("bell-popover")
+        .label("Notifications")
+        .placement(rune_kit::Placement::BottomEnd)
+        .trigger(trigger)
+        .open(bell.open)
+        .on_close(|app: &mut App| app.nav.bell.open = false);
+    match bell_body(app, k) {
+        Some(body) => popover.child(body).build(k, layer),
+        None => popover.build(k, layer),
+    }
+}
+
+fn bell_body(app: &App, k: &Kit) -> Option<El> {
+    if !app.nav.bell.open {
+        return None;
+    }
+    let bell = &app.nav.bell;
     let now = app.board.now();
     let mut list = col().key("bell-list").role("list").w_full().gap(2.0);
     for (i, (notice, at)) in bell.posted.iter().rev().enumerate() {
@@ -1072,46 +1122,40 @@ pub fn bell(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .py(8.0),
         );
     }
-    let body = col()
-        .w(296.0)
-        .shrink()
-        .min_h(0.0)
-        .gap(4.0)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .px(8.0)
-                .child(
-                    text("Notifications")
-                        .role("heading")
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_strong)
-                        .grow(1.0),
-                )
-                .child(
-                    Button::new("Choose what notifies")
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .on_press(App::choose_what_notifies)
-                        .build(k)
-                        .key("bell-choose"),
-                ),
-        )
-        .child(rune_kit::popover::fit_scroll(list));
-    Popover::new("bell-popover")
-        .label("Notifications")
-        .placement(rune_kit::Placement::BottomEnd)
-        .trigger(trigger)
-        .open(bell.open)
-        .on_close(|app: &mut App| app.nav.bell.open = false)
-        .child(body)
-        .build(k, layer)
+    Some(
+        col()
+            .w(296.0)
+            .shrink()
+            .min_h(0.0)
+            .gap(4.0)
+            .child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .px(8.0)
+                    .child(
+                        text("Notifications")
+                            .role("heading")
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_strong)
+                            .grow(1.0),
+                    )
+                    .child(
+                        Button::new("Choose what notifies")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(App::choose_what_notifies)
+                            .build(k)
+                            .key("bell-choose"),
+                    ),
+            )
+            .child(rune_kit::popover::fit_scroll(list)),
+    )
 }
 
 /// Shows or hides the chat, with the count of decisions that wait.
-pub fn chat_toggle(app: &App, k: &Kit) -> El {
-    let waiting = app.decisions_waiting();
+pub fn chat_toggle(app: &App, k: &Kit, fit: &Fit) -> El {
+    let waiting = fit.waiting;
     let mut said = if app.chat.popped {
         "Show the chat's window"
     } else if app.nav.chat.is_open() {
@@ -1169,4 +1213,62 @@ pub fn chat_toggle(app: &App, k: &Kit) -> El {
         toggle = toggle.fill(k.c.pressed);
     }
     toggle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::model::Shown;
+    use collie_desktop_protocol::generated::Machine;
+
+    #[test]
+    fn closed_bell_and_status_popovers_build_no_body() {
+        let k = collie_desktop_theme::kit(true);
+        let mut app = App::default();
+        app.notified(Notice {
+            title: "Build finished".into(),
+            body: "r1 is ready".into(),
+            silent: false,
+        });
+        app.machines.push(Shown {
+            machine: Machine {
+                installation: "build-install".into(),
+                profile: "build".into(),
+                name: "Build box".into(),
+                target: None,
+                route: None,
+            },
+            herds: Vec::new(),
+            cards: Vec::new(),
+            projects: Vec::new(),
+            suggestions: Vec::new(),
+            as_of: None,
+            build: None,
+            development: None,
+            protocol: None,
+            files: false,
+            task_chat_text: false,
+        });
+        let fit = Fit::of(&app, k, 1280.0, false);
+
+        let mut bell_layer = Vec::new();
+        let _ = bell(&app, k, &mut bell_layer);
+        assert!(bell_layer.is_empty());
+        assert!(bell_body(&app, k).is_none());
+
+        let mut status_layer = Vec::new();
+        let _ = status_button(&app, k, &fit, &mut status_layer);
+        assert!(status_layer.is_empty());
+        assert!(status_body(&app, k, &fit).is_none());
+
+        app.nav.bell.open = true;
+        let _ = bell(&app, k, &mut bell_layer);
+        assert!(!bell_layer.is_empty());
+        assert!(bell_body(&app, k).is_some());
+
+        app.nav.status_open = true;
+        let _ = status_button(&app, k, &fit, &mut status_layer);
+        assert!(!status_layer.is_empty());
+        assert!(status_body(&app, k, &fit).is_some());
+    }
 }

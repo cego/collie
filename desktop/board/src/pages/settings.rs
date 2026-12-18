@@ -76,6 +76,7 @@ pub struct Settings {
     pub slack_said: Option<Result<String, String>>,
     pub catalogues: Vec<CataloguesSuccessItem>,
     pub catalogue_problem: Option<String>,
+    catalogues_attempted: BTreeSet<String>,
     pub connections: Vec<ConnectionReadingsSuccessItem>,
     pub connections_trouble: Option<String>,
     pub connections_reading: bool,
@@ -340,6 +341,28 @@ impl Settings {
         self.saved.remove(id);
     }
 
+    pub(crate) fn catalogues_returned(&mut self, profiles: &[String]) {
+        if profiles.is_empty() {
+            return;
+        }
+        for profile in profiles {
+            self.catalogues_attempted.remove(profile);
+        }
+        self.catalogue_problem = None;
+    }
+
+    pub(crate) fn catalogues_attempted(&self, profile: &str) -> bool {
+        self.catalogues_attempted.contains(profile)
+    }
+
+    pub(crate) fn catalogue_trouble(&self, profile: &str) -> bool {
+        self.catalogue_problem.is_some()
+            || !self
+                .catalogues
+                .iter()
+                .any(|r| r.profile == profile && r.problem.is_none() && !r.catalogues.is_empty())
+    }
+
     /// Puts a row's draft back to its value, keeping the field's focus.
     pub fn revert(&mut self, row: &Row) {
         let id = row.id();
@@ -388,10 +411,19 @@ fn profiles(app: &App) -> Vec<String> {
 }
 
 pub fn refresh_catalogues(app: &mut App) {
+    if app.pages.settings.reading_catalogues {
+        return;
+    }
     let Some(core) = app.core.clone() else {
         return;
     };
+    let attempted: Vec<String> = app
+        .machines
+        .iter()
+        .map(|m| m.machine.profile.clone())
+        .collect();
     let page = &mut app.pages.settings;
+    page.catalogues_attempted.extend(attempted);
     page.reading_catalogues = true;
     page.asked_catalogues += 1;
     let asked = page.asked_catalogues;
@@ -425,6 +457,13 @@ pub fn refresh_catalogues(app: &mut App) {
             }
         },
     );
+}
+
+pub fn retry_catalogues(app: &mut App) {
+    let page = &mut app.pages.settings;
+    page.catalogues_attempted.clear();
+    page.catalogue_problem = None;
+    refresh_catalogues(app);
 }
 
 /// An onboarding that moved on, such as Linear's setup ending, may have connected something.

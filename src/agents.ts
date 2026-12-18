@@ -4147,12 +4147,15 @@ const makeAgents: (
             status !== null &&
             isSettled(status) &&
             (yield* unasked) &&
-            (yield* may) &&
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
+            (yield* may) &&
             // WARNING: an Output already written needs no confirming read from core.
             (yield* absent) &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
+            (yield* settled) &&
+            // WARNING: `settled` can span a stop whose carry-on refreshes the turn baseline.
+            (yield* may) &&
             (yield* settled) &&
             // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
             (yield* absent)

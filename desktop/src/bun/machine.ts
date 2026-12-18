@@ -175,9 +175,18 @@ const failedSaying: (reason: string) => RouteFailure = (reason) =>
 
 const NOT_FOUND = 127;
 
-const afterReady = (from: ReadableStream<Uint8Array>, onReady: () => void) => {
+export const MAX_PRE_READY_BYTES = 64 * 1024;
+
+export const afterReady = (
+  from: ReadableStream<Uint8Array>,
+  onReady: () => void,
+  maxBytes = MAX_PRE_READY_BYTES,
+  onError?: (error: Error) => void,
+) => {
   const marker = new TextEncoder().encode(`${BRIDGE_READY}\n`);
+  const carry = marker.length - 1;
   let seen = Buffer.alloc(0);
+  let buffered = 0;
   let ready = false;
   return from.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>(
@@ -187,17 +196,40 @@ const afterReady = (from: ReadableStream<Uint8Array>, onReady: () => void) => {
             return out.enqueue(chunk);
           }
           // WARNING: searched as bytes, so a character split across chunks reaches the host whole.
-          seen = Buffer.concat([seen, chunk]);
-          const at = seen.indexOf(marker);
-          if (at === -1) {
+          const allowed = Math.max(0, maxBytes - buffered) + marker.length;
+          const head = chunk.byteLength > allowed ? chunk.subarray(0, allowed) : chunk;
+          const window = seen.length === 0 ? Buffer.from(head) : Buffer.concat([seen, head]);
+          const at = window.indexOf(marker);
+          if (at !== -1) {
+            const preReadyBytes = buffered + at - seen.length;
+            if (preReadyBytes <= maxBytes) {
+              ready = true;
+              const chunkOffset = at - seen.length + marker.length;
+              const rest = Buffer.from(chunk.subarray(chunkOffset));
+              seen = Buffer.alloc(0);
+              buffered = 0;
+              onReady();
+              if (rest.length > 0) {
+                out.enqueue(rest);
+              }
+              return;
+            }
+          }
+          buffered += chunk.byteLength;
+          if (buffered > maxBytes) {
+            seen = Buffer.alloc(0);
+            buffered = 0;
+            const error = new Error(`bridge stdout exceeded ${maxBytes} bytes before ready marker`);
+            onError?.(error);
+            out.error(error);
             return;
           }
-          ready = true;
-          onReady();
-          const rest = seen.subarray(at + marker.length);
-          if (rest.length > 0) {
-            out.enqueue(rest);
-          }
+          seen =
+            window.length > carry ? Buffer.from(window.subarray(window.length - carry)) : window;
+        },
+        flush: () => {
+          seen = Buffer.alloc(0);
+          buffered = 0;
         },
       },
       undefined,
@@ -243,10 +275,15 @@ export const openBridge = Effect.fn("Desktop.openBridge")(function* (
     ),
   );
   const ready = Promise.withResolvers<void>();
-  const readable = afterReady(child.stdout, () => {
-    isReady = true;
-    ready.resolve();
-  });
+  const readable = afterReady(
+    child.stdout,
+    () => {
+      isReady = true;
+      ready.resolve();
+    },
+    MAX_PRE_READY_BYTES,
+    (error) => ready.reject(error),
+  );
   const ended = Effect.promise(() => child.exited).pipe(
     Effect.flatMap((code) => {
       const reason = said() || `${CommandLine.display(command)} exited ${code}`;
@@ -256,7 +293,10 @@ export const openBridge = Effect.fn("Desktop.openBridge")(function* (
     }),
   );
   const started = Effect.raceFirst(
-    Effect.promise(() => ready.promise),
+    Effect.tryPromise({
+      try: () => ready.promise,
+      catch: (error) => unreachable(error instanceof Error ? error.message : String(error)),
+    }),
     ended,
   );
   // WARNING: the client starts after this: its pings would time out a bridge still starting.
