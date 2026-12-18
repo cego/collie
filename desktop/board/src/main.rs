@@ -411,10 +411,12 @@ fn main() {
     }
     collie_desktop_protocol::log::start();
     let staging = update_at_launch();
-    let env: Vec<(&str, &std::ffi::OsStr)> = staging
+    let evidence_root = collie_desktop_board::record::evidence::aside_root();
+    let mut env: Vec<(&str, &std::ffi::OsStr)> = staging
         .iter()
         .map(|(name, value)| (*name, value.as_os_str()))
         .collect();
+    env.push(("COLLIE_DESKTOP_EVIDENCE_DIR", evidence_root.as_os_str()));
     let core = Core::start_with(&env);
     let client = core.client.clone();
 
