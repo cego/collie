@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Option, Order, Schema } from "effect";
+import { Duration, Option, Order, Schema } from "effect";
 import { epochMs } from "./time";
 import type { Metric } from "./metrics";
 
@@ -48,6 +48,8 @@ export const UsageEntry = Schema.Union([
     effort: Schema.NullOr(Schema.String),
     head: Schema.NullOr(Schema.String),
     count: Schema.optionalKey(Schema.Int),
+    cacheCreation5m: Schema.optionalKey(Count),
+    cacheCreation1h: Schema.optionalKey(Count),
     ...CategoryFields,
   }),
   Schema.Struct({ what: Happening, ...Keys, chars: Count }),
@@ -81,6 +83,8 @@ export interface Request extends Categories {
   readonly session: string;
   readonly parent: string | null;
   readonly model: string | null;
+  readonly cacheCreation5m?: Count;
+  readonly cacheCreation1h?: Count;
 }
 
 export interface Event {
@@ -142,6 +146,11 @@ const stemOf = (path: string) => Str.replace(/\.jsonl$/, "")(Str.split(path, "/"
 
 const msOf = (iso: string | undefined) => (iso === undefined ? Number.NaN : epochMs(iso));
 
+const CacheCreationBreakdown = Schema.Struct({
+  ephemeral_5m_input_tokens: Schema.optionalKey(Count),
+  ephemeral_1h_input_tokens: Schema.optionalKey(Count),
+});
+
 const ClaudeLine = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -161,6 +170,7 @@ const ClaudeLine = Schema.decodeUnknownOption(
             Schema.Struct({
               input_tokens: Schema.optionalKey(Count),
               cache_creation_input_tokens: Schema.optionalKey(Count),
+              cache_creation: Schema.optionalKey(Schema.NullOr(CacheCreationBreakdown)),
               cache_read_input_tokens: Schema.optionalKey(Count),
               output_tokens: Schema.optionalKey(Count),
               output_tokens_details: Schema.optionalKey(
@@ -210,6 +220,8 @@ const readClaude = (text: string, source: Source) => {
         input: usage.input_tokens ?? null,
         cacheRead: usage.cache_read_input_tokens ?? null,
         cacheCreation: usage.cache_creation_input_tokens ?? null,
+        cacheCreation5m: usage.cache_creation?.ephemeral_5m_input_tokens ?? null,
+        cacheCreation1h: usage.cache_creation?.ephemeral_1h_input_tokens ?? null,
         output: usage.output_tokens ?? null,
         reasoning: usage.output_tokens_details?.thinking_tokens ?? null,
       });
@@ -333,6 +345,8 @@ const readCodex = (text: string, source: Source) => {
         input: usage.input_tokens - cached - (written ?? 0),
         cacheRead: usage.cached_input_tokens ?? null,
         cacheCreation: written,
+        cacheCreation5m: null,
+        cacheCreation1h: null,
         output: usage.output_tokens,
         reasoning: usage.reasoning_output_tokens ?? null,
       });
@@ -402,6 +416,7 @@ const PiLine = Schema.decodeUnknownOption(
               output: Schema.Finite,
               cacheRead: Schema.optionalKey(Schema.Finite),
               cacheWrite: Schema.optionalKey(Schema.Finite),
+              cache_creation: Schema.optionalKey(Schema.NullOr(CacheCreationBreakdown)),
               reasoning: Schema.optionalKey(Schema.Finite),
             }),
           ),
@@ -440,6 +455,8 @@ const readPi = (text: string, source: Source) => {
         input: usage.input,
         cacheRead: usage.cacheRead ?? null,
         cacheCreation: usage.cacheWrite ?? null,
+        cacheCreation5m: usage.cache_creation?.ephemeral_5m_input_tokens ?? null,
+        cacheCreation1h: usage.cache_creation?.ephemeral_1h_input_tokens ?? null,
         output: usage.output,
         reasoning: usage.reasoning ?? null,
       });
@@ -484,7 +501,12 @@ const OpenCodeLine = Schema.decodeUnknownOption(
                 output: Schema.Finite,
                 reasoning: Schema.optionalKey(Schema.Finite),
                 cache: Schema.optionalKey(
-                  Schema.Struct({ read: Schema.Finite, write: Schema.Finite }),
+                  Schema.Struct({
+                    read: Schema.Finite,
+                    write: Schema.Finite,
+                    ephemeral_5m_input_tokens: Schema.optionalKey(Count),
+                    ephemeral_1h_input_tokens: Schema.optionalKey(Count),
+                  }),
                 ),
               }),
             ),
@@ -533,6 +555,8 @@ const readOpenCode = (text: string) => {
         input: tokens.input,
         cacheRead: tokens.cache?.read ?? null,
         cacheCreation: tokens.cache?.write ?? null,
+        cacheCreation5m: tokens.cache?.ephemeral_5m_input_tokens ?? null,
+        cacheCreation1h: tokens.cache?.ephemeral_1h_input_tokens ?? null,
         output: tokens.output + (reasoning ?? 0),
         reasoning,
       });
@@ -598,6 +622,8 @@ const readAntigravity = (text: string, source: Source) => {
         input: one.input_tokens,
         cacheRead: one.cache_read_tokens ?? null,
         cacheCreation: null,
+        cacheCreation5m: null,
+        cacheCreation1h: null,
         output: one.output_tokens ?? null,
         reasoning: null,
       });
@@ -641,15 +667,61 @@ export const contextOf: (one: Categories) => Count = (one) =>
     sum === null ? part : sum + (part ?? 0),
   );
 
-const mergeRequest: (kept: RequestEntry, more: RequestEntry) => RequestEntry = (kept, more) => ({
-  ...kept,
-  input: larger(kept.input, more.input),
-  cacheRead: larger(kept.cacheRead, more.cacheRead),
-  cacheCreation: larger(kept.cacheCreation, more.cacheCreation),
-  output: larger(kept.output, more.output),
-  reasoning: larger(kept.reasoning, more.reasoning),
-  model: kept.model ?? more.model,
-});
+const mergeRequest: (kept: RequestEntry, more: RequestEntry) => RequestEntry = (kept, more) => {
+  const cacheCreation5m = larger(kept.cacheCreation5m ?? null, more.cacheCreation5m ?? null);
+  const cacheCreation1h = larger(kept.cacheCreation1h ?? null, more.cacheCreation1h ?? null);
+  return {
+    ...kept,
+    input: larger(kept.input, more.input),
+    cacheRead: larger(kept.cacheRead, more.cacheRead),
+    cacheCreation: larger(kept.cacheCreation, more.cacheCreation),
+    ...(cacheCreation5m !== null && { cacheCreation5m }),
+    ...(cacheCreation1h !== null && { cacheCreation1h }),
+    output: larger(kept.output, more.output),
+    reasoning: larger(kept.reasoning, more.reasoning),
+    model: kept.model ?? more.model,
+  };
+};
+
+export type CacheTelemetrySample = Pick<
+  Request,
+  "at" | "cacheRead" | "cacheCreation" | "cacheCreation5m" | "cacheCreation1h"
+>;
+
+const FIVE_MINUTES_MS = 5 * 60 * 1000;
+
+export function observedCacheTtlOf(requests: ReadonlyArray<CacheTelemetrySample>) {
+  for (let i = requests.length - 1; i >= 0; i -= 1) {
+    const one = requests[i]!;
+    const h1 = one.cacheCreation1h ?? 0;
+    const m5 = one.cacheCreation5m ?? 0;
+    if (h1 > 0 && h1 >= m5) {
+      const returned: Duration.Duration | null = Duration.hours(1);
+      return returned;
+    }
+    if (m5 > 0) {
+      const returned: Duration.Duration | null = Duration.minutes(5);
+      return returned;
+    }
+  }
+  const timed = Arr.sort(
+    Arr.filter(requests, (one) => Number.isFinite(one.at)),
+    Order.mapInput(Order.Number, (one: CacheTelemetrySample) => one.at),
+  );
+  for (let i = timed.length - 1; i >= 1; i -= 1) {
+    const prev = timed[i - 1]!;
+    const curr = timed[i]!;
+    const gap = curr.at - prev.at;
+    const read = curr.cacheRead ?? 0;
+    const written = curr.cacheCreation ?? 0;
+    if (gap > FIVE_MINUTES_MS && read > 0 && read > written) {
+      const returned: Duration.Duration | null = Duration.hours(1);
+      return returned;
+    }
+  }
+  const returned: Duration.Duration | null = null;
+  return returned;
+}
 
 export interface Ledger {
   readonly requests: ReadonlyMap<string, RequestEntry>;
@@ -691,6 +763,8 @@ export const usageEntryChanged = (kept: UsageEntry, merged: UsageEntry) => {
       merged.input !== kept.input ||
       merged.cacheRead !== kept.cacheRead ||
       merged.cacheCreation !== kept.cacheCreation ||
+      (merged.cacheCreation5m ?? null) !== (kept.cacheCreation5m ?? null) ||
+      (merged.cacheCreation1h ?? null) !== (kept.cacheCreation1h ?? null) ||
       merged.output !== kept.output ||
       merged.reasoning !== kept.reasoning ||
       merged.model !== kept.model
@@ -755,9 +829,13 @@ export const adds = (ledger: Ledger, entry: UsageEntry) => {
       return true;
     }
     const merged = mergeRequest(kept, entry);
-    return Arr.some(
-      ["input", "cacheRead", "cacheCreation", "output", "reasoning"] as const,
-      (field) => merged[field] !== kept[field],
+    return (
+      Arr.some(
+        ["input", "cacheRead", "cacheCreation", "output", "reasoning"] as const,
+        (field) => merged[field] !== kept[field],
+      ) ||
+      (merged.cacheCreation5m ?? null) !== (kept.cacheCreation5m ?? null) ||
+      (merged.cacheCreation1h ?? null) !== (kept.cacheCreation1h ?? null)
     );
   }
   const kept = ledger.happenings.get(happeningKey(entry));

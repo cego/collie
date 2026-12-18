@@ -169,7 +169,7 @@ import { connectPeer } from "./host";
 import { clearOverride, collieOwnRefusal, err, revisionOf, workspaceNamed } from "./operations";
 import type { Failure, OpResult } from "./operations";
 import { Herdr, TASK_CHAT_LABEL } from "./herdr";
-import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
+import { CLAUDE_CHAT_MODEL, taskChatLaunch, writeTaskChatSession } from "./chat";
 import { ownCheckout, taskContext } from "./task-chat";
 import { defaultBase, shell } from "./inputs";
 import { readTaskContext } from "./task-record";
@@ -5119,11 +5119,40 @@ const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function
   return at;
 });
 
+const compactColdStartContext = (
+  task: string,
+  read: Awaited<Effect.Success<ReturnType<typeof readTaskContext>>>,
+  openThread: string,
+) => {
+  const parts: Array<string> = [
+    `Cold-started fresh Task chat for ${task} (prior session past warm prompt-cache window).`,
+  ];
+  const specText = read?.current?.text ?? "";
+  if (Str.trim(specText) !== "") {
+    parts.push(`## Task Spec (rev ${read?.current?.revision ?? 0})\n${Str.trim(specText)}`);
+  }
+  const decisions = Arr.filter(read?.activity.posts ?? [], (post) => post.kind === "decision");
+  if (decisions.length > 0) {
+    parts.push(
+      `## Decisions\n${Arr.join(
+        Arr.map(decisions, (one) => `- [${one.id}] ${one.text}`),
+        "\n",
+      )}`,
+    );
+  }
+  parts.push(`## Open Thread\n${openThread}`);
+  return Arr.join(parts, "\n\n");
+};
+
 // WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
 export const openTaskChat = (
   env: PluginEnv,
   task: string,
   where: { readonly root: string } | { readonly source: string } | null,
+  reopen?: {
+    readonly resumeSession?: string;
+    readonly compactThreadContext?: string;
+  },
 ) =>
   openingChat(task).withPermits(1)(
     Effect.gen(function* () {
@@ -5157,18 +5186,24 @@ export const openTaskChat = (
               ),
             )
           : undefined);
+      const read = yield* readTaskContext({ task, stateDir: env.stateDir });
+      const context =
+        reopen?.compactThreadContext !== undefined
+          ? compactColdStartContext(task, read, reopen.compactThreadContext)
+          : taskContext({
+              id: task,
+              machine: undefined,
+              task: yield* CardRows.use((rows) => rows.viewOf(task)),
+              read,
+              kept: undefined,
+              now: yield* Clock.currentTimeMillis,
+            });
       const launch = yield* taskChatLaunch({
         env,
         task,
-        context: taskContext({
-          id: task,
-          machine: undefined,
-          task: yield* CardRows.use((rows) => rows.viewOf(task)),
-          read: yield* readTaskContext({ task, stateDir: env.stateDir }),
-          kept: undefined,
-          now: yield* Clock.currentTimeMillis,
-        }),
+        context,
         checkout,
+        ...(reopen?.resumeSession !== undefined && { resumeSession: reopen.resumeSession }),
       });
       const terminal = `${task}-chat`;
       yield* herdr.agentLaunch({
@@ -5178,6 +5213,13 @@ export const openTaskChat = (
         env: launch.serverEnv,
         labels: { [TASK_CHAT_LABEL]: task, harness: launch.harness, model: launch.model },
       });
+      yield* writeTaskChatSession(env.stateDir, task, {
+        session: launch.session,
+        harness: launch.harness,
+        model: launch.model,
+        cwd: launch.cwd,
+        lastActiveAt: yield* nowIso,
+      }).pipe(Effect.ignore);
       return answer(terminal, launch.harness, launch.model);
     }),
   );

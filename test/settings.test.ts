@@ -253,6 +253,7 @@ describe("Each setting explains itself", () => {
       "idle_close_ms",
       "agent_profile",
       "claude_subagents",
+      "cache_ttl",
     ],
     Runs: [
       "worktrees_directory",

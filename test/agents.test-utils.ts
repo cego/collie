@@ -10734,7 +10734,7 @@ export const register = (share: number) => {
           expect(settings.permissions).toEqual({ deny: ["Agent"] });
           expect(settings.autoMode).toBeDefined();
           expect(settings.disableClaudeAiConnectors).toBe(true);
-          expect(settings.promptCacheTtl).toBeUndefined();
+          expect(settings.promptCacheTtl).toBe("1h");
           if (compactAtTokens > 0) {
             expect(settings.statusLine).toBeDefined();
             expect(settings.hooks).toBeDefined();

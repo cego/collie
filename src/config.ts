@@ -6,6 +6,7 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { Data, Effect, FileSystem, Option, Path, Schema } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
+import { parseCacheTtl } from "./cache-ttl-model";
 import { isHostName } from "./gitlab-token";
 import { permissionsAsWritten } from "./harness";
 import { byKey, latestEdits } from "./flock-settings";
@@ -404,6 +405,12 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
         ? raw.gitlab_host
         : FALLBACK_DEFAULTS.gitlabHost,
     agentProfile: isString(raw.agent_profile) ? raw.agent_profile : FALLBACK_DEFAULTS.agentProfile,
+    cacheTtl: isString(raw.cache_ttl)
+      ? (() => {
+          const parsed = parseCacheTtl(raw.cache_ttl);
+          return "policy" in parsed ? parsed.policy : FALLBACK_DEFAULTS.cacheTtl;
+        })()
+      : FALLBACK_DEFAULTS.cacheTtl,
   };
   if (isString(raw.effort)) {
     defaults.effort = raw.effort;

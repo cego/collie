@@ -122,7 +122,7 @@ import {
 import type { ThreadActor } from "./collaboration-model";
 import { promptManager, promptTaskChat } from "./dispatcher";
 import { managerTerminal } from "./manager";
-import { wakeManagerDetailed } from "./manager-wake";
+import { managerWarmWindowMs, wakeManagerDetailed } from "./manager-wake";
 import {
   EntryError,
   REFUSED_INPUT,
@@ -171,7 +171,15 @@ import { REQUESTABLE } from "./outcome";
 import { OutcomeRecords, outcomeRecordsOf } from "./outcomes";
 import { trialRecordsOf } from "./trial";
 import { TrialRecords } from "./trial-model";
-import { descendantsOf, UsageEntry } from "./usage-ledger-model";
+import { descendantsOf, observedCacheTtlOf, readSource, UsageEntry } from "./usage-ledger-model";
+import { resolveEffectiveCacheTtl } from "./cache-ttl";
+import {
+  decideTaskChatReopen,
+  mergeCacheTtlPolicies,
+  readCacheTtlConfig,
+  readSmallTranscriptBytesConfig,
+} from "./cache-ttl-model";
+import { readTaskChatSession, taskChatTranscriptFile, touchTaskChatSession } from "./chat";
 import { readUsage } from "./usage-ledger";
 import { removedNotice, scrub, scrubJson } from "./redact";
 import { readMetrics } from "./metrics";
@@ -458,6 +466,7 @@ import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
 import {
   configValue,
+  FALLBACK_DEFAULTS,
   readConfig,
   loadDefaults,
   SettingRefused,
@@ -4333,6 +4342,25 @@ export const frontDoorHandlers = (
             : null;
         return { thread, turn };
       };
+      const taskChatIdleAt = new Map<string, number>();
+      const taskChatWarmWindowMs = Effect.fn("Host.taskChatWarmWindowMs")(function* (
+        harness: string,
+        observedTtl: Duration.Duration | null,
+      ) {
+        const defaults = yield* loadDefaults(env.userDir).pipe(
+          Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
+        );
+        const policy = mergeCacheTtlPolicies(defaults.cacheTtl, yield* readCacheTtlConfig);
+        const resolved = resolveEffectiveCacheTtl({
+          harness,
+          role: "task_chat",
+          policy,
+          operatorEnv: env.raw,
+          profileEnv: {},
+          observedTtl,
+        });
+        return Duration.toMillis(resolved.warmWindow);
+      });
       const threadDeliverer: ThreadDeliverer = {
         deliver: ({
           target,
@@ -4450,6 +4478,21 @@ export const frontDoorHandlers = (
                     };
                     return out;
                   }
+                  const warmMs = yield* managerWarmWindowMs(env, projectId, live);
+                  const ended = managerMemo(projectId)?.lastTurnEnded;
+                  const now = yield* Clock.currentTimeMillis;
+                  if (
+                    live.status !== "working" &&
+                    (warmMs === 0 || (ended !== undefined && now - epochMs(ended) >= warmMs))
+                  ) {
+                    const out: DeliveryOutcome = {
+                      delivered: false,
+                      resolvedTarget: `pm:${projectId}`,
+                      ownerRung: "pm",
+                      why: `Project Manager for ${projectId} is past its warm cache window.`,
+                    };
+                    return out;
+                  }
                   const sent = yield* promptManager(herdr, live.terminal, text, request).pipe(
                     Effect.result,
                   );
@@ -4509,6 +4552,23 @@ export const frontDoorHandlers = (
                     .taskChat(resolvedTask)
                     .pipe(Effect.orElseSucceed(() => undefined));
                   if (liveChat !== undefined) {
+                    if (warmOnly === true && liveChat.status !== "working") {
+                      const warmMs = yield* taskChatWarmWindowMs(
+                        liveChat.harness || "claude",
+                        null,
+                      );
+                      const lastIdle = taskChatIdleAt.get(resolvedTask);
+                      const now = yield* Clock.currentTimeMillis;
+                      if (warmMs === 0 || (lastIdle !== undefined && now - lastIdle >= warmMs)) {
+                        const out: DeliveryOutcome = {
+                          delivered: false,
+                          resolvedTarget: `task:${resolvedTask}`,
+                          ownerRung: "task",
+                          why: `Task chat for ${resolvedTask} is past its warm cache window.`,
+                        };
+                        return out;
+                      }
+                    }
                     const sent = yield* promptTaskChat(herdr, liveChat.terminal, text, asker).pipe(
                       Effect.result,
                     );
@@ -4580,9 +4640,64 @@ export const frontDoorHandlers = (
                   const path = yield* Path.Path;
                   const priorChatDir = path.join(env.stateDir, "task-chats", resolvedTask);
                   if (yield* fs.exists(priorChatDir).pipe(Effect.orElseSucceed(() => false))) {
-                    const reopened = yield* openTaskChat(env, resolvedTask, null).pipe(
-                      Effect.result,
+                    const prior = yield* readTaskChatSession(env.stateDir, resolvedTask).pipe(
+                      Effect.orElseSucceed(() => null),
                     );
+                    let transcriptBytes = 0;
+                    let observedTtl: Duration.Duration | null = null;
+                    if (prior !== null) {
+                      const transcript = yield* taskChatTranscriptFile(
+                        env,
+                        resolvedTask,
+                        prior,
+                      ).pipe(Effect.orElseSucceed(() => null));
+                      if (transcript !== null) {
+                        const info = yield* fs
+                          .stat(transcript.path)
+                          .pipe(Effect.option, Effect.orElseSucceed(Option.none));
+                        if (Option.isSome(info)) {
+                          transcriptBytes = Number(info.value.size);
+                        }
+                        const rawTranscript = yield* fs
+                          .readFileString(transcript.path)
+                          .pipe(Effect.orElseSucceed(() => ""));
+                        if (rawTranscript !== "") {
+                          observedTtl = observedCacheTtlOf(
+                            readSource(
+                              { path: transcript.path, format: transcript.format, parent: null },
+                              rawTranscript,
+                            ).requests,
+                          );
+                        }
+                      }
+                    }
+                    const warmWindowMs = yield* taskChatWarmWindowMs(
+                      prior?.harness ?? "claude",
+                      observedTtl,
+                    );
+                    const now = yield* Clock.currentTimeMillis;
+                    const lastActiveMs =
+                      prior !== null
+                        ? epochMs(prior.lastActiveAt)
+                        : (taskChatIdleAt.get(resolvedTask) ?? Number.NaN);
+                    const idleMs = Number.isFinite(lastActiveMs)
+                      ? Math.max(0, now - lastActiveMs)
+                      : Number.POSITIVE_INFINITY;
+                    const maxSmallTranscriptBytes = yield* readSmallTranscriptBytesConfig;
+                    const decision = decideTaskChatReopen({
+                      idleMs,
+                      warmWindowMs,
+                      transcriptBytes,
+                      maxSmallTranscriptBytes,
+                    });
+                    const reopened = yield* openTaskChat(
+                      env,
+                      resolvedTask,
+                      null,
+                      decision === "resume" && prior !== null
+                        ? { resumeSession: prior.session }
+                        : { compactThreadContext: text },
+                    ).pipe(Effect.result);
                     if (Result.isSuccess(reopened)) {
                       const sent = yield* promptTaskChat(
                         herdr,
@@ -4792,6 +4907,7 @@ export const frontDoorHandlers = (
         stream: Stream.Stream<ReadonlyArray<A>, never, PlatformServices>,
         keyOf: (item: A) => string,
         statusOf: (item: A) => AgentStatus,
+        onIdle?: (item: A) => Effect.Effect<void, never, PlatformServices>,
       ) => {
         const previous = new Map<string, AgentStatus>();
         return Stream.runForEach(stream, (items) =>
@@ -4803,7 +4919,10 @@ export const frontDoorHandlers = (
               const before = previous.get(key);
               previous.set(key, next);
               if (wasBusy(before) && next === "idle") {
-                return collaboration.onAgentIdle(key).pipe(Effect.ignore);
+                return Effect.andThen(
+                  onIdle === undefined ? Effect.void : onIdle(item).pipe(Effect.ignore),
+                  collaboration.onAgentIdle(key).pipe(Effect.ignore),
+                );
               }
               return Effect.void;
             },
@@ -4820,6 +4939,12 @@ export const frontDoorHandlers = (
         idleHerdr.taskChats(),
         (c) => c.terminal,
         (c) => c.status,
+        (c) =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            taskChatIdleAt.set(c.task, now);
+            yield* touchTaskChatSession(env.stateDir, c.task, yield* nowIso).pipe(Effect.ignore);
+          }),
       );
       yield* watchIdle(
         idleHerdr.managers(),

@@ -8,6 +8,13 @@ import { CommandLine } from "effect/process";
 import type { ManagerOpened, ProjectView } from "./board-model";
 import { agyAutoSettings, agyHookScript, agyMcpScript, ensureAgyConfig } from "./antigravity";
 import { mcpConfig, piExtension } from "./chat";
+import {
+  harnessCacheLaunch,
+  mergeCacheTtlPolicies,
+  parseCacheTtl,
+  readCacheTtlConfig,
+  resolveCacheTtlTier,
+} from "./cache-ttl-model";
 import { configValue, loadDefaults, readConfig } from "./config";
 import type { PluginEnv } from "./env";
 import type { YamlMap, YamlValue } from "./yaml";
@@ -272,12 +279,26 @@ export const openManager = (
         );
       }
       const profileEnv = yield* envValues(profile.env ?? {}, env.home);
+      const storedCacheTtl = parseCacheTtl(isString(raw.cache_ttl) ? raw.cache_ttl : "");
+      const cachePolicy = mergeCacheTtlPolicies(
+        "policy" in storedCacheTtl ? storedCacheTtl.policy : {},
+        yield* readCacheTtlConfig,
+      );
+      const cacheLaunch = harnessCacheLaunch({
+        harness: adapter.id,
+        tier: resolveCacheTtlTier(cachePolicy, "pm", adapter.id),
+        operatorEnv: env.raw,
+        profileEnv,
+      });
       const settingsArgs: Array<string> = [];
       if (adapter.id === "claude") {
         const settings = path.join(own, "settings.json");
         yield* fs.writeFileString(
           settings,
-          stringifyJson(mergeClaudeSettings({}, profile.claude ?? {})),
+          stringifyJson({
+            ...mergeClaudeSettings({}, profile.claude ?? {}),
+            ...cacheLaunch.claudeSettings,
+          }),
         );
         settingsArgs.push("--settings", settings);
       }
@@ -296,6 +317,14 @@ export const openManager = (
         const settings = yield* Schema.decodeEffect(OperatorsSettings)(
           env.raw.OPENCODE_CONFIG_CONTENT ?? "{}",
         );
+        const withCache =
+          harnessCacheLaunch({
+            harness: adapter.id,
+            tier: resolveCacheTtlTier(cachePolicy, "pm", adapter.id),
+            operatorEnv: env.raw,
+            profileEnv,
+            opencodeSettings: settings,
+          }).opencodeSettings ?? settings;
         const pluginDir = path.join(own, "collie-plugin");
         yield* fs.makeDirectory(pluginDir, { recursive: true });
         yield* fs.writeFileString(path.join(pluginDir, "package.json"), OPENCODE_PLUGIN_PACKAGE);
@@ -307,12 +336,12 @@ export const openManager = (
           path.join(pluginDir, "tui.js"),
           opencodeReporter({ sessionFile: path.join(own, "session"), tty: "/dev/tty" }),
         );
-        const plugins = isJsonArray(settings.plugins)
-          ? settings.plugins
-          : isJsonArray(settings.plugin)
-            ? settings.plugin
+        const plugins = isJsonArray(withCache.plugins)
+          ? withCache.plugins
+          : isJsonArray(withCache.plugin)
+            ? withCache.plugin
             : [];
-        reported = { ...settings, plugins: [...plugins, pluginDir] };
+        reported = { ...withCache, plugins: [...plugins, pluginDir] };
       }
       const mcp = adapter.mcp({
         command: self,
@@ -416,6 +445,7 @@ export const openManager = (
           ...homeOf,
           ...serverEnv,
           ...adapter.env,
+          ...cacheLaunch.env,
           ...mcp.env,
           ...opencodeEnv,
           ...agyEnv,

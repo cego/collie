@@ -252,6 +252,13 @@ import { isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { awaitOutput, outputCollected } from "./output-submit";
 import { ClaudeSubagents, readSubagents, subagentSettings, subagentVersion } from "./subagents";
+import {
+  harnessCacheLaunch,
+  mergeCacheTtlPolicies,
+  parseCacheTtl,
+  readCacheTtlConfig,
+  resolveCacheTtlTier,
+} from "./cache-ttl-model";
 import { Collecting, collectingLayer } from "./collecting";
 import type { CollectingApi } from "./collecting";
 import { holdsBudgetOf, waitForMemory } from "./memory-wait";
@@ -3030,16 +3037,29 @@ const makeAgents: (
             host.env.raw.OPENCODE_CONFIG_CONTENT,
           )
         : undefined;
+    const storedCacheTtl = parseCacheTtl(isString(config.cache_ttl) ? config.cache_ttl : "");
+    const cachePolicy = mergeCacheTtlPolicies(
+      "policy" in storedCacheTtl ? storedCacheTtl.policy : {},
+      yield* readCacheTtlConfig,
+    );
+    const cacheRole = ask.role === "helper" || ask.workflow === "helper" ? "helper" : "run";
+    const cacheLaunch = harnessCacheLaunch({
+      harness: adapter.id,
+      tier: resolveCacheTtlTier(cachePolicy, cacheRole, adapter.id),
+      operatorEnv: host.env.raw,
+      profileEnv,
+      opencodeSettings: operators,
+    });
     const settings =
       adapter.id === "opencode"
         ? yield* withOpencodePlugin(
             ask,
             agent,
-            operators ?? {},
+            cacheLaunch.opencodeSettings ?? {},
             session?.resumed === true ? session.id : null,
             window.passed,
           )
-        : operators;
+        : cacheLaunch.opencodeSettings;
     const served = adapter.mcp({
       command,
       env: serverEnv,
@@ -3133,6 +3153,7 @@ const makeAgents: (
                 `${dirFor(ask.runId)}/${stemOf(ask)}`,
                 yield* quietFor(ask, agent, personaBody, profile),
                 ask.claudeSubagents,
+                cacheLaunch.claudeSettings,
               )
             : controls.args;
         const args = [
@@ -3182,6 +3203,7 @@ const makeAgents: (
             env: {
               ...serverEnv,
               ...adapter.env,
+              ...cacheLaunch.env,
               ...mcp.env,
               ...opencodeAuth,
               ...agyEnv,
@@ -6172,6 +6194,7 @@ const claudeSettings = (
   stem: string,
   quiet: Readonly<Record<string, string>>,
   policy?: ClaudeSubagents,
+  cacheSettings?: JsonObject,
 ) =>
   Effect.gen(function* () {
     const at = controls.indexOf("--settings");
@@ -6188,6 +6211,7 @@ const claudeSettings = (
     const skillOverrides = { ...quiet, ...overlay.skillOverrides };
     const merged = {
       ...mergeClaudeSettings(collie, overlay),
+      ...cacheSettings,
       autoMode: { ...autoMode },
     };
     if (Struct.keys(skillOverrides).length > 0) {

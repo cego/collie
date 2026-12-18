@@ -2,12 +2,24 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import { pipe } from "effect/Function";
-import { Effect, FileSystem, Path, Result, Schema, flow } from "effect";
+import { Effect, FileSystem, Option, Path, Result, Schema, flow } from "effect";
 import { CommandLine } from "effect/process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { everyAgentText } from "./agents";
 import { agyAutoSettings, agyMcpScript, ensureAgyConfig } from "./antigravity";
-import { autoCompactWindowAsWritten, readConfig, standingDirectionOn } from "./config";
+import {
+  harnessCacheLaunch,
+  mergeCacheTtlPolicies,
+  readCacheTtlConfig,
+  resolveCacheTtlTier,
+} from "./cache-ttl-model";
+import {
+  autoCompactWindowAsWritten,
+  FALLBACK_DEFAULTS,
+  loadDefaults,
+  readConfig,
+  standingDirectionOn,
+} from "./config";
 import { standingDirectionContext } from "./standing-direction";
 import { redact } from "./redact";
 import { NATIVE, newsPath } from "./news";
@@ -118,8 +130,7 @@ export function chatArgs(
         : ["--permission-mode", "bypassPermissions"];
     return [
       // WARNING: never --continue, which reopens the latest conversation in this directory, possibly someone else's.
-      "--session-id",
-      sessionId,
+      ...(options.resume ? ["--resume", sessionId] : ["--session-id", sessionId]),
       "--append-system-prompt-file",
       files.systemPrompt,
       "--mcp-config",
@@ -181,8 +192,7 @@ export function chatArgs(
     ];
   }
   return [
-    "--session-id",
-    sessionId,
+    ...(options.resume ? ["--session", sessionId] : ["--session-id", sessionId]),
     // WARNING: pi reads a path given here as file contents.
     "--append-system-prompt",
     files.systemPrompt,
@@ -435,12 +445,14 @@ export function taskChatSettings(
   command: ReadonlyArray<string>,
   env: Readonly<Record<string, string>>,
   task: string,
+  extra?: JsonObject,
 ) {
   const run = chatHook(command, env);
   const turn = { type: "command", command: run("task-turn", "--task", task) };
   const heard = { type: "command", command: run("heard") };
   return `${stringifyJson(
     {
+      ...extra,
       hooks: {
         UserPromptSubmit: [{ hooks: [turn, heard] }],
         Stop: [{ hooks: [heard] }],
@@ -628,11 +640,100 @@ const piTools = () =>
     parameters: tool.input,
   }));
 
+export const TaskChatSession = Schema.Struct({
+  session: Schema.String,
+  harness: Schema.String,
+  model: Schema.String,
+  cwd: Schema.String,
+  lastActiveAt: Schema.String,
+});
+export type TaskChatSession = typeof TaskChatSession.Type;
+
+const TaskChatSessionJson = Schema.fromJsonString(TaskChatSession);
+const decodeTaskChatSession = Schema.decodeUnknownOption(TaskChatSessionJson);
+const encodeTaskChatSession = flow(Schema.encodeResult(TaskChatSessionJson), Result.getOrThrow);
+
+const taskChatSessionPath = (path: Path.Path, stateDir: string, task: string) =>
+  path.join(stateDir, "task-chats", task, "session.json");
+
+export const readTaskChatSession = Effect.fn("Chat.readTaskChatSession")(function* (
+  stateDir: string,
+  task: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const file = taskChatSessionPath(path, stateDir, task);
+  const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+  if (text === "") {
+    return null;
+  }
+  const decoded = decodeTaskChatSession(text);
+  return Option.isSome(decoded) ? decoded.value : null;
+});
+
+export const writeTaskChatSession = Effect.fn("Chat.writeTaskChatSession")(function* (
+  stateDir: string,
+  task: string,
+  record: TaskChatSession,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = path.join(stateDir, "task-chats", task);
+  yield* fs.makeDirectory(dir, { recursive: true });
+  yield* fs.writeFileString(
+    taskChatSessionPath(path, stateDir, task),
+    `${encodeTaskChatSession(record)}\n`,
+  );
+});
+
+export const touchTaskChatSession = Effect.fn("Chat.touchTaskChatSession")(function* (
+  stateDir: string,
+  task: string,
+  at: string,
+) {
+  const prior = yield* readTaskChatSession(stateDir, task);
+  if (prior !== null) {
+    yield* writeTaskChatSession(stateDir, task, { ...prior, lastActiveAt: at });
+  }
+});
+
+export const taskChatTranscriptFile = Effect.fn("Chat.taskChatTranscriptFile")(function* (
+  env: PluginEnv,
+  task: string,
+  record: TaskChatSession,
+) {
+  const path = yield* Path.Path;
+  if (record.harness === "claude") {
+    const dir = path.join(
+      env.raw.CLAUDE_CONFIG_DIR ?? path.join(env.home, ".claude"),
+      "projects",
+      Str.replaceAll(/[^A-Za-z0-9]/g, "-")(record.cwd),
+    );
+    return { path: path.join(dir, `${record.session}.jsonl`), format: "claude" as const };
+  }
+  if (record.harness === "pi") {
+    const dir = path.join(
+      env.raw.PI_CODING_AGENT_DIR ?? path.join(env.home, ".pi", "agent"),
+      "sessions",
+      `--${Str.replaceAll(/[/\\:]/g, "-")(Str.replace(/^\//, "")(record.cwd))}--`,
+    );
+    return { path: path.join(dir, `${record.session}.jsonl`), format: "pi" as const };
+  }
+  if (record.harness === "opencode") {
+    return {
+      path: path.join(env.stateDir, "task-chats", task, "usage.jsonl"),
+      format: "opencode" as const,
+    };
+  }
+  return null;
+});
+
 export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: {
   readonly env: PluginEnv;
   readonly task: string;
   readonly context: string;
   readonly checkout: string | undefined;
+  readonly resumeSession?: string;
 }) {
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
@@ -641,6 +742,22 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
   if (harness === "antigravity") {
     yield* ensureAgyConfig(env.home).pipe(Effect.ignore);
   }
+  const defaults = yield* loadDefaults(env.userDir).pipe(
+    Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
+  );
+  const cachePolicy = mergeCacheTtlPolicies(defaults.cacheTtl, yield* readCacheTtlConfig);
+  const existingOcParsed =
+    env.raw.OPENCODE_CONFIG_CONTENT === undefined
+      ? null
+      : parseJson(Schema.Unknown, env.raw.OPENCODE_CONFIG_CONTENT);
+  const existingOcSettings: JsonObject = isJsonObject(existingOcParsed) ? existingOcParsed : {};
+  const cacheLaunch = harnessCacheLaunch({
+    harness,
+    tier: resolveCacheTtlTier(cachePolicy, "task_chat", harness),
+    operatorEnv: env.raw,
+    profileEnv: {},
+    ...(harness === "opencode" && { opencodeSettings: existingOcSettings }),
+  });
   const own = path.join(env.stateDir, "task-chats", task);
   const self = selfCommand();
   const serverEnv = { COLLIE_STATE_DIR: env.stateDir, COLLIE_USER_DIR: env.userDir };
@@ -667,7 +784,7 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
       ),
       "\n\n",
     ),
-    settings: taskChatSettings(self, serverEnv, task),
+    settings: taskChatSettings(self, serverEnv, task, cacheLaunch.claudeSettings),
   });
   const systemPromptText = yield* fs
     .readFileString(files.systemPrompt)
@@ -680,20 +797,32 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
     agySettings = path.join(own, "agy-settings.json");
     yield* fs.writeFileString(agySettings, stringifyJson(yield* agyAutoSettings(env.home), 2));
   }
-  const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  const resumeId =
+    opts.resumeSession !== undefined && opts.resumeSession !== "" ? opts.resumeSession : null;
+  const resuming = resumeId !== null;
+  const session = resumeId !== null ? resumeId : yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  const opencodeConfig =
+    harness === "opencode" && cacheLaunch.opencodeSettings !== undefined
+      ? stringifyJson(cacheLaunch.opencodeSettings)
+      : env.raw.OPENCODE_CONFIG_CONTENT;
   return {
     harness,
     binary: harnessBinary(harness),
     model: harness === "claude" ? CLAUDE_CHAT_MODEL : DEFAULT_MODEL,
     cwd: opts.checkout ?? own,
-    serverEnv: chatLaunchEnv(harness, self, serverEnv, files, env.raw.OPENCODE_CONFIG_CONTENT),
+    serverEnv: {
+      ...chatLaunchEnv(harness, self, serverEnv, files, opencodeConfig),
+      ...cacheLaunch.env,
+    },
     session,
+    resumed: resuming,
     args: chatArgs(harness, session, files, null, {
       self,
       serverEnv,
       systemPromptText,
       claudeManagedDir: env.claudeManagedDir,
       bypassForbidden,
+      ...(resuming && { resume: true }),
       ...(agySettings !== undefined && { agySettings }),
     }),
   };
