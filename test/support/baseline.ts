@@ -16845,7 +16845,7 @@ for (const name of ["gitlab", "github"] as const) {
       runEffect(
         Effect.gen(function* () {
           const runId = "r-share-not-yours";
-          yield* sharedByHand(runId, "U999", ["token belongs to U456, not U999", "sign in again"]);
+          yield* sharedByHand(runId, "U999", ["token belongs to U456, not U999", "Sign in again"]);
           expect(yield* runLog(runId)).toContain("token belongs to U456, not U999");
         }),
       ),

@@ -1018,6 +1018,7 @@ export const sideJobs = <E, R>(opts: {
   const workedOn = new Set<string>();
   const finishedTold = new Map<string, Reopened>();
   let lastBoard: SyncedBoard = { runs: [], views: [] };
+  let hadAlerts = false;
   const newsLock = Semaphore.makeUnsafe(1);
   return Effect.flatMap(Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY), (herds) =>
     Effect.all(
@@ -1042,8 +1043,12 @@ export const sideJobs = <E, R>(opts: {
         ),
         ...(opts.connectionHealth !== undefined
           ? [
-              Stream.runForEach(opts.connectionHealth.changes, (alerts) =>
-                newsLock
+              Stream.runForEach(opts.connectionHealth.changes, (alerts) => {
+                if (!hadAlerts && alerts.length === 0) {
+                  return Effect.void;
+                }
+                hadAlerts = alerts.length > 0;
+                return newsLock
                   .withPermits(1)(
                     Effect.gen(function* () {
                       yield* news(
@@ -1060,8 +1065,8 @@ export const sideJobs = <E, R>(opts: {
                     Effect.catchCause((cause) =>
                       Effect.logWarning("connection alert news round failed", cause),
                     ),
-                  ),
-              ),
+                  );
+              }),
             ]
           : []),
         sweepEvery(env.stateDir, opts.sweepers),

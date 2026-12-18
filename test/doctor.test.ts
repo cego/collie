@@ -224,6 +224,7 @@ test("a healthy machine passes every check and says so", () =>
         "helle",
         "linear mcp",
         "slack connection",
+        "docker connection",
       ]);
       expect(check(result, "workflows").detail).toBe("every workflow here is the one Collie ships");
     }),

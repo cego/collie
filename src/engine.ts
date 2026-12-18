@@ -669,6 +669,16 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly fingerprint: string;
   }
 
+  export interface ContainerRegistryAuthError {
+    readonly registry: string | null;
+    readonly detail: string;
+    readonly fix: string;
+  }
+
+  export function containerRegistryAuthError(
+    verification: Pick<Verification, "result" | "tail"> & { readonly exit?: number },
+  ): ContainerRegistryAuthError | null;
+
   /** One test of a check, as its runner named it: the file, and the name with \` > \` between describes. */
   export interface FailedTest {
     readonly file: string;
@@ -687,6 +697,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly start: Snapshot;
     readonly end: Snapshot;
     readonly exit: number;
+    readonly tail: { readonly stdout: string; readonly stderr: string };
     readonly expect: "pass" | "fail";
     readonly result: "pass" | "fail" | "unstable";
     readonly at: string;

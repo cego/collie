@@ -382,8 +382,10 @@ test("host background refresher proactively renews expiring Slack grants with De
       yield* Effect.yieldNow;
       expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(0);
 
-      yield* TestClock.adjust(Duration.minutes(35));
-      yield* Queue.take(rounds);
+      for (let i = 0; i < 7; i += 1) {
+        yield* TestClock.adjust(Duration.minutes(5));
+        yield* Queue.take(rounds);
+      }
       yield* Effect.yieldNow;
       expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
 
