@@ -42,6 +42,7 @@ import type {
 import { claimProject, helleMe, helleProjects, releaseClaim } from "../../../src/helle";
 import type { HelleCredentials, HelleProject } from "../../../src/helle";
 import { HELLE_TOKEN_STEPS } from "../../../src/helle-url";
+import { ProjectRef as ProjectRefSchema } from "../../../src/project";
 import { isString } from "../../../src/schema";
 import type { JsonObject } from "../../../src/schema";
 import { scheduleLines } from "../../../src/schedule-model";
@@ -220,6 +221,19 @@ const MoveScheduleTool = Tool.make("collie_move_schedule", {
   .annotate(Tool.Title, "Move a Schedule")
   .annotate(Tool.Readonly, false);
 
+const ProjectsTool = Tool.make("collie_projects", {
+  description:
+    "Every unarchived Project on every reachable Machine, named <machine>:<id>, with its name, " +
+    "repository, Linear link, Task count and an excerpt of its description, followed by Suggested " +
+    "Projects with their Task counts. A Machine that cannot be read says why.",
+  parameters: Tool.EmptyParams,
+  success: Schema.String,
+  failureMode: "return",
+  needsApproval: false,
+})
+  .annotate(Tool.Title, "The Flock's Projects")
+  .annotate(Tool.Readonly, true);
+
 const SchedulesTool = Tool.make("collie_schedules", {
   description:
     "Each Machine's Schedules, named <machine>:<name>, with their Workflow, checkout, cron, time zone, next occurrence, paused state and last outcome. A Machine that cannot be read says why; its list is never reported as empty.",
@@ -326,6 +340,7 @@ export const FlockTools = Toolkit.make(
   MachineRuleTool,
   StandingDirectionTool,
   MoveScheduleTool,
+  ProjectsTool,
   SchedulesTool,
   ChatHarnessTool,
   InSyncTool,
@@ -1111,6 +1126,111 @@ const onEveryMachine = (
     ),
   );
 
+const DESCRIPTION_EXCERPT = 200;
+
+const descriptionExcerpt = (text: string | undefined) => {
+  if (text === undefined) {
+    return null;
+  }
+  const flat = Arr.join(
+    Arr.filter(Str.split(Str.trim(text), /\s+/), (part) => part !== ""),
+    " ",
+  );
+  if (flat === "") {
+    return null;
+  }
+  return flat.length > DESCRIPTION_EXCERPT
+    ? `${pipe(flat, Str.slice(0, DESCRIPTION_EXCERPT))}…`
+    : flat;
+};
+
+const countOf = (count: number, noun: string) => `${count} ${count === 1 ? noun : `${noun}s`}`;
+
+const projects = Effect.fn("FlockTools.projects")(function* (flock: FlockChat) {
+  const known = yield* boards(flock);
+  if (known.length === 0) {
+    return "No Machines to read Projects from.";
+  }
+  const sections = yield* Effect.forEach(
+    known,
+    ({ machine, board, unread }) => {
+      if (board === null) {
+        return Effect.succeed(`## ${machine.name}\n\n${unread}`);
+      }
+      const active = Arr.filter(board.projects ?? [], (project) => !project.archived);
+      if (active.length === 0) {
+        return Effect.succeed(`## ${machine.name}\n\n- (no unarchived Projects)`);
+      }
+      return Effect.forEach(
+        active,
+        (project) =>
+          (machine.door === undefined
+            ? Effect.succeed(null)
+            : answered(machine, machine.door.projectAbout({ project: project.id })).pipe(
+                Effect.map(
+                  Result.match({
+                    onSuccess: (about) => descriptionExcerpt(about.description?.text),
+                    onFailure: () => null,
+                  }),
+                ),
+              )
+          ).pipe(
+            Effect.map((excerpt) => {
+              const details = Arr.filter(
+                [
+                  project.repository === undefined ? undefined : `repository ${project.repository}`,
+                  project.linear === undefined
+                    ? undefined
+                    : `Linear "${project.linear.name}" (${project.linear.url})`,
+                  countOf(project.tasks, "Task"),
+                ],
+                isString,
+              );
+              return `- ${machine.name}:${project.id}: "${project.name}" (${Arr.join(details, ", ")})${
+                excerpt === null ? "" : ` — ${excerpt}`
+              }`;
+            }),
+          ),
+        { concurrency: "unbounded" },
+      ).pipe(Effect.map((lines) => `## ${machine.name}\n\n${Arr.join(lines, "\n")}`));
+    },
+    { concurrency: "unbounded" },
+  );
+  const suggestions = Arr.flatMap(known, ({ machine, board }) =>
+    Arr.map(board?.suggestions ?? [], (suggestion) => ({
+      machine: machine.name,
+      suggestion,
+    })),
+  );
+  const suggested =
+    suggestions.length === 0
+      ? []
+      : [
+          Arr.join(
+            [
+              `## Suggested Projects · ${suggestions.length}`,
+              ...Arr.map(suggestions, ({ machine, suggestion }) => {
+                const details = Arr.filter(
+                  [
+                    suggestion.repository === undefined
+                      ? undefined
+                      : `repository ${suggestion.repository}`,
+                    suggestion.linear === undefined
+                      ? undefined
+                      : `Linear "${suggestion.linear.name}" (${suggestion.linear.url})`,
+                    countOf(suggestion.tasks.length, "Task"),
+                  ],
+                  isString,
+                );
+                return `- ${suggestion.key} on ${machine}: "${suggestion.name}" (${Arr.join(details, ", ")})`;
+              }),
+            ],
+            "\n",
+          ),
+        ];
+  return Arr.join([...sections, ...suggested], "\n\n");
+});
+
 const schedules = Effect.fn("FlockTools.schedules")(function* (flock: FlockChat) {
   const sections = yield* Effect.forEach(
     flock.machines(),
@@ -1651,6 +1771,119 @@ interface Localized {
   readonly action: JsonObject;
 }
 
+const decodeProjectRef = Schema.decodeUnknownOption(ProjectRefSchema);
+
+const resolveTaskProject = (action: JsonObject, known: Boards) => {
+  const raw = action.project;
+  if (raw === undefined) {
+    return Result.succeed(action);
+  }
+  if (raw === "none") {
+    const { project: _, ...rest } = action;
+    return Result.succeed(rest);
+  }
+  if (isString(raw)) {
+    const colon = Option.getOrElse(pipe(raw, Str.indexOf(":")), () => -1);
+    if (colon > 0) {
+      const machineName = pipe(raw, Str.slice(0, colon));
+      const id = pipe(raw, Str.slice(colon + 1));
+      const owner = Arr.findFirst(known, ({ machine }) => machine.name === machineName);
+      if (Option.isNone(owner)) {
+        return Result.fail(
+          `No Machine "${machineName}". Nothing was done; the Machines are ${Arr.join(
+            Arr.map(known, ({ machine }) => machine.name),
+            ", ",
+          )}.`,
+        );
+      }
+      const { board, unread } = owner.value;
+      if (board === null) {
+        return Result.fail(
+          `${machineName}'s Projects could not be read (${unread}). Nothing was done.`,
+        );
+      }
+      const found = Arr.findFirst(board.projects ?? [], (project) => project.id === id);
+      if (Option.isNone(found)) {
+        return Result.fail(
+          `No Project "${id}" on ${machineName}. Nothing was done; collie_projects lists them as <machine>:<id>.`,
+        );
+      }
+      if (found.value.archived) {
+        return Result.fail(`Project "${machineName}:${id}" is archived. Nothing was done.`);
+      }
+      return Result.succeed({
+        ...action,
+        project: { installation: found.value.installation, id: found.value.id },
+      });
+    }
+    const matches = Arr.flatMap(known, ({ machine, board }) =>
+      board === null
+        ? []
+        : Arr.map(
+            Arr.filter(board.projects ?? [], (project) => project.id === raw),
+            (project) => ({ machine, project }),
+          ),
+    );
+    const unread = Arr.filter(known, ({ board }) => board === null);
+    if (matches.length === 1 && unread.length > 0) {
+      const [only] = matches;
+      return Result.fail(
+        `Project "${raw}" is on ${only!.machine.name}, and ${Arr.join(
+          Arr.map(unread, ({ machine }) => machine.name),
+          ", ",
+        )} could not be checked for one too. Nothing was done; name it as ${only!.machine.name}:${raw}.`,
+      );
+    }
+    if (matches.length === 0) {
+      return Result.fail(
+        `No Project "${raw}" on any Machine. Nothing was done; collie_projects lists them as <machine>:<id>.`,
+      );
+    }
+    if (matches.length > 1) {
+      return Result.fail(
+        `Project "${raw}" is on more than one Machine: ${Arr.join(
+          Arr.map(matches, ({ machine }) => `${machine.name}:${raw}`),
+          ", ",
+        )}. Nothing was done; name the one meant.`,
+      );
+    }
+    const [only] = matches;
+    if (only!.project.archived) {
+      return Result.fail(`Project "${only!.machine.name}:${raw}" is archived. Nothing was done.`);
+    }
+    return Result.succeed({
+      ...action,
+      project: { installation: only!.project.installation, id: only!.project.id },
+    });
+  }
+  const ref = decodeProjectRef(raw);
+  if (Option.isNone(ref)) {
+    return Result.fail(
+      `Invalid project value. Nothing was done; collie_projects lists them as <machine>:<id>.`,
+    );
+  }
+  const found = Arr.findFirst(
+    Arr.flatMap(known, ({ machine, board }) =>
+      board === null ? [] : Arr.map(board.projects ?? [], (project) => ({ machine, project })),
+    ),
+    ({ project }) => project.installation === ref.value.installation && project.id === ref.value.id,
+  );
+  if (Option.isNone(found)) {
+    return Result.fail(
+      `No Project "${ref.value.installation}:${ref.value.id}" on any Machine. Nothing was done; collie_projects lists them as <machine>:<id>.`,
+    );
+  }
+  if (found.value.project.archived) {
+    return Result.fail(
+      `Project "${found.value.machine.name}:${ref.value.id}" is archived. Nothing was done.`,
+    );
+  }
+  return Result.succeed({
+    ...action,
+    project: { installation: found.value.project.installation, id: found.value.project.id },
+  });
+};
+
 const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards, flock: FlockChat) {
   const kind = textAt(action, "kind");
   if (
@@ -1745,8 +1978,58 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     }
     return Result.succeed({ machine, action: local });
   }
+  if (kind === "create_task") {
+    const named = machineField(action, known);
+    if (Result.isFailure(named)) {
+      return Result.fail(named.failure);
+    }
+    const { machine: _, ...withoutMachine } = action;
+    let target: ChatMachine | null = named.success;
+    let local: JsonObject = withoutMachine;
+    if (isString(action.workspace)) {
+      if (target === null || action.workspace.includes(":")) {
+        const placed = place(
+          action.workspace,
+          owning(known, () => new Set()),
+          "workspace",
+        );
+        if (Result.isFailure(placed)) {
+          return Result.fail(placed.failure);
+        }
+        if (target !== null && target !== placed.success.machine) {
+          return Result.fail("create_task names different Machines. Nothing was done.");
+        }
+        target = placed.success.machine;
+        local = { ...withoutMachine, workspace: placed.success.id };
+      }
+    } else if (target === null) {
+      const reachable = Arr.filter(known, ({ board }) => board !== null);
+      if (reachable.length === 1) {
+        target = reachable[0]!.machine;
+      } else if (reachable.length > 1) {
+        return Result.fail(
+          `Name the Machine this is for in "machine" or as <machine>:<workspace>; reachable Machines: ${Arr.join(
+            Arr.map(reachable, ({ machine }) => machine.name),
+            ", ",
+          )}. Nothing was done.`,
+        );
+      } else if (known.length > 1) {
+        return Result.fail("No Machine is reachable. Nothing was done.");
+      }
+    }
+    return Result.map(resolveTaskProject(local, known), (resolved) => ({
+      machine: target,
+      action: resolved,
+    }));
+  }
   const about = machineRef(action);
   if (about === null) {
+    if (kind === "start") {
+      return Result.map(resolveTaskProject(action, known), (resolved) => ({
+        machine: null,
+        action: resolved,
+      }));
+    }
     return Result.succeed({ machine: null, action });
   }
   if (["artefact_register", "artefact_seen", "artefact_unseen"].includes(kind)) {
@@ -1765,13 +2048,18 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
             owning(known, () => new Set()),
             "workspace",
           );
-  return Result.map(where, ({ machine, id }) => ({
-    machine,
-    action:
+  return Result.flatMap(where, ({ machine, id }) => {
+    const localized: JsonObject =
       kind === "disposition" && isString(action.ref)
         ? { ...action, [about.field]: id, ref: refOn(action.ref, machine.name) }
-        : { ...action, [about.field]: id },
-  }));
+        : { ...action, [about.field]: id };
+    return kind === "start"
+      ? Result.map(resolveTaskProject(localized, known), (resolved) => ({
+          machine,
+          action: resolved,
+        }))
+      : Result.succeed({ machine, action: localized });
+  });
 });
 
 const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: JsonObject) {
@@ -2409,6 +2697,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
               ),
         ),
       collie_workspaces: () => answer(workspaces(flock)),
+      collie_projects: () => answer(projects(flock)),
       collie_schedules: () => answer(schedules(flock)),
       collie_receipts: (input) => answer(receipts(flock, input)),
       collie_handover: (input) => answer(onProjectOwner(flock, "collie_handover", input)),

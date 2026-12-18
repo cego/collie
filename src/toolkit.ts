@@ -746,7 +746,7 @@ export const CollieTools = Toolkit.make(
     description:
       "Carry out, at once, anything the board does: its own actions " +
       `on a named Run (${Arr.join(ASKED_KINDS, ", ")}), \`create_task\` to queue a Task from one ` +
-      "instruction before any Run exists, `task_post`, `task_decision`, `task_challenge` " +
+      'instruction before any Run exists (in Desktop chat, route with `workspace` as `<machine>:<workspace>` or `machine`, and set `project` on `create_task` or `start` to `<machine>:<id>`, a bare id, or `"none"`), `task_post`, `task_decision`, `task_challenge` ' +
       "and `task_resolve` to write on a Task (a `task_post` can name the posts it answers in " +
       "`about` and the Run it rests on as `evidence`), `commitment_open`, `commitment_check` " +
       "(with `post` to record a follow-up once) and " +

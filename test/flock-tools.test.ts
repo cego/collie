@@ -3969,3 +3969,470 @@ test("guided choices and the human's pick travel to the Machine with its local i
       });
     }),
   ));
+
+test("collie_projects lists unarchived Projects across Machines with excerpts, Suggested Projects with counts, and unreadable Machines", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const pc = machine("mk-pc", [], asked);
+      const vm = machine("vm-mk", [], asked);
+      const flock: FlockChat = {
+        ...flockOf(asked),
+        machines: () => [
+          {
+            ...pc,
+            installation: "inst-mk-pc",
+            board: {
+              ...pc.board,
+              projects: [
+                {
+                  installation: "inst-mk-pc",
+                  id: "p-pay",
+                  name: "Payments",
+                  starred: false,
+                  archived: false,
+                  tasks: 3,
+                  needs: 0,
+                  repository: "gitlab.example/team/payments",
+                  linear: {
+                    name: "Payments Q4",
+                    url: "https://linear.app/cego/project/payments",
+                  },
+                },
+                {
+                  installation: "inst-mk-pc",
+                  id: "p-old",
+                  name: "Legacy",
+                  starred: false,
+                  archived: true,
+                  tasks: 1,
+                  needs: 0,
+                },
+              ],
+              suggestions: [
+                {
+                  key: "repo:gitlab.example/team/billing",
+                  name: "Billing",
+                  repository: "gitlab.example/team/billing",
+                  tasks: ["t-1", "t-2"],
+                },
+              ],
+            },
+            door: {
+              ...pc.door,
+              projectAbout: ({ project }) =>
+                Effect.succeed({
+                  project,
+                  name: "Payments",
+                  archived: false,
+                  description: {
+                    text: "Handles card billing and refunds.",
+                    revision: 1,
+                    at: "2026-12-01T00:00:00Z",
+                    by: "mk",
+                  },
+                  proposals: [],
+                }),
+            },
+          },
+          {
+            ...vm,
+            installation: "inst-vm-mk",
+            board: {
+              ...vm.board,
+              projects: [
+                {
+                  installation: "inst-vm-mk",
+                  id: "p-api",
+                  name: "Core API",
+                  starred: false,
+                  archived: false,
+                  tasks: 1,
+                  needs: 0,
+                  repository: "gitlab.example/team/api",
+                },
+              ],
+            },
+            door: {
+              ...vm.door,
+              projectAbout: ({ project }) =>
+                Effect.succeed({
+                  project,
+                  name: "Core API",
+                  archived: false,
+                  description: {
+                    text: "Public HTTP endpoints.",
+                    revision: 1,
+                    at: "2026-12-01T00:00:00Z",
+                    by: "mk",
+                  },
+                  proposals: [],
+                }),
+            },
+          },
+          unread("away", {
+            _tag: "Lost",
+            state: "unreachable",
+            reason: "asleep",
+          }),
+        ],
+      };
+      const said = yield* callFlockTool(flock, "collie_projects", {}).pipe(
+        Effect.provide(platformLayer),
+      );
+      expect(said).toContain("mk-pc:p-pay");
+      expect(said).toContain("Payments");
+      expect(said).toContain("gitlab.example/team/payments");
+      expect(said).toContain("Payments Q4");
+      expect(said).toContain("https://linear.app/cego/project/payments");
+      expect(said).toContain("3 Tasks");
+      expect(said).toContain("Handles card billing and refunds.");
+      expect(said).toContain("vm-mk:p-api");
+      expect(said).toContain("Core API");
+      expect(said).toContain("gitlab.example/team/api");
+      expect(said).toContain("1 Task");
+      expect(said).toContain("Public HTTP endpoints.");
+      expect(said).not.toContain("p-old");
+      expect(said).not.toContain("Legacy");
+      expect(said).toContain("repo:gitlab.example/team/billing");
+      expect(said).toContain("Billing");
+      expect(said).toContain("2 Tasks");
+      expect(said).toContain("away");
+      expect(said).toContain("asleep");
+    }),
+  ));
+
+const ActPayload = Schema.Struct({
+  actions: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
+});
+const decodeActPayload = Schema.decodeUnknownEffect(ActPayload);
+
+const twoMachinesWithProjects = (asked: Array<Asked>) => {
+  const pc = machine("mk-pc", [], asked);
+  const vm = machine("vm-mk", [], asked);
+  return {
+    ...flockOf(asked),
+    machines: () => [
+      {
+        ...pc,
+        installation: "inst-mk-pc",
+        board: {
+          ...pc.board,
+          projects: [
+            {
+              installation: "inst-mk-pc",
+              id: "p-pay",
+              name: "Payments",
+              starred: false,
+              archived: false,
+              tasks: 2,
+              needs: 0,
+            },
+            {
+              installation: "inst-mk-pc",
+              id: "shared",
+              name: "Shared PC",
+              starred: false,
+              archived: false,
+              tasks: 1,
+              needs: 0,
+            },
+            {
+              installation: "inst-mk-pc",
+              id: "p-old",
+              name: "Legacy",
+              starred: false,
+              archived: true,
+              tasks: 0,
+              needs: 0,
+            },
+          ],
+        },
+      },
+      {
+        ...vm,
+        installation: "inst-vm-mk",
+        board: {
+          ...vm.board,
+          projects: [
+            {
+              installation: "inst-vm-mk",
+              id: "shared",
+              name: "Shared VM",
+              starred: false,
+              archived: false,
+              tasks: 1,
+              needs: 0,
+            },
+          ],
+        },
+      },
+    ],
+  };
+};
+
+test("start on Machine B with project A:<id> reaches B's door with A's ProjectRef", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = twoMachinesWithProjects(asked);
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/app",
+            inputs: {},
+            project: "mk-pc:p-pay",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toBe("start: applied");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          op: "act",
+          payload: {
+            actions: [
+              {
+                kind: "start",
+                workflow: "plan",
+                workspace: "/src/app",
+                inputs: {},
+                project: { installation: "inst-mk-pc", id: "p-pay" },
+              },
+            ],
+          },
+        },
+      ]);
+    }),
+  ));
+
+test("a bare project id resolves uniquely, refuses ambiguous matches naming both Machines, and refuses unknown or archived Projects", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = twoMachinesWithProjects(asked);
+      const unique = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/app",
+            inputs: {},
+            project: "p-pay",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(unique).toBe("start: applied");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          op: "act",
+          payload: {
+            actions: [
+              {
+                kind: "start",
+                project: { installation: "inst-mk-pc", id: "p-pay" },
+              },
+            ],
+          },
+        },
+      ]);
+
+      asked.length = 0;
+      const ambiguous = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/app",
+            inputs: {},
+            project: "shared",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(ambiguous).toContain("start: failed");
+      expect(ambiguous).toContain("mk-pc:shared");
+      expect(ambiguous).toContain("vm-mk:shared");
+      expect(asked).toEqual([]);
+
+      const unknown = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/app",
+            inputs: {},
+            project: "no-such-project",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(unknown).toContain("start: failed");
+      expect(unknown).toContain("no-such-project");
+      expect(asked).toEqual([]);
+
+      const archived = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/app",
+            inputs: {},
+            project: "mk-pc:p-old",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(archived).toContain("start: failed");
+      expect(archived).toContain("archived");
+      expect(asked).toEqual([]);
+    }),
+  ));
+
+test('project: "none" is stripped before reaching the door', () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = twoMachinesWithProjects(asked);
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/app",
+            inputs: {},
+            project: "none",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toBe("start: applied");
+      const [acted] = Arr.filter(asked, ({ op }) => op === "act");
+      const sent = (yield* decodeActPayload(acted!.payload)).actions[0]!;
+      expect(sent).not.toHaveProperty("project");
+    }),
+  ));
+
+test("create_task with project A:<id> and workspace B:<w> reaches B's door with A's ProjectRef and the workspace", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = twoMachinesWithProjects(asked);
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "create_task",
+            instruction: "Fix retry backoff",
+            workspace: "vm-mk:/src/app",
+            project: "mk-pc:p-pay",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toBe("create_task: applied");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          op: "act",
+          payload: {
+            actions: [
+              {
+                kind: "create_task",
+                instruction: "Fix retry backoff",
+                workspace: "/src/app",
+                project: { installation: "inst-mk-pc", id: "p-pay" },
+              },
+            ],
+          },
+        },
+      ]);
+    }),
+  ));
+
+test("create_task routes by machine, refuses neither workspace nor machine when two are reachable, and uses the only reachable Machine when one is", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = twoMachinesWithProjects(asked);
+      const byMachine = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "create_task",
+            instruction: "Audit billing webhooks",
+            machine: "vm-mk",
+            project: "mk-pc:p-pay",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(byMachine).toBe("create_task: applied");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          op: "act",
+          payload: {
+            actions: [
+              {
+                kind: "create_task",
+                instruction: "Audit billing webhooks",
+                project: { installation: "inst-mk-pc", id: "p-pay" },
+              },
+            ],
+          },
+        },
+      ]);
+      const sentByMachine = (yield* decodeActPayload(
+        Arr.filter(asked, ({ op }) => op === "act")[0]!.payload,
+      )).actions[0]!;
+      expect(sentByMachine).not.toHaveProperty("machine");
+
+      asked.length = 0;
+      const refused = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "create_task",
+            instruction: "Unclear target",
+            project: "mk-pc:p-pay",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(refused).toContain("create_task: failed");
+      expect(refused).toContain("mk-pc");
+      expect(refused).toContain("vm-mk");
+      expect(asked).toEqual([]);
+
+      const vm = machine("vm-mk", [], asked);
+      const oneReachable: FlockChat = {
+        ...flockOf(asked),
+        machines: () => [
+          unread("mk-pc", { _tag: "Lost", state: "unreachable", reason: "asleep" }),
+          { ...vm, installation: "inst-vm-mk" },
+        ],
+      };
+      const solo = yield* callFlockTool(oneReachable, "collie_do", {
+        actions: [
+          {
+            kind: "create_task",
+            instruction: "Only one reachable",
+            project: "none",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(solo).toBe("create_task: applied");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          op: "act",
+          payload: {
+            actions: [
+              {
+                kind: "create_task",
+                instruction: "Only one reachable",
+              },
+            ],
+          },
+        },
+      ]);
+      const sentSolo = (yield* decodeActPayload(
+        Arr.filter(asked, ({ op }) => op === "act")[0]!.payload,
+      )).actions[0]!;
+      expect(sentSolo).not.toHaveProperty("project");
+    }),
+  ));
