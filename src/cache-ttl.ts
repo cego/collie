@@ -1,18 +1,24 @@
 import * as Cache from "effect/Cache";
 import * as Str from "effect/String";
-import { Context, Duration, Effect, Layer } from "effect";
+import { Context, Duration, Effect, FileSystem, Layer, Option, Path, Schema } from "effect";
 import {
   LONG_CACHE_TTL,
   SHORT_CACHE_TTL,
+  mergeCacheTtlPolicies,
+  readCacheTtlConfig,
   resolveCacheTtlTier,
   warmWindowOf,
 } from "./cache-ttl-model";
 import type { CacheTtlPolicy, CacheTtlRole } from "./cache-ttl-model";
+import { FALLBACK_DEFAULTS, loadDefaults } from "./config";
+import type { PluginEnv } from "./env";
+import { envValues, parseProfile, roleProfile } from "./profile";
 import { isJsonObject, isString } from "./schema";
 import type { JsonObject } from "./schema";
-import type { Schema } from "effect";
 import { observedCacheTtlOf } from "./usage-ledger-model";
 import type { CacheTelemetrySample } from "./usage-ledger-model";
+
+const decodeJsonObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
 
 export type EffectiveCacheTtlSource = "telemetry" | "config" | "fallback";
 
@@ -117,8 +123,8 @@ export function resolveEffectiveCacheTtl(input: EffectiveCacheTtlInput) {
 
   if (input.harness === "pi") {
     const explicit =
-      parseTtlLiteral(input.profileEnv.PI_PROMPT_CACHE) ??
-      parseTtlLiteral(input.operatorEnv.PI_PROMPT_CACHE);
+      parseTtlLiteral(input.profileEnv.PI_CACHE_RETENTION) ??
+      parseTtlLiteral(input.operatorEnv.PI_CACHE_RETENTION);
     const ttl =
       explicit ??
       (resolveCacheTtlTier(input.policy, input.role, "pi") === "long"
@@ -211,3 +217,126 @@ export const cacheTtlResolverLayer = (
   lookup: (key: CacheTtlKey) => Effect.Effect<EffectiveCacheTtlInput>,
   opts?: { readonly capacity?: number; readonly entryTtl?: Duration.Input },
 ) => Layer.effect(CacheTtlResolver)(makeCacheTtlResolver(lookup, opts));
+
+export const readOperatorClaudeSettings = Effect.fn("CacheTtl.readOperatorClaudeSettings")(
+  function* (env: PluginEnv) {
+    const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const pathOpt = yield* Effect.serviceOption(Path.Path);
+    if (Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+      const empty: JsonObject = {};
+      return empty;
+    }
+    const dir = env.raw["CLAUDE_CONFIG_DIR"] ?? pathOpt.value.join(env.home, ".claude");
+    const file = pathOpt.value.join(dir, "settings.json");
+    const text = yield* fsOpt.value.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+    if (text === "") {
+      const empty: JsonObject = {};
+      return empty;
+    }
+    const decoded = decodeJsonObject(text);
+    const returned: JsonObject = Option.isSome(decoded) ? decoded.value : {};
+    return returned;
+  },
+);
+
+export const readOperatorOpencodeSettings = (env: PluginEnv) => {
+  const raw = env.raw.OPENCODE_CONFIG_CONTENT;
+  if (raw === undefined || Str.trim(raw) === "") {
+    return undefined;
+  }
+  const decoded = decodeJsonObject(raw);
+  const returned: JsonObject | undefined = Option.isSome(decoded) ? decoded.value : undefined;
+  return returned;
+};
+
+export interface RoleProfileCacheInputs {
+  readonly profileEnv: Readonly<Record<string, string>>;
+  readonly claudeOverlay: JsonObject;
+}
+
+export const readRoleProfileCacheInputs = Effect.fn("CacheTtl.readRoleProfileInputs")(function* (
+  env: PluginEnv,
+  agentProfileRaw: string,
+  profileRole: string,
+) {
+  const parsed = parseProfile(agentProfileRaw);
+  if ("refused" in parsed) {
+    const empty: RoleProfileCacheInputs = { profileEnv: {}, claudeOverlay: {} };
+    return empty;
+  }
+  const role = roleProfile(parsed.profile, profileRole);
+  const hasFs = Option.isSome(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const profileEnv =
+    hasFs && role.env !== undefined
+      ? yield* envValues(role.env, env.home).pipe(Effect.orElseSucceed(() => ({})))
+      : {};
+  const claudeOverlay: JsonObject =
+    role.claude !== undefined && isJsonObject(role.claude) ? role.claude : {};
+  const returned: RoleProfileCacheInputs = { profileEnv, claudeOverlay };
+  return returned;
+});
+
+export const resolveRoleCacheTtlInput = Effect.fn("CacheTtl.resolveRoleInput")(function* (opts: {
+  readonly env: PluginEnv;
+  readonly harness: string;
+  readonly role: CacheTtlRole;
+  readonly observedTtl: Duration.Duration | null;
+}) {
+  const hasFs = Option.isSome(yield* Effect.serviceOption(FileSystem.FileSystem));
+  const hasPath = Option.isSome(yield* Effect.serviceOption(Path.Path));
+  const defaults =
+    hasFs && hasPath
+      ? yield* loadDefaults(opts.env.userDir).pipe(Effect.orElseSucceed(() => FALLBACK_DEFAULTS))
+      : FALLBACK_DEFAULTS;
+  const policy = mergeCacheTtlPolicies(defaults.cacheTtl, yield* readCacheTtlConfig);
+  const profileRole = opts.role === "pm" ? "manager" : opts.role;
+  const { profileEnv, claudeOverlay } = yield* readRoleProfileCacheInputs(
+    opts.env,
+    defaults.agentProfile,
+    profileRole,
+  );
+  const operatorClaude = yield* readOperatorClaudeSettings(opts.env);
+  const claudeSettings: JsonObject = { ...operatorClaude, ...claudeOverlay };
+  const opencodeSettings = readOperatorOpencodeSettings(opts.env);
+  const input: EffectiveCacheTtlInput = {
+    harness: opts.harness,
+    role: opts.role,
+    policy,
+    operatorEnv: opts.env.raw,
+    profileEnv,
+    claudeSettings,
+    ...(opencodeSettings !== undefined && { opencodeSettings }),
+    observedTtl: opts.observedTtl,
+  };
+  return input;
+});
+
+export const hostCacheTtlResolverLayer = (opts: {
+  readonly env: PluginEnv;
+  readonly observedTtlFor: (
+    key: CacheTtlKey,
+  ) => Effect.Effect<Duration.Duration | null, never, FileSystem.FileSystem | Path.Path>;
+  readonly capacity?: number;
+  readonly entryTtl?: Duration.Input;
+}) =>
+  Layer.effect(CacheTtlResolver)(
+    Effect.gen(function* () {
+      const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+      return yield* makeCacheTtlResolver(
+        (key) =>
+          Effect.gen(function* () {
+            const observedTtl = yield* opts.observedTtlFor(key);
+            return yield* resolveRoleCacheTtlInput({
+              env: opts.env,
+              harness: key.harness,
+              role: key.role,
+              observedTtl,
+            });
+          }).pipe(Effect.provide(services)),
+        {
+          ...(opts.capacity !== undefined && { capacity: opts.capacity }),
+          ...(opts.entryTtl !== undefined && { entryTtl: opts.entryTtl }),
+        },
+      );
+    }),
+  );

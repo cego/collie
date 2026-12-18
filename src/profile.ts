@@ -12,6 +12,7 @@ const ClaudeOverlay = Schema.Struct({
   skillOverrides: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   claudeMdExcludes: Schema.optionalKey(Schema.Array(Schema.String)),
   disableClaudeAiConnectors: Schema.optionalKey(Schema.Boolean),
+  promptCacheTtl: Schema.optionalKey(Schema.Literals(["5m", "1h"])),
   hooks: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.Json))),
 });
 export type ClaudeOverlay = typeof ClaudeOverlay.Type;

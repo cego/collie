@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import { pipe } from "effect/Function";
-import { Effect, FileSystem, Option, Path, Result, Schema, flow } from "effect";
+import { Effect, FileSystem, Option, Order, Path, Result, Schema, flow } from "effect";
 import { CommandLine } from "effect/process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { everyAgentText } from "./agents";
@@ -13,6 +13,7 @@ import {
   readCacheTtlConfig,
   resolveCacheTtlTier,
 } from "./cache-ttl-model";
+import { readOperatorClaudeSettings } from "./cache-ttl";
 import {
   autoCompactWindowAsWritten,
   FALLBACK_DEFAULTS,
@@ -712,12 +713,23 @@ export const taskChatTranscriptFile = Effect.fn("Chat.taskChatTranscriptFile")(f
     return { path: path.join(dir, `${record.session}.jsonl`), format: "claude" as const };
   }
   if (record.harness === "pi") {
+    const fs = yield* FileSystem.FileSystem;
     const dir = path.join(
       env.raw.PI_CODING_AGENT_DIR ?? path.join(env.home, ".pi", "agent"),
       "sessions",
       `--${Str.replaceAll(/[/\\:]/g, "-")(Str.replace(/^\//, "")(record.cwd))}--`,
     );
-    return { path: path.join(dir, `${record.session}.jsonl`), format: "pi" as const };
+    const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+    const exact = `${record.session}.jsonl`;
+    const suffix = `_${record.session}.jsonl`;
+    const matches = Arr.sort(
+      Arr.filter(entries, (entry) => entry === exact || Str.endsWith(suffix)(entry)),
+      Order.String,
+    );
+    const chosen = Arr.last(matches);
+    return Option.isSome(chosen)
+      ? { path: path.join(dir, chosen.value), format: "pi" as const }
+      : null;
   }
   if (record.harness === "opencode") {
     return {
@@ -751,11 +763,13 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
       ? null
       : parseJson(Schema.Unknown, env.raw.OPENCODE_CONFIG_CONTENT);
   const existingOcSettings: JsonObject = isJsonObject(existingOcParsed) ? existingOcParsed : {};
+  const operatorClaude = harness === "claude" ? yield* readOperatorClaudeSettings(env) : {};
   const cacheLaunch = harnessCacheLaunch({
     harness,
     tier: resolveCacheTtlTier(cachePolicy, "task_chat", harness),
     operatorEnv: env.raw,
     profileEnv: {},
+    ...(harness === "claude" && { claudeSettings: operatorClaude }),
     ...(harness === "opencode" && { opencodeSettings: existingOcSettings }),
   });
   const own = path.join(env.stateDir, "task-chats", task);

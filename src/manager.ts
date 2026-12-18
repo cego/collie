@@ -15,6 +15,7 @@ import {
   readCacheTtlConfig,
   resolveCacheTtlTier,
 } from "./cache-ttl-model";
+import { readOperatorClaudeSettings } from "./cache-ttl";
 import { configValue, loadDefaults, readConfig } from "./config";
 import type { PluginEnv } from "./env";
 import type { YamlMap, YamlValue } from "./yaml";
@@ -284,11 +285,15 @@ export const openManager = (
         "policy" in storedCacheTtl ? storedCacheTtl.policy : {},
         yield* readCacheTtlConfig,
       );
+      const operatorClaude = adapter.id === "claude" ? yield* readOperatorClaudeSettings(env) : {};
       const cacheLaunch = harnessCacheLaunch({
         harness: adapter.id,
         tier: resolveCacheTtlTier(cachePolicy, "pm", adapter.id),
         operatorEnv: env.raw,
         profileEnv,
+        ...(adapter.id === "claude" && {
+          claudeSettings: { ...operatorClaude, ...(profile.claude ?? {}) },
+        }),
       });
       const settingsArgs: Array<string> = [];
       if (adapter.id === "claude") {
@@ -296,8 +301,8 @@ export const openManager = (
         yield* fs.writeFileString(
           settings,
           stringifyJson({
-            ...mergeClaudeSettings({}, profile.claude ?? {}),
             ...cacheLaunch.claudeSettings,
+            ...mergeClaudeSettings({}, profile.claude ?? {}),
           }),
         );
         settingsArgs.push("--settings", settings);

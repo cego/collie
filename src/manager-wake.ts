@@ -16,10 +16,9 @@ import {
 } from "effect";
 import { MANAGER_ROTATIONS, ManagerWake, NEWS_BATCH } from "./board-model";
 import type { ManagerRotation, ManagerWokenBy, Significance } from "./board-model";
-import { resolveEffectiveCacheTtl } from "./cache-ttl";
-import { mergeCacheTtlPolicies, readCacheTtlConfig } from "./cache-ttl-model";
+import { CacheTtlResolver, resolveEffectiveCacheTtl, resolveRoleCacheTtlInput } from "./cache-ttl";
 import { OPENCODE_USAGE } from "./compactors";
-import { FALLBACK_DEFAULTS, loadDefaults } from "./config";
+import { loadDefaults } from "./config";
 import { promptManager } from "./dispatcher";
 import type { PluginEnv } from "./env";
 import { Herdr } from "./herdr";
@@ -251,23 +250,20 @@ export const managerWarmWindowMs = Effect.fn("ManagerWake.warmWindowMs")(functio
   if (Option.isSome(override)) {
     return Duration.toMillis(override.value);
   }
-  const hasFs = Option.isSome(yield* Effect.serviceOption(FileSystem.FileSystem));
-  const hasPath = Option.isSome(yield* Effect.serviceOption(Path.Path));
-  const defaults =
-    hasFs && hasPath
-      ? yield* loadDefaults(env.userDir).pipe(Effect.orElseSucceed(() => FALLBACK_DEFAULTS))
-      : FALLBACK_DEFAULTS;
-  const policy = mergeCacheTtlPolicies(defaults.cacheTtl, yield* readCacheTtlConfig);
+  const harness = live?.harness ?? "claude";
+  const resolver = yield* Effect.serviceOption(CacheTtlResolver);
+  if (Option.isSome(resolver)) {
+    const resolved = yield* resolver.value.resolve({ id: project, harness, role: "pm" });
+    return Duration.toMillis(resolved.warmWindow);
+  }
   const observedMs = memos.get(project)?.observedCacheTtlMs;
-  const resolved = resolveEffectiveCacheTtl({
-    harness: live?.harness ?? "claude",
+  const input = yield* resolveRoleCacheTtlInput({
+    env,
+    harness,
     role: "pm",
-    policy,
-    operatorEnv: env.raw,
-    profileEnv: {},
     observedTtl: observedMs !== undefined ? Duration.millis(observedMs) : null,
   });
-  return Duration.toMillis(resolved.warmWindow);
+  return Duration.toMillis(resolveEffectiveCacheTtl(input).warmWindow);
 });
 
 export const CHECK_IN_WORKFLOW = "manager-check-in";
@@ -638,6 +634,14 @@ export const managerTurns = (env: PluginEnv, herdr: Herdr) => {
             ...(used !== null &&
               used.cacheTtlMs !== null && { observedCacheTtlMs: used.cacheTtlMs }),
           });
+          const resolver = yield* Effect.serviceOption(CacheTtlResolver);
+          if (Option.isSome(resolver)) {
+            yield* resolver.value.invalidate({
+              id: one.project,
+              harness: one.harness || "claude",
+              role: "pm",
+            });
+          }
           if (used !== null) {
             const { compactAtTokens } = yield* loadDefaults(env.userDir).pipe(
               Effect.orElseSucceed(() => ({ compactAtTokens: COMPACT_AT_TOKENS })),

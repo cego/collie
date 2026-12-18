@@ -4187,7 +4187,9 @@ entries, with how many older ones were left out and which were undone.
 News item about one of the Project's Runs is journaled, the Manager's turn ends, someone tells
 it, or its check-in fires; nothing polls. A Decision or a consequential item is urgent: it
 wakes the Manager at once, or at the end of the turn it is in. A routine or try-it item wakes
-it only while it is warm (idle, its last turn ended under 5 minutes ago, routine set to
+it only while it is warm (idle, its last turn ended within its dynamic warm cache window of
+`0.85 ×` effective cache TTL — roughly 51 minutes for a 1-hour cache or 4 minutes 15 seconds for
+a 5-minute cache, unless `COLLIE_MANAGER_WARM` sets an explicit duration — routine set to
 `warm`, and outside quiet hours); otherwise the item is held until the next wake. Each wake
 carries everything held, up to a News batch with the count left out, starts the Manager first
 if no terminal is live, and marks the items read for `manager:<project>` once core confirms
@@ -4841,6 +4843,20 @@ See [What Collie's agents get](#what-collies-agents-get).
 
 `claude_subagents` controls native Claude delegation for managed Run agents.
 See [Claude subagents](#claude-subagents).
+
+`cache_ttl` configures prompt-cache TTL tiers (`short` 5m or `long` 1h) per role and harness.
+Long-lived roles (`pm`, `task_chat`, `run`) default to `long` and short-lived `helper` Runs
+default to `short`; a JSON policy object may override `default`, `roles` (`<role>` or
+`<role>:<harness>`), or `harnesses` (`claude`, `codex`, `opencode`, `pi`, `antigravity`), and
+`COLLIE_CACHE_TTL` overrides it from the environment without overriding explicit operator
+settings (`FORCE_PROMPT_CACHING_5M=1`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `~/.claude/settings.json`
+`promptCacheTtl`, `PI_CACHE_RETENTION`, or OpenCode `cacheControl`). Collie resolves each agent's
+effective TTL in strict priority — observed live usage telemetry, configured settings and
+environment, then a conservative 5-minute fallback — and sizes warm batching windows at
+`0.85 ×` effective TTL. When a closed Task chat receives `collie_ask`, Collie resumes its prior
+session only when its transcript exists and either idle time is within `0.85 ×` effective TTL
+or the transcript is small (`COLLIE_TASK_CHAT_SMALL_TRANSCRIPT_BYTES`, default `32768` bytes);
+otherwise it cold-starts a fresh session from the compact Task Spec, Decisions, and open Thread.
 
 `role_tools` says which of Collie's tools each agent is offered: `all`, the default, or
 `role`. See [Collie's tools per role](#collies-tools-per-role).

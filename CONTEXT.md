@@ -339,7 +339,8 @@ _Avoid_: the Project chat as the Manager where a host serves one.
 record: `routine` `warm` (the default) or `next`, optional quiet hours, and a check-in
 `off`, `30m` or `2h`. Urgent **News** (a decision or consequential item, a Run ending
 included) wakes it at once, or when its turn ends; routine News only when `warm`, outside
-quiet hours, while it is idle and its last turn ended under 5 minutes ago. Anything else is
+quiet hours, while it is idle and its last turn ended within its dynamic warm cache window
+(`0.85 ×` effective cache TTL, or `COLLIE_MANAGER_WARM` when explicitly set). Anything else is
 held, and every wake carries everything held. Decided only when the host learns something,
 never polled. Pause stops its wakes and sends its Project's News to the **Flock chat**
 ([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).

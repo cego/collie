@@ -180,9 +180,13 @@ export type TaskChatReopenDecision = "resume" | "cold-start";
 export function decideTaskChatReopen(opts: {
   readonly idleMs: number;
   readonly warmWindowMs: number;
-  readonly transcriptBytes: number;
+  readonly transcriptBytes: number | null;
   readonly maxSmallTranscriptBytes?: number;
 }) {
+  if (opts.transcriptBytes === null) {
+    const returned: TaskChatReopenDecision = "cold-start";
+    return returned;
+  }
   const limit = opts.maxSmallTranscriptBytes ?? DEFAULT_SMALL_TRANSCRIPT_BYTES;
   const returned: TaskChatReopenDecision =
     opts.idleMs < opts.warmWindowMs || opts.transcriptBytes <= limit ? "resume" : "cold-start";
@@ -226,7 +230,7 @@ export function harnessCacheLaunch(input: HarnessCacheLaunchInput) {
       nonEmpty(input.profileEnv.CLAUDE_CODE_PROMPT_CACHE_TTL) ??
       nonEmpty(input.operatorEnv.CLAUDE_CODE_PROMPT_CACHE_TTL);
     const explicitSetting = input.claudeSettings?.promptCacheTtl !== undefined;
-    if (forced5m || explicitEnv !== undefined) {
+    if (forced5m || explicitEnv !== undefined || explicitSetting) {
       const returned: HarnessCacheLaunchResult = {
         env: {},
         claudeSettings: {},
@@ -236,7 +240,7 @@ export function harnessCacheLaunch(input: HarnessCacheLaunchInput) {
     }
     const returned: HarnessCacheLaunchResult = {
       env: { CLAUDE_CODE_PROMPT_CACHE_TTL: ttlLiteral },
-      claudeSettings: explicitSetting ? {} : { promptCacheTtl: ttlLiteral },
+      claudeSettings: { promptCacheTtl: ttlLiteral },
       opencodeSettings: input.opencodeSettings,
     };
     return returned;
@@ -244,9 +248,10 @@ export function harnessCacheLaunch(input: HarnessCacheLaunchInput) {
 
   if (input.harness === "pi") {
     const explicitPi =
-      nonEmpty(input.profileEnv.PI_PROMPT_CACHE) ?? nonEmpty(input.operatorEnv.PI_PROMPT_CACHE);
+      nonEmpty(input.profileEnv.PI_CACHE_RETENTION) ??
+      nonEmpty(input.operatorEnv.PI_CACHE_RETENTION);
     const returned: HarnessCacheLaunchResult = {
-      env: explicitPi !== undefined ? {} : { PI_PROMPT_CACHE: input.tier },
+      env: explicitPi !== undefined ? {} : { PI_CACHE_RETENTION: input.tier },
       claudeSettings: {},
       opencodeSettings: input.opencodeSettings,
     };

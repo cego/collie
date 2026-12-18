@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import { describe, expect, test } from "bun:test";
-import { ConfigProvider, Duration, Effect } from "effect";
+import { ConfigProvider, Duration, Effect, FileSystem, Layer, Path } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import {
   CACHE_TTL_ROLE_DEFAULTS,
@@ -11,7 +11,12 @@ import {
   resolveCacheTtlTier,
   warmWindowOf,
 } from "../src/cache-ttl-model";
-import { makeCacheTtlResolver, resolveEffectiveCacheTtl } from "../src/cache-ttl";
+import {
+  cacheTtlResolverLayer,
+  makeCacheTtlResolver,
+  resolveEffectiveCacheTtl,
+} from "../src/cache-ttl";
+import { taskChatTranscriptFile } from "../src/chat";
 import { stringifyJson } from "../src/json";
 import { managerWarmWindowMs } from "../src/manager-wake";
 import { parseSetting, settingOf } from "../src/settings";
@@ -134,6 +139,16 @@ describe("harness cache_ttl launch mapping", () => {
     });
     expect(explicitEnv.env).toEqual({});
     expect(explicitEnv.claudeSettings).toEqual({});
+
+    const explicitSetting = harnessCacheLaunch({
+      harness: "claude",
+      tier: "long",
+      operatorEnv: {},
+      profileEnv: {},
+      claudeSettings: { promptCacheTtl: "5m" },
+    });
+    expect(explicitSetting.env).toEqual({});
+    expect(explicitSetting.claudeSettings).toEqual({});
   });
 
   test("maps Pi and OpenCode cache config while preserving Codex and Antigravity defaults", () => {
@@ -143,15 +158,26 @@ describe("harness cache_ttl launch mapping", () => {
       operatorEnv: {},
       profileEnv: {},
     });
-    expect(piLong.env).toEqual({ PI_PROMPT_CACHE: "long" });
+    expect(piLong.env).toEqual({ PI_CACHE_RETENTION: "long" });
 
     const piOverridden = harnessCacheLaunch({
       harness: "pi",
       tier: "long",
       operatorEnv: {},
-      profileEnv: { PI_PROMPT_CACHE: "short" },
+      profileEnv: { PI_CACHE_RETENTION: "short" },
     });
     expect(piOverridden.env).toEqual({});
+
+    const piResolved = resolveEffectiveCacheTtl({
+      harness: "pi",
+      role: "pm",
+      policy: {},
+      operatorEnv: { PI_CACHE_RETENTION: "short" },
+      profileEnv: {},
+      observedTtl: null,
+    });
+    expect(piResolved.ttl).toEqual(Duration.minutes(5));
+    expect(piResolved.source).toBe("config");
 
     const ocLong = harnessCacheLaunch({
       harness: "opencode",
@@ -432,7 +458,90 @@ describe("dynamic 0.85x warm window for Manager wakes", () => {
           ),
         );
         expect(envOverridden).toBe(2 * 60 * 1000);
+
+        let resolverCalls = 0;
+        const fromResolverLayer = cacheTtlResolverLayer((key) =>
+          Effect.sync(() => {
+            resolverCalls += 1;
+            return {
+              harness: key.harness,
+              role: key.role,
+              policy: {},
+              operatorEnv: {},
+              profileEnv: { FORCE_PROMPT_CACHING_5M: "1" },
+              observedTtl: null,
+            };
+          }),
+        );
+        const viaResolver = yield* Effect.gen(function* () {
+          const first = yield* managerWarmWindowMs(fakeEnv, "project-cached", {
+            terminal: "collie-manager-project-cached",
+            project: "project-cached",
+            harness: "claude",
+            model: "opus",
+            effort: "high",
+            status: "idle",
+          });
+          const second = yield* managerWarmWindowMs(fakeEnv, "project-cached", {
+            terminal: "collie-manager-project-cached",
+            project: "project-cached",
+            harness: "claude",
+            model: "opus",
+            effort: "high",
+            status: "idle",
+          });
+          return { first, second };
+        }).pipe(
+          Effect.provide(
+            Layer.merge(fromResolverLayer, ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+          ),
+        );
+        expect(viaResolver.first).toBe(Math.round(5 * 60 * 1000 * 0.85));
+        expect(viaResolver.second).toBe(Math.round(5 * 60 * 1000 * 0.85));
+        expect(resolverCalls).toBe(1);
       }),
+    ));
+});
+
+describe("Pi Task chat transcript discovery", () => {
+  test("finds Pi <timestamp>_<uuid>.jsonl session files", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "collie-pi-transcript-" });
+        const piAgentDir = path.join(tmp, "pi-agent");
+        const cwd = "/work/repo";
+        const sessionDir = path.join(piAgentDir, "sessions", "--work-repo--");
+        yield* fs.makeDirectory(sessionDir, { recursive: true });
+        const expected = path.join(sessionDir, "2026-10-19T06-41-08-134Z_sess-uuid-42.jsonl");
+        yield* fs.writeFileString(expected, "{}\n");
+
+        const found = yield* taskChatTranscriptFile(
+          {
+            pluginRoot: tmp,
+            home: tmp,
+            collieDir: tmp,
+            userDir: tmp,
+            claudeManagedDir: tmp,
+            stateDir: tmp,
+            gitlabLogin: null,
+            githubLogin: null,
+            cwd,
+            cwdExplicit: false,
+            raw: { PI_CODING_AGENT_DIR: piAgentDir },
+          },
+          "task-pi",
+          {
+            harness: "pi",
+            model: "claude-opus-4-6",
+            session: "sess-uuid-42",
+            cwd,
+            lastActiveAt: "2026-12-18T10:00:00.000Z",
+          },
+        );
+        expect(found).toEqual({ path: expected, format: "pi" });
+      }).pipe(Effect.scoped),
     ));
 });
 
@@ -466,6 +575,17 @@ describe("closed Task chat resume vs cold-start decision", () => {
         idleMs: 20 * 60 * 1000,
         warmWindowMs: warm5m,
         transcriptBytes: 120_000,
+      }),
+    ).toBe("cold-start");
+  });
+
+  test("cold-starts fresh when transcript is missing even if idle time is within warm window", () => {
+    const warm1h = Duration.toMillis(warmWindowOf(Duration.hours(1)));
+    expect(
+      decideTaskChatReopen({
+        idleMs: 1000,
+        warmWindowMs: warm1h,
+        transcriptBytes: null,
       }),
     ).toBe("cold-start");
   });

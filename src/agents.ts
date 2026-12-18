@@ -259,6 +259,7 @@ import {
   readCacheTtlConfig,
   resolveCacheTtlTier,
 } from "./cache-ttl-model";
+import { readOperatorClaudeSettings } from "./cache-ttl";
 import { Collecting, collectingLayer } from "./collecting";
 import type { CollectingApi } from "./collecting";
 import { holdsBudgetOf, waitForMemory } from "./memory-wait";
@@ -3043,11 +3044,16 @@ const makeAgents: (
       yield* readCacheTtlConfig,
     );
     const cacheRole = ask.role === "helper" || ask.workflow === "helper" ? "helper" : "run";
+    const operatorClaude =
+      adapter.id === "claude" ? yield* readOperatorClaudeSettings(host.env) : {};
     const cacheLaunch = harnessCacheLaunch({
       harness: adapter.id,
       tier: resolveCacheTtlTier(cachePolicy, cacheRole, adapter.id),
       operatorEnv: host.env.raw,
       profileEnv,
+      ...(adapter.id === "claude" && {
+        claudeSettings: { ...operatorClaude, ...(profile.claude ?? {}) },
+      }),
       opencodeSettings: operators,
     });
     const settings =
@@ -6210,8 +6216,8 @@ const claudeSettings = (
           );
     const skillOverrides = { ...quiet, ...overlay.skillOverrides };
     const merged = {
-      ...mergeClaudeSettings(collie, overlay),
       ...cacheSettings,
+      ...mergeClaudeSettings(collie, overlay),
       autoMode: { ...autoMode },
     };
     if (Struct.keys(skillOverrides).length > 0) {

@@ -172,13 +172,8 @@ import { OutcomeRecords, outcomeRecordsOf } from "./outcomes";
 import { trialRecordsOf } from "./trial";
 import { TrialRecords } from "./trial-model";
 import { descendantsOf, observedCacheTtlOf, readSource, UsageEntry } from "./usage-ledger-model";
-import { resolveEffectiveCacheTtl } from "./cache-ttl";
-import {
-  decideTaskChatReopen,
-  mergeCacheTtlPolicies,
-  readCacheTtlConfig,
-  readSmallTranscriptBytesConfig,
-} from "./cache-ttl-model";
+import { CacheTtlResolver, hostCacheTtlResolverLayer } from "./cache-ttl";
+import { decideTaskChatReopen, readSmallTranscriptBytesConfig } from "./cache-ttl-model";
 import { readTaskChatSession, taskChatTranscriptFile, touchTaskChatSession } from "./chat";
 import { readUsage } from "./usage-ledger";
 import { removedNotice, scrub, scrubJson } from "./redact";
@@ -466,7 +461,6 @@ import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
 import {
   configValue,
-  FALLBACK_DEFAULTS,
   readConfig,
   loadDefaults,
   SettingRefused,
@@ -4343,21 +4337,62 @@ export const frontDoorHandlers = (
         return { thread, turn };
       };
       const taskChatIdleAt = new Map<string, number>();
-      const taskChatWarmWindowMs = Effect.fn("Host.taskChatWarmWindowMs")(function* (
-        harness: string,
-        observedTtl: Duration.Duration | null,
+      const readTaskChatObservedTtl = Effect.fn("Host.readTaskChatObservedTtl")(function* (
+        taskId: string,
       ) {
-        const defaults = yield* loadDefaults(env.userDir).pipe(
-          Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
+        const prior = yield* readTaskChatSession(env.stateDir, taskId).pipe(
+          Effect.orElseSucceed(() => null),
         );
-        const policy = mergeCacheTtlPolicies(defaults.cacheTtl, yield* readCacheTtlConfig);
-        const resolved = resolveEffectiveCacheTtl({
+        if (prior === null) {
+          return null;
+        }
+        const transcript = yield* taskChatTranscriptFile(env, taskId, prior).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (transcript === null) {
+          return null;
+        }
+        const fs = yield* FileSystem.FileSystem;
+        const rawTranscript = yield* fs
+          .readFileString(transcript.path)
+          .pipe(Effect.orElseSucceed(() => ""));
+        if (rawTranscript === "") {
+          return null;
+        }
+        return observedCacheTtlOf(
+          readSource(
+            { path: transcript.path, format: transcript.format, parent: null },
+            rawTranscript,
+          ).requests,
+        );
+      });
+      const cacheTtlResolver = yield* CacheTtlResolver.pipe(
+        Effect.provide(
+          hostCacheTtlResolverLayer({
+            env,
+            observedTtlFor: (key) => {
+              if (key.role === "pm") {
+                const observedMs = managerMemo(key.id)?.observedCacheTtlMs;
+                return Effect.succeed(
+                  observedMs !== undefined ? Duration.millis(observedMs) : null,
+                );
+              }
+              if (key.role === "task_chat") {
+                return readTaskChatObservedTtl(key.id);
+              }
+              return Effect.succeed(null);
+            },
+          }),
+        ),
+      );
+      const taskChatWarmWindowMs = Effect.fn("Host.taskChatWarmWindowMs")(function* (
+        taskId: string,
+        harness: string,
+      ) {
+        const resolved = yield* cacheTtlResolver.resolve({
+          id: taskId,
           harness,
           role: "task_chat",
-          policy,
-          operatorEnv: env.raw,
-          profileEnv: {},
-          observedTtl,
         });
         return Duration.toMillis(resolved.warmWindow);
       });
@@ -4478,7 +4513,9 @@ export const frontDoorHandlers = (
                     };
                     return out;
                   }
-                  const warmMs = yield* managerWarmWindowMs(env, projectId, live);
+                  const warmMs = yield* managerWarmWindowMs(env, projectId, live).pipe(
+                    Effect.provideService(CacheTtlResolver, cacheTtlResolver),
+                  );
                   const ended = managerMemo(projectId)?.lastTurnEnded;
                   const now = yield* Clock.currentTimeMillis;
                   if (
@@ -4518,7 +4555,9 @@ export const frontDoorHandlers = (
                   };
                   return out;
                 }
-                const outcome = yield* wakeManagerDetailed(env, projectId, "tell", text);
+                const outcome = yield* wakeManagerDetailed(env, projectId, "tell", text).pipe(
+                  Effect.provideService(CacheTtlResolver, cacheTtlResolver),
+                );
                 if (outcome === "woke") {
                   const out: DeliveryOutcome = {
                     delivered: true,
@@ -4554,10 +4593,21 @@ export const frontDoorHandlers = (
                   if (liveChat !== undefined) {
                     if (warmOnly === true && liveChat.status !== "working") {
                       const warmMs = yield* taskChatWarmWindowMs(
+                        resolvedTask,
                         liveChat.harness || "claude",
-                        null,
                       );
-                      const lastIdle = taskChatIdleAt.get(resolvedTask);
+                      let lastIdle = taskChatIdleAt.get(resolvedTask);
+                      if (lastIdle === undefined) {
+                        const prior = yield* readTaskChatSession(env.stateDir, resolvedTask).pipe(
+                          Effect.orElseSucceed(() => null),
+                        );
+                        if (prior !== null) {
+                          const parsed = epochMs(prior.lastActiveAt);
+                          if (Number.isFinite(parsed)) {
+                            lastIdle = parsed;
+                          }
+                        }
+                      }
                       const now = yield* Clock.currentTimeMillis;
                       if (warmMs === 0 || (lastIdle !== undefined && now - lastIdle >= warmMs)) {
                         const out: DeliveryOutcome = {
@@ -4643,8 +4693,7 @@ export const frontDoorHandlers = (
                     const prior = yield* readTaskChatSession(env.stateDir, resolvedTask).pipe(
                       Effect.orElseSucceed(() => null),
                     );
-                    let transcriptBytes = 0;
-                    let observedTtl: Duration.Duration | null = null;
+                    let transcriptBytes: number | null = null;
                     if (prior !== null) {
                       const transcript = yield* taskChatTranscriptFile(
                         env,
@@ -4658,23 +4707,15 @@ export const frontDoorHandlers = (
                         if (Option.isSome(info)) {
                           transcriptBytes = Number(info.value.size);
                         }
-                        const rawTranscript = yield* fs
-                          .readFileString(transcript.path)
-                          .pipe(Effect.orElseSucceed(() => ""));
-                        if (rawTranscript !== "") {
-                          observedTtl = observedCacheTtlOf(
-                            readSource(
-                              { path: transcript.path, format: transcript.format, parent: null },
-                              rawTranscript,
-                            ).requests,
-                          );
-                        }
                       }
                     }
-                    const warmWindowMs = yield* taskChatWarmWindowMs(
-                      prior?.harness ?? "claude",
-                      observedTtl,
-                    );
+                    const chatHarness = prior?.harness ?? "claude";
+                    yield* cacheTtlResolver.invalidate({
+                      id: resolvedTask,
+                      harness: chatHarness,
+                      role: "task_chat",
+                    });
+                    const warmWindowMs = yield* taskChatWarmWindowMs(resolvedTask, chatHarness);
                     const now = yield* Clock.currentTimeMillis;
                     const lastActiveMs =
                       prior !== null
@@ -4944,12 +4985,23 @@ export const frontDoorHandlers = (
             const now = yield* Clock.currentTimeMillis;
             taskChatIdleAt.set(c.task, now);
             yield* touchTaskChatSession(env.stateDir, c.task, yield* nowIso).pipe(Effect.ignore);
+            yield* cacheTtlResolver.invalidate({
+              id: c.task,
+              harness: c.harness || "claude",
+              role: "task_chat",
+            });
           }),
       );
       yield* watchIdle(
         idleHerdr.managers(),
         (m) => m.terminal,
         (m) => m.status,
+        (m) =>
+          cacheTtlResolver.invalidate({
+            id: m.project,
+            harness: m.harness || "claude",
+            role: "pm",
+          }),
       );
       return ServedFrontDoorRpcs.of({
         declare: (
