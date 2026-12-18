@@ -1492,7 +1492,10 @@ clean Collie checkout, a delivery that has settled, or, for `predecessor-not-qui
 nothing the agent a Fallback replaces left is still running, or, for `hand-over-stale`, that
 the checkout's head and plan revision held still since they were last read, or, for
 `agent-not-ready`, that core lists its agents again; its resume sends the same delivery under
-the same id, which is the real probe, since only a send shows a terminal still starting. `delivery-unsettled` is set when an
+the same id, which is the real probe, since only a send shows a terminal still starting; or, for
+`usage-reset`, that the earliest recorded reset time has passed or fresh usage readings show room
+on any candidate in the chain (waking at the reset time without waiting for backoff to overshoot,
+and never capped after three reset windows). `delivery-unsettled` is set when an
 Output reminder is held behind an earlier copy of itself whose fate nobody knows: the host
 first settles that copy as sent where the agent's own submit record shows it landed, and
 checks once more after a poll, and only then parks. It never gets a Heal. Rechecks start

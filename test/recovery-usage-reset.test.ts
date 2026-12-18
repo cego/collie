@@ -1,9 +1,10 @@
 import * as Arr from "effect/Array";
 import { describe, expect, test } from "bun:test";
-import { Clock, ConfigProvider, Effect, FileSystem } from "effect";
+import { Clock, ConfigProvider, Effect, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
+import { agentsLayer } from "../src/agents";
 import { attentionFor } from "../src/attention";
-import { PARKED, PARK_CAUSE, USAGE, foundationLayer } from "../src/engine";
+import { PARKED, PARK_CAUSE, Registry, USAGE, foundationLayer, registryLayer } from "../src/engine";
 import type { RunView } from "../src/engine";
 import { laneWaitOf } from "../src/flow";
 import { healerFor } from "../src/heal";
@@ -15,10 +16,14 @@ import { recheckPark, rememberUsageReset } from "../src/park-recheck";
 import { healParks, recoverParks } from "../src/park-recovery";
 import { RunRecords } from "../src/run-records";
 import { runWaits } from "../src/run-waits";
+import { Host } from "../src/sdk";
 import type { HostApi } from "../src/sdk";
+import { takeUp } from "../src/take-up";
 import { epochMs, isoAt } from "../src/time";
 import type { UsageReading, UsageWindow } from "../src/usage-model";
-import { runEffect } from "./support/effect";
+import { installFakeSkills } from "./support/defs";
+import { fastForward, runEffect } from "./support/effect";
+import { fixtures, until } from "./support/host";
 import { Rig } from "./support/recorder";
 import { runFacts } from "./support/records";
 
@@ -173,13 +178,9 @@ describe("usage-reset park-recheck and recovery", () => {
 
         yield* Effect.gen(function* () {
           const records = yield* RunRecords;
-          yield* records.setControl(PARK_CAUSE, "r-wake", "usage-reset");
-          yield* records.setControl(PARKED, "r-wake", "waiting for usage reset");
-          yield* records.setControl(
-            USAGE,
-            "r-wake",
-            `{"account":"claude","resetsAt":"${resetsAt}"}`,
-          );
+          const host = yield* Host;
+          yield* host.parked("r-wake", "waiting for usage reset", "usage-reset");
+          yield* host.usageWait("r-wake", { account: "claude", resetsAt });
           yield* rememberUsageReset(`${env.stateDir}/runs/r-wake`, {
             resetsAt,
             account: "claude",
@@ -198,8 +199,7 @@ describe("usage-reset park-recheck and recovery", () => {
                 Effect.gen(function* () {
                   resumedAt.push(yield* Clock.currentTimeMillis);
                   parked = false;
-                  yield* records.setControl(PARKED, "r-wake", null);
-                  yield* records.setControl(USAGE, "r-wake", null);
+                  yield* host.parked("r-wake", null);
                   return { applied: true };
                 }),
             }).pipe(
@@ -238,6 +238,70 @@ describe("usage-reset park-recheck and recovery", () => {
           expect(yield* records.control(USAGE, "r-wake")).toBeNull();
         }).pipe(Effect.provide(foundationLayer({ dir: env.stateDir })));
       }).pipe(Effect.provide(TestClock.layer())),
+    ));
+
+  test("resuming a usage-reset parked Run through Registry and takeUp clears both PARKED and USAGE via clearParked", () =>
+    runEffect(
+      fastForward(
+        Effect.gen(function* () {
+          const rig = yield* Rig.scoped();
+          const root = new URL("../", import.meta.url).pathname;
+          const env = rig.pluginEnv({ COLLIE_ROOT: root });
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.makeDirectory(rig.projectDir, { recursive: true });
+          yield* installFakeSkills(rig.root);
+
+          const layer = registryLayer(env.stateDir, {
+            placing: { herdr: new Herdr(env), env },
+          }).pipe(
+            Layer.provideMerge(
+              agentsLayer({
+                dir: env.stateDir,
+                env,
+                herdr: new Herdr(env),
+                harness: "claude",
+                model: "opus",
+                permissions: "auto",
+                compactAtTokens: 0,
+                pollMs: 20,
+                collectMs: 60_000,
+              }),
+            ),
+            Layer.provideMerge(foundationLayer({ dir: env.stateDir, userDir: rig.userDir })),
+          );
+
+          yield* Effect.gen(function* () {
+            const registry = yield* Registry;
+            const host = yield* Host;
+            const records = yield* RunRecords;
+            const parksFor = yield* registry.load(`${fixtures}/parks-for.workflow.ts`);
+            const { runId } = yield* registry.start({
+              generation: parksFor,
+              request: "usage-resume-1",
+              project: rig.projectDir,
+              input: { causes: "usage-reset", entries: `${rig.root}/entries` },
+              text: {},
+              task: null,
+            });
+            yield* until(
+              () => registry.view(runId),
+              (view) => view?.status.status === "suspended" && view.park?.cause === "usage-reset",
+            );
+            const resetsAt = "2026-10-08T10:30:00.000Z";
+            yield* host.usageWait(runId, { account: "claude", resetsAt });
+            expect(yield* records.control(PARK_CAUSE, runId)).toBe("usage-reset");
+            expect(yield* records.control(PARKED, runId)).not.toBeNull();
+            expect(yield* records.control(USAGE, runId)).toContain(resetsAt);
+
+            const parkedView = yield* registry.view(runId);
+            expect(parkedView?.park?.cause).toBe("usage-reset");
+            const taken = yield* takeUp({ registry, stateDir: env.stateDir }, parkedView!);
+            expect(taken.applied).toBe(true);
+            expect(yield* records.control(PARKED, runId)).toBeNull();
+            expect(yield* records.control(USAGE, runId)).toBeNull();
+          }).pipe(Effect.provide(layer), Effect.scoped);
+        }),
+      ),
     ));
 
   test("usage-reset is not capped after three distinct reset windows", () => {

@@ -1,4 +1,6 @@
 import * as Arr from "effect/Array";
+import { isString } from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Struct from "effect/Struct";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Clock, ConfigProvider, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
@@ -14,7 +16,7 @@ import type { Preferences } from "../src/harness";
 import { Herdr } from "../src/herdr";
 import { lastUsageReset } from "../src/park-recheck";
 import { RunRecords } from "../src/run-records";
-import type { Host } from "../src/sdk";
+import { Host } from "../src/sdk";
 import { Store } from "../src/store";
 import { epochMs, isoAt } from "../src/time";
 import { roomFor } from "../src/usage-model";
@@ -22,7 +24,7 @@ import type { UsageReading, UsageWindow } from "../src/usage-model";
 import { fastForward, runEffect as runLive } from "./support/effect";
 import { asRun, enveloped } from "./support/enveloped";
 import { Rig } from "./support/recorder";
-import { overHost } from "./support/records";
+import { harnessArgv, overHost } from "./support/records";
 
 const NOW = epochMs("2026-10-08T08:00:00Z");
 
@@ -303,11 +305,11 @@ describe("hosted pre-launch usage-reset park", () => {
           makeReading("claude", [makeWindow(100, { resetsAt: laterResetsAt, reached: true })]),
           makeReading("chatgpt", [makeWindow(10, { resetsAt, reached: false })]),
         ];
-        yield* records.setControl(PARKED, "r-pre", null);
-        yield* records.setControl(USAGE, "r-pre", null);
 
         const result = yield* runSession(
           Effect.gen(function* () {
+            const host = yield* Host;
+            yield* host.parked("r-pre", null);
             const engine = yield* WorkflowEngine.WorkflowEngine;
             const payload = { runId: "r-pre", input: {} };
             yield* engine.resume(workflow, yield* workflow.executionId(payload));
@@ -318,9 +320,17 @@ describe("hosted pre-launch usage-reset park", () => {
             readings: Effect.sync(() => currentReadings),
           },
         );
+        expect(yield* records.control(PARKED, "r-pre")).toBeNull();
+        expect(yield* records.control(USAGE, "r-pre")).toBeNull();
         expect(result).toEqual({ note: "after-reset" });
         const callsAfter = yield* rig.calls();
-        expect(Arr.filter(callsAfter, (c) => c.cmd === "terminal.run")).toHaveLength(1);
+        const harnesses = Arr.filterMap(callsAfter, (call) => {
+          const argv = call.params?.argv;
+          return call.cmd === "terminal.run" && Arr.isArray(argv)
+            ? Result.succeed(harnessArgv(Arr.filter(argv, isString))[0])
+            : Result.failVoid;
+        });
+        expect(harnesses).toEqual(["codex"]);
       }),
     ));
 

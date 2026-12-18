@@ -772,7 +772,7 @@ starts a Heal. `agent-not-ready` is a step or repair delivery core kept refusing
 starting past its patience window: it rechecks that core lists its agents, the resume sends the
 same delivery again, and it never starts a Heal. `relaunch-refused` is an agent that core lost and
 that exited within seconds of each of its last three consecutive starts again: it is not started
-again, it needs you and never starts a Heal, and a resume starts it once more with a fresh count. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
+again, it needs you and never starts a Heal, and a resume starts it once more with a fresh count. `usage-reset` is a Run whose entire agent chain is **Exhausted** with a known reset time (before launch or mid-work): it suspends without spawning or escalating, rechecks against the recorded reset time and fresh readings, wakes at the reset or earlier when room returns, is never capped after three reset windows, never starts a Heal, and does not **need you**. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
 
 **Recovery** — What the host does about a park, without being asked: an **Output reminder**
 to an agent whose turn ended without writing its Output, and a resume once a recheck shows the
