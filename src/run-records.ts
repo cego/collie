@@ -493,6 +493,7 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
 ]);
 
 export const STEP_SAMPLES = 10;
+export const MAX_STEP_SAMPLE_MS = 2 * 60 * 60 * 1000;
 
 export const stepSamplesOf = (run: string | null) => `WITH leaves AS (
     SELECT l.run, l.key, json_extract(l.line, '$.at') AS at, r.workflow,
@@ -509,7 +510,7 @@ export const stepSamplesOf = (run: string | null) => `WITH leaves AS (
     JOIN entered ON entered.run = leaves.run AND entered.key = leaves.key
     JOIN collie_run_lines e ON e.run = entered.run AND e.journal = '${STEPS}' AND e.seq = entered.seq
     WHERE leaves.nth = 1
-  ), samples AS (SELECT run, key, workflow, step, at, ms FROM timed WHERE ms >= 0)`;
+  ), samples AS (SELECT run, key, workflow, step, at, ms FROM timed WHERE ms >= 0 AND ms <= ${MAX_STEP_SAMPLE_MS})`;
 
 export const readAhead: (records: RunRecordsApi, runs: ReadonlyArray<string>) => RunRecordsApi = (
   records,

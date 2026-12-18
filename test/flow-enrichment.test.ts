@@ -1,0 +1,655 @@
+import { expect, test } from "bun:test";
+import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
+import { Effect, FileSystem, Result, Schema, Stream, flow as fnFlow } from "effect";
+import { recordIn } from "../src/board-model";
+import { taskFlowOf } from "../src/board";
+import { readEnv } from "../src/env";
+import { frontDoor, socketOf } from "../src/host";
+import { recordLaunch } from "../src/launches";
+import { appendStepLine } from "../src/steps";
+import { writeTask } from "../src/task";
+import { readTaskRuns } from "../src/task-record";
+import { epochMs } from "../src/time";
+import { runEffect } from "./support/effect";
+import { until } from "./support/host";
+import { launchesAt, madeRun } from "./support/records";
+import { collie, proves } from "./support/world";
+
+const stepMeta = (
+  id: string,
+  title: string,
+  kind: "agent" | "workflow" | "check" | "question" = "agent",
+) => ({
+  id,
+  title,
+  description: "",
+  kind,
+  role: null,
+  produces: null,
+});
+
+const writePlan = (
+  planDir: string,
+  tickets: ReadonlyArray<{ readonly file: string; readonly body: string }>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(`${planDir}/issues`, { recursive: true });
+    for (const ticket of tickets) {
+      yield* fs.writeFileString(`${planDir}/issues/${ticket.file}`, ticket.body);
+    }
+  });
+
+test("multi-Wave DetailFlow embeds enriched child Change FlowLinks with clean names, metadata, and dynamic steps[]", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-flow-enrich-" });
+      const project = `${dir}/project`;
+      yield* fs.makeDirectory(`${project}/.git`, { recursive: true });
+      yield* fs.makeDirectory(`${project}/api/.git`, { recursive: true });
+      const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: project });
+
+      const parent = yield* madeRun(dir, {
+        id: "r-parent",
+        workflow: "implement",
+        task: "task-waves",
+        cwd: project,
+        state: "running",
+        created: "2026-10-23T09:00:00.000Z",
+      });
+      yield* writePlan(`${parent.dir}/plan`, [
+        {
+          file: "01-security.md",
+          body: "# Security\n**Blocked by:** None\n**Repo:** .\n**Change:** security\n",
+        },
+        {
+          file: "02-api-schema.md",
+          body: "# API Schema\n**Blocked by:** None\n**Repo:** api\n**Change:** schema\n",
+        },
+        {
+          file: "03-consolidation.md",
+          body: "# Consolidation\n**Blocked by:** 01, 02\n**Repo:** .\n**Change:** consolidation\n",
+        },
+      ]);
+
+      const security = yield* madeRun(dir, {
+        id: "r-security",
+        workflow: "implement",
+        task: "task-waves",
+        parent: parent.id,
+        cwd: project,
+        repo: ".",
+        change: "security",
+        branch: "feat/flow--security",
+        state: "waiting",
+        created: "2026-10-23T09:01:00.000Z",
+        asking: [
+          {
+            name: "q-review",
+            prompt: "Confirm token rotation policy?",
+            options: [{ id: "rotate", title: "Rotate", detail: "Rotate tokens" }],
+          },
+        ],
+        engine: {
+          execution: "suspended",
+          wakes: null,
+          questions: [
+            {
+              name: "q-review",
+              asked: "2026-10-23T09:06:00.000Z",
+              answered: null,
+              by: null,
+              open: true,
+              text: "Confirm token rotation policy?",
+            },
+          ],
+        },
+      });
+
+      const apiSchema = yield* madeRun(dir, {
+        id: "r-api-schema",
+        workflow: "implement",
+        task: "task-waves",
+        parent: parent.id,
+        cwd: `${project}/api`,
+        repo: "api",
+        change: "schema",
+        branch: "feat/flow--schema",
+        mr: "https://gitlab.example.com/team/api/-/merge_requests/412",
+        state: "succeeded",
+        created: "2026-10-23T09:01:00.000Z",
+        finished: "2026-10-23T09:09:00.000Z",
+        summary: "Schema migration complete",
+      });
+
+      const fanStep = stepMeta("repo-runs", "Change runs", "workflow");
+      const buildStep = stepMeta("build", "Build", "agent");
+      const reviewStep = stepMeta("review", "Review", "agent");
+      const checksStep = stepMeta("checks", "Checks", "check");
+
+      yield* appendStepLine(parent.dir, {
+        kind: "forecast",
+        steps: [fanStep],
+        at: "2026-10-23T09:00:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "enter",
+        key: "repo-runs@.--security",
+        step: fanStep,
+        place: { item: ".--security", items: [".--security", "api--schema", ".--consolidation"] },
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "child",
+        key: "repo-runs@.--security",
+        run: security.id,
+        at: "2026-10-23T09:01:01.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "enter",
+        key: "repo-runs@api--schema",
+        step: fanStep,
+        place: { item: "api--schema", items: [".--security", "api--schema", ".--consolidation"] },
+        at: "2026-10-23T09:01:02.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "child",
+        key: "repo-runs@api--schema",
+        run: apiSchema.id,
+        at: "2026-10-23T09:01:03.000Z",
+      });
+
+      yield* appendStepLine(security.dir, {
+        kind: "forecast",
+        steps: [buildStep, reviewStep, checksStep],
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(security.dir, {
+        kind: "enter",
+        key: "build",
+        step: buildStep,
+        place: null,
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(security.dir, {
+        kind: "leave",
+        key: "build",
+        at: "2026-10-23T09:05:00.000Z",
+      });
+      yield* appendStepLine(security.dir, {
+        kind: "enter",
+        key: "review",
+        step: reviewStep,
+        place: null,
+        at: "2026-10-23T09:05:00.000Z",
+      });
+      yield* appendStepLine(security.dir, {
+        kind: "question",
+        key: "review",
+        name: "q-review",
+        at: "2026-10-23T09:06:00.000Z",
+      });
+
+      yield* recordLaunch({
+        runId: security.id,
+        operation: "review",
+        role: "reviewer",
+        workflow: "implement",
+        agent: "reviewer-sec",
+        harness: "claude",
+        model: "claude-opus-4",
+        reused: false,
+        output: `${security.dir}/review-out.json`,
+        at: epochMs("2026-10-23T09:05:05.000Z"),
+        step: { step: "review", place: null, key: "review" },
+      });
+
+      yield* appendStepLine(apiSchema.dir, {
+        kind: "forecast",
+        steps: [buildStep, checksStep],
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(apiSchema.dir, {
+        kind: "enter",
+        key: "build",
+        step: buildStep,
+        place: null,
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(apiSchema.dir, {
+        kind: "leave",
+        key: "build",
+        at: "2026-10-23T09:06:00.000Z",
+      });
+      yield* appendStepLine(apiSchema.dir, {
+        kind: "enter",
+        key: "checks",
+        step: checksStep,
+        place: null,
+        at: "2026-10-23T09:06:00.000Z",
+      });
+      yield* appendStepLine(apiSchema.dir, {
+        kind: "leave",
+        key: "checks",
+        at: "2026-10-23T09:09:00.000Z",
+      });
+
+      const flow = yield* taskFlowOf(
+        {
+          env,
+          runs: [parent, security, apiSchema],
+          tasks: [],
+          registered: [],
+          proposals: [],
+          mrStates: new Map([["gitlab.example.com/team/api!412", "open"]]),
+        },
+        parent.id,
+      );
+
+      expect(flow).not.toBeNull();
+      const parentLane = Option.getOrUndefined(
+        Arr.findFirst(flow!.lanes, (one) => one.run === parent.id),
+      );
+      expect(parentLane).toBeDefined();
+      const fanNode = Option.getOrUndefined(
+        Arr.findFirst(parentLane!.nodes, (one) => one.id === "repo-runs"),
+      );
+      expect(fanNode).toBeDefined();
+
+      const secRun = Option.getOrUndefined(
+        Arr.findFirst(fanNode!.runs, (one) => one.link?.run === security.id),
+      );
+      expect(secRun?.title).toBe("security");
+      expect(secRun?.wave).toBe(1);
+      expect(secRun?.link).toMatchObject({
+        run: security.id,
+        name: "security",
+        branch: "feat/flow--security",
+        model: "claude/claude-opus-4",
+        agent: "reviewer-sec",
+        started: epochMs("2026-10-23T09:01:00.000Z"),
+        wait: "decision",
+        attention: "Confirm token rotation policy?",
+      });
+      expect(secRun?.link?.heartbeat).toBeTruthy();
+      expect(secRun?.link?.steps).toEqual([
+        {
+          id: "build",
+          label: "Build",
+          state: "done",
+          started: epochMs("2026-10-23T09:01:00.000Z"),
+          ended: epochMs("2026-10-23T09:05:00.000Z"),
+        },
+        {
+          id: "review",
+          label: "Review",
+          state: "needs-you",
+          started: epochMs("2026-10-23T09:05:00.000Z"),
+          wait: "decision",
+        },
+        {
+          id: "checks",
+          label: "Checks",
+          state: "expected",
+        },
+      ]);
+
+      const apiRun = Option.getOrUndefined(
+        Arr.findFirst(fanNode!.runs, (one) => one.link?.run === apiSchema.id),
+      );
+      expect(apiRun?.title).toBe("api/schema");
+      expect(apiRun?.wave).toBe(1);
+      expect(apiRun?.link).toMatchObject({
+        run: apiSchema.id,
+        name: "api/schema",
+        branch: "feat/flow--schema",
+        started: epochMs("2026-10-23T09:01:00.000Z"),
+        ended: epochMs("2026-10-23T09:09:00.000Z"),
+        mr: {
+          id: "!412",
+          url: "https://gitlab.example.com/team/api/-/merge_requests/412",
+          state: "open",
+        },
+      });
+      expect(apiRun?.link?.steps).toEqual([
+        {
+          id: "build",
+          label: "Build",
+          state: "done",
+          started: epochMs("2026-10-23T09:01:00.000Z"),
+          ended: epochMs("2026-10-23T09:06:00.000Z"),
+        },
+        {
+          id: "checks",
+          label: "Checks",
+          state: "done",
+          started: epochMs("2026-10-23T09:06:00.000Z"),
+          ended: epochMs("2026-10-23T09:09:00.000Z"),
+        },
+      ]);
+
+      const queued = Option.getOrUndefined(
+        Arr.findFirst(fanNode!.runs, (one) => one.id === "repo:.--consolidation"),
+      );
+      expect(queued?.title).toBe("consolidation");
+      expect(queued?.wave).toBe(2);
+      expect(queued?.link?.name).toBe("consolidation");
+    }),
+  ));
+
+test("a custom non-implement workflow with a workflow fan-out Step projects enriched Wave FlowLinks without workflow-name branching", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-flow-custom-" });
+      const project = `${dir}/project`;
+      yield* fs.makeDirectory(project, { recursive: true });
+      const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: project });
+
+      const parent = yield* madeRun(dir, {
+        id: "r-custom-parent",
+        workflow: "audit-fleet",
+        task: "task-custom",
+        cwd: project,
+        state: "running",
+        created: "2026-10-23T10:00:00.000Z",
+      });
+      const worker = yield* madeRun(dir, {
+        id: "r-custom-worker",
+        workflow: "audit-unit",
+        task: "task-custom",
+        parent: parent.id,
+        cwd: project,
+        repo: ".",
+        change: "billing",
+        branch: "audit/billing",
+        state: "running",
+        created: "2026-10-23T10:01:00.000Z",
+      });
+
+      const fanStep = stepMeta("dispatch-units", "Dispatch units", "workflow");
+      const alphaStep = stepMeta("compile-spec", "Compile Spec", "agent");
+      const betaStep = stepMeta("audit-drift", "Audit Drift", "check");
+      const gammaStep = stepMeta("publish-bundle", "Publish Bundle", "agent");
+
+      yield* appendStepLine(parent.dir, {
+        kind: "forecast",
+        steps: [fanStep],
+        at: "2026-10-23T10:00:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "enter",
+        key: "dispatch-units@.--billing",
+        step: fanStep,
+        place: { item: ".--billing", items: [".--billing"] },
+        at: "2026-10-23T10:01:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "child",
+        key: "dispatch-units@.--billing",
+        run: worker.id,
+        at: "2026-10-23T10:01:01.000Z",
+      });
+
+      yield* appendStepLine(worker.dir, {
+        kind: "forecast",
+        steps: [alphaStep, betaStep, gammaStep],
+        at: "2026-10-23T10:01:00.000Z",
+      });
+      yield* appendStepLine(worker.dir, {
+        kind: "enter",
+        key: "compile-spec",
+        step: alphaStep,
+        place: null,
+        at: "2026-10-23T10:01:00.000Z",
+      });
+      yield* appendStepLine(worker.dir, {
+        kind: "leave",
+        key: "compile-spec",
+        at: "2026-10-23T10:03:00.000Z",
+      });
+      yield* appendStepLine(worker.dir, {
+        kind: "enter",
+        key: "audit-drift",
+        step: betaStep,
+        place: null,
+        at: "2026-10-23T10:03:00.000Z",
+      });
+
+      const flow = yield* taskFlowOf(
+        {
+          env,
+          runs: [parent, worker],
+          tasks: [],
+          registered: [],
+          proposals: [],
+          mrStates: new Map(),
+        },
+        parent.id,
+      );
+
+      expect(flow).not.toBeNull();
+      const parentLane = Option.getOrUndefined(
+        Arr.findFirst(flow!.lanes, (one) => one.run === parent.id),
+      );
+      const fanNode = Option.getOrUndefined(
+        Arr.findFirst(parentLane!.nodes, (one) => one.id === "dispatch-units"),
+      );
+      expect(fanNode?.runs.length).toBe(1);
+      expect(fanNode?.runs[0]?.title).toBe("billing");
+      expect(fanNode?.runs[0]?.link).toMatchObject({
+        run: worker.id,
+        name: "billing",
+        branch: "audit/billing",
+        steps: [
+          {
+            id: "compile-spec",
+            label: "Compile Spec",
+            state: "done",
+            started: epochMs("2026-10-23T10:01:00.000Z"),
+            ended: epochMs("2026-10-23T10:03:00.000Z"),
+          },
+          {
+            id: "audit-drift",
+            label: "Audit Drift",
+            state: "running",
+            started: epochMs("2026-10-23T10:03:00.000Z"),
+          },
+          {
+            id: "publish-bundle",
+            label: "Publish Bundle",
+            state: "expected",
+          },
+        ],
+      });
+    }),
+  ));
+
+test("readTaskRuns tags parallel child Change runs with parent, wave, and clean change while standalone and superseded Runs omit parent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-runs-" });
+      const project = `${dir}/project`;
+      yield* fs.makeDirectory(`${project}/.git`, { recursive: true });
+      yield* fs.makeDirectory(`${project}/api/.git`, { recursive: true });
+
+      yield* writeTask({
+        id: "task-runs",
+        workspace: "w-task-runs",
+        label: "collie | task-runs",
+        cwd: project,
+        created_at: "2026-10-23T08:00:00.000Z",
+      });
+
+      const oldRun = yield* madeRun(dir, {
+        id: "r-old",
+        workflow: "implement",
+        task: "task-runs",
+        cwd: project,
+        state: "stopped",
+        created: "2026-10-23T08:00:00.000Z",
+        finished: "2026-10-23T08:10:00.000Z",
+      });
+      const parent = yield* madeRun(dir, {
+        id: "r-parent",
+        workflow: "implement",
+        task: "task-runs",
+        cwd: project,
+        state: "running",
+        created: "2026-10-23T09:00:00.000Z",
+      });
+      yield* writePlan(`${parent.dir}/plan`, [
+        {
+          file: "01-security.md",
+          body: "# Security\n**Blocked by:** None\n**Repo:** .\n**Change:** security\n",
+        },
+        {
+          file: "02-api-schema.md",
+          body: "# API Schema\n**Blocked by:** None\n**Repo:** api\n**Change:** schema\n",
+        },
+        {
+          file: "03-consolidation.md",
+          body: "# Consolidation\n**Blocked by:** 01, 02\n**Repo:** .\n**Change:** consolidation\n",
+        },
+      ]);
+
+      const sec = yield* madeRun(dir, {
+        id: "r-sec",
+        workflow: "implement",
+        task: "task-runs",
+        parent: parent.id,
+        cwd: project,
+        repo: ".",
+        change: "security",
+        state: "succeeded",
+        created: "2026-10-23T09:01:00.000Z",
+        finished: "2026-10-23T09:05:00.000Z",
+      });
+      const api = yield* madeRun(dir, {
+        id: "r-api",
+        workflow: "implement",
+        task: "task-runs",
+        parent: parent.id,
+        cwd: `${project}/api`,
+        repo: "api",
+        change: "schema",
+        state: "running",
+        created: "2026-10-23T09:01:05.000Z",
+      });
+      const consolidation = yield* madeRun(dir, {
+        id: "r-consolidation",
+        workflow: "implement",
+        task: "task-runs",
+        parent: parent.id,
+        cwd: project,
+        repo: ".",
+        change: "consolidation",
+        state: "running",
+        created: "2026-10-23T09:10:00.000Z",
+      });
+
+      const read = yield* readTaskRuns({
+        installation: "inst-1",
+        machine: "vm-mk",
+        runs: Effect.succeed([oldRun, parent, sec, api, consolidation]),
+        known: () => Effect.succeed([]),
+        evidence: () => Effect.succeed([]),
+        task: "task-runs",
+      });
+
+      expect(read).not.toBeNull();
+      const byId = new Map(Arr.map(read!.record.runs, (one) => [one.run, one]));
+
+      expect("parent" in byId.get("r-old")!).toBe(false);
+      expect("wave" in byId.get("r-old")!).toBe(false);
+      expect("change" in byId.get("r-old")!).toBe(false);
+
+      expect("parent" in byId.get("r-parent")!).toBe(false);
+      expect("wave" in byId.get("r-parent")!).toBe(false);
+      expect("change" in byId.get("r-parent")!).toBe(false);
+
+      expect(byId.get("r-sec")).toMatchObject({
+        parent: "r-parent",
+        wave: 1,
+        change: "security",
+      });
+      expect(byId.get("r-api")).toMatchObject({
+        parent: "r-parent",
+        wave: 1,
+        change: "api/schema",
+      });
+      expect(byId.get("r-consolidation")).toMatchObject({
+        parent: "r-parent",
+        wave: 2,
+        change: "consolidation",
+      });
+    }),
+  ));
+
+const encodeJson = fnFlow(
+  Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)),
+  Result.getOrThrow,
+);
+const runIdOf = fnFlow(
+  Schema.decodeUnknownResult(Schema.Struct({ runId: Schema.String })),
+  Result.getOrThrow,
+);
+
+test("a running workflow Step with queued expected later-Wave runs offers pause and halts cleanly before the next Wave enters", () =>
+  proves(
+    "collie-wave-pause-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(`${world.home}/outputs.json`, encodeJson([null, null]));
+        const start = yield* collie(world, ["run", "start", "wave-pause", "--input", "goal=waves"]);
+        expect(start.envelope.ok).toBe(true);
+        const { runId } = runIdOf(start.envelope.data);
+        const first = (yield* until(
+          () => launchesAt(world.state, runId),
+          (rows) => rows.length === 1,
+        ))[0]!;
+
+        const door = yield* frontDoor(socketOf(world.state));
+        const waveNode = () =>
+          door.runDetail({ runId, tail: false, pages: 1, refreshMr: false }).pipe(
+            Stream.map(recordIn),
+            Stream.runHead,
+            Effect.map((head) =>
+              Option.getOrUndefined(
+                Option.flatMap(head, (present) =>
+                  Option.flatMap(Option.fromNullishOr(present?.flow), (flow) =>
+                    Option.flatMap(Option.fromNullishOr(flow.lanes[0]), (lane) =>
+                      Arr.findFirst(lane.nodes, (node) => node.id === "wave-runs"),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+        const running = (yield* until(waveNode, (node) => node?.state === "running"))!;
+        expect(running.actions).toContain("pause");
+        expect(running.pauseTarget).toBe("wave-runs");
+
+        const armed = yield* collie(world, ["run", "hold", runId, "--before", "wave-runs"]);
+        expect(armed.envelope.ok).toBe(true);
+
+        yield* fs.writeFileString(first.output, encodeJson("done"));
+        const held = (yield* until(waveNode, (node) => node?.wait === "hold"))!;
+        expect(held.wait).toBe("hold");
+        expect((yield* launchesAt(world.state, runId)).length).toBe(1);
+
+        const released = yield* collie(world, ["run", "release", runId]);
+        expect(released.envelope.ok).toBe(true);
+        const second = yield* until(
+          () => launchesAt(world.state, runId),
+          (rows) => rows.length === 2,
+        );
+        expect(second[1]?.operation).toBe("wave2");
+      }),
+    ["wave-pause.workflow.ts"],
+  ));

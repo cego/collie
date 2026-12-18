@@ -2748,22 +2748,38 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           );
         }
         const waitOf = (run: RunFacts) => {
-          const waits = waitsOf(run);
+          const runWait = waits.get(run.id);
+          const sleeping =
+            (run.engine?.wakes ?? null) !== null ||
+            Arr.some(flowInputs.children.get(run.id) ?? [], (one) => !ended(one));
+          if (runWait === undefined) {
+            return laneWaitOf({
+              proposals: 0,
+              blocked: false,
+              parked: run.parked === null ? null : { reason: run.parked },
+              heldBy: run.held ? (holders.get(run.id) ?? "someone") : null,
+              memory: null,
+              usage: run.usage ?? null,
+              check: null,
+              awaiting: run.awaiting !== null,
+              machine,
+              now: wall,
+              sleeping,
+            });
+          }
           const running = checksOf.get(run.id) ?? null;
           return laneWaitOf({
-            proposals: waits.proposals.length,
-            blocked: waits.blocked !== null,
-            parked: waits.parked,
-            heldBy: waits.held ? (holders.get(run.id) ?? "someone") : null,
-            memory: waits.memory,
-            usage: waits.usage,
+            proposals: runWait.proposals.length,
+            blocked: runWait.blocked !== null,
+            parked: runWait.parked,
+            heldBy: runWait.held ? (holders.get(run.id) ?? "someone") : null,
+            memory: runWait.memory,
+            usage: runWait.usage,
             check: running,
-            awaiting: waits.awaiting !== null,
+            awaiting: runWait.awaiting !== null,
             machine,
             now: wall,
-            sleeping:
-              (run.engine?.wakes ?? null) !== null ||
-              Arr.some(flowInputs.children.get(run.id) ?? [], (one) => !ended(one)),
+            sleeping,
           });
         };
         const releases = several

@@ -20,6 +20,7 @@ import { activityOf, contextOf, TaskContext } from "./task-context";
 import type { TaskPost, TaskSpec } from "./task-context";
 import { criterionKey } from "./output";
 import { orderedTicketsOf } from "./plan";
+import { changeDisplayName, changeKey, planReposOf } from "./plan";
 import { planDirOf } from "./run-detail";
 import { stringifyJson } from "./json";
 import { Tasks, decodeTaskOption, readTask } from "./task";
@@ -325,8 +326,45 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
       takesOverFrom.set(successor.run, [...(takesOverFrom.get(successor.run) ?? []), run.id]);
     }
   }
+  const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
+  const parentIds = [
+    ...new Set(
+      Arr.flatMap(page, (run) =>
+        run.parent !== null && run.repo !== null && byId.has(run.parent) ? [run.parent] : [],
+      ),
+    ),
+  ];
+  const wavesByParent = new Map<string, ReadonlyMap<string, number>>();
+  for (const parentId of parentIds) {
+    const parent = byId.get(parentId)!;
+    const planDir = yield* planDirOf(parent).pipe(Effect.orElseSucceed(() => null));
+    const plan =
+      planDir === null
+        ? null
+        : yield* planReposOf(planDir, parent.cwd).pipe(Effect.orElseSucceed(() => null));
+    if (plan !== null && plan.refusal === null) {
+      wavesByParent.set(
+        parentId,
+        new Map(
+          Arr.flatMap(plan.waves, (wave, at) => Arr.map(wave, (key) => [key, at + 1] as const)),
+        ),
+      );
+    }
+  }
   const read = Arr.map(page, (run, at) => {
     const evidence = evidenced[at]!;
+    const change =
+      run.repo !== null
+        ? changeDisplayName({ path: run.repo, change: run.change })
+        : run.change != null && run.change !== ""
+          ? run.change
+          : undefined;
+    const wave =
+      run.parent !== null && run.repo !== null
+        ? (wavesByParent
+            .get(run.parent)
+            ?.get(changeKey({ path: run.repo, change: run.change ?? undefined })) ?? 1)
+        : undefined;
     return {
       installation: input.installation,
       run: run.id,
@@ -341,6 +379,9 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
       ...(run.worktree !== null && { checkout: run.worktree.path }),
       ...(disposed.get(run.id) !== undefined && { disposition: disposed.get(run.id)! }),
       ...(takesOverFrom.has(run.id) && { takesOverFrom: takesOverFrom.get(run.id)! }),
+      ...(run.parent !== null && { parent: run.parent }),
+      ...(wave !== undefined && { wave }),
+      ...(change !== undefined && { change }),
     };
   });
   const record: TaskRunsRead = {

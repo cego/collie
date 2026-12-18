@@ -178,6 +178,32 @@ export interface PlanRepo {
 export const changeKey = (one: { readonly path: string; readonly change?: string | undefined }) =>
   one.change ? `${one.path}--${one.change}` : one.path;
 
+export const changeDisplayNameFromKey = (key: string) => {
+  if (pipe_(key, Str.startsWith(".--"))) {
+    return pipe_(key, Str.slice(3));
+  }
+  const at = Option.getOrElse(pipe_(key, Str.indexOf("--")), () => -1);
+  if (at < 0) {
+    return key;
+  }
+  const repo = pipe_(key, Str.slice(0, at));
+  const change = pipe_(key, Str.slice(at + 2));
+  if (change === "") {
+    return repo;
+  }
+  return repo === "." || repo === "" ? change : `${repo}/${change}`;
+};
+
+export const changeDisplayName = (one: {
+  readonly path: string;
+  readonly change?: string | null | undefined;
+}) => {
+  if (one.change != null && one.change !== "") {
+    return one.path === "." || one.path === "" ? one.change : `${one.path}/${one.change}`;
+  }
+  return changeDisplayNameFromKey(one.path);
+};
+
 export const changeBranch = (plan: string, change: string | undefined) =>
   change ? `${plan}--${change}` : plan;
 

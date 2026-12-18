@@ -1359,6 +1359,28 @@ export const FlowWait = Schema.Literals([
 ]);
 export type FlowWait = typeof FlowWait.Type;
 
+export const FlowLinkWait = Schema.Literals(["decision", "approval", "hold"]).annotate({
+  identifier: "FlowLinkWait",
+});
+export type FlowLinkWait = typeof FlowLinkWait.Type;
+
+export const FlowLinkMr = Schema.Struct({
+  id: Schema.String,
+  url: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(Schema.Literals(["open", "merged", "closed"])),
+}).annotate({ identifier: "FlowLinkMr" });
+export type FlowLinkMr = typeof FlowLinkMr.Type;
+
+export const FlowLinkStep = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  state: FlowState,
+  started: Schema.optionalKey(Schema.Finite),
+  ended: Schema.optionalKey(Schema.Finite),
+  wait: Schema.optionalKey(FlowLinkWait),
+}).annotate({ identifier: "FlowLinkStep" });
+export type FlowLinkStep = typeof FlowLinkStep.Type;
+
 export const FlowLink = Schema.Struct({
   run: Schema.NullOr(Schema.String),
   machine: Schema.NullOr(Schema.String),
@@ -1367,6 +1389,18 @@ export const FlowLink = Schema.Struct({
   asOf: Schema.optionalKey(Schema.NullOr(Schema.String)),
   canResume: Schema.optional(Schema.Boolean),
   clock: Schema.optionalKey(FlowClock),
+  name: Schema.optionalKey(Schema.String),
+  branch: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String),
+  agent: Schema.optionalKey(Schema.String),
+  heartbeat: Schema.optionalKey(Schema.String),
+  started: Schema.optionalKey(Schema.Finite),
+  ended: Schema.optionalKey(Schema.Finite),
+  wait: Schema.optionalKey(FlowLinkWait),
+  attention: Schema.optionalKey(Schema.String),
+  mr: Schema.optionalKey(FlowLinkMr),
+  steps: Schema.optionalKey(Schema.Array(FlowLinkStep)),
 });
 export type FlowLink = typeof FlowLink.Type;
 
@@ -3289,7 +3323,11 @@ export function flowActions(
       held: lane.run === view.run && view.held !== null,
       proposal: lane.run === view.run && view.decision?.kind === "proposal" ? view.decision : null,
     };
-  const offered = (node: FlowRun, lane: FlowLane, facts: FlowActionFacts) => {
+  const offered = (
+    node: FlowRun & { readonly runs?: ReadonlyArray<FlowRun> },
+    lane: FlowLane,
+    facts: FlowActionFacts,
+  ) => {
     let primary: FlowAction | null = null;
     const actions: Array<FlowAction> = [];
     const live =
@@ -3345,8 +3383,14 @@ export function flowActions(
     }
     const running = ["running", "suspended"].includes(lane.execution) || facts.canResume;
     const step = node.declared && ["agent", "check", "question", "workflow"].includes(node.kind);
-    const target =
-      node.state === "expected"
+    const pendingWave =
+      node.kind === "workflow" &&
+      node.state === "running" &&
+      node.runs !== undefined &&
+      Arr.some(node.runs, (one) => one.state === "expected");
+    const target = pendingWave
+      ? node
+      : node.state === "expected"
         ? node
         : flow.current?.run === lane.run && flow.current.node === node.id
           ? Option.getOrUndefined(
