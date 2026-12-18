@@ -178,23 +178,32 @@ export const publishBoard = <R>(options: {
       }
     };
     const preparing = yield* Semaphore.make(1);
+    let inFlight = false;
     const caughtUp = preparing.withPermits(1)(
       Effect.suspend(() => {
         const from = latest!;
         if (current?.from === from) {
           return Effect.void;
         }
-        return Effect.map(prepare(from.board), (board) => {
-          const { seq, changes } = diff(board);
-          current = { covers: from.covers, board, seq, from };
-          if (outboxes.size > 0) {
-            for (const message of changes ?? []) {
-              deliver(publication(message));
+        inFlight = true;
+        return prepare(from.board).pipe(
+          Effect.map((board) => {
+            const { seq, changes } = diff(board);
+            current = { covers: from.covers, board, seq, from };
+            if (outboxes.size > 0) {
+              for (const message of changes ?? []) {
+                deliver(publication(message));
+              }
+              // WARNING: a reader woken mid-build would be resynced before the rest of that build reaches it.
+              outboxes.forEach(ring);
             }
-            // WARNING: a reader woken mid-build would be resynced before the rest of that build reaches it.
-            outboxes.forEach(ring);
-          }
-        });
+          }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              inFlight = false;
+            }),
+          ),
+        );
       }),
     );
     yield* options.boards.pipe(
@@ -242,11 +251,12 @@ export const publishBoard = <R>(options: {
             waiting,
           );
         }
-        const stale = current === null || (outboxes.size === 0 && current.from !== latest);
-        const head = stale ? null : yield* options.head;
+        const isStale = () => current === null || (!inFlight && current.from !== latest);
+        const head = isStale() ? null : yield* options.head;
+        const stale = head === null || isStale();
         const box: Outbox = { pending: [], bytes: 0, behind: stale, wake: null };
         outboxes.add(box);
-        const last = head === null ? [] : [snapshotOf(head)];
+        const last = stale ? [] : [snapshotOf(head)];
         const next = Effect.gen(function* () {
           for (;;) {
             if (box.behind) {

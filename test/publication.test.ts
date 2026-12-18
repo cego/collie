@@ -242,6 +242,64 @@ test("a reader subscribing after a quiet update gets the latest board, not the p
     }),
   ));
 
+test("a quiet update landing while head is read still catches up subscribing readers", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const boards = yield* Queue.unbounded<ReadonlyArray<TaskView>>();
+      const readingHead = yield* Deferred.make<void>();
+      const releaseHead = yield* Deferred.make<void>();
+      let gateNextHead = false;
+      const { subscribe } = yield* publishBoard({
+        head: Effect.suspend(() => {
+          if (!gateNextHead) {
+            return Effect.succeed(HEAD);
+          }
+          gateNextHead = false;
+          return Deferred.succeed(readingHead, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseHead)),
+            Effect.as(HEAD),
+          );
+        }),
+        boards: Stream.fromQueue(boards).pipe(
+          Stream.map((tasks) => ({ covers: 0, board: { tasks, projects: [] } })),
+        ),
+        noted: () => 0,
+        bound: 1 << 20,
+      });
+
+      yield* Queue.offer(boards, [task({ id: "a", name: "One" })]);
+      const initial = yield* Stream.runHead(subscribe);
+      expect(initial._tag === "Some" && decoded(initial.value.wire)).toMatchObject({
+        _tag: "Snapshot",
+        tasks: [{ id: "a", name: "One" }],
+      });
+
+      gateNextHead = true;
+      const pull = yield* Stream.toPull(subscribe);
+      const overlapping = yield* Effect.forkChild(pull);
+      yield* Deferred.await(readingHead);
+
+      yield* Queue.offer(boards, [task({ id: "a", name: "Two" })]);
+      while ((yield* Queue.size(boards)) > 0) {
+        yield* Effect.yieldNow;
+      }
+      yield* Effect.forEach(Array.from({ length: 100 }), () => Effect.yieldNow, { discard: true });
+
+      yield* Deferred.succeed(releaseHead, undefined);
+      const firstFromOverlap = decoded((yield* Fiber.join(overlapping))[0].wire);
+      const followUp = yield* Stream.runHead(subscribe);
+
+      expect(firstFromOverlap).toMatchObject({
+        _tag: "Snapshot",
+        tasks: [{ id: "a", name: "Two" }],
+      });
+      expect(followUp._tag === "Some" && decoded(followUp.value.wire)).toMatchObject({
+        _tag: "Snapshot",
+        tasks: [{ id: "a", name: "Two" }],
+      });
+    }),
+  ));
+
 test("a reader waiting for its first board does not hold back the build it waits for", () =>
   runEffect(
     Effect.gen(function* () {
