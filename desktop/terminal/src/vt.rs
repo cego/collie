@@ -1124,6 +1124,30 @@ impl Vt {
     }
 }
 
+unsafe fn clear_terminal_option(
+    terminal: GhosttyTerminal,
+    option: GhosttyTerminalOption,
+    event: &'static str,
+) {
+    unsafe { ghostty_terminal_set(terminal, option, std::ptr::null()) };
+    record_teardown(event);
+}
+
+unsafe fn free_terminal(terminal: GhosttyTerminal) {
+    unsafe { ghostty_terminal_free(terminal) };
+    record_teardown("free_terminal");
+}
+
+unsafe fn free_render_state(state: GhosttyRenderState) {
+    unsafe { ghostty_render_state_free(state) };
+    record_teardown("free_render_state");
+}
+
+unsafe fn reclaim_shared(shared: *mut Shared) {
+    drop(unsafe { Box::from_raw(shared) });
+    record_teardown("free_shared");
+}
+
 impl Drop for Vt {
     fn drop(&mut self) {
         unsafe {
@@ -1133,23 +1157,19 @@ impl Drop for Vt {
                 (GHOSTTY_TERMINAL_OPT_WRITE_PTY, "clear_write_pty"),
                 (GHOSTTY_TERMINAL_OPT_USERDATA, "clear_userdata"),
             ] {
-                ghostty_terminal_set(self.term, option, std::ptr::null());
-                record_teardown(event);
+                clear_terminal_option(self.term, option, event);
             }
-            ghostty_terminal_free(self.term);
-            record_teardown("free_terminal");
+            free_terminal(self.term);
             let shared = self.shared.as_ptr();
             let state = (*shared).state;
             ghostty_render_state_row_cells_free(self.cells);
             ghostty_render_state_row_iterator_free(self.rows_it);
-            ghostty_render_state_free(state);
-            record_teardown("free_render_state");
+            free_render_state(state);
             ghostty_mouse_event_free(self.mouse_event);
             ghostty_mouse_encoder_free(self.mouse);
             ghostty_key_event_free(self.key_event);
             ghostty_key_encoder_free(self.keys);
-            drop(Box::from_raw(shared));
-            record_teardown("free_shared");
+            reclaim_shared(shared);
         }
     }
 }
