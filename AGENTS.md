@@ -70,6 +70,7 @@ here are in [`src/README.md`](src/README.md).
 - **Desktop**, its Flock chat, record, Diff tab, bundle and update cutover →
   [`desktop/README.md`](desktop/README.md), [`docs/using.md`](docs/using.md#collie-desktop),
   `test/desktop-*.test.ts`, `test/flock-*.test.ts`, [cutover ADR](docs/adr/0067-collie-replaces-the-webview-desktop-in-place.md),
+  new-Task placement from chat: [ADR-draft-a-new-task-from-chat-goes-where-the-human-is](docs/adr/draft-a-new-task-from-chat-goes-where-the-human-is.md),
   `desktop/scripts/bundle.ts`, `desktop/update/`, `tools/rune-types.ts`,
   `tools/rune.fixture.ts`, `test/rune-types.test.ts`, `test/rune-contract.test.ts`.
 - **Agent launch profile** → [ADR-0060](docs/adr/0060-a-managed-agent-runs-with-the-operators-profile.md),

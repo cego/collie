@@ -246,7 +246,7 @@ Machine's files through `collie_read`, `collie_glob`, `collie_grep`, `collie_wri
 hears the **News** no listening **Project chat** can take. Its Collie and file tools are
 answered by each Machine's host over that Machine's `chat` channel, and name everything
 `<machine>:<id>`, a file `<machine>:<path>`. Beside each Home's Native chat, never instead
-of it.
+of it. A new Task it opens goes where the human is: into the **Open Project** when the work fits it, and otherwise only after the human picks a Project, a new one, or none.
 
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
@@ -316,6 +316,8 @@ starts on its first turn. While a Manager is paused, its Project's News goes to 
 chat**, and its Project chat is opened only when the Flock chat asks that Manager a question.
 For a Project whose host runs a listening Manager, Desktop keeps no Project chat. Opening that Project brings
 its conversation back beside its board.
+
+**Open Project** — The unarchived **Project** shown in Desktop's main window when a message is sent to the **Flock chat** or a **Project chat**; on the Flock board, or on an archived Project, there is none. Each message carries its own, so a queued message keeps the one it was written under. A non-served **Project chat**'s Open Project is always its own Project. A new Task from either chat goes into the Open Project when its work fits that Project's repository, and is otherwise asked about. [ADR-draft-a-new-task-from-chat-goes-where-the-human-is](docs/adr/draft-a-new-task-from-chat-goes-where-the-human-is.md)
 
 **Project Manager** — The long-lived agent of one unarchived **Project**: a harness's own
 TUI in a core terminal `collie-manager-<project id>` on the host that keeps the Project, in

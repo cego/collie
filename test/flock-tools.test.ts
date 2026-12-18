@@ -2088,6 +2088,7 @@ const start = (extra: JsonObject = {}) => ({
       workflow: "plan",
       workspace: "vm-mk:/src/collie",
       inputs: {},
+      project: "none",
       ...extra,
     },
   ],
@@ -2609,6 +2610,7 @@ for (const kind of ["start", "deliver"] as const) {
                   workflow: "general",
                   workspace: "vm-mk:projects-root",
                   inputs: { goal: "fixture" },
+                  project: "none",
                 },
               ]
             : [{ kind, run: "vm-mk:r-2", agent: "build", text: "fixture" }];
@@ -3164,10 +3166,10 @@ test("a Project's chat lists its Project's Tasks first and the rest of the Flock
 
       const focus = (yield* projectFocus(flock)) ?? "";
       expect(focus).toContain('Project "Payments" (id payments, kept on vm-mk)');
-      expect(focus).toContain('create_task with project "payments" on vm-mk, in any repository');
+      expect(focus).toContain("Open new work for this Project with one start without task");
       expect(focus).toContain("vm-mk:r-2");
       expect(focus).not.toContain("r-3");
-      expect(yield* projectFocus(flockOf([]))).toBeUndefined();
+      expect(yield* projectFocus(flockOf([]))).toBe("The human is outside any Project.");
     }),
   ));
 
@@ -4168,7 +4170,7 @@ const twoMachinesWithProjects = (asked: Array<Asked>) => {
         },
       },
     ],
-  };
+  } satisfies FlockChat;
 };
 
 test("start on Machine B with project A:<id> reaches B's door with A's ProjectRef", () =>
@@ -4434,5 +4436,424 @@ test("create_task routes by machine, refuses neither workspace nor machine when 
         Arr.filter(asked, ({ op }) => op === "act")[0]!.payload,
       )).actions[0]!;
       expect(sentSolo).not.toHaveProperty("project");
+    }),
+  ));
+
+const guardrailFlock = (
+  asked: Array<Asked>,
+  opts: {
+    readonly open?: { readonly installation: string; readonly id: string };
+    readonly scope?: FlockChat["scope"];
+    readonly vmAct?: ChatDoor["act"];
+  } = {},
+) => {
+  const pc = machine("mk-pc", [], asked);
+  const vm = machine(
+    "vm-mk",
+    [task({ id: "t-existing", run: "r-existing", runs: ["r-existing"] })],
+    asked,
+  );
+  return {
+    ...flockOf(asked),
+    ...(opts.scope !== undefined && { scope: opts.scope }),
+    ...(opts.open !== undefined && { openProject: () => opts.open }),
+    machines: () => [
+      {
+        ...pc,
+        installation: "inst-mk-pc",
+        board: {
+          ...pc.board,
+          projects: [
+            {
+              installation: "inst-mk-pc",
+              id: "p-pay",
+              name: "Payments",
+              starred: false,
+              archived: false,
+              tasks: 3,
+              needs: 0,
+              repository: "gitlab.example/team/payments",
+              manager: {
+                terminal: "collie-manager-p-pay",
+                harness: "claude",
+                model: "opus",
+                effort: "high",
+                state: "asleep" as const,
+                overridden: false,
+                held: 0,
+                paused: false,
+              },
+            },
+            {
+              installation: "inst-mk-pc",
+              id: "p-notes",
+              name: "Notes",
+              starred: false,
+              archived: false,
+              tasks: 1,
+              needs: 0,
+            },
+            {
+              installation: "inst-mk-pc",
+              id: "p-old",
+              name: "Legacy",
+              starred: false,
+              archived: true,
+              tasks: 0,
+              needs: 0,
+              repository: "gitlab.example/team/legacy",
+            },
+          ],
+          suggestions: [
+            {
+              key: "repo:gitlab.example/team/api",
+              name: "API Cleanup",
+              repository: "gitlab.example/team/api",
+              tasks: ["t-1", "t-2"],
+            },
+          ],
+        },
+        door: {
+          ...pc.door,
+          projectAbout: ({ project }) =>
+            Effect.succeed({
+              project,
+              name: project === "p-pay" ? "Payments" : "Notes",
+              archived: false,
+              description: {
+                text: project === "p-pay" ? "Card billing and refunds." : "Ad-hoc notes.",
+                revision: 1,
+                at: "2026-12-01T00:00:00Z",
+                by: "mk",
+              },
+              proposals: [],
+            }),
+        },
+      },
+      {
+        ...vm,
+        installation: "inst-vm-mk",
+        board: {
+          ...vm.board,
+          projects: [
+            {
+              installation: "inst-vm-mk",
+              id: "p-api",
+              name: "Core API",
+              starred: false,
+              archived: false,
+              tasks: 1,
+              needs: 0,
+              repository: "gitlab.example/team/api",
+            },
+          ],
+        },
+        door: {
+          ...vm.door,
+          ...(opts.vmAct !== undefined && { act: opts.vmAct }),
+          projectAbout: ({ project }) =>
+            Effect.succeed({
+              project,
+              name: "Core API",
+              archived: false,
+              description: {
+                text: "Public HTTP endpoints.",
+                revision: 1,
+                at: "2026-12-01T00:00:00Z",
+                by: "mk",
+              },
+              proposals: [],
+            }),
+        },
+      },
+    ],
+  } satisfies FlockChat;
+};
+
+test("turn focus names the Open Project's name, <machine>:<id> and repository, omits repository when unset, and says outside any Project when there is none", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const withRepo =
+        (yield* projectFocus(
+          guardrailFlock(asked, { open: { installation: "inst-mk-pc", id: "p-pay" } }),
+        )) ?? "";
+      expect(withRepo).toContain("Payments");
+      expect(withRepo).toContain("mk-pc:p-pay");
+      expect(withRepo).toContain("gitlab.example/team/payments");
+
+      const withoutRepo =
+        (yield* projectFocus(
+          guardrailFlock(asked, { open: { installation: "inst-mk-pc", id: "p-notes" } }),
+        )) ?? "";
+      expect(withoutRepo).toContain("Notes");
+      expect(withoutRepo).toContain("mk-pc:p-notes");
+      expect(withoutRepo).not.toContain("repository");
+
+      const outside = (yield* projectFocus(guardrailFlock(asked))) ?? "";
+      expect(outside).toContain("outside any Project");
+
+      const archived =
+        (yield* projectFocus(
+          guardrailFlock(asked, { open: { installation: "inst-mk-pc", id: "p-old" } }),
+        )) ?? "";
+      expect(archived).toContain("outside any Project");
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("start with no project while a served Project on Machine A is open reaches Machine B's door with A's ref and fit: true, and names the Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = guardrailFlock(asked, {
+        open: { installation: "inst-mk-pc", id: "p-pay" },
+      });
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/payments",
+            inputs: {},
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toContain("start: applied");
+      expect(said).toContain("Payments");
+      expect(said).toContain("mk-pc:p-pay");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          op: "act",
+          payload: {
+            actions: [
+              {
+                kind: "start",
+                workflow: "plan",
+                workspace: "/src/payments",
+                inputs: {},
+                project: { installation: "inst-mk-pc", id: "p-pay" },
+                fit: true,
+              },
+            ],
+          },
+        },
+      ]);
+    }),
+  ));
+
+test("start with no project whose host refuses for a repository mismatch returns a refusal naming Open Project, target repository, matching Project, matching Suggested Project with count, and AskUserQuestion", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = guardrailFlock(asked, {
+        open: { installation: "inst-mk-pc", id: "p-pay" },
+        vmAct: (payload) =>
+          Effect.sync(() => {
+            asked.push({ machine: "vm-mk", op: "act", payload });
+            return [
+              {
+                kind: "start",
+                state: "failed",
+                note: "Project Payments (p-pay) is for gitlab.example/team/payments, not gitlab.example/team/api; nothing was created",
+                mismatch: {
+                  target: "gitlab.example/team/api",
+                  project: "gitlab.example/team/payments",
+                },
+              },
+            ];
+          }),
+      });
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/api",
+            inputs: {},
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toContain("start: failed");
+      expect(said).toContain("Payments");
+      expect(said).toContain("mk-pc:p-pay");
+      expect(said).toContain("gitlab.example/team/api");
+      expect(said).toContain("vm-mk:p-api");
+      expect(said).toContain("Core API");
+      expect(said).toContain("Public HTTP endpoints.");
+      expect(said).toContain("API Cleanup");
+      expect(said).toContain("2 Tasks");
+      expect(said).toContain("AskUserQuestion");
+    }),
+  ));
+
+test("create_task and start with no project and no Open Project are refused with nothing sent to any door", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = guardrailFlock(asked);
+      const created = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "create_task",
+            instruction: "Investigate webhook retries",
+            workspace: "vm-mk:/src/api",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(created).toContain("create_task: failed");
+      expect(created).toContain("AskUserQuestion");
+      expect(created).toContain("mk-pc:p-pay");
+      expect(created).toContain("vm-mk:p-api");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toEqual([]);
+
+      asked.length = 0;
+      const started = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/api",
+            inputs: {},
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(started).toContain("start: failed");
+      expect(started).toContain("AskUserQuestion");
+      expect(started).toContain("mk-pc:p-pay");
+      expect(started).toContain("vm-mk:p-api");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toEqual([]);
+    }),
+  ));
+
+test("an open ref naming an archived Project is treated as no Open Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = guardrailFlock(asked, {
+        open: { installation: "inst-mk-pc", id: "p-old" },
+      });
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/legacy",
+            inputs: {},
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toContain("start: failed");
+      expect(said).toContain("AskUserQuestion");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toEqual([]);
+    }),
+  ));
+
+test("a non-served Project chat applies its own Project as the Open Project regardless of open", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = guardrailFlock(asked, {
+        scope: { installation: "inst-vm-mk", id: "p-api" },
+        open: { installation: "inst-mk-pc", id: "p-pay" },
+      });
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/api",
+            inputs: {},
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toContain("start: applied");
+      expect(said).toContain("Core API");
+      expect(said).toContain("vm-mk:p-api");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          op: "act",
+          payload: {
+            actions: [
+              {
+                kind: "start",
+                project: { installation: "inst-vm-mk", id: "p-api" },
+                fit: true,
+              },
+            ],
+          },
+        },
+      ]);
+    }),
+  ));
+
+test("in a Task chat, and for a start naming task, a missing project passes through with no fit and no refusal", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const taskChat = guardrailFlock(asked, {
+        scope: { installation: "inst-vm-mk", id: "t-existing", kind: "task" },
+      });
+      const fromTaskChat = yield* callFlockTool(taskChat, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/api",
+            inputs: {},
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(fromTaskChat).toBe("start: applied");
+      const sentFromTaskChat = (yield* decodeActPayload(
+        Arr.filter(asked, ({ op }) => op === "act")[0]!.payload,
+      )).actions[0]!;
+      expect(sentFromTaskChat).not.toHaveProperty("project");
+      expect(sentFromTaskChat).not.toHaveProperty("fit");
+
+      asked.length = 0;
+      const flock = guardrailFlock(asked);
+      const intoNamedTask = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "implement",
+            task: "vm-mk:t-existing",
+            inputs: {},
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(intoNamedTask).toBe("start: applied");
+      const sentIntoNamedTask = (yield* decodeActPayload(
+        Arr.filter(asked, ({ op }) => op === "act")[0]!.payload,
+      )).actions[0]!;
+      expect(sentIntoNamedTask).not.toHaveProperty("project");
+      expect(sentIntoNamedTask).not.toHaveProperty("fit");
+    }),
+  ));
+
+test("a guardrail refusal in a multi-action collie_do leaves later actions unsent", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = guardrailFlock(asked);
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "start",
+            workflow: "plan",
+            workspace: "vm-mk:/src/api",
+            inputs: {},
+          },
+          {
+            kind: "stop",
+            run: "vm-mk:r-existing",
+          },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toContain("start: failed");
+      expect(said).not.toContain("stop:");
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toEqual([]);
     }),
   ));

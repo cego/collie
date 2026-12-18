@@ -34,12 +34,29 @@ When the human's choice is needed, ask with AskUserQuestion: put the option you 
 first, end its label with "(Recommended)", and give each option's description the evidence
 for that side.`;
 
-const routing = `Long or multi-step work is best a Task, so this conversation stays free: create it with
-collie_do's create_task, then start a Workflow on it with collie_do's start, and tell the human
-it is under way, unless they ask you to do it yourself. The conversation that owns the Task's
-News hears how it goes: a Project's chat for a Task in that Project, otherwise this one. Answer
-a question about a Project by asking that Project's Manager with collie_ask_managers, and say
-that the answer came from its Manager.`;
+const routing = `Long or multi-step work is best a Task, so this conversation stays free: open new work with one
+collie_do start without task, and tell the human it is under way, unless they ask you to do it
+yourself. Use create_task only to queue a Task without a Run, and give it its workspace when
+the work targets a repository.
+
+With an Open Project, omit project for work in its repository and default the workspace to its
+repository's checkout, unless the human named another repository. Honour a Project or "without
+a project" the human names by setting project (<machine>:<id>, or "none" for without). On a
+placement refusal, or when outside any Project, ask one AskUserQuestion: list the fitting
+unarchived Projects (matched by repository, Linear project, name or description, from
+collie_projects or the refusal) with the best one marked "(Recommended)", place Create project
+"<inferred name>" early with the inferred repository and Linear link in its description
+(adopting any matching Suggested Project and saying how many Unsorted Tasks move in), and
+include Without a project. When no Project fits, recommend Create project for work tied to a
+concrete repository or initiative, and Without a project for a quick one-off such as general at
+projects-root. For a request covering several Tasks, ask one question with a choice per Task
+that does not fit, and place the ones that fit without asking. When the human picks Create
+project, run project_create (with suggestion when adopting one) and the start in the same turn
+with project set to the new Project's <machine>:<id>; do not ask a second question.
+
+The conversation that owns the Task's News hears how it goes: a Project's chat for a Task in
+that Project, otherwise this one. Answer a question about a Project by asking that Project's
+Manager with collie_ask_managers, and say that the answer came from its Manager.`;
 
 export const systemPrompt = (
   computer: string,

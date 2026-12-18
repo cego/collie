@@ -36,6 +36,7 @@ import type {
   Declaration,
   FLOCK_READS,
   NewsBatch,
+  RepositoryMismatch,
   Significance,
   TaskView,
 } from "../../../src/board-model";
@@ -43,6 +44,7 @@ import { claimProject, helleMe, helleProjects, releaseClaim } from "../../../src
 import type { HelleCredentials, HelleProject } from "../../../src/helle";
 import { HELLE_TOKEN_STEPS } from "../../../src/helle-url";
 import { ProjectRef as ProjectRefSchema } from "../../../src/project";
+import type { ProjectRef } from "../../../src/project";
 import { isString } from "../../../src/schema";
 import type { JsonObject } from "../../../src/schema";
 import { scheduleLines } from "../../../src/schedule-model";
@@ -144,6 +146,7 @@ export interface FlockChat {
   readonly conversation: string;
   // WARNING: a Project's chat reaches all a Flock chat does; the Project only focuses it.
   readonly scope?: ChatScope;
+  readonly openProject?: () => ProjectRef | undefined;
   readonly projectName?: () => string | undefined;
   readonly said: () => string | undefined;
   readonly attachments: () => ReadonlyArray<Staged> | undefined;
@@ -937,19 +940,61 @@ const describedOn = (
   );
 };
 
+interface ResolvedOpen {
+  readonly machine: ChatMachine;
+  readonly project: ProjectView;
+  readonly ref: ProjectRef;
+}
+
+const resolveOpenProject = (flock: FlockChat, known: Boards) => {
+  if (flock.scope?.kind === "task") {
+    return null;
+  }
+  const ref: ProjectRef | undefined =
+    flock.scope !== undefined
+      ? { installation: flock.scope.installation, id: flock.scope.id }
+      : flock.openProject?.();
+  if (ref === undefined) {
+    return null;
+  }
+  const found = Arr.findFirst(
+    Arr.flatMap(known, ({ machine, board }) =>
+      board === null ? [] : Arr.map(board.projects ?? [], (project) => ({ machine, project })),
+    ),
+    ({ project }) =>
+      project.installation === ref.installation && project.id === ref.id && !project.archived,
+  );
+  return Option.match(found, {
+    onNone: () => null,
+    onSome: ({ machine, project }) => ({
+      machine,
+      project,
+      ref: { installation: project.installation, id: project.id },
+    }),
+  });
+};
+
+const openProjectNote = (open: ResolvedOpen | null) =>
+  open === null
+    ? "The human is outside any Project."
+    : `The human is in Project ${open.project.name} (\`${open.machine.name}:${open.project.id}\`)${
+        open.project.repository === undefined ? "" : `, repository ${open.project.repository}`
+      }.`;
+
 export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
   flock: FlockChat,
   told?: DescriptionTold,
 ) {
   const scope = flock.scope;
-  if (scope === undefined) {
-    return undefined;
-  }
   const known = yield* boards(flock);
+  const open = resolveOpenProject(flock, known);
+  if (scope === undefined) {
+    return openProjectNote(open);
+  }
   const here = Arr.filter(herdOf(known), (task) => inProject(scope, task));
   const owner = Arr.findFirst(known, ({ machine }) => machine.installation === scope.installation);
   const said = flock.said();
-  return projectContext({
+  return `${openProjectNote(open)}\n\n${projectContext({
     name: flock.projectName?.() ?? scope.id,
     id: scope.id,
     machine: Option.getOrUndefined(Option.map(owner, ({ machine }) => machine.name)),
@@ -962,7 +1007,7 @@ export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
         : { project: scope.id, about: said, limit: TURN_COMMITMENTS },
     ),
     described: yield* describedOn(flock, { project: scope.id }, told),
-  });
+  })}`;
 });
 
 export const projectContext = (project: {
@@ -977,13 +1022,18 @@ export const projectContext = (project: {
     project.machine === undefined ? "" : `, kept on ${project.machine}`
   }). A Project is the Tasks filed in it, across repositories and Machines; it has no folder. ` +
   `Unless the human names something else, they mean this Project's Tasks. Everything else in the Flock is still in reach. ` +
-  `A new Task for this Project is a create_task with project "${project.id}"${
-    project.machine === undefined ? "" : ` on ${project.machine}`
-  }, in any repository.\n\nIts Tasks now:\n${project.herd}\n\n` +
+  `Open new work for this Project with one start without task, omitting project for work in its repository and defaulting the workspace to its repository's checkout unless the human named another repository. ` +
+  `Use create_task only to queue a Task without a Run, naming its workspace when the work targets a repository. ` +
+  `Honour a Project or "without a project" the human names by setting project ("none" for without). ` +
+  `On a repository mismatch refusal, ask one AskUserQuestion offering the fitting unarchived Projects (matched by repository, Linear project, name or description, with the best marked "(Recommended)"), ` +
+  `Create project "<inferred name>" early with its inferred repository and Linear link (adopting a matching Suggested Project and saying how many Unsorted Tasks move in), and Without a project; ` +
+  `when no Project fits, recommend Create project for work tied to a concrete repository or initiative and Without a project for a quick one-off such as general at projects-root; ` +
+  `for several Tasks, ask one question with a choice per Task that does not fit while placing those that fit without asking. ` +
+  `When the human picks Create project, run project_create (with suggestion when adopting one) and the start in the same turn with project set to the new Project's <machine>:<id>; do not ask a second question.\n\nIts Tasks now:\n${project.herd}\n\n` +
   "You are this Project's Manager. Its handover is kept by the Project's host, whatever chat or harness reads it: " +
   "record each commitment you make with commitment_open, a reply or a recheck of its source with commitment_check, " +
   "and commitment_close one only once it is fulfilled or cancelled, never for its age. " +
-  "To delegate an outcome: create_task with this Project (the same words reuse its open Task), start an eligible Workflow with that task, " +
+  "To delegate an outcome: start an eligible Workflow without task (omitting project for work in this Project's repository, or use create_task only to queue without a Run), " +
   "then commitment_open with the task, the Run as its source and what you await. " +
   "Take in each follow-up its handover shows as new with commitment_check naming its post, once. " +
   "Answer a Task agent's consult with task_post on its Task, about the consult and the earlier decision it rests on, its Run as evidence, " +
@@ -1116,20 +1166,25 @@ const onEveryMachine = (
     ),
   );
 
-const projects = Effect.fn("FlockTools.projects")(function* (flock: FlockChat) {
-  const known = yield* boards(flock);
-  if (known.length === 0) {
-    return "No Machines to read Projects from.";
-  }
+const projectSections = Effect.fnUntraced(function* (known: Boards, repository?: string) {
+  const target = repository === undefined ? undefined : Str.toLowerCase(repository);
   const sections = yield* Effect.forEach(
     known,
     ({ machine, board, unread }) => {
       if (board === null) {
         return Effect.succeed(`## ${machine.name}\n\n${unread}`);
       }
-      const active = Arr.filter(board.projects ?? [], (project) => !project.archived);
+      const active = Arr.filter(
+        board.projects ?? [],
+        (project) =>
+          !project.archived &&
+          (target === undefined ||
+            (project.repository !== undefined && Str.toLowerCase(project.repository) === target)),
+      );
       if (active.length === 0) {
-        return Effect.succeed(`## ${machine.name}\n\n- (no unarchived Projects)`);
+        return Effect.succeed(
+          target === undefined ? `## ${machine.name}\n\n- (no unarchived Projects)` : null,
+        );
       }
       return Effect.forEach(
         active,
@@ -1150,15 +1205,62 @@ const projects = Effect.fn("FlockTools.projects")(function* (flock: FlockChat) {
     },
     { concurrency: "unbounded" },
   );
-  const suggested = suggestedProjectsSection(
-    Arr.flatMap(known, ({ machine, board }) =>
-      Arr.map(board?.suggestions ?? [], (suggestion) => ({
-        machine: machine.name,
-        suggestion,
-      })),
+  const shown = Arr.filter(sections, isString);
+  const suggestions = Arr.flatMap(known, ({ machine, board }) =>
+    Arr.map(
+      Arr.filter(
+        board?.suggestions ?? [],
+        (suggestion) =>
+          target === undefined ||
+          (suggestion.repository !== undefined &&
+            Str.toLowerCase(suggestion.repository) === target),
+      ),
+      (suggestion) => ({ machine: machine.name, suggestion }),
     ),
   );
-  return Arr.join(suggested === null ? sections : [...sections, suggested], "\n\n");
+  const suggested = suggestedProjectsSection(suggestions);
+  const parts = [
+    ...(shown.length > 0
+      ? shown
+      : target === undefined
+        ? []
+        : [`No unarchived Projects name repository ${repository}.`]),
+    ...(suggested === null ? [] : [suggested]),
+  ];
+  return Arr.join(parts, "\n\n");
+});
+
+const projects = Effect.fn("FlockTools.projects")(function* (flock: FlockChat) {
+  const known = yield* boards(flock);
+  if (known.length === 0) {
+    return "No Machines to read Projects from.";
+  }
+  return yield* projectSections(known);
+});
+
+const outsideProjectRefusal = Effect.fnUntraced(function* (known: Boards) {
+  const listing = yield* projectSections(known);
+  return (
+    "The human is outside any Project, so nothing was created. " +
+    "Ask the human with AskUserQuestion which Project this belongs to (or to create one, or without a project), " +
+    'then retry with project set to "<machine>:<id>" or "none".' +
+    (listing === "" ? "" : `\n\n${listing}`)
+  );
+});
+
+const mismatchRefusal = Effect.fnUntraced(function* (
+  open: ResolvedOpen,
+  mismatch: RepositoryMismatch,
+  known: Boards,
+) {
+  const listing = yield* projectSections(known, mismatch.target);
+  return (
+    `Open Project "${open.project.name}" (${open.machine.name}:${open.project.id}) is for ${mismatch.project}, ` +
+    `not ${mismatch.target}, so nothing was created. ` +
+    "Ask the human with AskUserQuestion whether to file it in a matching Project, create a Project, use the Open Project, or leave it without a project, " +
+    'then retry with project set to "<machine>:<id>" or "none".' +
+    (listing === "" ? "" : `\n\n${listing}`)
+  );
 });
 
 const schedules = Effect.fn("FlockTools.schedules")(function* (flock: FlockChat) {
@@ -2030,16 +2132,32 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
       said.push(`${kind}: failed — name the Machine it is for, as <machine>:<workspace>`);
       break;
     }
+    const guarded =
+      flock.scope?.kind !== "task" &&
+      (kind === "create_task" || (kind === "start" && action.task === undefined)) &&
+      action.project === undefined;
+    let autoPlaced: ResolvedOpen | null = null;
+    let sentAction = local;
+    if (guarded) {
+      const open = resolveOpenProject(flock, known);
+      if (open === null) {
+        said.push(`${kind}: failed — ${yield* outsideProjectRefusal(known)}`);
+        break;
+      }
+      autoPlaced = open;
+      sentAction = { ...local, project: open.ref, fit: true };
+    }
     const step = `${request}-${index}`;
+    let mismatch: RepositoryMismatch | undefined;
     const done = yield* sentOn(
       flock,
       machine,
       step,
       kind,
-      textAt(local, "run") || textAt(local, "proposal"),
-      local,
+      textAt(sentAction, "run") || textAt(sentAction, "proposal"),
+      sentAction,
       (reached) =>
-        withFiles(flock, reached, local).pipe(
+        withFiles(flock, reached, sentAction).pipe(
           Effect.flatMap((sent) =>
             doOne(reached, kind, sent, step, {
               ...(decoded.success.why !== undefined && { why: decoded.success.why }),
@@ -2050,10 +2168,14 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
           ),
           Effect.filterOrFail(
             (done) => done.state !== "failed",
-            (done) =>
-              "outline" in done && isString(done.outline)
+            (done) => {
+              if ("mismatch" in done && done.mismatch !== undefined) {
+                mismatch = done.mismatch;
+              }
+              return "outline" in done && isString(done.outline)
                 ? new Outlined({ reason: done.note, logged: done.outline })
-                : new HostRefused({ reason: done.note }),
+                : new HostRefused({ reason: done.note });
+            },
           ),
         ),
     ).pipe(
@@ -2065,7 +2187,18 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
         ),
       ),
     );
-    said.push(`${kind}: ${done.state}${done.note ? ` — ${done.note}` : ""}`);
+    if (autoPlaced !== null && done.state === "failed" && mismatch !== undefined) {
+      said.push(`${kind}: failed — ${yield* mismatchRefusal(autoPlaced, mismatch, known)}`);
+    } else if (
+      autoPlaced !== null &&
+      done.state === "applied" &&
+      !Str.includes("kept its Project")(done.note)
+    ) {
+      const placed = `filed in Project ${autoPlaced.project.name} (${autoPlaced.machine.name}:${autoPlaced.project.id})`;
+      said.push(`${kind}: ${done.state} — ${done.note ? `${done.note}; ${placed}` : placed}`);
+    } else {
+      said.push(`${kind}: ${done.state}${done.note ? ` — ${done.note}` : ""}`);
+    }
     if (kind === "commitment_close" && done.state === "applied") {
       said.push(
         ...(yield* outcomeOnTask(

@@ -36,6 +36,7 @@ import {
   showable,
 } from "../shared/attachments";
 import type { Staged } from "../shared/attachments";
+import type { ProjectRef } from "../../../src/project";
 import { isString } from "../../../src/schema";
 import { describeAttachment, scaledCopy } from "./attachments";
 import { aboutNote, DESKTOP_SAID, FLOCK_ASKS, harnessName } from "../shared/chat-view";
@@ -89,6 +90,7 @@ export interface FlockConversation {
     about: About | null,
     now: boolean,
     attachments?: ReadonlyArray<string>,
+    open?: ProjectRef,
   ) => Stream.Stream<AguiEvent>;
   readonly answer: (toolCallId: string, answers: Answers) => Effect.Effect<void, string>;
   // WARNING: only the reply after the turn's last tool comes back; the rest stays in this conversation.
@@ -125,6 +127,7 @@ interface Voice {
   said?: string;
   files?: ReadonlyArray<Staged>;
   news?: FlockBatch;
+  open?: ProjectRef;
 }
 
 // WARNING: News is written after a board change, so look only once it has settled.
@@ -312,6 +315,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
         .readFileString(file)
         .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SessionFile)), Effect.option);
   let said: string | undefined;
+  let open: ProjectRef | undefined;
   let carried: ReadonlyArray<Staged> | undefined;
   let noticed: FlockBatch | undefined;
   let focus: string | undefined;
@@ -337,6 +341,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     ...(opts.scope !== undefined && { scope: opts.scope, projectName: opts.projectName }),
     actionsLog: yield* actionsLog(opts.dir),
     said: () => said,
+    openProject: () => open,
     attachments: () => carried,
     uploaded: new Map(),
     machineRule: opts.machineRule,
@@ -541,6 +546,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
       Effect.map(Clock.currentTimeMillis, (now) => {
         lastEnded = now;
         said = undefined;
+        open = undefined;
         carried = undefined;
         noticed = undefined;
         focus = undefined;
@@ -564,6 +570,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
       ),
     );
     said = voice.said;
+    open = voice.open;
     carried = voice.files;
     noticed = voice.said === undefined ? undefined : voice.news;
     if (told.session !== id) {
@@ -723,7 +730,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     }).pipe(Effect.scoped);
 
   const conversation: FlockConversation = {
-    send: (text, about, now, attachments = []) =>
+    send: (text, about, now, attachments = [], open) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const content = yield* contentOf(opts.dir, text, about, attachments).pipe(
@@ -747,6 +754,9 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
           const news = yield* waiting;
           yield* refreshQuestions(news);
           const voice: Voice = { said: text };
+          if (open !== undefined) {
+            voice.open = open;
+          }
           if (content.files.length > 0) {
             voice.files = content.files;
           }

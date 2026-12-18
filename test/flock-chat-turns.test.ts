@@ -270,7 +270,7 @@ test("a rule left blank adds nothing to a turn", () =>
   withChat({ items: [], proactive: false, rule: "  \n" }, answered, ({ conversation, seen }) =>
     Effect.gen(function* () {
       yield* Stream.runDrain(conversation.send("start a review", null, false));
-      expect(seen.context).toEqual([""]);
+      expect(seen.context).toEqual(["The human is outside any Project."]);
     }),
   ));
 
@@ -1906,3 +1906,79 @@ test("ownerless Escalation News offers the Manager's recommendation in the Flock
       }),
   );
 });
+
+test("two messages sent under different Open Projects each give their own turn's tools that Project", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-chat-open-" });
+      const seenOpen: Array<unknown> = [];
+      let toolsRef: DriverContext["flock"] | undefined;
+      const conversation = yield* openFlockChat({
+        drivers: (context) => {
+          toolsRef = context.flock;
+          const driver: ChatDriver = {
+            installed: true,
+            open: (id) =>
+              Effect.gen(function* () {
+                const events = yield* Queue.unbounded<AguiEvent>();
+                return {
+                  conversation: () => id,
+                  offer: () =>
+                    Effect.sync(() => {
+                      seenOpen.push(context.flock.openProject?.());
+                    }).pipe(
+                      Effect.andThen(
+                        Queue.offer(events, {
+                          type: "RUN_FINISHED" as const,
+                          threadId: id,
+                          runId: id,
+                        }),
+                      ),
+                      Effect.asVoid,
+                    ),
+                  events: Stream.fromQueue(events),
+                  interrupt: Effect.void,
+                  close: Effect.void,
+                  lastTurn: () => undefined,
+                  limited: () => false,
+                };
+              }),
+            transcript: () => Effect.succeed([]),
+            earlier: () => Effect.succeed([]),
+            transcriptPath: () => Effect.succeed(null),
+          };
+          return { claude: driver };
+        },
+        dir,
+        conversation: "flock@mk-pc",
+        machines: () => [],
+        proactive: () => false,
+        machineRule: () => undefined,
+        setMachineRule: () => Effect.void,
+        standingDirection: () => undefined,
+        setStandingDirection: () => Effect.succeed(null),
+        inSync: () => Effect.succeed(""),
+        choice: () =>
+          Effect.succeed({
+            ok: true as const,
+            choice: { harness: "claude", model: "claude-opus-4-6", effort: "medium" },
+          }),
+        offered: () => Effect.succeed({ from: "reading" as const }),
+        retold: Stream.empty,
+        chatHarness: () => ({ harness: "claude", model: undefined, effort: undefined }),
+        setChatHarness: () => Effect.succeed(null),
+      });
+      yield* Stream.runDrain(
+        conversation.send("First", null, false, [], { installation: "inst-a", id: "p-pay" }),
+      );
+      yield* Stream.runDrain(
+        conversation.send("Second", null, false, [], { installation: "inst-b", id: "p-ops" }),
+      );
+      expect(seenOpen).toEqual([
+        { installation: "inst-a", id: "p-pay" },
+        { installation: "inst-b", id: "p-ops" },
+      ]);
+      expect(toolsRef?.openProject?.()).toBeUndefined();
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
