@@ -177,7 +177,10 @@ describe("GitHub PANEL GraphQL quota and rollup pagination", () => {
         expect(queries).toHaveLength(1);
         const query = queries[0] ?? "";
         expect(graphqlNodeCount(query)).toBeLessThan(1000);
-        expect(query).not.toMatch(/reviewThreads\s*\(\s*(?:first|last)\s*:\s*100\s*\)/);
+        expect(query).toMatch(/assignees\s*\(\s*first\s*:\s*100\s*\)/);
+        expect(query).toMatch(/comments\s*\(\s*last\s*:\s*100\s*\)/);
+        expect(query).toMatch(/reviews\s*\(\s*last\s*:\s*100\s*\)/);
+        expect(query).toMatch(/reviewThreads\s*\(\s*last\s*:\s*100\s*\)/);
       }).pipe(Effect.provide(http)),
     );
   });
@@ -512,6 +515,75 @@ describe("GitHub bounded newest-first deployment pagination", () => {
       }),
     );
   });
+
+  test("liveTier, deployed, and productionWait find production per environment even behind >1,000 newer preview deployments", () => {
+    const prodId = 999_999;
+    const http = forgeHttpTest(okRun("gh-token\n"), (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse({
+          environments: [{ name: "preview" }, { name: "production" }],
+        });
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const env = url.searchParams.get("environment");
+        const page = Number(url.searchParams.get("page") ?? "1");
+        if (env === "production") {
+          return jsonResponse(
+            page === 1
+              ? [
+                  {
+                    id: prodId,
+                    sha: TARGET_SHA,
+                    environment: "production",
+                    production_environment: true,
+                  },
+                ]
+              : [],
+          );
+        }
+        if (page <= 12) {
+          return jsonResponse(
+            Array.from({ length: 100 }, (_, idx) => ({
+              id: (page - 1) * 100 + idx + 1,
+              sha: OTHER_SHA,
+              environment: "preview",
+              production_environment: false,
+            })),
+          );
+        }
+        if (page === 13 && env === null) {
+          return jsonResponse([
+            {
+              id: prodId,
+              sha: TARGET_SHA,
+              environment: "production",
+              production_environment: true,
+            },
+          ]);
+        }
+        return jsonResponse([]);
+      }
+      if (pipe(url.pathname, Str.endsWith("/statuses"))) {
+        return jsonResponse([{ state: "success" }]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        expect(
+          yield* FORGES.github.liveTier(githubRef(), TARGET_SHA, "/w", okRun("gh-token\n")),
+        ).toBe("production");
+        expect(
+          yield* FORGES.github.deployed(githubRef(), "production", "/w", okRun("gh-token\n")),
+        ).toEqual({ ok: true, sha: TARGET_SHA });
+        expect(
+          yield* FORGES.github.productionWait(githubRef(), TARGET_SHA, "/w", okRun("gh-token\n")),
+        ).toBe("carries");
+      }).pipe(Effect.provide(http)),
+    );
+  });
 });
 
 describe("GitLab bounded newest-first deployment pagination", () => {
@@ -628,6 +700,54 @@ describe("GitLab bounded newest-first deployment pagination", () => {
           ],
         });
         expect(pagesFetched).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      }).pipe(Effect.provide(http)),
+    );
+  });
+
+  test("deployed finds production per environment even behind >1,000 newer preview deployments", () => {
+    const http = forgeHttpTest(glabRun, (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse([
+          { name: "preview", tier: "development", external_url: null },
+          { name: "production", tier: "production", external_url: null },
+        ]);
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const env = url.searchParams.get("environment");
+        const page = Number(url.searchParams.get("page") ?? "1");
+        if (env === "production") {
+          return jsonResponse(
+            page === 1
+              ? [{ sha: TARGET_SHA, status: "success", environment: { name: "production" } }]
+              : [],
+          );
+        }
+        if (page <= 12) {
+          return jsonResponse(
+            Array.from({ length: 100 }, () => ({
+              sha: OTHER_SHA,
+              status: "success",
+              environment: { name: "preview" },
+            })),
+          );
+        }
+        if (page === 13 && env === null) {
+          return jsonResponse([
+            { sha: TARGET_SHA, status: "success", environment: { name: "production" } },
+          ]);
+        }
+        return jsonResponse([]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        expect(yield* FORGES.gitlab.deployed(gitlabRef(), "production", "/w", glabRun)).toEqual({
+          ok: true,
+          sha: TARGET_SHA,
+        });
       }).pipe(Effect.provide(http)),
     );
   });

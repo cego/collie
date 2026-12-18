@@ -557,22 +557,17 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
     if (names.size === 0) {
       return { ok: true, sha: null };
     }
-    for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
+    for (const name of names) {
       const newest = yield* rest(
         Deployments,
-        `deployments?status=success&order_by=created_at&sort=desc&per_page=100&page=${page}`,
+        `deployments?environment=${encodeURIComponent(name)}&status=success&order_by=created_at&sort=desc&per_page=1`,
       );
       if (!newest.ok) {
         return newest;
       }
-      const found = Option.getOrUndefined(
-        Arr.findFirst(newest.value, (one) => names.has(one.environment.name)),
-      );
+      const found = newest.value[0];
       if (found !== undefined) {
         return { ok: true, sha: found.sha };
-      }
-      if (newest.value.length < 100) {
-        return { ok: true, sha: null };
       }
     }
     return { ok: true, sha: null };

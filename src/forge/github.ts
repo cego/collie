@@ -333,11 +333,11 @@ const PanelData = Schema.Struct({
 const PANEL = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      title state isDraft author { login } assignees(first: 20) { nodes { login } }
+      title state isDraft author { login } assignees(first: 100) { nodes { login } }
       headRefName isCrossRepository baseRefName headRefOid mergeCommit { oid } mergedAt mergedBy { login }
-      reviewDecision comments(last: 50) { totalCount nodes { databaseId body } }
-      reviews(last: 50) { totalCount nodes { databaseId body } }
-      reviewThreads(last: 50) { nodes { isResolved comments(last: 10) { totalCount nodes { databaseId body } } } }
+      reviewDecision comments(last: 100) { totalCount nodes { databaseId body } }
+      reviews(last: 100) { totalCount nodes { databaseId body } }
+      reviewThreads(last: 100) { nodes { isResolved comments(last: 3) { totalCount nodes { databaseId body } } } }
       updatedAt url autoMergeRequest { enabledAt }
       mergeable mergeStateStatus
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
@@ -1788,44 +1788,148 @@ const carriesCommit = (repo: string, mergedSha: string, sha: string, cwd: string
     );
   });
 
-function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
+const EnvironmentPage = Schema.Struct({
+  environments: Schema.Array(Schema.Struct({ name: Schema.String })),
+});
+
+function listEnvironments(repo: string, cwd: string) {
   return Effect.gen(function* () {
-    if (mergedSha === "" || ref.project === null) {
-      return null;
+    const names = new Set<string>();
+    let complete = true;
+    for (let page = 1; ; page++) {
+      const named = yield* rest(
+        EnvironmentPage,
+        cwd,
+        `${repo}/environments?per_page=100&page=${page}`,
+      );
+      if (!named.ok) {
+        complete = false;
+        break;
+      }
+      for (const { name } of named.value.environments) {
+        names.add(name);
+      }
+      if (named.value.environments.length < 100) {
+        break;
+      }
     }
-    const repo = `repos/${mrPath(ref)}`;
-    const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
+    return { names, complete };
+  });
+}
+
+function latestSuccessfulFor(
+  repo: string,
+  environment: string,
+  cwd: string,
+  strictStatuses = false,
+) {
+  return Effect.gen(function* () {
+    let sawProduction = false;
     for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
       const listed = yield* rest(
         Deployments,
         cwd,
-        `${repo}/deployments?per_page=${PAGE}&page=${page}`,
+        `${repo}/deployments?environment=${encodeURIComponent(environment)}&per_page=${PAGE}&page=${page}`,
       );
       if (!listed.ok) {
-        return null;
+        return listed;
       }
       for (const deployment of listed.value) {
-        const tier = tierOf(deployment.environment, deployment.production_environment === true);
-        if (tier === null || live.has(deployment.environment)) {
-          continue;
+        if (deployment.production_environment === true) {
+          sawProduction = true;
         }
         const statuses = yield* rest(
           Statuses,
           cwd,
           `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
         );
-        if (statuses.ok && statuses.value[0]?.state === "success") {
-          live.set(deployment.environment, { sha: deployment.sha, tier });
-          if (
-            tier === "production" &&
-            (yield* carriesCommit(repo, mergedSha, deployment.sha, cwd))
-          ) {
-            return "production";
+        if (!statuses.ok) {
+          if (strictStatuses) {
+            return statuses;
           }
+          continue;
+        }
+        if (statuses.value[0]?.state === "success") {
+          return { ok: true as const, deployment, sawProduction };
         }
       }
       if (listed.value.length < PAGE) {
         break;
+      }
+    }
+    return {
+      ok: true as const,
+      deployment: null,
+      sawProduction,
+    };
+  });
+}
+
+function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
+  return Effect.gen(function* () {
+    if (mergedSha === "" || ref.project === null) {
+      return null;
+    }
+    const repo = `repos/${mrPath(ref)}`;
+    const { names, complete } = yield* listEnvironments(repo, cwd);
+    const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
+    const checked = new Set<string>();
+    for (const tier of ["production", "staging"] as const) {
+      for (const name of names) {
+        if (tierOf(name, false) !== tier) {
+          continue;
+        }
+        checked.add(name);
+        const found = yield* latestSuccessfulFor(repo, name, cwd);
+        if (!found.ok || found.deployment === null) {
+          continue;
+        }
+        live.set(name, { sha: found.deployment.sha, tier });
+        if (
+          tier === "production" &&
+          (yield* carriesCommit(repo, mergedSha, found.deployment.sha, cwd))
+        ) {
+          return "production";
+        }
+      }
+    }
+    if (!complete || names.size === 0 || Arr.some([...names], (name) => !checked.has(name))) {
+      for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
+        const listed = yield* rest(
+          Deployments,
+          cwd,
+          `${repo}/deployments?per_page=${PAGE}&page=${page}`,
+        );
+        if (!listed.ok) {
+          return null;
+        }
+        for (const deployment of listed.value) {
+          const tier = tierOf(deployment.environment, deployment.production_environment === true);
+          if (
+            tier === null ||
+            checked.has(deployment.environment) ||
+            live.has(deployment.environment)
+          ) {
+            continue;
+          }
+          const statuses = yield* rest(
+            Statuses,
+            cwd,
+            `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
+          );
+          if (statuses.ok && statuses.value[0]?.state === "success") {
+            live.set(deployment.environment, { sha: deployment.sha, tier });
+            if (
+              tier === "production" &&
+              (yield* carriesCommit(repo, mergedSha, deployment.sha, cwd))
+            ) {
+              return "production";
+            }
+          }
+        }
+        if (listed.value.length < PAGE) {
+          break;
+        }
       }
     }
     for (const one of live.values()) {
@@ -1843,6 +1947,21 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
       return { ok: false, reason: "no repository to read deployments of" };
     }
     const repo = `repos/${mrPath(ref)}`;
+    const { names } = yield* listEnvironments(repo, cwd);
+    const matching = Arr.filter([...names], (name) => tierOf(name, false) === tier);
+    if (matching.length > 0) {
+      let newest: typeof Deployment.Type | null = null;
+      for (const name of matching) {
+        const found = yield* latestSuccessfulFor(repo, name, cwd, true);
+        if (!found.ok) {
+          return found;
+        }
+        if (found.deployment !== null && (newest === null || found.deployment.id > newest.id)) {
+          newest = found.deployment;
+        }
+      }
+      return { ok: true, sha: newest?.sha ?? null };
+    }
     for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
       const listed = yield* rest(
         Deployments,
@@ -1877,78 +1996,81 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
   return returned;
 }
 
-const EnvironmentPage = Schema.Struct({
-  environments: Schema.Array(Schema.Struct({ name: Schema.String })),
-});
-
 function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
   const returned: Effect.Effect<ProductionWaitRead, never, ForgeHttp> = Effect.gen(function* () {
     if (mergedSha === "" || ref.project === null) {
       return "unread";
     }
     const repo = `repos/${mrPath(ref)}`;
-    const names = new Set<string>();
-    let complete = true;
-    for (let page = 1; ; page++) {
-      const named = yield* rest(
-        EnvironmentPage,
-        cwd,
-        `${repo}/environments?per_page=100&page=${page}`,
-      );
-      if (!named.ok) {
-        complete = false;
-        break;
-      }
-      for (const { name } of named.value.environments) {
-        names.add(name);
-      }
-      if (named.value.environments.length < 100) {
-        break;
-      }
-    }
+    const { names, complete } = yield* listEnvironments(repo, cwd);
     if (complete && names.size === 0) {
       return "none";
     }
     const named = Arr.some([...names], (name) => tierOf(name, false) === "production");
     let sawProduction = false;
-    const live = new Set<string>();
-    for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
-      const listed = yield* rest(
-        Deployments,
-        cwd,
-        `${repo}/deployments?per_page=${PAGE}&page=${page}`,
-      );
-      if (!listed.ok) {
-        return named || sawProduction ? "listed" : "unread";
+    const checked = new Set<string>();
+    for (const name of names) {
+      if (tierOf(name, false) !== "production") {
+        continue;
       }
-      for (const deployment of listed.value) {
-        if (names.size > 0 && !names.has(deployment.environment)) {
-          continue;
-        }
-        if (names.size > 0 && deployment.production_environment === true) {
-          sawProduction = true;
-        }
-        const tier = tierOf(deployment.environment, deployment.production_environment === true);
-        if (tier !== "production" || live.has(deployment.environment)) {
-          continue;
-        }
-        const statuses = yield* rest(
-          Statuses,
-          cwd,
-          `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
-        );
-        if (statuses.ok && statuses.value[0]?.state === "success") {
-          live.add(deployment.environment);
-          if (yield* carriesCommit(repo, mergedSha, deployment.sha, cwd)) {
-            return "carries";
-          }
-        }
+      checked.add(name);
+      const found = yield* latestSuccessfulFor(repo, name, cwd);
+      if (!found.ok) {
+        continue;
+      }
+      if (found.sawProduction) {
+        sawProduction = true;
       }
       if (
-        listed.value.length < PAGE ||
-        (names.size > 0 && Arr.every([...names], (env) => live.has(env)))
+        found.deployment !== null &&
+        (yield* carriesCommit(repo, mergedSha, found.deployment.sha, cwd))
       ) {
-        break;
+        return "carries";
+      }
+    }
+    if (!complete || names.size === 0 || Arr.some([...names], (name) => !checked.has(name))) {
+      const live = new Set<string>();
+      for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
+        const listed = yield* rest(
+          Deployments,
+          cwd,
+          `${repo}/deployments?per_page=${PAGE}&page=${page}`,
+        );
+        if (!listed.ok) {
+          return named || sawProduction ? "listed" : "unread";
+        }
+        for (const deployment of listed.value) {
+          if (names.size > 0 && !names.has(deployment.environment)) {
+            continue;
+          }
+          if (checked.has(deployment.environment)) {
+            continue;
+          }
+          if (names.size > 0 && deployment.production_environment === true) {
+            sawProduction = true;
+          }
+          const tier = tierOf(deployment.environment, deployment.production_environment === true);
+          if (tier !== "production" || live.has(deployment.environment)) {
+            continue;
+          }
+          const statuses = yield* rest(
+            Statuses,
+            cwd,
+            `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
+          );
+          if (statuses.ok && statuses.value[0]?.state === "success") {
+            live.add(deployment.environment);
+            if (yield* carriesCommit(repo, mergedSha, deployment.sha, cwd)) {
+              return "carries";
+            }
+          }
+        }
+        if (
+          listed.value.length < PAGE ||
+          (names.size > 0 && Arr.every([...names], (env) => checked.has(env) || live.has(env)))
+        ) {
+          break;
+        }
       }
     }
     const production = named || sawProduction;
