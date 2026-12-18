@@ -28,6 +28,7 @@ const rider = (path: string, target: string, ssh: string) => [
   "-o",
   "ProxyCommand=false",
   "-T",
+  "--",
   target,
 ];
 
@@ -75,4 +76,4 @@ export const muxArgv = (
   verb: Verb,
   destination: string,
   ...forward: ReadonlyArray<string>
-) => [ssh, "-F", "/dev/null", "-S", path, "-O", verb, ...forward, destination];
+) => [ssh, "-F", "/dev/null", "-S", path, "-O", verb, ...forward, "--", destination];

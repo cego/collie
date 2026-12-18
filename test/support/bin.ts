@@ -16,16 +16,19 @@ export const fixtureBinary = (kind: "ssh" | "codex") =>
         }
         const home = yield* Config.String("HOME");
         const fs = yield* FileSystem.FileSystem;
-        const file = `${home}/collie-fixtures/${kind}`;
+        const source = `${import.meta.dir}/${kind === "ssh" ? "fake-ssh-main" : "codex-server"}.ts`;
+        const hash = Str.slice(
+          0,
+          12,
+        )(new Bun.CryptoHasher("sha256").update(yield* fs.readFile(source)).digest("hex"));
+        const file = `${home}/collie-fixtures/${kind}-${hash}`;
         if (yield* fs.exists(file)) {
           return file;
         }
         yield* fs.makeDirectory(`${home}/collie-fixtures`, { recursive: true });
         const built = yield* Effect.promise(() =>
           Bun.build({
-            entrypoints: [
-              `${import.meta.dir}/${kind === "ssh" ? "fake-ssh-main" : "codex-server"}.ts`,
-            ],
+            entrypoints: [source],
             target: "bun",
             bytecode: true,
             format: "esm",
