@@ -619,10 +619,23 @@ export default defineWorkflow({
           expect(card?.mr).toBe(mrUrl(opened[0]?.iid ?? ""));
           expect(card?.landed).toBe(false);
           const offered = yield* until(
-            () => shipping(client, final),
-            (seen) => seen.merge === true,
+            () =>
+              Effect.map(client.offers({ runId: final }), (offers) => ({
+                ready: Arr.every(
+                  offers,
+                  (one) =>
+                    one.unavailable === null ||
+                    !Str.includes("is still being read")(one.unavailable),
+                ),
+                shipping: Rec.fromEntries(
+                  Arr.flatMap(offers, (one) =>
+                    one.id === "again" ? [] : [[one.id, one.unavailable === null] as const],
+                  ),
+                ),
+              })),
+            (seen) => seen.ready && seen.shipping.merge === true,
           );
-          expect(offered).toEqual({
+          expect(offered.shipping).toEqual({
             release: true,
             merge: true,
             stage: true,
