@@ -1,10 +1,14 @@
 import * as Arr from "effect/Array";
-import { Schema } from "effect";
+import { flow } from "effect/Function";
+import { Result, Schema } from "effect";
 import { expect, test } from "bun:test";
 import { stringifyJson } from "../src/json";
 import { redact, scrub } from "../src/redact";
 
-const decodeJson = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeJson = flow(
+  Schema.decodeResult(Schema.fromJsonString(Schema.Unknown)),
+  Result.getOrThrow,
+);
 
 // WARNING: Joined from parts so repository secret scanners do not mistake synthetic fixtures for live credentials.
 const joined = (...parts: ReadonlyArray<string>) => Arr.join(parts, "");
