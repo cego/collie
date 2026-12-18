@@ -35,17 +35,25 @@ const writeAtomic = Effect.fn("AtomicWrite.writeString")(function* (
   );
 });
 
-export function atomicWriteString(
+type AtomicWriteString = {
+  (
+    file: string,
+    content: string,
+    options?: { readonly mode?: number; readonly makeDirectory?: false },
+  ): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem>;
+  (
+    file: string,
+    content: string,
+    options: AtomicWriteOptions,
+  ): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path>;
+};
+
+// WARNING: when makeDirectory is false or omitted, only writeAtomic runs and needs FileSystem alone.
+export const atomicWriteString: AtomicWriteString = ((
   file: string,
   content: string,
-  options?: { readonly mode?: number; readonly makeDirectory?: false },
-): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem>;
-export function atomicWriteString(
-  file: string,
-  content: string,
-  options: AtomicWriteOptions,
-): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path>;
-export function atomicWriteString(file: string, content: string, options?: AtomicWriteOptions) {
+  options?: AtomicWriteOptions,
+) => {
   if (!options?.makeDirectory) {
     return writeAtomic(file, content, options?.mode);
   }
@@ -55,4 +63,4 @@ export function atomicWriteString(file: string, content: string, options?: Atomi
     yield* fs.makeDirectory(path.dirname(file), { recursive: true });
     yield* writeAtomic(file, content, options.mode);
   });
-}
+}) as AtomicWriteString;
