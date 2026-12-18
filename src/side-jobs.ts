@@ -58,6 +58,13 @@ import type { Branch, BranchReader, BranchRun } from "./branches";
 import { ConnectionRows } from "./connection-rows";
 import { connectionRefresh } from "./connection-refresh";
 import type { SlackPeerSync } from "./connection-refresh";
+import type { ConnectionAlert } from "./connection-model";
+import {
+  connectionAlertNewsKey,
+  connectionAlertNewsText,
+  connectionHealthMonitor,
+} from "./connection-health";
+import type { ConnectionHealthService } from "./connection-health";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
 import { gitSyncRead, syncer } from "./costs";
@@ -105,13 +112,14 @@ const openFindingsOf = Effect.fn("SideJobs.openFindingsOf")(function* (
   return out;
 });
 
-const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
+export const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   stateDir: string,
   key: string,
   runs: ReadonlyArray<RunFacts>,
   views: ReadonlyArray<TaskView>,
   done: ReadonlyMap<string, Reopened>,
   roots: ReadonlyMap<string, string>,
+  alerts: ReadonlyArray<ConnectionAlert> = [],
 ) {
   const dir = yield* herdDir(stateDir, key);
   const said = yield* readSaid(dir);
@@ -124,9 +132,22 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   for (const event of disputes) {
     held.add(event.key);
   }
+  const alertEvents = Arr.map(alerts, (alert) => ({
+    key: connectionAlertNewsKey(alert),
+    run: alert.runId ?? `connection:${alert.id}`,
+    text: connectionAlertNewsText(alert),
+    significance: "decision" as const,
+  }));
+  for (const event of alertEvents) {
+    held.add(event.key);
+  }
   const findings = yield* openFindingsOf(runs);
   const heard: Array<string> = [];
-  for (const event of [...eventsIn(runs, drifting, ready, done, findings, roots), ...disputes]) {
+  for (const event of [
+    ...eventsIn(runs, drifting, ready, done, findings, roots),
+    ...disputes,
+    ...alertEvents,
+  ]) {
     if (!held.has(event.key) || (said.has(event.key) && !gone.has(event.key))) {
       continue;
     }
@@ -177,6 +198,7 @@ const news = Effect.fn("SideJobs.news")(function* (
   runs: ReadonlyArray<RunFacts>,
   views: ReadonlyArray<TaskView>,
   done: ReadonlyMap<string, Reopened>,
+  alerts: ReadonlyArray<ConnectionAlert> = [],
 ) {
   if (!(yield* loadDefaults(env.userDir)).proactive) {
     return;
@@ -204,7 +226,7 @@ const news = Effect.fn("SideJobs.news")(function* (
       }
       return { id: run.id, project: ref === null || elsewhere.has(run.id) ? null : ref.id };
     });
-    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots);
+    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots, alerts);
     yield* managersHear(env, owners, heard);
     if (here !== null && elsewhere.size > 0) {
       yield* forwardHeard(env, here, yield* newsPath(env.stateDir, herd), elsewhere, heard);
@@ -219,7 +241,11 @@ const mergesEvery = Config.Duration("COLLIE_HOST_MERGES_EVERY").pipe(
 );
 const SWEEP_EVERY = "10 minutes";
 const BACKSTOP_MS = 5 * 60_000;
-export const connectionSync = (env: PluginEnv, slackPeers?: SlackPeerSync) =>
+export const connectionSync = (
+  env: PluginEnv,
+  slackPeers?: SlackPeerSync,
+  connectionHealth?: ConnectionHealthService,
+) =>
   everyOnGit(
     GIT_SYNC_EVERY,
     Effect.gen(function* () {
@@ -235,6 +261,9 @@ export const connectionSync = (env: PluginEnv, slackPeers?: SlackPeerSync) =>
           );
           yield* rows.put(at, reading, now);
           yield* recordHostConnectionNews(env, at.id, reading);
+          if (connectionHealth !== undefined) {
+            yield* connectionHealth.observe(at.id, reading, { source: "read" });
+          }
         }
       }
     }),
@@ -982,31 +1011,72 @@ export const sideJobs = <E, R>(opts: {
   readonly nudged?: Map<string, number>;
   readonly recover?: (runId: string) => Effect.Effect<void>;
   readonly slackPeers?: SlackPeerSync;
+  readonly connectionHealth?: ConnectionHealthService;
 }) => {
   const { env, herdr } = opts;
   const kept = new Set<string>();
   const workedOn = new Set<string>();
   const finishedTold = new Map<string, Reopened>();
+  let lastBoard: SyncedBoard = { runs: [], views: [] };
+  const newsLock = Semaphore.makeUnsafe(1);
   return Effect.flatMap(Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY), (herds) =>
     Effect.all(
       [
         syncer(mergeWatch({ ...opts, board: opts.rows, moved: opts.boards })),
         Stream.runForEach(opts.boards, ({ runs, views }) =>
           Effect.gen(function* () {
+            lastBoard = { runs, views };
             yield* (yield* Artefacts).pass(runs);
             for (const [run, done] of idleAgain(views, workedOn)) {
               finishedTold.set(run, done);
             }
-            yield* news(env, yield* herds, runs, views, finishedTold);
+            const alerts =
+              opts.connectionHealth === undefined ? [] : yield* opts.connectionHealth.alerts;
+            yield* newsLock.withPermits(1)(
+              news(env, yield* herds, runs, views, finishedTold, alerts),
+            );
             yield* keepDiffs(runs, kept);
           }).pipe(
             Effect.catchCause((cause) => Effect.logWarning("a side job's round failed", cause)),
           ),
         ),
+        ...(opts.connectionHealth !== undefined
+          ? [
+              Stream.runForEach(opts.connectionHealth.changes, (alerts) =>
+                newsLock
+                  .withPermits(1)(
+                    Effect.gen(function* () {
+                      yield* news(
+                        env,
+                        yield* herds,
+                        lastBoard.runs,
+                        lastBoard.views,
+                        finishedTold,
+                        alerts,
+                      );
+                    }),
+                  )
+                  .pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("connection alert news round failed", cause),
+                    ),
+                  ),
+              ),
+            ]
+          : []),
         sweepEvery(env.stateDir, opts.sweepers),
         syncer(gitSync(opts.boards, opts.recover)),
-        syncer(connectionSync(env, opts.slackPeers)),
+        syncer(connectionSync(env, opts.slackPeers, opts.connectionHealth)),
         syncer(connectionRefresh(env, { slackPeers: opts.slackPeers })),
+        ...(opts.connectionHealth !== undefined
+          ? [
+              syncer(
+                connectionHealthMonitor(env, opts.connectionHealth, {
+                  slackPeers: opts.slackPeers,
+                }),
+              ),
+            ]
+          : []),
         everyOnModules(
           BACKSTOP_EVERY,
           Effect.gen(function* () {

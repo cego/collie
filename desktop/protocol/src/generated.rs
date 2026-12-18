@@ -4915,6 +4915,8 @@ pub enum Id {
     Helle,
     #[serde(rename = "slack")]
     Slack,
+    #[serde(rename = "docker")]
+    Docker,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

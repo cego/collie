@@ -1918,6 +1918,10 @@ fn connections_view(app: &App, page: &Settings, k: &Kit, layer: &mut Vec<El>) ->
         )),
         Id::Linear => details.extend(linear_details(k, page)),
         Id::Slack => {}
+        Id::Docker => details.push(muted(
+            k,
+            "Docker registry logins live in ~/.docker/config.json on each Machine. Run `docker login <registry>` there, then refresh Connections.",
+        )),
     }
     out = out.child(
         col()

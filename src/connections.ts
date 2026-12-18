@@ -4,8 +4,10 @@ import type { FileSystem, Path, PlatformError } from "effect";
 import type { ConnectionId, ConnectionReading } from "./connection-model";
 import type { PluginEnv } from "./env";
 import {
+  DOCKER_LOGIN_FIX,
   helleEnvPath,
   LINEAR_MCP_FIX,
+  probeDocker,
   probeGitlab,
   probeGithub,
   probeHelle,
@@ -202,6 +204,7 @@ export const connectionProbes = (
     { id: "helle", read: probeHelle(env), fix: `check HELLE_API_TOKEN in ${helleEnvPath(env)}` },
     { id: "linear", read: probeLinear(env), fix: LINEAR_MCP_FIX },
     { id: "slack", read: probeSlack(env, slack, undefined, slackPeers), fix: SLACK_FIX },
+    { id: "docker", read: probeDocker(env), fix: DOCKER_LOGIN_FIX },
   ] satisfies ReadonlyArray<
     ConnectionProbe<
       FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner,

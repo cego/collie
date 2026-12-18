@@ -189,6 +189,10 @@ const NOTIFICATION_WORDS = {
   ],
   "slice-ready": ["A slice to try", "a Run has a slice of work you can try"],
   "intent-changed": ["The Intent changed", "a Run is given a new Intent"],
+  "connection-broken": [
+    "A Connection broke",
+    "a Connection's login expires, breaks, or disappears",
+  ],
 } satisfies Record<(typeof NOTIFICATION_KINDS)[number], readonly [string, string]>;
 
 export const SETTINGS: ReadonlyArray<Setting> = [

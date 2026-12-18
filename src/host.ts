@@ -201,7 +201,13 @@ import { Notifier } from "./notify";
 import { machineMemory } from "./memory";
 import { Usage, usageLayer } from "./usage";
 import { HarnessCatalogues, catalogueLayer } from "./catalogue";
-import { clearConnectionProbeCache, connectionsOnMachine } from "./connections";
+import {
+  clearConnectionProbeCache,
+  connectionOnMachine,
+  connectionsOnMachine,
+} from "./connections";
+import { ConnectionHealth, connectionHealthLayer } from "./connection-health";
+import type { ConnectionHealthService } from "./connection-health";
 import { recordHostConnectionNews } from "./environment-news";
 import { SLACK_BOT_RETIRED } from "./slack-credentials";
 import type { SlackPeerLookup } from "./slack-credentials";
@@ -976,6 +982,7 @@ const HEALER_READS = new Set([
   "board",
   "boardFresh",
   "toasts",
+  "connectionAlerts",
   "progress",
   "runFile",
   "changeDiff",
@@ -3216,6 +3223,7 @@ const sideJobsLayer = (
   dir: string,
   installation: string,
   stamp: string,
+  connectionHealth?: ConnectionHealthService,
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -3303,6 +3311,7 @@ const sideJobsLayer = (
             queryPeers: peers.querySlackGrants,
             pushToPeers: (record) => peers.pushSlackGrant(record),
           },
+          connectionHealth,
         }).pipe(
           (jobs) =>
             model === undefined
@@ -3450,6 +3459,7 @@ export const frontDoorHandlers = (
     excludeInstallation?: string,
   ) => Effect.Effect<void> = () => Effect.void,
   slackPeers?: SlackPeerLookup,
+  connectionHealth?: ConnectionHealthService,
 ) =>
   ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
@@ -5106,7 +5116,13 @@ export const frontDoorHandlers = (
             Effect.tap((readings) =>
               Effect.forEach(
                 readings,
-                ({ id, reading }) => recordHostConnectionNews(env, id, reading),
+                ({ id, reading }) =>
+                  Effect.andThen(
+                    recordHostConnectionNews(env, id, reading),
+                    connectionHealth === undefined
+                      ? Effect.void
+                      : connectionHealth.observe(id, reading, { source: "read" }),
+                  ),
                 { discard: true },
               ),
             ),
@@ -5145,6 +5161,21 @@ export const frontDoorHandlers = (
             );
             if (written.applied) {
               clearConnectionProbeCache();
+              if (connectionHealth !== undefined) {
+                if (written.record.kind === "signed_out") {
+                  yield* connectionHealth.clearIntentional("slack");
+                } else {
+                  yield* connectionHealth.observe(
+                    "slack",
+                    {
+                      state: "ok",
+                      account: written.record.userId,
+                      detail: `${written.record.userName} in ${written.record.teamName}`,
+                    },
+                    { source: "read" },
+                  );
+                }
+              }
               yield* Effect.forkIn(
                 pushSlackGrant(
                   written.record,
@@ -6915,6 +6946,10 @@ export const frontDoorHandlers = (
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
         toasts: () => awaitingEvents(Stream.fromPubSub(toasted)),
+        connectionAlerts: () =>
+          awaitingEvents(
+            connectionHealth === undefined ? Stream.succeed([]) : connectionHealth.changes,
+          ),
         wrote: ({ paths, fromHook }) =>
           Effect.andThen(
             Effect.sync(() => {
@@ -7507,6 +7542,21 @@ const own = (
       queryPeers: peers.querySlackGrants,
       pushToPeers: (record) => peers.pushSlackGrant(record),
     };
+    const connectionHealth = yield* Effect.provide(
+      ConnectionHealth,
+      connectionHealthLayer({
+        stateDir: dir,
+        userDir: env.userDir,
+        probe: (id) =>
+          connectionOnMachine(env, id, undefined, slackPeerLookup).pipe(Effect.provideContext(bun)),
+        onToast: (toast) => PubSub.publish(toasted, toast).pipe(Effect.asVoid),
+      }),
+    ).pipe(Effect.provideContext(bun));
+    const onConnectionReading = (
+      id: Parameters<ConnectionHealthService["observe"]>[0],
+      reading: Parameters<ConnectionHealthService["observe"]>[1],
+      runId?: string,
+    ) => connectionHealth.observe(id, reading, { source: "read", runId }).pipe(Effect.asVoid);
     // WARNING: scoped as Layer.launch is, so a stop ends the server before the rest of the host.
     return yield* Effect.scoped(
       Effect.gen(function* () {
@@ -7527,8 +7577,9 @@ const own = (
                   peers.userDirMoved,
                   peers.pushSlackGrant,
                   slackPeerLookup,
+                  connectionHealth,
                 ),
-                sideJobsLayer(panels, peers, dir, installation, stamp),
+                sideJobsLayer(panels, peers, dir, installation, stamp, connectionHealth),
                 doorFeedLayer(door, panels),
                 questionsLayer,
                 slowRpcsLayer,
@@ -7570,6 +7621,7 @@ const own = (
                           namesTasks: true,
                           placing: { herdr, env: { ...env, stateDir: dir } },
                           slackPeers: slackPeerLookup,
+                          onConnectionReading,
                           keep:
                             runModel === undefined
                               ? undefined
@@ -7595,6 +7647,7 @@ const own = (
                       dir,
                       userDir: env.userDir,
                       slackPeers: slackPeerLookup,
+                      onConnectionReading,
                       toast: (title, body, sound, runId) =>
                         PubSub.publish(toasted, {
                           runId,

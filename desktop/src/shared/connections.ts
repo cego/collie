@@ -4,6 +4,7 @@ import { pipe } from "effect/Function";
 import type { Connection, ConnectionId, ConnectionReading } from "../../../src/connection-model";
 import { Option, Schema } from "effect";
 import {
+  CONNECTION_NAMES,
   Connection as ConnectionSchema,
   ConnectionId as ConnectionIds,
   ConnectionUse,
@@ -39,13 +40,7 @@ export const MachineConnections = Schema.Struct({
 });
 export type MachineConnections = typeof MachineConnections.Type;
 
-export const CONNECTION_NAMES = {
-  gitlab: "GitLab",
-  github: "GitHub",
-  linear: "Linear",
-  helle: "Helle",
-  slack: "Slack",
-} satisfies Record<ConnectionId, string>;
+export { CONNECTION_NAMES };
 
 export type ConnectionPrimary =
   | {
@@ -78,7 +73,7 @@ export const connectionCards = (machines: ReadonlyArray<MachineConnections>) =>
     const source = ready[0];
     const targets = Arr.map(lacking, (one) => one.profile);
     let primary: ConnectionPrimary | null = null;
-    if (lacking.length > 0) {
+    if (lacking.length > 0 && id !== "docker") {
       if ((id === "gitlab" || id === "github") && source !== undefined) {
         primary = {
           kind: "reuse",

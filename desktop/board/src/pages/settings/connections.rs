@@ -15,6 +15,7 @@ pub fn id_name(id: &Id) -> &'static str {
         Id::Linear => "linear",
         Id::Helle => "helle",
         Id::Slack => "slack",
+        Id::Docker => "docker",
     }
 }
 
@@ -25,6 +26,7 @@ pub fn title(id: &Id) -> &'static str {
         Id::Linear => "Linear",
         Id::Helle => "Helle",
         Id::Slack => "Slack",
+        Id::Docker => "Docker",
     }
 }
 
@@ -159,7 +161,7 @@ pub fn cards(
                 .iter()
                 .partition(|one| one.problem.is_none() && ok(&one.reading));
             let source = ready.first();
-            let primary = if lacking.is_empty() {
+            let primary = if lacking.is_empty() || *id == Id::Docker {
                 None
             } else if let (Id::Gitlab | Id::Github, Some(source)) = (id, source) {
                 Some(Primary::Reuse {

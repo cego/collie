@@ -4704,6 +4704,11 @@ export const hostLayer: (options: {
   readonly toast?: Toast;
   readonly slack?: typeof slackApi;
   readonly slackPeers?: SlackPeerLookup;
+  readonly onConnectionReading?: (
+    id: ConnectionId,
+    reading: ConnectionReading,
+    runId?: string,
+  ) => Effect.Effect<void>;
   readonly herd?: Herd;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly placing?: { readonly herdr: Herdr; readonly env: PluginEnv };
@@ -4900,7 +4905,12 @@ export const hostLayer: (options: {
             if (toast !== undefined) {
               yield* toast(title, body, SOUND[kind], runId).pipe(Effect.ignore);
             }
-            if (channel === "" || row === null) {
+            if (
+              channel === "" ||
+              row === null ||
+              (kind === "connection-broken" &&
+                (about.subject === "slack" || Str.startsWith("connection:slack:")(about.key ?? "")))
+            ) {
               return;
             }
             yield* Effect.gen(function* () {
@@ -6624,6 +6634,15 @@ export const hostLayer: (options: {
             return yield* under(
               connectionOnMachine({ ...env, cwd }, id, options.slack, options.slackPeers).pipe(
                 Effect.tap((reading) => recordHostConnectionNews(env, id, reading)),
+                Effect.tap((reading) =>
+                  options.onConnectionReading === undefined
+                    ? Effect.void
+                    : options.onConnectionReading(
+                        id,
+                        reading,
+                        Option.isSome(run) ? run.value.id : undefined,
+                      ),
+                ),
               ),
             );
           }),
@@ -10079,6 +10098,11 @@ export interface RegistryOptions {
   readonly userDir?: string;
   readonly placing?: { readonly herdr: Herdr; readonly env: PluginEnv };
   readonly slackPeers?: SlackPeerLookup;
+  readonly onConnectionReading?: (
+    id: ConnectionId,
+    reading: ConnectionReading,
+    runId?: string,
+  ) => Effect.Effect<void>;
   readonly namesTasks?: boolean;
   readonly supersedeGraceMs?: number | undefined;
   readonly settleTries?: number | undefined;
@@ -10107,6 +10131,11 @@ export const foundationLayer: (options: {
   readonly toast?: Toast;
   readonly slack?: typeof slackApi;
   readonly slackPeers?: SlackPeerLookup;
+  readonly onConnectionReading?: (
+    id: ConnectionId,
+    reading: ConnectionReading,
+    runId?: string,
+  ) => Effect.Effect<void>;
   readonly herd?: Herd;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly messagePoll?: Duration.Input | undefined;
@@ -10173,6 +10202,7 @@ const makeRegistry: (
   const userDir = options?.userDir ?? dir;
   const catalogue = options?.catalogue;
   const slackPeers = options?.slackPeers;
+  const onConnectionReading = options?.onConnectionReading;
   const engine = yield* WorkflowEngine.WorkflowEngine;
   const touches = Option.getOrUndefined(yield* Effect.serviceOption(EngineTouches));
   const fs = yield* FileSystem.FileSystem;
@@ -13167,6 +13197,9 @@ const makeRegistry: (
                   ),
                 ),
                 Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
+                Effect.tap((read) =>
+                  onConnectionReading === undefined ? Effect.void : onConnectionReading(id, read),
+                ),
                 Effect.provideContext(bun),
               )
             : yield* Context.get(bun, ConnectionRows).of({ id, cwd }));

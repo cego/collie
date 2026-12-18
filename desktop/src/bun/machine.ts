@@ -96,6 +96,11 @@ import type { ActionsLog, Attempted, Unconfirmed } from "./sent";
 import { NO_BROWSER, needsKsshLogin } from "./kssh";
 
 const children = new Set<Bun.Subprocess>();
+export const formatToastBody = (machineName: string, toast: Pick<Toasted, "runId" | "body">) =>
+  toast.runId.length > 0
+    ? `${machineName} · ${toast.runId}\n${toast.body}`
+    : `${machineName}\n${toast.body}`;
+
 export const endChildren = () => {
   for (const child of children) {
     child.kill();
@@ -1191,7 +1196,7 @@ export const flockStream = <D extends BoardSource>(
                 Effect.sync(() =>
                   show({
                     title: toast.title,
-                    body: `${route.machine.name} · ${toast.runId}\n${toast.body}`,
+                    body: formatToastBody(route.machine.name, toast),
                     silent: toast.sound === "none",
                   }),
                 ),

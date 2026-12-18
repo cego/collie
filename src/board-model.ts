@@ -48,7 +48,8 @@ export { FindingDisposition, ReviewFinding } from "./task-context-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
 import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
-import { ConnectionLogin, HostConnections } from "./connection-model";
+import { ConnectionAlert, ConnectionLogin, HostConnections } from "./connection-model";
+export { ConnectionAlert };
 import { SlackGrantRecord } from "./slack-grant-model";
 import { HostDefinitions, SharedDefinition } from "./definitions-model";
 import { VerifySpecSchema } from "./verify-model";
@@ -2195,6 +2196,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   // WARNING: a toast raised with nobody subscribed is dropped.
   Rpc.make("toasts", { success: Toasted, stream: true }),
+  Rpc.make("connectionAlerts", { success: Schema.Array(ConnectionAlert), stream: true }),
   // WARNING: a channel that never declares is stamped cli, never a human.
   Rpc.make("declare", {
     payload: Declaration,

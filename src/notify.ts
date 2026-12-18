@@ -23,6 +23,7 @@ export const NOTIFICATION_KINDS = [
   // WARNING: an agent's claim never toasts: a claim is not something you can go and try.
   "slice-ready",
   "intent-changed",
+  "connection-broken",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
@@ -39,6 +40,7 @@ export const SOUND = {
   "proposal-pending": "request",
   "slice-ready": "done",
   "intent-changed": "none",
+  "connection-broken": "request",
 } satisfies Record<NotificationKind, Sound>;
 
 const HEADLINE = {
@@ -54,6 +56,7 @@ const HEADLINE = {
   "proposal-pending": () => "has something waiting for your yes or no",
   "slice-ready": (how?: string) => `has a slice you can try (${how ?? "inspect-ready"})`,
   "intent-changed": () => "was given a new Intent",
+  "connection-broken": (what?: string) => (what ? `lost ${what}` : "lost a Connection"),
 } satisfies Record<NotificationKind, (subject?: string) => string>;
 
 function repoOf(cwd: string) {
