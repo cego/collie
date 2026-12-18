@@ -1,16 +1,25 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, Fiber, Schema } from "effect";
+import { Clock, Duration, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
+import { Agents, agentsLayer } from "../src/agents";
+import type { AgentHost, Launched } from "../src/agents";
 import { AskResult, ReplyResult, ThreadsResult } from "../src/collaboration-model";
-import { waitingOnThreadOf } from "../src/collaboration";
+import { Collaboration, collaborationLayer, waitingOnThreadOf } from "../src/collaboration";
+import { foundationLayer } from "../src/engine";
+import type { PluginEnv } from "../src/env";
+import { Herdr } from "../src/herdr";
 import { connect } from "../src/host";
 import { stringifyJson } from "../src/json";
-import { ROLE_TOOLS } from "../src/toolkit";
+import { CollieTools, ROLE_TOOLS, describeTool } from "../src/toolkit";
 import { TOOLS } from "../src/tools";
 import { sendsTo } from "./manager.test-utils";
+import { runEffect } from "./support/effect";
 import type { FakeHc } from "./support/fake-hc";
+import { forgeHttpOnPath } from "./support/forge";
 import { until } from "./support/host";
 import { hostRecords, registeredAt } from "./support/records";
 import { collie, proves } from "./support/world";
@@ -18,11 +27,18 @@ import type { World } from "./support/world";
 
 const Started = Schema.Struct({ runId: Schema.String });
 const ToolCallData = Schema.Struct({ tool: Schema.String, text: Schema.String });
+const ToolInputSchema = Schema.Struct({
+  type: Schema.String,
+  additionalProperties: Schema.Boolean,
+  properties: Schema.Record(Schema.String, Schema.Json),
+  required: Schema.optional(Schema.Array(Schema.String)),
+});
 const decodeStarted = Schema.decodeUnknownEffect(Started);
 const decodeAsk = Schema.decodeUnknownEffect(AskResult);
 const decodeReply = Schema.decodeUnknownEffect(ReplyResult);
 const decodeThreads = Schema.decodeUnknownEffect(ThreadsResult);
 const decodeToolCall = Schema.decodeUnknownEffect(ToolCallData);
+const decodeToolInputSchema = Schema.decodeUnknownEffect(ToolInputSchema);
 const decodeAskJson = Schema.decodeUnknownEffect(Schema.fromJsonString(AskResult));
 const decodeReplyJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ReplyResult));
 const decodeThreadsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ThreadsResult));
@@ -47,16 +63,57 @@ const startLiveAgent = Effect.fn("CollabHostTest.startLiveAgent")(function* (
   return { runId, agent: entry!.agent };
 });
 
-test("collie_ask, collie_reply, and collie_threads expose static MCP schemas and role allowlists", () => {
-  for (const name of ["collie_ask", "collie_reply", "collie_threads"] as const) {
-    const found = Option.getOrUndefined(Arr.findFirst(TOOLS, (t) => t.name === name));
-    expect(found).toBeDefined();
-    expect(found!.input).toEqual(found!.input);
-    for (const role of ["implementer", "reviewer", "healer"]) {
-      expect(ROLE_TOOLS.get(role)).toContain(name);
-    }
-  }
-});
+test("collie_ask, collie_reply, and collie_threads expose static MCP schemas and role allowlists", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const expected: Record<
+        "collie_ask" | "collie_reply" | "collie_threads",
+        {
+          readonly required?: ReadonlyArray<string>;
+          readonly properties: ReadonlyArray<string>;
+        }
+      > = {
+        collie_ask: {
+          required: ["to", "question"],
+          properties: [
+            "to",
+            "question",
+            "thread",
+            "subject",
+            "task",
+            "project",
+            "waitSeconds",
+            "request_id",
+          ],
+        },
+        collie_reply: {
+          required: ["thread", "answer"],
+          properties: ["thread", "answer", "request_id"],
+        },
+        collie_threads: {
+          properties: ["thread", "task", "project", "run", "status", "lastSeq", "limit"],
+        },
+      };
+      for (const name of ["collie_ask", "collie_reply", "collie_threads"] as const) {
+        const found = Option.getOrUndefined(Arr.findFirst(TOOLS, (t) => t.name === name));
+        expect(found).toBeDefined();
+        const fresh = describeTool(CollieTools.tools[name]).input();
+        expect(found!.input).toEqual(fresh);
+        const decoded = yield* decodeToolInputSchema(found!.input).pipe(Effect.orDie);
+        expect(decoded.type).toBe("object");
+        expect(decoded.additionalProperties).toBe(false);
+        expect(Arr.sort(Rec.keys(decoded.properties), Order.String)).toEqual(
+          Arr.sort(expected[name].properties, Order.String),
+        );
+        if (expected[name].required !== undefined) {
+          expect(decoded.required).toEqual(expected[name].required);
+        }
+        for (const role of ["implementer", "reviewer", "healer"]) {
+          expect(ROLE_TOOLS.get(role)).toContain(name);
+        }
+      }
+    }),
+  ));
 
 test("two live Run agents hold a multi-turn Thread via CLI and MCP with inline blocking wait", () =>
   proves(
@@ -203,6 +260,7 @@ test("exceeding inline wait enters waiting_on_thread, pauses output reminders, a
         yield* connect(world.state);
         const a = yield* startLiveAgent(world, core, "waiter");
         const b = yield* startLiveAgent(world, core, "responder");
+        const c = yield* startLiveAgent(world, core, "control");
 
         const askCli = yield* collie(
           world,
@@ -222,7 +280,16 @@ test("exceeding inline wait enters waiting_on_thread, pauses output reminders, a
         expect(control?.thread).toBe(waiting.thread);
 
         yield* core.report(a.agent, "working");
+        yield* core.report(c.agent, "working");
         yield* core.report(a.agent, "idle");
+        yield* core.report(c.agent, "idle");
+
+        yield* until(
+          () => sendsTo(core, c.agent),
+          (sent) =>
+            Arr.some(sent, (text) => Str.includes("A chat message is not the Output")(text)),
+        );
+
         const sendsBeforeReply = yield* sendsTo(core, a.agent);
         expect(
           Arr.some(sendsBeforeReply, (text) =>
@@ -248,4 +315,103 @@ test("exceeding inline wait enters waiting_on_thread, pauses output reminders, a
         expect(cleared).toBeNull();
       }),
     ["attended.workflow.ts"],
+  ));
+
+test("waiting_on_thread pauses the collect idle timeout clock while an unblocked idle agent times out, and resumes once replied", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-collab-idle-" });
+      const env: PluginEnv = {
+        pluginRoot: dir,
+        home: dir,
+        collieDir: `${dir}/.collie`,
+        userDir: `${dir}/user`,
+        claudeManagedDir: `${dir}/claude`,
+        stateDir: dir,
+        gitlabLogin: null,
+        githubLogin: null,
+        cwd: dir,
+        cwdExplicit: false,
+        raw: {},
+      };
+      class IdleHerdr extends Herdr {
+        override agentStatus() {
+          return Effect.succeed("idle" as const);
+        }
+      }
+      const host: AgentHost = {
+        dir,
+        env,
+        herdr: new IdleHerdr(env),
+        harness: "claude",
+        model: "opus",
+        permissions: "auto",
+        compactAtTokens: 0,
+        pollMs: 20,
+        collectMs: 250,
+        help: () => Effect.succeed(""),
+        version: () => Effect.succeed("2.1.309 (Claude Code)"),
+        self: [process.execPath, `${import.meta.dir}/../src/main.ts`],
+      };
+      const deliverer = {
+        deliver: (opts: { readonly target: string }) =>
+          Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(agentsLayer(host).pipe(Layer.provide(forgeHttpOnPath))),
+        Layer.provideMerge(foundationLayer({ dir })),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const agents = yield* Agents;
+        const asked = yield* collab.ask(
+          { to: "run:run-b", question: "Hold my idle clock?", waitSeconds: 0 },
+          {
+            request: "req-idle-clock",
+            actor: { origin: "agent", name: "r1-build", run: "r1", agent: "r1-build" },
+          },
+        );
+        expect(asked.status).toBe("waiting");
+
+        const now = yield* Clock.currentTimeMillis;
+        const mkLaunched = (runId: string, agent: string) =>
+          ({
+            runId,
+            operation: "build",
+            role: "implementer",
+            workflow: "attended",
+            agent,
+            output: `${dir}/${runId}.json`,
+            harness: "claude",
+            model: "opus",
+            effort: null,
+            reused: false,
+            at: now,
+          }) satisfies Launched;
+        const waiterCollect = yield* Effect.forkChild(
+          agents.collect(mkLaunched("r1", "r1-build"), null, undefined, 250),
+        );
+        const controlResult = yield* agents.collect(
+          mkLaunched("r2", "r2-build"),
+          null,
+          undefined,
+          250,
+        );
+        expect(controlResult).toBeNull();
+
+        yield* Effect.sleep(Duration.millis(350));
+        expect(waiterCollect.pollUnsafe()).toBeUndefined();
+
+        yield* collab.reply(
+          { thread: asked.thread, answer: "Clock can resume now." },
+          {
+            request: "req-idle-clock-reply",
+            actor: { origin: "agent", name: "b1", run: "run-b", agent: "b1" },
+          },
+        );
+        const afterReply = yield* Fiber.join(waiterCollect);
+        expect(afterReply).toBeNull();
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
   ));

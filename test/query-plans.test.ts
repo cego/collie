@@ -1147,6 +1147,26 @@ test("collie_threads and collie_thread_messages hot queries use indexed plans wi
           ),
           { requireSubstrings: ["collie_thread_messages_thread_seq"] },
         );
+        assertIndexed(
+          "ThreadMessages.byRequest",
+          yield* explain(
+            sql,
+            `SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent, to_target, body, request, decision, spec_revision, at
+             FROM collie_thread_messages
+             WHERE request = ? AND kind = 'ask'
+             LIMIT 1`,
+            ["req-1"],
+          ),
+          { requireSubstrings: ["collie_thread_messages_request"] },
+        );
+        assertIndexed(
+          "Threads.nextSeq",
+          yield* explain(
+            sql,
+            `SELECT COALESCE(MAX(last_seq), 0) + 1 AS next_seq FROM collie_threads`,
+          ),
+          { requireSubstrings: ["collie_threads_last_seq"] },
+        );
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

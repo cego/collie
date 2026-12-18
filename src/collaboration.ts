@@ -21,10 +21,12 @@ import {
   DeliveryState,
   MAX_INLINE_WAIT_SECONDS,
   THREAD_WAIT,
+  ThreadConflict,
   ThreadInvalidInput,
   ThreadMessageKind,
   ThreadNotFound,
   ThreadStatus,
+  ThreadTargetUnavailable,
   decodeThreadWait,
   encodeThreadWait,
 } from "./collaboration-model";
@@ -265,6 +267,23 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
               );
             });
 
+      const nextSeq = sql<{ readonly next_seq: number }>`
+        SELECT COALESCE(MAX(last_seq), 0) + 1 AS next_seq
+        FROM collie_threads
+      `.pipe(Effect.map((rows) => rows[0]?.next_seq ?? 1));
+
+      const latestReplyFor = (threadId: string, turn: number) =>
+        sql<RawMessageRow>`
+          SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                 to_target, body, request, decision, spec_revision, at
+          FROM collie_thread_messages
+          WHERE thread = ${threadId}
+            AND turn = ${turn}
+            AND kind = 'reply'
+          ORDER BY seq DESC
+          LIMIT 1
+        `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : toThreadMessage(rows[0]))));
+
       const ask = Effect.fn("Collaboration.ask")(function* (input: AskInput, ctx: AskContext) {
         const to = Str.trim(input.to);
         const question = Str.trim(input.question);
@@ -287,6 +306,27 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         const recorded = yield* sql
           .withTransaction(
             Effect.gen(function* () {
+              if (input.thread === undefined) {
+                const priorOpen = yield* sql<RawMessageRow>`
+                  SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                         to_target, body, request, decision, spec_revision, at
+                  FROM collie_thread_messages
+                  WHERE request = ${ctx.request} AND kind = 'ask'
+                  LIMIT 1
+                `.pipe(Effect.orDie);
+                if (priorOpen[0] !== undefined) {
+                  const priorThread = yield* readThread(priorOpen[0].thread);
+                  if (priorThread !== null) {
+                    return {
+                      _tag: "ok" as const,
+                      opened: false,
+                      duplicate: true,
+                      thread: priorThread,
+                      message: toThreadMessage(priorOpen[0]),
+                    };
+                  }
+                }
+              }
               const existing = input.thread === undefined ? null : yield* readThread(input.thread);
               if (input.thread !== undefined && existing === null) {
                 return { _tag: "not_found" as const, id: input.thread };
@@ -302,6 +342,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                 return {
                   _tag: "ok" as const,
                   opened: false,
+                  duplicate: true,
                   thread: existing,
                   message: toThreadMessage(prior[0]),
                 };
@@ -314,12 +355,13 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                   : null);
               const task = existing?.task ?? input.task ?? null;
               const project = existing?.project ?? input.project ?? null;
+              const seq = yield* nextSeq.pipe(Effect.orDie);
               const inserted = yield* sql<RawMessageRow>`
                 INSERT INTO collie_thread_messages (
-                  thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                  seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
                   to_target, body, request, decision, spec_revision, at
                 ) VALUES (
-                  ${createdId}, ${nextTurn}, ${"ask"},
+                  ${seq}, ${createdId}, ${nextTurn}, ${"ask"},
                   ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
                   ${to}, ${question}, ${ctx.request}, ${null}, ${null}, ${now}
                 )
@@ -358,6 +400,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
               return {
                 _tag: "ok" as const,
                 opened: existing === null,
+                duplicate: false,
                 thread: updated,
                 message: msg,
               };
@@ -367,6 +410,22 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
 
         if (recorded._tag === "not_found") {
           return yield* new ThreadNotFound({ thread: recorded.id });
+        }
+
+        if (recorded.duplicate) {
+          const already = yield* latestReplyFor(recorded.thread.id, recorded.message.turn).pipe(
+            Effect.orDie,
+          );
+          if (already !== null) {
+            const res: AskResult = {
+              status: "answered",
+              thread: recorded.thread.id,
+              seq: already.seq,
+              turn: recorded.message.turn,
+              reply: already,
+            };
+            return res;
+          }
         }
 
         const key = waiterKey(recorded.thread.id, recorded.message.turn);
@@ -387,29 +446,59 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
 
         return yield* Effect.ensuring(
           Effect.gen(function* () {
-            const sent = yield* deliverer.deliver({
-              target: to,
-              text: inquiryPrompt(recorded.thread, recorded.message),
-              request: `${ctx.request}:deliver`,
-              actor: ctx.actor,
-              thread: recorded.thread.id,
-            });
-            const resolvedTarget = sent.resolvedTarget;
-            if (sent.delivered) {
+            let resolvedTarget = recorded.thread.owner;
+            if (!recorded.duplicate) {
+              const sent = yield* deliverer.deliver({
+                target: to,
+                text: inquiryPrompt(recorded.thread, recorded.message),
+                request: `${ctx.request}:deliver`,
+                actor: ctx.actor,
+                thread: recorded.thread.id,
+              });
+              resolvedTarget = sent.resolvedTarget;
               const deliveredAt = yield* nowIso;
-              yield* sql`
-                UPDATE collie_threads
-                SET delivery_state = CASE WHEN delivery_state = 'queued' THEN 'delivered' ELSE delivery_state END,
-                    owner = ${resolvedTarget},
-                    updated_at = ${deliveredAt}
-                WHERE id = ${recorded.thread.id}
-              `.pipe(Effect.orDie);
+              if (!sent.delivered) {
+                yield* sql
+                  .withTransaction(
+                    Effect.gen(function* () {
+                      const failedSeq = yield* nextSeq;
+                      yield* sql`
+                        UPDATE collie_threads
+                        SET delivery_state = ${"failed"},
+                            owner = ${resolvedTarget},
+                            last_seq = ${failedSeq},
+                            updated_at = ${deliveredAt}
+                        WHERE id = ${recorded.thread.id}
+                      `;
+                    }),
+                  )
+                  .pipe(Effect.orDie);
+                return yield* new ThreadTargetUnavailable({
+                  target: to,
+                  reason: `Target ${to} is not available for delivery.`,
+                });
+              }
+              yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const deliveredSeq = yield* nextSeq;
+                    yield* sql`
+                      UPDATE collie_threads
+                      SET delivery_state = CASE WHEN delivery_state = 'queued' THEN 'delivered' ELSE delivery_state END,
+                          owner = ${resolvedTarget},
+                          last_seq = ${deliveredSeq},
+                          updated_at = ${deliveredAt}
+                      WHERE id = ${recorded.thread.id}
+                    `;
+                  }),
+                )
+                .pipe(Effect.orDie);
+              const afterDeliver = (yield* readThread(recorded.thread.id)) ?? recorded.thread;
+              const event: ThreadEvent = recorded.opened
+                ? { _tag: "Opened", thread: afterDeliver, message: recorded.message }
+                : { _tag: "Message", thread: afterDeliver, message: recorded.message };
+              yield* PubSub.publish(bus, event);
             }
-            const afterDeliver = (yield* readThread(recorded.thread.id)) ?? recorded.thread;
-            const event: ThreadEvent = recorded.opened
-              ? { _tag: "Opened", thread: afterDeliver, message: recorded.message }
-              : { _tag: "Message", thread: afterDeliver, message: recorded.message };
-            yield* PubSub.publish(bus, event);
 
             const waitDuration = clampWait(configuredWait, input.waitSeconds);
             const answered =
@@ -439,27 +528,24 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
             const raced = yield* sql
               .withTransaction(
                 Effect.gen(function* () {
-                  const latestReply = yield* sql<RawMessageRow>`
-                    SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
-                           to_target, body, request, decision, spec_revision, at
-                    FROM collie_thread_messages
-                    WHERE thread = ${recorded.thread.id}
-                      AND turn = ${recorded.message.turn}
-                      AND kind = 'reply'
-                    ORDER BY seq DESC
-                    LIMIT 1
-                  `;
-                  if (latestReply[0] !== undefined) {
-                    return toThreadMessage(latestReply[0]);
+                  const latestReply = yield* latestReplyFor(
+                    recorded.thread.id,
+                    recorded.message.turn,
+                  );
+                  if (latestReply !== null) {
+                    return latestReply;
                   }
+                  const waitSeq = yield* nextSeq;
                   yield* sql`
                     UPDATE collie_threads
                     SET status = ${"waiting"},
                         waiting_run = ${ctx.actor.run},
                         waiting_agent = ${ctx.actor.agent},
+                        last_seq = ${waitSeq},
                         updated_at = ${waitingAt}
                     WHERE id = ${recorded.thread.id}
                   `;
+                  yield* cleanupWaiter;
                   return null;
                 }),
               )
@@ -527,18 +613,25 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                   message: toThreadMessage(prior[0]),
                 };
               }
+              if (existing.status !== "open" && existing.status !== "waiting") {
+                return {
+                  _tag: "conflict" as const,
+                  reason: `Thread ${threadId} is ${existing.status} and has no open turn awaiting a reply.`,
+                };
+              }
               const target =
                 existing.waitingRun !== null
                   ? `run:${existing.waitingRun}`
                   : existing.requester.run !== null
                     ? `run:${existing.requester.run}`
                     : existing.requester.name;
+              const seq = yield* nextSeq;
               const inserted = yield* sql<RawMessageRow>`
                 INSERT INTO collie_thread_messages (
-                  thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                  seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
                   to_target, body, request, decision, spec_revision, at
                 ) VALUES (
-                  ${threadId}, ${existing.turnCount}, ${"reply"},
+                  ${seq}, ${threadId}, ${existing.turnCount}, ${"reply"},
                   ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
                   ${target}, ${answer}, ${ctx.request}, ${null}, ${null}, ${now}
                 )
@@ -572,6 +665,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         if (settled._tag === "not_found") {
           return yield* new ThreadNotFound({ thread: threadId });
         }
+        if (settled._tag === "conflict") {
+          return yield* new ThreadConflict({ thread: threadId, reason: settled.reason });
+        }
 
         if (settled.previousWaitingRun !== null) {
           yield* syncWaitControl(settled.previousWaitingRun, settled.previousWaitingAgent);
@@ -587,7 +683,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         const key = waiterKey(threadId, settled.message.turn);
         const inlineWaiter = (yield* Ref.get(waiters)).get(key);
         let woke = false;
-        if (inlineWaiter !== undefined) {
+        if (settled.previousWaitingRun === null && inlineWaiter !== undefined) {
           woke = yield* Deferred.succeed(inlineWaiter, settled.message);
         } else if (!settled.duplicate) {
           const wakeRun = settled.previousWaitingRun ?? settled.thread.requester.run;

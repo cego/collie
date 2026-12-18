@@ -2004,6 +2004,11 @@ export const migrations = (imports: {
       CREATE INDEX IF NOT EXISTS collie_thread_messages_thread_seq
       ON collie_thread_messages (thread, seq)
     `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_thread_messages_request
+      ON collie_thread_messages (request, kind)
+      WHERE request IS NOT NULL
+    `;
   }),
 });
 

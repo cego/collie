@@ -4449,3 +4449,34 @@ Use the revision actually inspected when acknowledging it. Reusing a request id 
 its result; changing its arguments conflicts. `--json` uses the normal CLI envelope.
 
 See [Inspecting a Run's material](artefacts.md) for native presentation and tracking limits.
+
+## Collaboration Threads
+
+`collie ask`, `collie reply`, and `collie threads` run agent-to-agent and human-to-agent
+questions through host-owned Collaboration Threads in `host.db`. The same operations are
+exposed over MCP as `collie_ask`, `collie_reply`, and `collie_threads`.
+
+```sh
+collie ask run:<id> "Which branch owns this migration?" --wait-seconds 60 --request-id ask-1
+collie ask run:<id> "Follow-up question" --thread thread-<id> --request-id ask-2
+collie reply thread-<id> "Migration 68 on main." --request-id reply-1
+collie threads --task <task> --status open --status waiting --last-seq 0 --limit 50
+```
+
+`collie ask` opens a Thread (or appends a turn when `--thread` is given), delivers the
+question to `run:<id>`, `run:<id>:<agent>`, or `agent:<name>`, and waits up to
+`--wait-seconds` (default 60, capped at 120; `COLLIE_ASK_WAIT` overrides the default). If a
+reply lands within the window, `ask` returns `{ status: "answered", thread, seq, turn, reply }`.
+If the window elapses first, `ask` returns `{ status: "waiting", thread, seq, turn, waitingOn }`
+and records a `waiting_on_thread` control on the asking agent, pausing Output-missing
+reminders and the idle timeout clock until a reply wakes it via Delivery. When the target
+cannot be reached, `ask` fails immediately without waiting. Reusing `--request-id` returns
+the original Thread without creating a duplicate or re-delivering the question.
+
+`collie reply` settles an `open` or `waiting` Thread turn, clears `waiting_on_thread`, and
+wakes the asking agent inline or via Delivery. Replying to a Thread with no open turn under a
+new `--request-id` fails with a conflict error.
+
+`collie threads` lists Threads filtered by `--thread`, `--task`, `--project`, `--run`, or
+`--status`, with incremental `--last-seq` (`last_seq > lastSeq` and `seq > lastSeq`) delta
+reads that include both new messages and status transitions.

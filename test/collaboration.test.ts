@@ -19,7 +19,15 @@ interface RecordedDelivery {
 
 const makeTestLayer = (
   deliveries: Array<RecordedDelivery>,
-  deliveredGate?: Deferred.Deferred<void>,
+  options?: {
+    readonly deliveredGate?: Deferred.Deferred<void>;
+    readonly deliver?: (opts: {
+      readonly target: string;
+      readonly text: string;
+      readonly request: string;
+      readonly thread: string;
+    }) => Effect.Effect<{ readonly delivered: boolean; readonly resolvedTarget: string }>;
+  },
 ) => {
   const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
   const deliverer: ThreadDeliverer = {
@@ -31,8 +39,11 @@ const makeTestLayer = (
           request: opts.request,
           thread: opts.thread,
         });
-        if (deliveredGate !== undefined) {
-          yield* Deferred.succeed(deliveredGate, undefined);
+        if (options?.deliveredGate !== undefined) {
+          yield* Deferred.succeed(options.deliveredGate, undefined);
+        }
+        if (options?.deliver !== undefined) {
+          return yield* options.deliver(opts);
         }
         return { delivered: true, resolvedTarget: opts.target };
       }),
@@ -50,7 +61,7 @@ test("ask blocks inline and returns reply directly when answered before timeout,
     Effect.gen(function* () {
       const deliveries: Array<RecordedDelivery> = [];
       const askedGate = yield* Deferred.make<void>();
-      const layer = makeTestLayer(deliveries, askedGate);
+      const layer = makeTestLayer(deliveries, { deliveredGate: askedGate });
       yield* Effect.gen(function* () {
         const collab = yield* Collaboration;
         const askFiber = yield* Effect.forkChild(
@@ -144,7 +155,7 @@ test("ask exceeding inline wait returns waiting, records waiting_on_thread, and 
     Effect.gen(function* () {
       const deliveries: Array<RecordedDelivery> = [];
       const askedGate = yield* Deferred.make<void>();
-      const layer = makeTestLayer(deliveries, askedGate);
+      const layer = makeTestLayer(deliveries, { deliveredGate: askedGate });
       yield* Effect.gen(function* () {
         const collab = yield* Collaboration;
         const askFiber = yield* Effect.forkChild(
@@ -278,6 +289,181 @@ test("threads supports scope/status filters, incremental seq > lastSeq deltas, P
         const eventTags = yield* Queue.takeAll(received);
         expect(eventTags.length).toBeGreaterThanOrEqual(2);
         expect(second.status).toBe("waiting");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("ask to an undeliverable target fails with ThreadTargetUnavailable without waiting or setting waiting_on_thread", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const layer = makeTestLayer(deliveries, {
+        deliver: (opts) => Effect.succeed({ delivered: false, resolvedTarget: opts.target }),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const failure = yield* collab
+          .ask(
+            {
+              to: "agent:missing-agent",
+              question: "Are you there?",
+              waitSeconds: 60,
+            },
+            {
+              request: "req-undeliverable",
+              actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(failure._tag).toBe("ThreadTargetUnavailable");
+        expect(yield* waitingOnThreadOf("run-a", "a1")).toBeNull();
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("retrying an opening ask with the same request_id reuses the first Thread without creating a duplicate or re-delivering", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const layer = makeTestLayer(deliveries);
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const first = yield* collab.ask(
+          {
+            to: "run:run-b",
+            question: "Should we reuse this Thread?",
+            task: "task-idemp",
+            waitSeconds: 0,
+          },
+          {
+            request: "req-open-once",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        const retry = yield* collab.ask(
+          {
+            to: "run:run-b",
+            question: "Should we reuse this Thread?",
+            task: "task-idemp",
+            waitSeconds: 0,
+          },
+          {
+            request: "req-open-once",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(retry.thread).toBe(first.thread);
+        expect(deliveries).toHaveLength(1);
+        const listed = yield* collab.threads({ task: "task-idemp" });
+        expect(listed.threads).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("reply on an already answered Thread with a new request_id fails with ThreadConflict", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const layer = makeTestLayer(deliveries);
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const asked = yield* collab.ask(
+          {
+            to: "run:run-b",
+            question: "Single reply only?",
+            waitSeconds: 0,
+          },
+          {
+            request: "req-conflict-ask",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        const firstReply = yield* collab.reply(
+          { thread: asked.thread, answer: "First answer." },
+          {
+            request: "req-conflict-reply-1",
+            actor: { origin: "agent", name: "b1", run: "run-b", agent: "b1" },
+          },
+        );
+        expect(firstReply.status).toBe("answered");
+
+        const duplicateSameReq = yield* collab.reply(
+          { thread: asked.thread, answer: "First answer." },
+          {
+            request: "req-conflict-reply-1",
+            actor: { origin: "agent", name: "b1", run: "run-b", agent: "b1" },
+          },
+        );
+        expect(duplicateSameReq.seq).toBe(firstReply.seq);
+
+        const secondReply = yield* collab
+          .reply(
+            { thread: asked.thread, answer: "Stale second answer." },
+            {
+              request: "req-conflict-reply-2",
+              actor: { origin: "agent", name: "b2", run: "run-b", agent: "b2" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(secondReply._tag).toBe("ThreadConflict");
+        expect(deliveries).toHaveLength(2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("status transitions without a new message advance last_seq so delta reads observe them", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const askedGate = yield* Deferred.make<void>();
+      const layer = makeTestLayer(deliveries, { deliveredGate: askedGate });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const askFiber = yield* Effect.forkChild(
+          collab.ask(
+            {
+              to: "run:run-b",
+              question: "Observe open to waiting transition?",
+              task: "task-delta",
+              waitSeconds: 30,
+            },
+            {
+              request: "req-delta-1",
+              actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+            },
+          ),
+        );
+        yield* Deferred.await(askedGate);
+        const beforeTimeout = yield* collab.threads({ task: "task-delta" });
+        expect(beforeTimeout.threads).toHaveLength(1);
+        expect(beforeTimeout.threads[0]!.thread.status).toBe("open");
+        const openCursor = beforeTimeout.lastSeq;
+
+        yield* TestClock.adjust(Duration.seconds(31));
+        const waitingRes = yield* Fiber.join(askFiber);
+        expect(waitingRes.status).toBe("waiting");
+
+        const waitingDelta = yield* collab.threads({ lastSeq: openCursor });
+        expect(waitingDelta.threads).toHaveLength(1);
+        expect(waitingDelta.threads[0]!.thread.id).toBe(waitingRes.thread);
+        expect(waitingDelta.threads[0]!.thread.status).toBe("waiting");
+        expect(waitingDelta.lastSeq).toBeGreaterThan(openCursor);
+
+        const second = yield* collab.ask(
+          {
+            to: "run:run-c",
+            question: "Second thread after status bump",
+            task: "task-delta",
+            waitSeconds: 0,
+          },
+          {
+            request: "req-delta-2",
+            actor: { origin: "agent", name: "a2", run: "run-d", agent: "a2" },
+          },
+        );
+        const secondDelta = yield* collab.threads({ lastSeq: waitingDelta.lastSeq });
+        expect(Arr.map(secondDelta.threads, (t) => t.thread.id)).toEqual([second.thread]);
+        expect(secondDelta.threads[0]!.messages).toHaveLength(1);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));
