@@ -1049,6 +1049,7 @@ export const flockStream = <D extends BoardSource>(
       const routeAt: Array<Route<D>> = [];
       const done = new Set<number>();
       const merged = new Map<number, string>();
+      const alerting = new Set<number>();
       // WARNING: asked to upgrade at most once per connection; a failed one is asked again when it next connects.
       const upgrading = new Set<string>();
       // WARNING: upgrading now, which a reopen would cut off; the upgrade reopens by itself.
@@ -1073,15 +1074,30 @@ export const flockStream = <D extends BoardSource>(
             return [[after.get(machine.installation)?.at, owner] as const, after] as const;
           });
           const lost = before === undefined || before === owner ? undefined : displaced[before];
+          let cleared: FlockItem | undefined;
           if (lost !== undefined) {
             merged.set(before!, machine.installation);
+            if (alerting.delete(before!)) {
+              const old = routeAt[before!];
+              if (
+                old !== undefined &&
+                (old.machine.profile !== routeAt[at]!.machine.profile || !alerting.has(at))
+              ) {
+                const item: FlockItem = {
+                  _tag: "ConnectionAlerts",
+                  machine: old.machine,
+                  alerts: [],
+                };
+                cleared = item;
+              }
+            }
             yield* Deferred.succeed(lost, undefined);
           }
           if (owner !== at) {
             done.add(at);
             merged.set(at, machine.installation);
           }
-          return owner === at;
+          return { mine: owner === at, cleared };
         });
       const tooNew: (route: Route<D>, build: string) => RouteFailure = (route, build) => ({
         state: "update-desktop",
@@ -1099,7 +1115,7 @@ export const flockStream = <D extends BoardSource>(
             ),
           ),
         );
-      const live = (route: Route<D>, at: number, waitingOnSso: WaitingOnSso) =>
+      const live = (route: Route<D>, at: number, waitingOnSso: WaitingOnSso, reached: () => void) =>
         Stream.unwrap(
           Effect.gen(function* () {
             yield* Queue.clear(reopens[at]!);
@@ -1136,7 +1152,12 @@ export const flockStream = <D extends BoardSource>(
                   ? Effect.fail("the board named a different installation than its host identity")
                   : Effect.succeed(item),
               ),
-              Stream.tap(() => Effect.sync(() => void (shown = true))),
+              Stream.tap(() =>
+                Effect.sync(() => {
+                  shown = true;
+                  reached();
+                }),
+              ),
               Stream.catch((reason) =>
                 Stream.fromEffect(
                   shown ? Effect.fail(unreachable(reason)) : unreadable(route, reason),
@@ -1148,14 +1169,18 @@ export const flockStream = <D extends BoardSource>(
                   ? Effect.fail(tooNew(route, item.message.build))
                   : Effect.succeed(item),
               ),
-              Stream.mapEffect((item) => {
-                const returned: Effect.Effect<MachineMessage | MachineMerged> = Effect.map(
-                  owns(at, item),
-                  (mine) => (mine ? item : { _tag: "Merged", machine: route.machine }),
-                );
-                return returned;
-              }),
-              Stream.takeUntil((item) => "_tag" in item),
+              Stream.mapEffect((item) =>
+                Effect.map(owns(at, item), ({ mine, cleared }) => {
+                  const main: MachineMessage | MachineMerged | FlockItem = mine
+                    ? item
+                    : { _tag: "Merged", machine: route.machine };
+                  const returned: ReadonlyArray<MachineMessage | MachineMerged | FlockItem> =
+                    cleared === undefined ? [main] : [cleared, main];
+                  return returned;
+                }),
+              ),
+              Stream.flatMap((items) => Stream.fromIterable(items)),
+              Stream.takeUntil((item) => "_tag" in item && item._tag === "Merged"),
               Stream.tap((item) =>
                 Effect.gen(function* () {
                   if ("_tag" in item) {
@@ -1194,21 +1219,54 @@ export const flockStream = <D extends BoardSource>(
               ),
             );
             const noAlerts: ReadonlyArray<ConnectionAlert> = [];
-            const alerts = (
+            const raised = (alerts: ReadonlyArray<ConnectionAlert>) =>
+              Stream.fromEffect(
+                Effect.sync(() => {
+                  if (alerts.length === 0) {
+                    alerting.delete(at);
+                  } else {
+                    alerting.add(at);
+                  }
+                  const item: FlockItem = {
+                    _tag: "ConnectionAlerts",
+                    machine: route.machine,
+                    alerts,
+                  };
+                  return item;
+                }),
+              );
+            const cleared = () =>
+              Stream.unwrap(
+                Effect.sync(() => {
+                  if (!alerting.delete(at)) {
+                    return Stream.empty;
+                  }
+                  return Stream.fromEffect(
+                    Effect.sync(() => {
+                      const item: FlockItem = {
+                        _tag: "ConnectionAlerts",
+                        machine: route.machine,
+                        alerts: noAlerts,
+                      };
+                      return item;
+                    }),
+                  );
+                }),
+              );
+            const alerts =
               door.connectionAlerts === undefined
-                ? Stream.succeed(noAlerts)
-                : door.connectionAlerts.pipe(
-                    Stream.catchCause((cause) =>
-                      Cause.hasInterruptsOnly(cause) ? Stream.empty : Stream.succeed(noAlerts),
+                ? cleared()
+                : Stream.concat(
+                    door.connectionAlerts.pipe(
+                      Stream.flatMap((values) => raised(values)),
+                      Stream.catchCause((cause) =>
+                        Cause.hasInterruptsOnly(cause)
+                          ? Stream.fromEffect(Effect.interrupt)
+                          : cleared(),
+                      ),
                     ),
-                  )
-            ).pipe(
-              Stream.map((alerts): FlockItem => ({
-                _tag: "ConnectionAlerts",
-                machine: route.machine,
-                alerts,
-              })),
-            );
+                    cleared(),
+                  );
             // WARNING: a route merged into another may toast in the moment before it ends.
             const toasts = (door.toasts ?? Stream.empty).pipe(
               Stream.tap((toast) =>
@@ -1293,8 +1351,9 @@ export const flockStream = <D extends BoardSource>(
         const afterFailures: (failures: number) => Stream.Stream<FlockItem> = (failures) =>
           Stream.suspend(() => {
             let reached = false;
-            return live(route, at, waitingOnSso).pipe(
-              Stream.tap(() => Effect.sync(() => void (reached = true))),
+            return live(route, at, waitingOnSso, () => {
+              reached = true;
+            }).pipe(
               Stream.concat(
                 Stream.fail(unreachable(`${route.machine.name} closed the connection`)),
               ),
@@ -1392,6 +1451,7 @@ export const flockStream = <D extends BoardSource>(
         }
         places.delete(change.profile);
         done.add(at);
+        alerting.delete(at);
         const shown = new Set<string>();
         const removal = Stream.fromEffect(
           Effect.gen(function* () {

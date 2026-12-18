@@ -1243,7 +1243,7 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
   }
   if ("_tag" in item && item._tag === "Routes") {
     const kept = new Set(item.profiles);
-    const shown = [...flock.routes.keys(), ...flock.lost.keys()].concat(
+    const shown = [...flock.routes.keys(), ...flock.lost.keys(), ...flock.alerts.keys()].concat(
       Arr.map([...flock.machines.values()], ({ machine }) => machine.profile),
     );
     return Arr.reduce(
@@ -1276,7 +1276,9 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
   const lost = new Map(flock.lost);
   if ("_tag" in item && item._tag === "Merged") {
     lost.delete(item.machine.profile);
-    return { ...flock, lost };
+    const alerts = new Map(flock.alerts);
+    alerts.delete(item.machine.profile);
+    return { ...flock, lost, alerts };
   }
   if ("_tag" in item) {
     const { machine, at } = item;

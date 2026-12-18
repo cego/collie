@@ -22,13 +22,16 @@ fn shown_runtime(app: App) -> Runtime<App> {
     runtime
 }
 
+fn item(value: Value) -> FlockItem {
+    serde_json::from_value(value).unwrap()
+}
+
 fn alerts_item(profile: &str, name: &str, alerts: Value) -> FlockItem {
-    serde_json::from_value(json!({
+    item(json!({
         "_tag": "ConnectionAlerts",
         "machine": { "profile": profile, "name": name, "target": "mk@vm" },
         "alerts": alerts,
     }))
-    .unwrap()
 }
 
 fn docker_broken() -> Value {
@@ -176,6 +179,56 @@ fn several_machines_alerting_on_one_connection_are_named_together() {
     let words = row.label.clone().unwrap_or_default();
     assert!(words.contains("Docker"), "{words}");
     assert!(words.contains("mk-pc") && words.contains("vm"), "{words}");
+}
+
+#[test]
+fn an_alert_before_the_snapshot_names_the_machine_from_its_route() {
+    let mut app = App::default();
+    app.core = None;
+    app.apply(item(json!({
+        "_tag": "Routed",
+        "machine": { "profile": "p-vm", "name": "vm", "target": "mk@vm" }
+    })));
+    app.apply(alerts_item("p-vm", "vm", docker_broken()));
+    let runtime = shown_runtime(app);
+    let banner = path_of(&runtime, "connection-alert-docker").expect("one Docker alert row");
+    let elements = runtime.elements();
+    let row = elements
+        .iter()
+        .find(|element| element.path == banner)
+        .unwrap();
+    let label = row.label.clone().unwrap_or_default();
+    assert!(label.contains("vm"), "{label}");
+    assert!(!label.contains("p-vm"), "{label}");
+}
+
+#[test]
+fn a_routes_list_or_merge_takes_away_the_machines_connection_alerts() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.core = None;
+    app.apply(alerts_item("p-vm", "vm", docker_broken()));
+    let mut runtime = shown_runtime(app);
+    assert!(banner_shown(&runtime));
+    runtime.update(|app, _| {
+        app.apply(item(json!({
+            "_tag": "Merged",
+            "machine": { "profile": "p-vm", "name": "vm", "target": "mk@vm" }
+        })))
+    });
+    runtime.invalidate();
+    runtime.frame_at(1000.0);
+    assert!(!banner_shown(&runtime));
+    assert!(settings_badge(&runtime).is_none());
+    runtime.update(|app, _| app.apply(alerts_item("p-vm", "vm", docker_broken())));
+    runtime.invalidate();
+    runtime.frame_at(2000.0);
+    assert!(banner_shown(&runtime));
+    runtime.update(|app, _| app.apply(item(json!({ "_tag": "Routes", "profiles": ["local"] }))));
+    runtime.invalidate();
+    runtime.frame_at(4000.0);
+    assert!(!banner_shown(&runtime));
+    assert!(settings_badge(&runtime).is_none());
 }
 
 #[test]

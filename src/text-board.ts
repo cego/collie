@@ -1,5 +1,4 @@
 import * as Arr from "effect/Array";
-import { Stream } from "effect";
 import { CONNECTION_NAMES } from "./connection-model";
 import type { ConnectionAlert } from "./connection-model";
 
@@ -17,8 +16,3 @@ export const textBoard = (
   const strip = connectionAlertStrip(alerts);
   return strip === "" ? board : `${strip}\n\n${board}`;
 };
-
-export const textBoardStream = <E>(
-  taskLines: ReadonlyArray<string>,
-  alerts: Stream.Stream<ReadonlyArray<ConnectionAlert>, E>,
-) => Stream.map(alerts, (active) => textBoard(taskLines, active));

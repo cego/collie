@@ -187,6 +187,7 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
         FlockItem::Routes(routes) => {
             let mut shown: Vec<String> = flock.routes.keys().map(String::from).collect();
             shown.extend(flock.lost.keys().map(String::from));
+            shown.extend(flock.alerts.keys().map(String::from));
             shown.extend(machines.iter().map(|m| m.machine.profile.clone()));
             let mut done = Vec::new();
             for profile in shown {
@@ -218,7 +219,10 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                 task_chat_text: false,
             });
         }
-        FlockItem::Merged(merged) => flock.lost.remove(&merged.machine.profile),
+        FlockItem::Merged(merged) => {
+            flock.lost.remove(&merged.machine.profile);
+            flock.alerts.remove(&merged.machine.profile);
+        }
         FlockItem::Lost(lost) => {
             flock.lost.set(
                 &lost.machine.profile,

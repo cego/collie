@@ -929,6 +929,13 @@ fn alert_groups(app: &App) -> Vec<AlertGroup> {
             .iter()
             .find(|shown| shown.machine.profile == profile)
             .map(|shown| shown.machine.name.clone())
+            .or_else(|| {
+                app.board
+                    .flock
+                    .routes
+                    .get(profile)
+                    .map(|known| known.name.clone())
+            })
             .unwrap_or_else(|| profile.to_string());
         for alert in alerts {
             let group = match groups.iter_mut().find(|group| group.id == alert.id) {
