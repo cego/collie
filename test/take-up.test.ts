@@ -421,6 +421,10 @@ test("resuming an actively awaited child still redirects to its awaiting parent"
           () => registry.view(childId),
           (view) => view?.park != null && view.status.status === "suspended",
         );
+        yield* until(
+          () => registry.view(rootId),
+          (view) => view?.status.status === "suspended",
+        );
         const resumed = yield* takeUp({ registry, stateDir: env().stateDir }, child!);
         expect(resumed).toMatchObject({ runId: rootId, applied: true });
       }),

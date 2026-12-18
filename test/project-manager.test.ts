@@ -3,7 +3,7 @@ import * as Rec from "effect/Record";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema, Stream, SubscriptionRef } from "effect";
+import { Effect, FileSystem, Schema, Stream, SubscriptionRef, pipe } from "effect";
 import type { ProjectView } from "../src/board-model";
 import { writeConfigValue } from "../src/config";
 import { connect, frontDoor, socketOf } from "../src/host";
@@ -289,7 +289,56 @@ setInterval(() => {}, 60_000);
         expect(model).toBe("openai/gpt-5.5");
         const pluginDir = plugins.at(-1) ?? "";
         const source = yield* fs.readFileString(`${pluginDir}/tui.js`);
-        expect(source).toContain("]7501;state=");
+        const probeDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-mgr-probe-" });
+        const probeTty = `${probeDir}/tty`;
+        const probeSession = `${probeDir}/session`;
+        yield* fs.writeFileString(probeTty, "");
+        const rewritten = pipe(
+          source,
+          Str.replace('"/dev/tty"', stringifyJson(probeTty)),
+          Str.replace(
+            stringifyJson(`${pipe(pluginDir, Str.replace(/\/collie-plugin$/, ""))}/session`),
+            stringifyJson(probeSession),
+          ),
+        );
+        yield* fs.writeFileString(`${probeDir}/tui.js`, rewritten);
+        const reporter = yield* Effect.promise(() => {
+          const returned: Promise<{
+            readonly default: {
+              readonly setup: (api: {
+                data: { listen: (fn: (ev: { details: Schema.Json }) => void) => () => void };
+              }) => () => void;
+            };
+          }> = import(`${probeDir}/tui.js`);
+          return returned;
+        });
+        let listener: (ev: { details: Schema.Json }) => void = () => {};
+        reporter.default.setup({
+          data: {
+            listen: (fn) => {
+              listener = fn;
+              return () => {
+                listener = () => {};
+              };
+            },
+          },
+        });
+        expect(yield* fs.readFileString(probeSession)).toBe("ses_mgr");
+        expect(yield* fs.readFileString(probeTty)).toBe(
+          "\u001b]7501;state=idle:app=opencode\u001b\\",
+        );
+        listener({
+          details: { type: "session.execution.started", data: { sessionID: "ses_other" } },
+        });
+        listener({
+          details: { type: "session.execution.started", data: { sessionID: "ses_mgr" } },
+        });
+        listener({
+          details: { type: "session.execution.succeeded", data: { sessionID: "ses_mgr" } },
+        });
+        expect(yield* fs.readFileString(probeTty)).toBe(
+          "\u001b]7501;state=idle:app=opencode\u001b\\\u001b]7501;state=working:app=opencode\u001b\\\u001b]7501;state=idle:app=opencode\u001b\\",
+        );
       }),
     [],
   ));

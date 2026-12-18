@@ -1015,7 +1015,7 @@ test("#38 cleanup: worktreesSweeper invalidates keptVerdicts immediately when se
         ).toBe(0);
         expect((yield* shell("git", ["push", "-q", "origin", "mk/settle"], wtPath)).code).toBe(0);
         const stat = yield* fs.stat(`${wtPath}/.git`);
-        const madeAt = stat.birthtime._tag === "Some" ? stat.birthtime.value.getTime() : 0;
+        const madeAt = stat.mtime._tag === "Some" ? stat.mtime.value.getTime() : 0;
 
         const run = yield* madeRun(rig.stateDir, {
           id: "r-wt",
@@ -1140,7 +1140,7 @@ test("#36 worktree fromRuns & settlingOf: stopped Run worktree is released when 
         ).toBe(0);
         const head = Str.trim((yield* shell("git", ["rev-parse", "HEAD"], wtPath)).stdout);
         const stat = yield* fs.stat(`${wtPath}/.git`);
-        const madeAt = stat.birthtime._tag === "Some" ? stat.birthtime.value.getTime() : 0;
+        const madeAt = stat.mtime._tag === "Some" ? stat.mtime.value.getTime() : 0;
 
         const stoppedRun = yield* madeRun(rig.stateDir, {
           id: "r-stopped",
@@ -1264,7 +1264,7 @@ test("#38 cleanup: settlingContextOf uses canonical repo slug so sibling MR merg
         ).toBe(0);
         const head = Str.trim((yield* shell("git", ["rev-parse", "HEAD"], wtPath)).stdout);
         const stat = yield* fs.stat(`${wtPath}/.git`);
-        const madeAt = stat.birthtime._tag === "Some" ? stat.birthtime.value.getTime() : 0;
+        const madeAt = stat.mtime._tag === "Some" ? stat.mtime.value.getTime() : 0;
 
         const wtRun = yield* madeRun(rig.stateDir, {
           id: "r-wt-branch",
