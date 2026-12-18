@@ -13,6 +13,7 @@ import {
   Layer,
   Option,
   Schema,
+  pipe,
 } from "effect";
 import { TestClock } from "effect/testing";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
@@ -38,6 +39,7 @@ import { focusPane, liveHerds } from "../src/herds";
 import { connect } from "../src/hc";
 import { askWith, piTools } from "./support/pi";
 import { isString } from "../src/schema";
+import { stringifyJson } from "../src/json";
 import { startedOf } from "../src/processes";
 import { SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 
@@ -485,9 +487,11 @@ test("a fresh controlled OpenCode launch records its pre-created session immedia
       const probeSession = `${probeDir}/agent.session`;
       yield* fs.writeFileString(probeTty, "");
       const source = yield* fs.readFileString(`${pluginDir}/tui.js`);
-      const rewritten = source
-        .replace('"/dev/tty"', JSON.stringify(probeTty))
-        .replace(JSON.stringify(`${dir}/agents/r1/review.session`), JSON.stringify(probeSession));
+      const rewritten = pipe(
+        source,
+        Str.replace('"/dev/tty"', stringifyJson(probeTty)),
+        Str.replace(stringifyJson(`${dir}/agents/r1/review.session`), stringifyJson(probeSession)),
+      );
       yield* fs.writeFileString(`${probeDir}/tui.js`, rewritten);
       const reporter = yield* Effect.promise(() => {
         const returned: Promise<OpenCodePlugin> = import(`${probeDir}/tui.js`);

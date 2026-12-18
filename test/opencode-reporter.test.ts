@@ -56,15 +56,17 @@ const loadedOn = (session?: string, reportIdle?: boolean) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-reporter-" });
-    const files = { sessionFile: `${dir}/agent.session`, tty: `${dir}/tty` };
-    yield* fs.writeFileString(
-      `${dir}/tui.js`,
-      opencodeReporter({
-        ...files,
-        ...(session === undefined ? {} : { session }),
-        ...(reportIdle === undefined ? {} : { reportIdle }),
-      }),
-    );
+    const files: Parameters<typeof opencodeReporter>[0] = {
+      sessionFile: `${dir}/agent.session`,
+      tty: `${dir}/tty`,
+    };
+    if (session !== undefined) {
+      files.session = session;
+    }
+    if (reportIdle !== undefined) {
+      files.reportIdle = reportIdle;
+    }
+    yield* fs.writeFileString(`${dir}/tui.js`, opencodeReporter(files));
     yield* fs.writeFileString(files.tty, "");
     const plugin = yield* Effect.promise(() => {
       const returned: Promise<ReporterModule> = import(`${dir}/tui.js`);

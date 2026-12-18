@@ -42,6 +42,7 @@ import { registerAgent, scopeFor } from "../src/registry";
 import { COMPACT_AT_TOKENS } from "../src/settings";
 import { COMPACTION_PORTS, codexPort, writeEvent } from "../src/compactors";
 import { isString } from "../src/schema";
+import { stringifyJson } from "../src/json";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 
@@ -763,12 +764,14 @@ test("reviving an OpenCode agent when controls pre-create a fresh session record
       const probeSession = `${probeDir}/agent.session`;
       yield* fs.writeFileString(probeTty, "");
       const source = yield* fs.readFileString(pluginPath);
-      const rewritten = source
-        .replace('"/dev/tty"', JSON.stringify(probeTty))
-        .replace(
-          JSON.stringify(`${dir()}/agents/${runId}/opencode.session`),
-          JSON.stringify(probeSession),
-        );
+      const rewritten = pipe(
+        source,
+        Str.replace('"/dev/tty"', stringifyJson(probeTty)),
+        Str.replace(
+          stringifyJson(`${dir()}/agents/${runId}/opencode.session`),
+          stringifyJson(probeSession),
+        ),
+      );
       yield* fs.writeFileString(`${probeDir}/tui.js`, rewritten);
       const reporter = yield* Effect.promise(() => {
         const returned: Promise<{

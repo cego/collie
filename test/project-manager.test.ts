@@ -3,7 +3,7 @@ import * as Rec from "effect/Record";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema, Stream, SubscriptionRef } from "effect";
+import { Effect, FileSystem, Schema, Stream, SubscriptionRef, pipe } from "effect";
 import type { ProjectView } from "../src/board-model";
 import { writeConfigValue } from "../src/config";
 import { connect, frontDoor, socketOf } from "../src/host";
@@ -293,12 +293,14 @@ setInterval(() => {}, 60_000);
         const probeTty = `${probeDir}/tty`;
         const probeSession = `${probeDir}/session`;
         yield* fs.writeFileString(probeTty, "");
-        const rewritten = source
-          .replace('"/dev/tty"', JSON.stringify(probeTty))
-          .replace(
-            JSON.stringify(`${pluginDir.replace(/\/collie-plugin$/, "")}/session`),
-            JSON.stringify(probeSession),
-          );
+        const rewritten = pipe(
+          source,
+          Str.replace('"/dev/tty"', stringifyJson(probeTty)),
+          Str.replace(
+            stringifyJson(`${pipe(pluginDir, Str.replace(/\/collie-plugin$/, ""))}/session`),
+            stringifyJson(probeSession),
+          ),
+        );
         yield* fs.writeFileString(`${probeDir}/tui.js`, rewritten);
         const reporter = yield* Effect.promise(() => {
           const returned: Promise<{
