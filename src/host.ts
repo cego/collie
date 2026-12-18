@@ -439,6 +439,7 @@ import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
 import { reason } from "./naming";
 import { planOwnerOf, planSent } from "./plan-sent";
 import { editString, globFiles, grepFiles, readPart, writeWhole } from "./host-files";
+import { checkPathBoundary } from "./path-boundaries";
 import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
 import {
@@ -3614,6 +3615,10 @@ export const frontDoorHandlers = (
         whoOf(client).origin === "desktop"
           ? []
           : Arr.map(SESSION_STORES, (store) => `${env.home}/${store}`);
+      const fileBoundary = (client: { readonly id: number }) => ({
+        closed: closedTo(client),
+        stateDir: env.stateDir,
+      });
       // WARNING: An agent settled while Collie waits on its Output is told its verify ended, or it waits forever.
       const toldVerifyEnded = (client: { readonly id: number }, verified: Verification) => {
         const asker = whoOf(client);
@@ -5222,12 +5227,12 @@ export const frontDoorHandlers = (
             }),
           ),
         readFile: ({ path, offset, length }, { client }) =>
-          readPart(path, offset, length, closedTo(client)).pipe(Effect.provideContext(bun)),
+          readPart(path, offset, length, fileBoundary(client)).pipe(Effect.provideContext(bun)),
         glob: ({ pattern, path }, { client }) =>
-          refusedPlainly(globFiles(pattern, path ?? env.home, undefined, closedTo(client))),
+          refusedPlainly(globFiles(pattern, path ?? env.home, undefined, fileBoundary(client))),
         grep: ({ path, ...asked }, { client }) =>
           refusedPlainly(
-            grepFiles({ ...asked, path: path ?? env.home }, undefined, closedTo(client)),
+            grepFiles({ ...asked, path: path ?? env.home }, undefined, fileBoundary(client)),
           ),
         writeFile: ({ path, content, request }, { client }) =>
           refusedPlainly(
@@ -5242,7 +5247,7 @@ export const frontDoorHandlers = (
                 },
                 result: Written,
               },
-              writeWhole(path, content, env.stateDir),
+              writeWhole(path, content, fileBoundary(client)),
             ),
           ),
         editFile: ({ path, oldString, newString, replaceAll, request }, { client }) =>
@@ -5260,7 +5265,7 @@ export const frontDoorHandlers = (
                 },
                 result: Edited,
               },
-              editString({ path, oldString, newString, replaceAll }, env.stateDir),
+              editString({ path, oldString, newString, replaceAll }, fileBoundary(client)),
             ),
           ),
         confirm: ({ proposal, hash, request, text, skip, ...pick }, { client }) =>
@@ -6724,37 +6729,53 @@ export const frontDoorHandlers = (
         artefactRegister: ({ runId, project, request, ...input }, { client }) =>
           ownerAsked({ runId, project }).pipe(
             Effect.flatMap((owner) =>
-              artefacts
-                .register(
-                  owner.facts,
-                  installation,
-                  input,
-                  request,
-                  actorOf(whoOf(client), request),
-                )
-                .pipe(
-                  Effect.tap((answer) =>
-                    answer.fresh
-                      ? recordAudit(owner.trail, {
-                          operation: "artefact-register",
-                          request,
-                          ...whoOf(client),
-                          asked: parseJson(Schema.Json, stringifyJson(input)),
-                          result: Artefact,
-                          value: answer.item,
-                        }).pipe(Effect.orDie)
-                      : Effect.void,
-                  ),
-                  Effect.map(({ item }) => ({
-                    address: { installation, ...owner.address, id: item.id },
-                    item,
-                    retained: {
-                      revision: item.revision,
-                      digest: item.digest,
-                      size: item.size,
+              Effect.gen(function* () {
+                if (input.path !== undefined) {
+                  yield* checkPathBoundary(
+                    input.path,
+                    {
+                      closed: closedTo(client),
+                      stateDir: env.stateDir,
+                      allowInState: [
+                        uploadsDir(env.stateDir),
+                        ...(owner.run !== undefined ? [owner.run.dir] : []),
+                      ],
                     },
-                  })),
-                ),
+                    "artefact",
+                  );
+                }
+                return yield* artefacts
+                  .register(
+                    owner.facts,
+                    installation,
+                    input,
+                    request,
+                    actorOf(whoOf(client), request),
+                  )
+                  .pipe(
+                    Effect.tap((answer) =>
+                      answer.fresh
+                        ? recordAudit(owner.trail, {
+                            operation: "artefact-register",
+                            request,
+                            ...whoOf(client),
+                            asked: parseJson(Schema.Json, stringifyJson(input)),
+                            result: Artefact,
+                            value: answer.item,
+                          }).pipe(Effect.orDie)
+                        : Effect.void,
+                    ),
+                    Effect.map(({ item }) => ({
+                      address: { installation, ...owner.address, id: item.id },
+                      item,
+                      retained: {
+                        revision: item.revision,
+                        digest: item.digest,
+                        size: item.size,
+                      },
+                    })),
+                  );
+              }),
             ),
             Effect.provideContext(bun),
           ),

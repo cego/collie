@@ -88,6 +88,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `engine.ts`             | Effect's workflow engine, the SDK the binary serves a module, and where generations live                                              |
 | `host.ts`               | The one host per state directory: who owns it, the board it serves, every operation                                                   |
 | `host-files.ts`         | A Machine's files for a front door: read in parts, glob, grep, write and edit, never into its state                                   |
+| `path-boundaries.ts`    | Shared path canonicalization and boundary enforcement for Host file and artefact RPCs (session stores, stateDir, directory prefixes)  |
 | `uploads.ts`            | Files a front door sends this Machine, kept once by sha256, swept a week after last use                                               |
 | `host-log.ts`           | The host's own log file beside its state, bounded and rotated                                                                         |
 | `cpu-profile.ts`        | `collie host profile`: the host's CPU sampled for a window by the runtime's own profiler, kept, and its functions ranked by self time |
