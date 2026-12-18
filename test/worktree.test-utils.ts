@@ -258,7 +258,7 @@ export const register = (share: number) => {
       opts.refusals ?? {},
       {
         "worktree add": String.raw`for a in "$@"; do case "$a" in /*) mkdir -p "$a" && printf "gitdir: $a/.gitdir\n" > "$a/.git"; break ;; esac; done`,
-        "worktree remove": 'rm -rf "$3"',
+        "worktree remove": 'for a in "$@"; do case "$a" in /*) rm -rf "$a"; break ;; esac; done',
         ...opts.scripts,
       },
     );
@@ -780,7 +780,7 @@ export const register = (share: number) => {
         expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
         expect(yield* askedIn()).toContainEqual({
           cwd: rig.projectDir,
-          command: `worktree remove ${listedCheckouts[0]!.path}`,
+          command: `worktree remove -- ${listedCheckouts[0]!.path}`,
         });
         expect(yield* asked()).not.toContain(`worktree remove --force ${listedCheckouts[0]!.path}`);
       }),
@@ -815,7 +815,7 @@ export const register = (share: number) => {
         expect(yield* prune()).toEqual([
           "♻ removed roaming · its Run is over and it holds nothing",
         ]);
-        expect(yield* asked()).toContain(`worktree remove ${at}`);
+        expect(yield* asked()).toContain(`worktree remove -- ${at}`);
         expect(
           Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
         ).toBe(false);
@@ -1119,9 +1119,9 @@ export const register = (share: number) => {
         expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
         expect(yield* askedIn()).toContainEqual({
           cwd: rig.projectDir,
-          command: `worktree remove ${worktreePath}`,
+          command: `worktree remove -- ${worktreePath}`,
         });
-        expect(yield* asked()).toContain("branch -d wt");
+        expect(yield* asked()).toContain("branch -d -- wt");
 
         expect(yield* killedTerminals()).toEqual([registered[0]!.paneId]);
       }),
@@ -1145,7 +1145,7 @@ export const register = (share: number) => {
         expect(yield* prune()).toEqual([
           `kept wt · fatal: ${worktreePath} contains modified files`,
         ]);
-        expect(yield* asked()).not.toContain("branch -d wt");
+        expect(yield* asked()).not.toContain("branch -d -- wt");
         expect(yield* rig.cmds()).not.toContain("terminal.kill");
       }),
     ));
@@ -1158,8 +1158,8 @@ export const register = (share: number) => {
         yield* mergedMr();
 
         expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
-        expect(yield* asked()).toContain(`worktree remove ${at}`);
-        expect(yield* asked()).toContain("branch -d wt");
+        expect(yield* asked()).toContain(`worktree remove -- ${at}`);
+        expect(yield* asked()).toContain("branch -d -- wt");
       }),
     ));
 
@@ -1185,7 +1185,7 @@ export const register = (share: number) => {
             settling,
           }),
         ).toEqual(["♻ removed wt · merged in !14 · 1 agent(s) left running"]);
-        expect(yield* asked()).toContain(`worktree remove ${at}`);
+        expect(yield* asked()).toContain(`worktree remove -- ${at}`);
         expect(
           Arr.map(yield* new Herdr(rig.pluginEnv()).agentList(), (agent) => agent.terminalId),
         ).toContain(terminalId);
@@ -1734,7 +1734,7 @@ export const register = (share: number) => {
         });
         expect(yield* askedIn()).toContainEqual({
           cwd: rig.projectDir,
-          command: `worktree add ${at} ${LOGIN}/add-a-picker`,
+          command: `worktree add -- ${at} ${LOGIN}/add-a-picker`,
         });
         expect(yield* rig.cmds()).toEqual([]);
       }),
@@ -1876,7 +1876,7 @@ export const register = (share: number) => {
         const at = join(rig.root, ".collie", "worktrees", "project", LOGIN, "add-a-picker");
         expect(checkout.cwd).toBe(at);
         expect(checkout.worktree).toMatchObject({ managed_by: "git", created_by_collie: true });
-        expect(yield* asked()).toContain(`worktree add ${at} ${LOGIN}/add-a-picker`);
+        expect(yield* asked()).toContain(`worktree add -- ${at} ${LOGIN}/add-a-picker`);
         expect(yield* rig.cmds()).toEqual([]);
       }),
     ));
@@ -2138,7 +2138,7 @@ export const register = (share: number) => {
         });
         expect(yield* askedIn()).toContainEqual({
           cwd: rig.projectDir,
-          command: `worktree add --detach ${at} origin/master`,
+          command: `worktree add --detach -- ${at} origin/master`,
         });
         const commands = yield* asked();
         expect(
@@ -2164,7 +2164,7 @@ export const register = (share: number) => {
         expect(checkout.cwd).toBe(join(rig.root, ".collie", "worktrees", "spilnu", "roaming"));
         expect(yield* askedIn()).toContainEqual({
           cwd: elsewhere,
-          command: `worktree add --detach ${checkout.cwd} origin/master`,
+          command: `worktree add --detach -- ${checkout.cwd} origin/master`,
         });
       }),
     ));
@@ -2196,7 +2196,7 @@ export const register = (share: number) => {
         });
         expect(yield* askedIn()).toContainEqual({
           cwd: source,
-          command: `worktree add --detach ${checkout.cwd} origin/master`,
+          command: `worktree add --detach -- ${checkout.cwd} origin/master`,
         });
         expect(checkout.refused).toBeNull();
       }),
@@ -2322,7 +2322,7 @@ export const register = (share: number) => {
 
         expect(checkout.refused).toBe(null);
         const at = join(rig.root, ".collie", "worktrees", "project", "roaming");
-        expect(yield* asked()).toContainEqual(`worktree add --detach ${at} master`);
+        expect(yield* asked()).toContainEqual(`worktree add --detach -- ${at} master`);
       }),
     ));
 
@@ -2383,7 +2383,11 @@ export const register = (share: number) => {
         ),
       ),
       refusals,
-      { "worktree add --detach": 'mkdir -p "$4"', ...scripts },
+      {
+        "worktree add --detach":
+          'for a in "$@"; do case "$a" in /*) mkdir -p "$a"; break ;; esac; done',
+        ...scripts,
+      },
     );
 
   test("a second Renovate Run on one repository is refused while the first may go on, never handed its tree", () =>
@@ -2888,7 +2892,7 @@ export const register = (share: number) => {
             settling,
           }),
         ).toEqual(["♻ removed wt · merged in !14"]);
-        expect(yield* asked()).toContain(`worktree remove ${worktreePath}`);
+        expect(yield* asked()).toContain(`worktree remove -- ${worktreePath}`);
       }),
     ));
 
@@ -2950,7 +2954,7 @@ export const register = (share: number) => {
         yield* mergedMr();
 
         expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
-        const deleted = Arr.filter(yield* askedIn(), (call) => call.command === "branch -d wt");
+        const deleted = Arr.filter(yield* askedIn(), (call) => call.command === "branch -d -- wt");
         expect(deleted).toHaveLength(1);
         expect(deleted[0]?.cwd).not.toBe(worktreePath);
         expect(deleted[0]?.cwd).toBe(rig.projectDir);
@@ -3163,7 +3167,9 @@ export const register = (share: number) => {
         ).toMatchObject({
           refused: "long-gone is not on the remote, so there is no reviewed work to fix",
         });
-        expect(yield* asked()).toContain("fetch origin long-gone");
+        expect(yield* asked()).toContain(
+          "fetch -- origin +refs/heads/long-gone:refs/remotes/origin/long-gone",
+        );
       }),
     ));
 
@@ -3202,7 +3208,7 @@ export const register = (share: number) => {
         expect(checkout.worktree).toMatchObject({ path: at, created_by_collie: true });
         expect(yield* askedIn()).toContainEqual({
           cwd: rig.projectDir,
-          command: `worktree add ${at} unpushed`,
+          command: `worktree add -- ${at} unpushed`,
         });
       }),
     ));
@@ -3646,7 +3652,7 @@ export const register = (share: number) => {
         };
 
         expect(yield* prune()).toEqual(["♻ removed other · merged in !15"]);
-        expect(yield* asked()).toContain("branch -d other");
+        expect(yield* asked()).toContain("branch -d -- other");
       }),
     ));
 

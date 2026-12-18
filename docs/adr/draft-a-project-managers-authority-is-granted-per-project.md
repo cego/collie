@@ -44,8 +44,9 @@ without setup:
 | `merge_shared` | Merge into a shared branch   | the **Go** of a merge into a shared branch of its Project (D12)                            |
 
 An absent kind takes its default. A kind this host does not know is kept and ignored, so
-a later kind is one more row. Acts outside the table are not gated, as today: gating them
-would add refusals the operator never asked for. "Resolve review conflicts" is not a kind:
+a later kind is one more row. Acts within the Manager's Project-coordination allowlist
+outside the table remain ungated unless listed above; acts outside that allowlist are
+refused by default (D3). "Resolve review conflicts" is not a kind:
 a dispute reaches the Manager as a Run's question or a post, and `answer` and
 `follow_up` cover both.
 
@@ -145,6 +146,10 @@ the grants as locked, and setting one is refused:
 
 Every one of these is read from a declaration, never from a Workflow's name
 ([ADR-0029](0029-one-host-acts-for-a-run-and-a-workflows-name-decides-nothing.md)).
+The `shipLock` check binds every non-human caller (`!speaksForHuman(actor)`), covering
+non-Manager Run agents as well as Project Managers. Only a human (or chat carrying the
+human's words) may satisfy locked shipping acts; only a Project Manager whose Project
+grants `merge_shared: own` retains the shared-branch merge Go exception (D12).
 
 - **Archive a Project.** Slice 11's D5 refusal, unchanged: archiving ends the Manager, so
   an agent could remove the oversight over its own work.
@@ -156,9 +161,20 @@ admission of D3 reads, so if the operator later grants a Manager a per-Project R
 is one more kind with its default `ask` and its own Invariant 1 check, not a rework.
 
 **D3. One Manager admission judges every act a Manager carries out (Invariant 2).**
-`outsideAuthority` grows into one admission. It applies to an act whose Actor carries a
-`project` and does not speak for the human (`speaksForHuman`). It first refuses an act
-outside the Project, as now. It then refuses a locked act (D2), and an act whose kind is
+`outsideAuthority` grows into one admission (`managerAdmission`), paired with a
+default-deny Host RPC binding (`managerBound`). Both are **default-deny allowlists**: acts
+within the Manager's Project-coordination allowlist remain ungated unless listed in D1's
+grant table, while host-wide, schedule (`schedule_*`), verification-command
+(`set_verification`), defaults/definition (`update_defaults`, `fork_definition`),
+host-admin (`upgrade`, `onboard`, `cleanup`, `home_cleanup`), Project-creation
+(`project_create`, `project_suggestion_dismiss`), Linear-rollback (`linear_move_back`), and
+direct mutating Host RPCs outside the read, `DOOR_ACTS`, and action-carrying allowlists
+are refused. Without default-deny allowlists, a non-human caller could plant host-executed
+commands or bypass Project grants and audit logging when new actions or RPCs are added.
+`managerAdmission` applies to an act whose Actor carries a `project` and does not speak
+for the human (`speaksForHuman`). It first refuses unallowlisted action kinds and acts
+outside the Project, failing closed when a Run, Task, Project, or installation does not
+match the Manager's Project. It then refuses a locked act (D2), and an act whose kind is
 set to `ask`, naming the grant or the lock and telling the Manager to raise an Escalation
 with the act as an option (D8).
 

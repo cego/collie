@@ -30,7 +30,7 @@ import { PLAN_DIR } from "./run-detail";
 import { tailed } from "./views";
 import { Herdr } from "./herdr";
 import type { AgentInfo } from "./herdr";
-import { carriedBefore, carryOutProposal, grantsFor } from "./run-actions";
+import { carriedBefore, carryOutProposal, grantsFor, runAgentAdmission } from "./run-actions";
 export { carryOutProposal, registerRunExecutors } from "./run-actions";
 import { mrIdIn, shell, whatItSaid } from "./mr";
 import type { Runner } from "./mr";
@@ -787,6 +787,14 @@ export const request = Effect.fn("operations.request")(function* (
       "invalid_input",
       "Only the host suggests moving a finished Linear issue, from the Project's backlog; confirm its suggestion instead. Nothing was recorded.",
     );
+  }
+  if (actor.origin === "agent" && actor.project === undefined && !speaksForHuman(actor)) {
+    for (const action of actions) {
+      const refused = yield* runAgentAdmission(env, action, actor);
+      if (refused !== null) {
+        return err("invalid_input", refused);
+      }
+    }
   }
   if (Arr.some(actions, (action) => action.kind === "guidance")) {
     return yield* proposeGuidance(herdKey, options);

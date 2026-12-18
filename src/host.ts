@@ -1228,6 +1228,98 @@ const doorAction = (name: string, asked: typeof DoorAsked.Type) => {
 };
 const DOOR_ACTS = new Set(["start", "answer", "control", "resume", "steer", "followUp", "invoke"]);
 
+const MANAGER_READS = new Set([
+  "declare",
+  "identity",
+  "capabilities",
+  "profile",
+  "board",
+  "boardFresh",
+  "faces",
+  "cardDetail",
+  "toasts",
+  "progress",
+  "status",
+  "run",
+  "runHead",
+  "runWork",
+  "runDetail",
+  "runMetrics",
+  "runFeatures",
+  "runCards",
+  "runDrift",
+  "runIntent",
+  "runDispositions",
+  "runOutcomes",
+  "runTrial",
+  "runUsage",
+  "runOutputs",
+  "runChecks",
+  "runFindings",
+  "checkLog",
+  "deliveries",
+  "overridden",
+  "runs",
+  "runPage",
+  "watch",
+  "shown",
+  "registered",
+  "launches",
+  "agentRun",
+  "tasks",
+  "projects",
+  "taskContext",
+  "taskRuns",
+  "taskRunEvidence",
+  "taskChanges",
+  "projectRepositories",
+  "projectSuggestions",
+  "sharedBranches",
+  "projectBacklog",
+  "finishedTasks",
+  "projectDescriptionSources",
+  "guidance",
+  "projectAbout",
+  "news",
+  "manager",
+  "managerGrants",
+  "focus",
+  "proposals",
+  "runProposals",
+  "proposal",
+  "offers",
+  "workflows",
+  "definitions",
+  "registrations",
+  "discover",
+  "artefacts",
+  "artefactSearch",
+  "artefactRead",
+  "runFile",
+  "changeDiff",
+  "changeThreads",
+  "read",
+  "readFile",
+  "glob",
+  "grep",
+  "settings",
+  "machineOwn",
+  "ownInventory",
+  "ownWords",
+  "sharedDefinitions",
+  "usage",
+  "fallbacks",
+  "models",
+  "connections",
+  "slackChoices",
+  "schedules",
+  "claimedInHelle",
+  "peers",
+  "verifyFollow",
+]);
+
+const MANAGER_ACTION_RPCS = new Set(["act", "propose", "confirm", "decline", "steerAbout"]);
+
 // WARNING: act, propose, confirm and steerAbout reach the same admission through carryOutAsked and carryOut.
 const managerBound =
   (declared: Declared, dir: string) =>
@@ -1243,91 +1335,132 @@ const managerBound =
       ([bun, env]) =>
         // WARNING: each handler is replaced by one taking its arguments and answering its type.
         Rec.map(handlers, (handler, name) =>
-          !DOOR_ACTS.has(name)
+          MANAGER_READS.has(name) || MANAGER_ACTION_RPCS.has(name)
             ? handler
-            : (payload: never, options: never) =>
-                Effect.gen(function* () {
-                  const client = servedAs(declared, options).client;
-                  const actor = {
-                    origin: stampIn(declared, client).origin,
-                    ...voiceIn(declared, client),
-                  };
-                  // WARNING: DOOR_ACTS contains only unary RPCs with these success and error schemas.
-                  const perform = () =>
-                    handler(payload, options) as Effect.Effect<
-                      DoorReply["answer"],
-                      HostRefused | RequestConflict | StaleAct
-                    >;
-                  if (actor.project === undefined) {
-                    return yield* perform();
-                  }
-                  const asked = Option.getOrUndefined(decodeDoorAsked(payload));
-                  const action = asked === undefined ? null : doorAction(name, asked);
-                  if (asked?.request === undefined || action === null) {
-                    return yield* new HostRefused({
-                      reason: `${name} could not be read for its Project's grants. Nothing was done.`,
-                    });
-                  }
-                  const request = asked.request;
-                  const step = activeStep(request, stepIn(declared, client));
-                  const key = sha256Hex(canonical([name, payload]));
-                  return yield* Effect.acquireUseRelease(
-                    step === undefined
-                      ? claimActs(actor, [{ request, act: action, key }])
-                      : Effect.succeed(null),
-                    (claims) =>
-                      Effect.gen(function* () {
-                        const claimed = claims?.claimed.get(request);
-                        if (claimed?.state === "done") {
-                          const reply = claimed.result.reply;
-                          if (reply !== undefined) {
-                            return reply.answer;
-                          }
+            : !DOOR_ACTS.has(name)
+              ? (payload: never, options: never) => {
+                  const refusal = Effect.gen(function* () {
+                    const client = servedAs(declared, options).client;
+                    const actor = {
+                      ...stampIn(declared, client),
+                      ...voiceIn(declared, client),
+                    };
+                    if (actor.project !== undefined && !speaksForHuman(actor)) {
+                      return yield* new HostRefused({
+                        reason: `a Project Manager cannot call ${name} directly on the Host RPC door. Nothing was done.`,
+                      });
+                    }
+                  });
+                  const answer = handler(payload, options);
+                  return Stream.isStream(answer)
+                    ? Stream.unwrap(Effect.as(refusal, answer))
+                    : // WARNING: a handler that answers no Stream answers an Effect.
+                      Effect.andThen(refusal, answer as Effect.Effect<object, HostRefused>);
+                }
+              : (payload: never, options: never) =>
+                  Effect.gen(function* () {
+                    const client = servedAs(declared, options).client;
+                    const actor = {
+                      ...stampIn(declared, client),
+                      ...voiceIn(declared, client),
+                    };
+                    // WARNING: DOOR_ACTS contains only unary RPCs with these success and error schemas.
+                    const perform = () =>
+                      handler(payload, options) as Effect.Effect<
+                        DoorReply["answer"],
+                        HostRefused | RequestConflict | StaleAct
+                      >;
+                    if (speaksForHuman(actor)) {
+                      return yield* perform();
+                    }
+                    const asked = Option.getOrUndefined(decodeDoorAsked(payload));
+                    const action = asked === undefined ? null : doorAction(name, asked);
+                    if (actor.project === undefined) {
+                      if (action === null) {
+                        if (actor.origin === "agent") {
                           return yield* new HostRefused({
-                            reason: `request ${request} has no saved response for this call`,
+                            reason: `${name} could not be read for Run-agent admission. Nothing was done.`,
                           });
                         }
-                        const again = answerClaimed(claimed, request);
-                        if (again !== undefined) {
-                          return yield* new HostRefused({ reason: again.note ?? "" });
-                        }
-                        const refused = yield* managerAdmission(
-                          env,
-                          action,
-                          actor,
-                          step?.held ?? new Map(),
-                          name === "start" ? asked.project : undefined,
-                        ).pipe(Effect.orDie);
-                        if (refused !== null) {
-                          return yield* new HostRefused({ reason: refused });
-                        }
-                        const log = (outcome: ExecutionResult, reply?: DoorReply) =>
-                          logManagerAct(
+                        return yield* perform();
+                      }
+                      const refused = yield* managerAdmission(
+                        env,
+                        action,
+                        actor,
+                        new Map(),
+                        name === "start" ? asked?.project : undefined,
+                      ).pipe(Effect.orDie);
+                      if (refused !== null) {
+                        return yield* new HostRefused({ reason: refused });
+                      }
+                      return yield* perform();
+                    }
+                    if (asked?.request === undefined || action === null) {
+                      return yield* new HostRefused({
+                        reason: `${name} could not be read for its Project's grants. Nothing was done.`,
+                      });
+                    }
+                    const request = asked.request;
+                    const step = activeStep(request, stepIn(declared, client));
+                    const key = sha256Hex(canonical([name, payload]));
+                    return yield* Effect.acquireUseRelease(
+                      step === undefined
+                        ? claimActs(actor, [{ request, act: action, key }])
+                        : Effect.succeed(null),
+                      (claims) =>
+                        Effect.gen(function* () {
+                          const claimed = claims?.claimed.get(request);
+                          if (claimed?.state === "done") {
+                            const reply = claimed.result.reply;
+                            if (reply !== undefined) {
+                              return reply.answer;
+                            }
+                            return yield* new HostRefused({
+                              reason: `request ${request} has no saved response for this call`,
+                            });
+                          }
+                          const again = answerClaimed(claimed, request);
+                          if (again !== undefined) {
+                            return yield* new HostRefused({ reason: again.note ?? "" });
+                          }
+                          const refused = yield* managerAdmission(
                             env,
                             action,
-                            { ...actor, requestId: request },
-                            request,
-                            outcome,
-                            reply,
+                            actor,
+                            step?.held ?? new Map(),
+                            name === "start" ? asked.project : undefined,
                           ).pipe(Effect.orDie);
-                        const answer = yield* perform().pipe(
-                          Effect.tapError((cause) =>
-                            claims === null
-                              ? Effect.void
-                              : log({ state: "failed", note: cause.reason }),
-                          ),
-                        );
-                        const reply = { key, answer };
-                        if (step !== undefined) {
-                          step.reply = reply;
-                        } else if (claims !== null) {
-                          yield* log(doorOutcome(name, answer), reply);
-                        }
-                        return answer;
-                      }),
-                    (claims) => claims?.release ?? Effect.void,
-                  );
-                }).pipe(Effect.provideContext(bun)),
+                          if (refused !== null) {
+                            return yield* new HostRefused({ reason: refused });
+                          }
+                          const log = (outcome: ExecutionResult, reply?: DoorReply) =>
+                            logManagerAct(
+                              env,
+                              action,
+                              { ...actor, requestId: request },
+                              request,
+                              outcome,
+                              reply,
+                            ).pipe(Effect.orDie);
+                          const answer = yield* perform().pipe(
+                            Effect.tapError((cause) =>
+                              claims === null
+                                ? Effect.void
+                                : log({ state: "failed", note: cause.reason }),
+                            ),
+                          );
+                          const reply = { key, answer };
+                          if (step !== undefined) {
+                            step.reply = reply;
+                          } else if (claims !== null) {
+                            yield* log(doorOutcome(name, answer), reply);
+                          }
+                          return answer;
+                        }),
+                      (claims) => claims?.release ?? Effect.void,
+                    );
+                  }).pipe(Effect.provideContext(bun)),
         ) as H,
     );
 
@@ -1986,18 +2119,32 @@ const handlers = (
             Effect.orElseSucceed(() => null),
             Effect.provideContext(bun),
           ),
-        grant: ({ runId, name, command, request }, { client }) =>
-          once(
+        grant: ({ runId, name, command, request }, { client }) => {
+          const stamped = stampIn(declared, client);
+          const voice = voiceIn(declared, client);
+          if (
+            stamped.origin === "agent" &&
+            voice?.project === undefined &&
+            (stamped.from?.run === undefined || runId !== stamped.from.run)
+          ) {
+            return Effect.fail(
+              new HostRefused({
+                reason: `a Run agent may only register Checks on its own Run (${stamped.from?.run ?? "unknown"}), not ${runId}. Nothing was done.`,
+              }),
+            );
+          }
+          return once(
             runDir(dir, runId),
             {
               operation: "grant",
               request,
-              ...stampIn(declared, client),
+              ...stamped,
               asked: { name, command: fromText(toText(command)) },
               result: Schema.Array(VerifySpecSchema),
             },
             registry.grant({ runId, name, command }),
-          ).pipe(Effect.provideContext(bun)),
+          ).pipe(Effect.provideContext(bun));
+        },
         steer: (
           { runId, text: given, request, to, operation, agent, mode, attachments, step, plan },
           { client },

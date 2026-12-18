@@ -39,6 +39,7 @@ import type { WorktreeRecord } from "./run";
 // WARNING: type-only: a value import would cycle through the host.
 import type { RunFacts } from "./runs";
 import { slugify } from "./template";
+import { hasControlOrWhitespace } from "./schema";
 import { changeBranch } from "./plan";
 import { unlistedServers } from "./compaction";
 import type { CompactionPorts } from "./compaction";
@@ -140,6 +141,42 @@ export const TASK_INPUT = "task";
 
 const SLUG_MAX = 40;
 
+const validateBranchName = Effect.fn("worktree.validateBranchName")(function* (
+  branch: string,
+  cwd: string,
+  run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
+) {
+  if (
+    branch === "" ||
+    Str.startsWith("-")(branch) ||
+    hasControlOrWhitespace(branch) ||
+    Arr.some(Str.split(branch, "/"), (part) => part === "" || part === "." || part === "..")
+  ) {
+    return `${branch} is not a branch name git will accept`;
+  }
+  const legal = yield* run("git", ["check-ref-format", `refs/heads/${branch}`], cwd);
+  if (legal.code !== 0) {
+    return `${branch} is not a branch name git will accept`;
+  }
+  return null;
+});
+
+const containedUnder = (path: Path.Path, root: string, candidate: string) => {
+  const base = path.resolve(root);
+  const resolved = path.resolve(candidate);
+  const relative = path.relative(base, resolved);
+  if (
+    relative === "" ||
+    relative === ".." ||
+    Str.startsWith(`..${path.sep}`)(relative) ||
+    Str.startsWith("../")(relative) ||
+    path.isAbsolute(relative)
+  ) {
+    return null;
+  }
+  return resolved;
+};
+
 // WARNING: a review or named merge request whose branch cannot be established is refused, never given a new branch.
 export const branchFor = Effect.fn("worktree.branchFor")(function* (opts: BranchAsk) {
   const run = opts.run ?? shell;
@@ -170,22 +207,27 @@ export const branchFor = Effect.fn("worktree.branchFor")(function* (opts: Branch
     plan = `${who}/${asked.branch}`;
   }
   const branch = changeBranch(plan, opts.change);
-  if (asked.generated) {
-    // WARNING: validated now: an illegal ref would fail at worktree add, after the Run had started.
-    const legal = yield* run("git", ["check-ref-format", `refs/heads/${branch}`], opts.cwd);
-    if (legal.code !== 0) {
-      return refuse(`${branch} is not a branch name git will accept`);
+  // WARNING: validated before any git fetch, branch or worktree add so untrusted refs cannot inject options or traverse paths.
+  const invalid = yield* validateBranchName(branch, opts.cwd, run);
+  if (invalid !== null) {
+    return refuse(invalid);
+  }
+  const blocker = opts.stackedOn === undefined ? undefined : changeBranch(plan, opts.stackedOn);
+  if (blocker !== undefined) {
+    const invalidBlocker = yield* validateBranchName(blocker, opts.cwd, run);
+    if (invalidBlocker !== null) {
+      return refuse(invalidBlocker);
     }
   }
   const fetches = opts.fetches !== false;
   const base =
-    opts.stackedOn === undefined
+    blocker === undefined
       ? yield* baseFor(branch, opts.cwd, run, {
           reviewed: asked.reviewed,
           fetches,
           onto: ontoOf(opts) ?? opts.target ?? null,
         })
-      : yield* stackedBase(branch, changeBranch(plan, opts.stackedOn), opts.cwd, run, fetches);
+      : yield* stackedBase(branch, blocker, opts.cwd, run, fetches);
   if (base.refused !== undefined) {
     return refuse(base.refused);
   }
@@ -355,7 +397,11 @@ const baseFor = Effect.fn("worktree.baseFor")(function* (
       return { base: branch };
     }
     if (opts.fetches) {
-      yield* run("git", ["fetch", "origin", branch], cwd);
+      yield* run(
+        "git",
+        ["fetch", "--", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+        cwd,
+      );
     }
     if ((yield* exists(`origin/${branch}`)).code === 0) {
       return { base: `origin/${branch}` };
@@ -383,7 +429,11 @@ const stackedBase = Effect.fn("worktree.stackedBase")(function* (
     return { base: `origin/${branch}` };
   }
   if (fetches) {
-    yield* run("git", ["fetch", "origin", blocker], cwd);
+    yield* run(
+      "git",
+      ["fetch", "--", "origin", `+refs/heads/${blocker}:refs/remotes/origin/${blocker}`],
+      cwd,
+    );
   }
   if ((yield* exists(`origin/${blocker}`)).code === 0) {
     return { base: `origin/${blocker}` };
@@ -669,7 +719,14 @@ const gitCheckout = Effect.fn("worktree.gitCheckout")(function* (opts: {
     return { refused: `${opts.cwd} is not a git checkout` };
   }
   // WARNING: git lists a checkout before it is filled, so even a listed slot waits for the lock.
-  const first = path.join(opts.worktrees, path.basename(listing.repo), ...branchPath(branch));
+  const first = containedUnder(
+    path,
+    opts.worktrees,
+    path.join(opts.worktrees, path.basename(listing.repo), ...branchPath(branch)),
+  );
+  if (first === null) {
+    return { refused: `worktree path for ${branch} escapes ${opts.worktrees}` };
+  }
   return yield* withLock(
     destinationLock(opts.stateDir, first),
     Effect.succeed({ refused: `${first} is being checked out by another Run starting now` }),
@@ -754,16 +811,16 @@ const cutBranchCheckout = Effect.fn("worktree.cutBranchCheckout")(function* (opt
     }
     start = Str.trim(resolved.stdout);
     // WARNING: git branch, not worktree add -b: -b fails the same whether or not it made the branch.
-    const made = yield* run("git", ["branch", branch, start], opts.repo);
+    const made = yield* run("git", ["branch", "--", branch, start], opts.repo);
     if (made.code !== 0) {
       return { refused: whatItSaid(made) || `git would not make ${branch}` };
     }
     const remoteBase = opts.base;
     if (remoteBase !== undefined && pipe_(remoteBase, Str.startsWith("origin/"))) {
-      yield* run("git", ["branch", "--set-upstream-to", remoteBase, branch], opts.repo);
+      yield* run("git", ["branch", `--set-upstream-to=${remoteBase}`, "--", branch], opts.repo);
     }
   }
-  const added = yield* run("git", ["worktree", "add", at, branch], opts.repo);
+  const added = yield* run("git", ["worktree", "add", "--", at, branch], opts.repo);
   if (added.code !== 0) {
     // WARNING: deleted only while still where it was made, so nobody else's branch goes with it.
     if (!known) {
@@ -878,9 +935,18 @@ const roamingCheckout = Effect.fn("worktree.roamingCheckout")(function* (opts: {
     return { refused: `${opts.cwd} is not a git checkout` };
   }
 
-  const slots = Arr.map(ROAMING_DIRS, (dir) =>
-    path.join(opts.worktrees, path.basename(listing.repo), dir),
-  );
+  const slots: Array<string> = [];
+  for (const dir of ROAMING_DIRS) {
+    const contained = containedUnder(
+      path,
+      opts.worktrees,
+      path.join(opts.worktrees, path.basename(listing.repo), dir),
+    );
+    if (contained === null) {
+      return { refused: `worktree path for ${dir} escapes ${opts.worktrees}` };
+    }
+    slots.push(contained);
+  }
   const at = slots[0]!;
   // WARNING: the look and the claim are one step under the lock, or two starts both find the same slot free.
   return yield* withLock(
@@ -959,7 +1025,7 @@ const claimRoaming = Effect.fn("worktree.claimRoaming")(function* (opts: {
   const passed: Array<{ at: string; kept: string }> = [];
   for (const { at, taken, recorded } of seen) {
     if (taken === null) {
-      const added = yield* run("git", ["worktree", "add", "--detach", at, base], opts.repo);
+      const added = yield* run("git", ["worktree", "add", "--detach", "--", at, base], opts.repo);
       if (added.code !== 0) {
         return { refused: whatItSaid(added) || `git would not add a worktree at ${at}` };
       }
@@ -1299,11 +1365,15 @@ export const checkoutRefusal = Effect.fn("worktree.checkoutRefusal")(function* (
   if (existing !== undefined && (yield* liveCheckout(existing, shell, listing.repo))) {
     return null;
   }
-  const first = path.join(
-    yield* worktreesDirectory(herdr.env),
-    path.basename(listing.repo),
-    ...branchPath(plan.branch),
+  const worktrees = yield* worktreesDirectory(herdr.env);
+  const first = containedUnder(
+    path,
+    worktrees,
+    path.join(worktrees, path.basename(listing.repo), ...branchPath(plan.branch)),
   );
+  if (first === null) {
+    return `no worktree for ${plan.branch}: worktree path for ${plan.branch} escapes ${worktrees}`;
+  }
   const slot = yield* freeSlot({ ...opts, repo: listing.repo, first, listing });
   return slot.at === null ? `no worktree for ${plan.branch}: ${slot.refused}` : null;
 });
@@ -1952,7 +2022,7 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
     removed: false,
   });
   // WARNING: never --force: git's own refusal to drop a dirty or unmerged checkout is the guard.
-  const dropped = yield* opts.run("git", ["worktree", "remove", worktree.path], opts.repo);
+  const dropped = yield* opts.run("git", ["worktree", "remove", "--", worktree.path], opts.repo);
   if (dropped.code !== 0) {
     return kept(whatItSaid(dropped) || "git would not remove it");
   }
@@ -1970,7 +2040,7 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
   const deleted =
     worktree.branch === ""
       ? { code: 0, stdout: "" }
-      : yield* opts.run("git", ["branch", "-d", worktree.branch], opts.repo);
+      : yield* opts.run("git", ["branch", "-d", "--", worktree.branch], opts.repo);
   const why =
     deleted.code === 0
       ? opts.why
@@ -2103,14 +2173,21 @@ export const pinnedCheckout = Effect.fn("worktree.pinnedCheckout")(function* (op
   if (now !== opts.head) {
     return { moved: now };
   }
-  const where = path.join(opts.worktrees, path.basename(listing.repo), reviewingDir(opts.runId));
+  const where = containedUnder(
+    path,
+    opts.worktrees,
+    path.join(opts.worktrees, path.basename(listing.repo), reviewingDir(opts.runId)),
+  );
+  if (where === null) {
+    return { refused: `worktree path for ${opts.runId} escapes ${opts.worktrees}` };
+  }
   const there = yield* fs.exists(where).pipe(Effect.orElseSucceed(() => false));
   const steps: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = there
     ? [
         [where, ["checkout", "--quiet", "--detach", "--force", opts.head]],
         [where, ["clean", "-fdq"]],
       ]
-    : [[listing.repo, ["worktree", "add", "--quiet", "--detach", where, opts.head]]];
+    : [[listing.repo, ["worktree", "add", "--quiet", "--detach", "--", where, opts.head]]];
   for (const [cwd, args] of steps) {
     const done = yield* run("git", [...args], cwd);
     if (done.code !== 0) {

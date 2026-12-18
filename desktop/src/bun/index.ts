@@ -176,6 +176,7 @@ import { flockInSyncSaid, inSync } from "../shared/in-sync";
 import { inTerminal, launched, terminalRpcs } from "./terminal";
 import {
   addedOnceTested,
+  addMachineHandler,
   addToCore,
   doctorOn,
   NOT_STARTED,
@@ -1236,19 +1237,15 @@ const main = Effect.gen(function* () {
         yield* onboardAs(job, route, NOT_STARTED, skip);
         return job;
       }),
-    addMachine: ({ target, label }) =>
-      Effect.gen(function* () {
-        if (Arr.some([target, label], (one) => Str.trim(one) === "")) {
-          return yield* new ActionFailed({ reason: "a Machine needs an SSH target and a label" });
-        }
-        const [to, as] = [Str.trim(target), Str.trim(label)];
-        const job = yield* uuid;
+    addMachine: addMachineHandler({
+      uuid,
+      start: (to, as, job) => {
         const machine: KnownMachine = { profile: as, name: as, target: to, route: "ssh" };
-        yield* addedOnceTested({ collie, label: as, target: to }, tell(job, machine), (tested) =>
+        return addedOnceTested({ collie, label: as, target: to }, tell(job, machine), (tested) =>
           addToCoreAs(job, to, as, tested),
-        ).pipe(Effect.provide(BunServices.layer), Effect.forkIn(scope));
-        return job;
-      }),
+        ).pipe(Effect.provide(BunServices.layer), Effect.forkIn(scope), Effect.asVoid);
+      },
+    }),
     sshHosts: () =>
       sshHosts(
         homedir(),

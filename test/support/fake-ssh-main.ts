@@ -198,6 +198,9 @@ const main = Effect.gen(function* () {
       isMaster = true;
     } else if (word === "-T" || word === "-N") {
       continue;
+    } else if (word === "--") {
+      at++;
+      break;
     } else {
       break;
     }

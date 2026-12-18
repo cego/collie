@@ -587,6 +587,36 @@ export type Escalate = typeof Escalate.Type;
 export const decodeEscalation = Schema.decodeUnknownOption(Escalate, { onExcessProperty: "error" });
 export type ActionKind = Action["kind"];
 
+export const RUN_AGENT_ALLOWED_ACTIONS: ReadonlySet<ActionKind> = new Set([
+  "deliver",
+  "start",
+  "take_offer",
+  "followup",
+  "answer",
+  "resume",
+  "hold",
+  "release",
+  "stop",
+  "update_intent",
+  "withdraw_note",
+  "set_finding",
+  "navigate",
+  "clear_override",
+  "task_edit_spec",
+  "task_start",
+  "task_adopt_plan",
+  "criterion_tick",
+  "task_post",
+  "task_decision",
+  "task_challenge",
+  "task_resolve",
+  "task_chat",
+  "task_follow",
+  "task_unfollow",
+  "ask_human",
+  "none",
+]);
+
 const KINDS: ReadonlySet<unknown> = new Set(
   Arr.map(ActionSchema.members, ({ fields }) => fields.kind.literal),
 );

@@ -44,12 +44,10 @@ test("an undo reverses only the state the Manager left: a hold, a stop, a Schedu
         expect((yield* proposeAs(human, daily, "h-a1")).ok).toBe(true);
         expect(
           (yield* proposeAs(manager, { kind: "schedule_pause", name: "daily" }, "m-p1")).ok,
+        ).toBe(false);
+        expect(
+          (yield* proposeAs(human, { kind: "schedule_remove", name: "daily" }, "h-rm1")).ok,
         ).toBe(true);
-        const paused = yield* newest(human, project);
-        expect(paused?.undo?.label).toBe("Resume the Schedule");
-        yield* proposeAs(human, { kind: "schedule_resume", name: "daily" }, "h-re2");
-        yield* proposeAs(human, { kind: "schedule_pause", name: "daily" }, "h-p1");
-        expect((yield* undo(paused?.id, "u-3"))?.state).toBe("failed");
 
         yield* actAs(human, { kind: "project_star", project }, "h-s1");
         yield* actAs(manager, { kind: "project_unstar", project }, "m-u1");

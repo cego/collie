@@ -352,15 +352,7 @@ test("an undo reverses only what the Manager changed, and nothing once it has ch
           cron: "0 7 * * *",
           start: { workflow: "attended", workspace: world.project, inputs: { work: "refunds" } },
         };
-        expect((yield* proposeAs(manager, daily, "m-a1")).ok).toBe(true);
-        const added = yield* newest(human, project);
-        expect(added?.undo?.action).toMatchObject({ kind: "schedule_remove", name: "daily" });
-        yield* proposeAs(human, { kind: "schedule_remove", name: "daily" }, "h-r1");
-        yield* proposeAs(human, { ...daily, cron: "0 22 * * *" }, "h-a1");
-        expect((yield* undo(added?.id, "u-2"))?.state).toBe("failed");
-        expect(
-          (yield* proposeAs(human, { kind: "schedule_remove", name: "daily" }, "h-r2")).ok,
-        ).toBe(true);
+        expect((yield* proposeAs(manager, daily, "m-a1")).ok).toBe(false);
 
         const other =
           (yield* actAs(

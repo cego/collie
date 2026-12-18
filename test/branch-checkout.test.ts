@@ -284,7 +284,7 @@ const gitThat = Effect.fn("branchCheckoutTest.gitThat")(function* (
   yield* bin.add("git", `${before(real)}\nexec "${real}" "$@"`);
 });
 
-const takesTheSlot = `if [ "$1" = worktree ] && [ "$2" = add ]; then mkdir -p "$3" && echo theirs > "$3/file"; fi`;
+const takesTheSlot = `if [ "$1" = worktree ] && [ "$2" = add ]; then dir="$3"; [ "$dir" = -- ] && dir="$4"; mkdir -p "$dir" && echo theirs > "$dir/file"; fi`;
 const somebodyTakesTheSlot = () => gitThat(() => takesTheSlot);
 
 test("a cut that fails after the look leaves no branch it made", () =>

@@ -421,7 +421,9 @@ export const register = (share: number) => {
           COLLIE_RUN: other.runId,
           COLLIE_AGENT: other.agent,
         });
-        expect(fromOtherRun.envelope.error?.message).toContain('"go" was superseded');
+        expect(fromOtherRun.envelope.error?.message).toContain(
+          `a Run agent may only answer its own Run (${other.runId})`,
+        );
         expect(rowOf(yield* waitingOf(at), "go")).toMatchObject({ answer: null });
         expect(rowOf(yield* waitingOf(at), "go")?.superseded ?? null).not.toBeNull();
 
