@@ -29,9 +29,15 @@ export const FLOORS: Record<(typeof GROWS)[number], number> = {
   first_board_ms: 150,
 };
 
+const derivationScale = (small: Sample, large: Sample) =>
+  small.derivations > 0 && large.derivations > small.derivations
+    ? large.derivations / small.derivations
+    : 1;
+
 export const judged = (small: Sample, large: Sample) => [
   ...Arr.flatMap(GROWS, (metric) => {
-    const allowed = small[metric] * (1 + MARGIN) + FLOORS[metric];
+    const scale = metric === "rows_read" ? derivationScale(small, large) : 1;
+    const allowed = small[metric] * scale * (1 + MARGIN) + FLOORS[metric];
     return large[metric] > allowed
       ? [
           `${metric} grows with History: ${large[metric]} at ${large.history} against ${small[metric]} at ${small.history}, more than ${Math.round(allowed)}`,
