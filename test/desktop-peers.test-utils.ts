@@ -211,7 +211,7 @@ export const register = (share: number) => {
             const locally = yield* local.asked;
             expect(
               Arr.filter(locally, (line) =>
-                pipe_(line, Str.endsWith("machine connect second --target mk@second")),
+                pipe_(line, Str.endsWith("machine connect --target=mk@second -- second")),
               ),
             ).toHaveLength(1);
             expect(
@@ -342,7 +342,7 @@ export const register = (share: number) => {
             });
             yield* Effect.scoped(route.forward(yield* freePort));
             expect(yield* local.asked).toEqual([
-              "control= --json machine connect second --target mk@second",
+              "control= --json machine connect --target=mk@second -- second",
             ]);
           }),
         ["attended.workflow.ts"],

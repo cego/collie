@@ -4,7 +4,7 @@ import * as Arr from "effect/Array";
 import { Clock, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect";
 import { CommandLine } from "effect/process";
 import { verifiedRunner as sharedVerifiedRunner } from "../../../src/releases";
-import { SETTLED } from "../shared/flock";
+import { ActionFailed, SETTLED } from "../shared/flock";
 import type { OnboardRun, OnboardStep, Skippable } from "../shared/flock";
 import { riderArgv } from "../../../src/ssh-argv";
 import { collieSaid, machineConnect, spawned } from "./machine";
@@ -489,4 +489,27 @@ export const addedOnceTested = <E, R>(
 
 // WARNING: via rides the SSH connection onboarding opened; the release placed there must carry hc.
 export const addToCore = (collie: ReadonlyArray<string>, label: string, target: string) =>
-  collieSaid(collie, ["machine", "add", label, "--target", target]).pipe(Effect.asVoid);
+  collieSaid(collie, ["machine", "add", `--target=${target}`, "--", label]).pipe(Effect.asVoid);
+
+const MACHINE_INVALID_CHARS = /[\x00-\x1f\x7f\s]/;
+
+const invalidMachineField = (value: string) =>
+  value === "" || Str.startsWith("-")(value) || MACHINE_INVALID_CHARS.test(value);
+
+export const addMachineHandler =
+  <E, R>(opts: {
+    readonly uuid: Effect.Effect<string, E, R>;
+    readonly start: (to: string, as: string, job: string) => Effect.Effect<void, E, R>;
+  }) =>
+  ({ target, label }: { readonly target: string; readonly label: string }) =>
+    Effect.gen(function* () {
+      if (invalidMachineField(target) || invalidMachineField(label)) {
+        return yield* new ActionFailed({
+          reason:
+            "a Machine's SSH target and label must be non-empty, cannot start with '-', and cannot contain whitespace or control characters",
+        });
+      }
+      const job = yield* opts.uuid;
+      yield* opts.start(target, label, job);
+      return job;
+    });

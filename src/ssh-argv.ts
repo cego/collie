@@ -75,4 +75,4 @@ export const muxArgv = (
   verb: Verb,
   destination: string,
   ...forward: ReadonlyArray<string>
-) => [ssh, "-F", "/dev/null", "-S", path, "-O", verb, ...forward, destination];
+) => [ssh, "-F", "/dev/null", "-S", path, "-O", verb, ...forward, "--", destination];

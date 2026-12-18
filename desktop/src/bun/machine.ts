@@ -551,9 +551,9 @@ export const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
     "--json",
     "machine",
     "connect",
+    `--target=${machine.target}`,
+    "--",
     machine.label,
-    "--target",
-    machine.target,
   ];
   const child = yield* spawned(() =>
     Bun.spawn(command, {

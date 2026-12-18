@@ -45,7 +45,7 @@ export const fixtureBinary = (kind: "ssh" | "codex") =>
 
 export const gitWorktreeCases = (repo: string) =>
   `  "worktree list --porcelain") printf 'worktree %s\\nbranch refs/heads/master\\n' "${repo}" ;;
-  "worktree add"*) mkdir -p "$3" && printf 'gitdir: %s/.gitdir\\n' "$3" > "$3/.git" ;;`;
+  "worktree add"*) for a in "$@"; do case "$a" in /*) mkdir -p "$a" && printf 'gitdir: %s/.gitdir\\n' "$a" > "$a/.git"; break ;; esac; done ;;`;
 
 export const loggedGit = (dir: string, log: string) =>
   Effect.gen(function* () {
