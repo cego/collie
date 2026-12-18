@@ -940,6 +940,7 @@ export default defineWorkflow({
           yield* until(
             () => client.run({ runId: original.runId }),
             (view) => view?.status.status === "complete",
+            world.state,
           );
           const { runId } = yield* client.start({
             project: checkout,
@@ -953,9 +954,12 @@ export default defineWorkflow({
             (view) =>
               view?.status.status === "complete" ||
               view?.status.status === "failed" ||
+              (view?.parked ?? null) !== null ||
               (view?.waiting.length ?? 0) > 0,
+            world.state,
           );
           expect(waiting?.status.status === "failed" ? waiting.status.reason : "").toBe("");
+          expect(waiting?.parked ?? null).toBeNull();
           const next = Option.getOrUndefined(
             Arr.findFirst(waiting?.waiting ?? [], (one) => one.name === "next"),
           );
@@ -969,15 +973,18 @@ export default defineWorkflow({
           yield* until(
             () => client.run({ runId }),
             (view) => view?.status.status === "complete",
+            world.state,
           );
           const openCard = yield* until(
             () => cardOf(door, runId),
             (card) => (card?.mr ?? null) !== null,
+            world.state,
           );
           expect(openCard?.runs).toEqual(expect.arrayContaining([original.runId, runId]));
           const offered = yield* until(
             () => shipping(client, runId),
             (seen) => seen.merge === true,
+            world.state,
           );
           expect(offered).toEqual({
             release: false,
