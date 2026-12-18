@@ -13,6 +13,7 @@ import {
   baselinesOwed,
   checkGapsOf,
   checkProof,
+  containerRegistryAuthError,
   evidenceGapsOf,
   findingKey,
   findingsIn,
@@ -265,6 +266,19 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
         reviewable: reviewGapsOf(asked),
       };
     });
+    const parkRegistryAuth = (name: string, ran: Verification) =>
+      Effect.gen(function* () {
+        const auth = containerRegistryAuthError(ran);
+        if (auth === null) {
+          return;
+        }
+        const where = auth.registry === null ? "container registry" : auth.registry;
+        const why = `Check ${name} failed container registry authentication for ${where}: run ${auth.fix}, then resume ${runId}.`;
+        yield* host.record(runId, why);
+        yield* stepFailed(why);
+        yield* host.parked(runId, why, "login-missing");
+        return yield* Workflow.suspend(yield* WorkflowInstance);
+      });
     const gapsNow = Effect.fn("deliver.gapsNow")(function* (
       why: {
         readonly pass: "gate" | "recheck" | "fix";
@@ -302,6 +316,8 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
             const ran = yield* host.verify({ runId, name: spec.name, cwd, ...why });
             if (ran.result === "pass") {
               now.push(spec.name);
+            } else {
+              yield* parkRegistryAuth(spec.name, ran);
             }
           }
           const { final } = yield* host.evidence(runId, cwd);
@@ -475,6 +491,9 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
                     ? yield* host.verify({ runId, name: spec.name, cwd, pass: "recheck" })
                     : proof.last;
                 if (relied !== undefined) {
+                  if (relied.result !== "pass") {
+                    yield* parkRegistryAuth(spec.name, relied);
+                  }
                   yield* host.record(
                     runId,
                     `proof: ${spec.name} relies on verification ${relied.id}`,

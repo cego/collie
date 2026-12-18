@@ -603,6 +603,13 @@ is left.
 **One board per Herd**, drawn by [Desktop](#collie-desktop) and printed as plain text by `collie board`
 ([ADR-0009](adr/0009-the-collie-tab-is-the-herds.md)). The host keeps one core terminal in the Herd's own directory, `collie-chat`, which holds [native chat](#talking-to-collie-about-a-herd); it starts it when it starts and once more, under the same name, whenever it ends. No workspace layout is needed.
 
+When any Machine reports a broken or absent Connection, Desktop draws a persistent Connection alert
+banner above every page, including an open Run record. Each row names the Connection, the affected
+Machines, the cause and the fix, with an action that opens **Settings → Connections** focused on
+that Connection; the **Settings** row in the sidebar is marked while alerts are active. Both go as
+soon as every Machine's alert list is empty or the Machine is removed. `collie board` prints a
+compact alert strip above the board with the same Connection, cause and fix.
+
 One core session is one **Herd**, and one Herd has one board: two boards would be two
 views disagreeing about the same Runs. There is no per-workspace board and no view to
 switch to: one workspace's work is its own cards on this one, and the search is what narrows
@@ -2554,7 +2561,7 @@ that Machine skips it too.
 
 ### Connections
 
-**Settings → Connections** shows GitLab, GitHub, Linear, Helle and Slack.
+**Settings → Connections** shows GitLab, GitHub, Linear, Helle, Slack and Docker.
 Each card names its account and the Machines that can reach it. The nav counts cards that need you.
 **Details** lists each Machine's reading and fix, plus the workflows that declare the Connection.
 The **With it** and **Without it** text comes from those declarations; a **needs** row says **Does not start**.
@@ -2575,6 +2582,23 @@ Linear's **Set up on <machine>** onboards that Machine, adds its missing MCP, an
 It restores a previously skipped Linear step while preserving the Machine's other skipped steps.
 The card shows each Machine's remembered team read-only. Renovate asks through Linear when that answer is unset.
 Helle's **Connect** opens the existing paste flow.
+
+Docker has no Connect button: each Machine reads its own registry logins from `~/.docker/config.json`
+(or `DOCKER_CONFIG`), and **Details** shows per-Machine registry status. Where a login is missing or
+expired, run `docker login <host>` there and refresh Connections. The host reads the file
+without the Docker daemon or the network: a login whose password is a JWT, such as a 7-day
+SSO-backed registry CLI password, reads **broken** once its `exp` has passed, naming each
+expired registry, when it expired, and `docker login <host>`, so it is found on the host's
+5-minute check before a Run pulls an image. A credential store or helper is listed and
+trusted, since its secret is not in the file. No password or token is ever shown.
+
+A check a Run runs that fails because a container registry refused its login (`unauthorized`,
+`authentication required`, `no basic auth credentials`, `Go to … to get your CLI password`
+and the like, from Docker or another container tool) raises a Docker
+[Connection alert](#connection-alerts) naming the registry. In `release`, `tune-up` and the
+delivering Workflows the Run parks at once as `login-missing`, spending no fix round and
+starting no Heal: run `docker login <host>` on that Machine and resume it, and the checks run
+again.
 
 What only you can give is asked once, in **Connections**, and
 never pasted on a command line. Desktop keeps the Flock's credentials in a file of Desktop's own,
@@ -2610,6 +2634,14 @@ make a new one on the new host's page and save it. The GitLab host is given to e
 Machine but never taken from one: an edit of `gitlab_host` on a Machine stays that
 Machine's.
 
+A Machine whose glab login is OAuth2 (glab records an `oauth2_expiry_date`) is renewed by its
+host, without Desktop, every 5 minutes once 30 minutes or less are left, with glab's own
+refresh. A token given in the environment (`GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`,
+`OAUTH_TOKEN`) or a personal access token is never renewed by Collie; when one expires or is
+revoked, the host's check or the first forge call refused after its retry raises a
+[Connection alert](#connection-alerts) with the login command. GitHub works the same way
+without renewal.
+
 #### Slack
 
 **Slack** is you, signed in to Slack as yourself. Everything Collie posts in Slack, a
@@ -2626,27 +2658,42 @@ you, read messages, search, and react as you. It requests `chat:write`, `channel
 `search:read`, with no bot scopes. Slack sends you back to `http://localhost:47328/slack/callback`, where
 Desktop listens for five minutes, for that one sign-in. A cancelled sign-in, an answer for
 another sign-in, a grant without `chat:write`, a bot token, or a token Slack says is someone
-else's keeps nothing. Desktop then keeps the grant with its other credentials and gives
-every Machine its `slack-user.env`; an unreachable Machine gets it when it connects. The
+else's keeps nothing. Desktop then keeps the grant with its other credentials and hands the
+whole grant, refresh token included, to every Machine's host, which keeps it as
+`slack-user-grant.json` and writes `slack-user.env` from it; an unreachable Machine gets it
+when it connects. An older host without that call is given `slack-user.env` alone. The
 card reads **Posts as** you **in** your workspace. A grant missing these scopes asks you to
 **sign in again** in Connections. Renewing an older grant cannot add permissions.
 
-Each Machine reads it from `$XDG_CONFIG_HOME/collie/slack-user.env` (`~/.config/collie/slack-user.env` by default), readable by its owner alone.
-The file holds `SLACK_USER_TOKEN` (`xoxp-…`, or `xoxe.xoxp-…` when it rotates), `SLACK_USER_ID`, `SLACK_TEAM_ID`, and `SLACK_USER_SCOPES`.
+Each Machine reads `slack-user-grant.json` first and falls back to `slack-user.env`, both in `$XDG_CONFIG_HOME/collie/` (`~/.config/collie/` by default) and readable by their owner alone.
+`slack-user.env` holds `SLACK_USER_TOKEN` (`xoxp-…`, or `xoxe.xoxp-…` when it rotates), `SLACK_USER_ID`, `SLACK_TEAM_ID`, and `SLACK_USER_SCOPES`.
 Before it counts, the host asks Slack's `auth.test` who the token belongs to. Each Machine reads one of these:
 
-- **absent**: there is no file. A Machine without it is still healthy in `collie doctor`.
+- **absent**: there is neither file, or the grant records a sign-out. A Machine without it is still healthy in `collie doctor`.
   Where an older Collie left a bot token (`slack.env`, or `SLACK_BOT_TOKEN` in the host's
   environment), the reading says Collie no longer posts with it, and to sign in to Slack.
 - **ok**: Slack names the same user and team as the file, and the token is not a bot's. The card reads, for example, **Posts as sam in Example Co**.
-- **broken**: Slack refused the token (such as `token_expired` or `invalid_auth`), or the token belongs to another user or team, or it is a bot's. The reading says which, and the fix is to open Desktop to renew Slack, or sign in again.
+- **broken**: Slack refused the token (such as `token_expired` or `invalid_auth`), or the token belongs to another user or team, or it is a bot's. An expired token is renewed once first, so this reading means renewal did not help. The reading says which, and the fix is to sign in again to Slack in Desktop Settings › Connections.
 
 Desktop never offers to copy it from another Machine.
 
-Desktop renews the access token when it starts and in its last hour, and gives the new one
-to every Machine. A renewal Slack refuses keeps the old grant, and the card reads **Slack
-sign-in expired: sign in again**. **Sign out** forgets the grant and removes
-`slack-user.env` from every Machine, including one that reconnects later.
+Each Machine's host renews the access token, whether or not Desktop is open. It checks
+every 5 minutes, starting when the host starts. Of the paired Machines that are live, the one
+with the smallest installation id renews when an hour or less is left; the others wait until
+25 minutes are left, so the first one's renewal normally reaches them before they need it.
+A token found expired when it is used, such as after the Machine slept, is renewed then,
+once, before the call fails. Every renewal goes to every live paired Machine, and two
+Machines that connect again exchange grants and keep the newer one: a later sign-in beats an
+earlier one, and within one sign-in the later renewal wins. When Slack refuses a refresh token
+because another Machine already used it, the host asks the live Machines for a newer grant
+and takes it instead of reporting Slack broken. Desktop no longer renews in the background:
+before it lists your channels or gives a Machine its sign-in, it takes any newer grant a
+Machine holds, so reconnecting never puts back an older one.
+
+**Sign out** forgets the grant and tells every Machine, which keeps a dated sign-out in its
+place and removes `slack-user.env`. The sign-out spreads to paired Machines like a renewal,
+so a Machine that wakes later with the old grant does not bring it back, and it raises no
+[Connection alert](#connection-alerts).
 
 **Moving from the bot.** An older Collie posted notifications with a bot token you pasted
 or gave as `SLACK_BOT_TOKEN`. Nothing reads it any more: until you sign in, Slack reads
@@ -2683,15 +2730,48 @@ An empty destination or a Slack Connection that is not working sends nothing.
 Each event is attempted once, including across host restarts; failed attempts are logged and do not fail the Run.
 Toasts continue independently of Slack.
 
-The limits: an access token lasts 12 hours and is renewed only while Desktop runs, so a
-Machine whose token expired while Desktop was closed reads **broken** until Desktop next
-opens. A refresh token lasts 30 days; after a longer absence, sign in again.
+The limits: an access token lasts 12 hours. A Machine that only has `slack-user.env`, from an
+older Desktop or host, has no refresh token and cannot renew until you sign in again or a paired
+Machine gives it a grant. A refresh token lasts 30 days; if no Machine renewed for longer,
+sign in again.
 The app has no event subscriptions, Socket Mode or hosted relay; its one sign-in callback
 is on this computer. Talking to Collie in Slack is not built.
 
 Whoever owns the shared Collie app keeps PKCE on (`oauth_config.pkce_enabled`), the
 redirect URL `http://localhost:47328/slack/callback`, and the three user scopes. Turning PKCE
 on is one-way: it marks the app a public client, and only Slack support can turn it off.
+
+#### Connection alerts
+
+Each host checks all six Connections every 5 minutes, starting when it starts, and hears
+at once from whatever meets a broken login: a Slack post, reaction or approval share, a forge
+call still refused after its retry, a Helle claim, holder or release call answered 401 or
+403, a Workflow reading a Connection, and a check refused by a container registry. A
+[Connection alert](../CONTEXT.md) is raised when a Connection is:
+
+- **broken** because of its login, token, scope or configuration: at once, including a login
+  that expired while the host was stopped;
+- **broken** because the service did not answer or the network failed: only on the second
+  check in a row, so one dropped connection on waking raises nothing;
+- **absent** after it read `ok` on that Machine, or when something tried to use it, such as a
+  notification with `slack.notification_channel` set and no Slack sign-in.
+
+A Connection you never set up raises nothing, and neither does signing out of Slack. A Slack
+message Collie could not find for a review (**no Slack message found**, **2 messages mention
+it**) is not a broken login and raises nothing.
+
+An alert is seen everywhere at once: the banner above every Desktop page and the mark on
+**Settings** (see [The control plane](#the-control-plane)), `collie board`'s alert strip, one
+OS notification per episode with the request sound (`connection-broken`, which you can turn
+off under **Notifications**), and a `decision` item in every live Herd's News, so native chat
+and the Flock chat tell you. Each names the Connection, the cause and the fix; Desktop's banner
+and OS notifications also name the Machine. An alert about Slack is never posted to Slack.
+
+There is nothing to dismiss. As soon as the Connection reads `ok` again — renewed, given a
+newer grant by a paired Machine, or logged in again by you — the banner, mark and strip go and
+its unread News is superseded. Refreshing **Connections** or `collie connections` reads it at
+once rather than at the next check. If it breaks again later, that is a new alert, notified
+again.
 
 ### Settings
 
@@ -2704,7 +2784,7 @@ scope's rule once:
   **Board**, **Chat** and **Notifications**. Agents is split into **Who does the work**,
   **What agents may do**, **Context and patience**, and **Advanced**, which is collapsed and
   holds `models.<harness>`, `agent_profile` and `claude_subagents`. Runs keeps **Release
-  approvals** apart. Notifications groups its ten switches by kind, **Needs you**,
+  approvals** apart. Notifications groups its eleven switches by kind, **Needs you**,
   **Outcomes** and **Collie acted for you**, each group with a switch that turns all of it,
   above **Post notifications to**. Chat holds
   the Flock chat's **Machine rule** (`machine_rule`) and **Flock chat speaks first**
@@ -4785,13 +4865,17 @@ after its repair), gets a parked run moving through a Heal before it needed you
 (`mr-opened`); when a card is something you could go and try (`slice-ready`); and when
 Collie corrects a run's drift by itself (`correction-sent`) or gives up on it
 (`drift-unresolved`) — each once per run and thing, however often the work is replayed or
-its host restarts Its title is the repository and what the task is called —
+its host restarts. Its title is the repository and what the task is called —
 `collie · Offer banner fix finished` — or the run's id where it belongs to no task.
+When a Machine's Connection login expires, breaks or disappears (`connection-broken`), the
+host raises one per [Connection alert](#connection-alerts) episode instead, titled by the
+Connection, such as `Slack Connection broken`, with the detail and the fix as its body.
 The host sends each toast to every Desktop connected to it, over a paired link too, and
 Desktop shows it as an OS notification whose body starts with the Machine and the Run
-(`vm-mk · run-1a2b3c4d`). Clicking it does nothing: the shell reports no click. With no
-Desktop connected the toast is dropped, not kept for one that connects later; Slack, where
-it is set up, still gets it.
+(`vm-mk · run-1a2b3c4d`), or the Machine alone when no Run raised it. Clicking it does
+nothing: the shell reports no click. With no Desktop connected the toast is dropped, not kept
+for one that connects later; Slack, where it is set up, still gets a Run's toast, except one
+about the Slack Connection. A Connection alert's toast goes to Desktop only.
 
 `max_iterations`, `handoff_timeout_ms` and `quiet_ms` are still read and shown under
 Settings, but a run of a workflow module consults none of them: `implement` carries its own

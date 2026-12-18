@@ -20,6 +20,7 @@ import {
   WorkflowError,
   agentWork,
   ask,
+  containerRegistryAuthError,
   contentOf,
   defineWorkflow,
   forecast,
@@ -757,7 +758,10 @@ const runRelease =
       const park = (reason: string, cause: ParkCause = "release-failed") =>
         Effect.gen(function* () {
           const why =
-            cause === "target-red" || cause === "target-conflict" || cause === "forge-unavailable"
+            cause === "target-red" ||
+            cause === "target-conflict" ||
+            cause === "forge-unavailable" ||
+            cause === "login-missing"
               ? reason
               : `${reason}. Repair it, then resume ${runId}.`;
           yield* host.record(runId, why);
@@ -1185,6 +1189,14 @@ const runRelease =
                 if (ran._tag === "Failure") {
                   failed.push(`${spec.name}: ${ran.failure.reason}`);
                 } else if (ran.success.result !== "pass") {
+                  const auth = containerRegistryAuthError(ran.success);
+                  if (auth !== null) {
+                    const where = auth.registry === null ? "container registry" : auth.registry;
+                    return yield* park(
+                      `Check ${spec.name} failed container registry authentication for ${where}: run ${auth.fix}, then resume ${runId}.`,
+                      "login-missing",
+                    );
+                  }
                   failed.push(`${spec.name} failed`);
                 }
               }

@@ -1324,7 +1324,9 @@ collie board
 ```
 
 `collie board` prints the board the host serves
-([ADR-0038](adr/0038-the-host-builds-and-serves-the-board.md)): every Task on this Herd's
+([ADR-0038](adr/0038-the-host-builds-and-serves-the-board.md)): when any Machine has an active
+Connection alert, a compact alert strip sits above the board naming each Connection, its cause
+and fix, and clears itself when the alert list empties; then every Task on this Herd's
 board, in the order Desktop draws them: **Needs you**, **Ready to ship** (only the shipping
 go remains), **Waiting on you** (ended work still owed), **Working** (`active` and `quiet`),
 **Queued** (a Task with no Run yet), and **Finished** (landed), and inside each whatever
@@ -3506,7 +3508,7 @@ collie connections [--json]
 collie --machine vm-mk connections --json
 ```
 
-Read the services this Machine is logged in to: GitLab, GitHub, Linear, Helle and Slack.
+Read the services this Machine is logged in to: GitLab, GitHub, Linear, Helle, Slack and Docker.
 `--machine <name>` asks that paired Machine's host. The same registry serves
 `collie_connections` in chat and the optional Connection lines in `collie doctor`.
 See [Connection](../CONTEXT.md) and
@@ -3528,9 +3530,13 @@ An absent or broken Connection does not fail this command. Failure to reach its 
   Claude uses `.claude.json` and `.mcp.json`, Codex uses `config.toml`, and OpenCode uses
   `opencode.json` or `opencode.jsonc`. Their config-directory environment overrides apply.
 - **Helle:** the existing credentials and `/me` check, with the token owner's user id.
-- **Slack:** the human's own sign-in, which Desktop gives each Machine as `slack-user.env`;
+- **Slack:** the human's own sign-in, which Desktop gives each Machine's host as a grant the
+  host renews and writes to `slack-user.env`;
   Slack's `auth.test` has to name the same user and team, and not a bot. A Machine with only an
   older Collie's bot token reads `absent`, and its fix is to sign in to Slack.
+- **Docker:** registry logins in `~/.docker/config.json` (or `DOCKER_CONFIG`), naming each
+  configured registry and reporting an expired login as `broken` with `docker login <host>` as
+  its fix.
 
 Under `--json`, the envelope is:
 
@@ -3898,8 +3904,8 @@ the fix; it never fails the run, since a laptop just woken is in that state.
 **Host herd**, where a host is running: the Herd it works for, or a `!` warning that
 [it has none](#the-local-workflow-host) and its judgements will be skipped. It never fails the run.
 
-The [Connection registry](#connections) adds optional `gitlab connection` and
-`github connection` lines. An absent login is a note and a broken login is a warning;
+The [Connection registry](#connections) adds optional `gitlab connection`,
+`github connection`, `slack connection` and `docker connection` lines. An absent login is a note and a broken login is a warning;
 neither line fails doctor. The separate forge prerequisite checks above still apply.
 
 Two other Connection lines keep their names. **Helle**, where a loaded

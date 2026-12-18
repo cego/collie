@@ -50,9 +50,9 @@ test("a missing_scope reaction asks for a re-sign-in instead of failing the revi
       fake.refuse("missing_scope", "reactions.add");
       const said = yield* reconcile;
       expect(said).toBe(
-        "Slack missing :eyes:: Slack reactions.add: missing_scope; sign in again in Desktop Settings › Connections",
+        "Slack missing :eyes:: Slack reactions.add: missing_scope; sign in again to Slack in Desktop Settings › Connections",
       );
-      expect(yield* reviewSlackTrouble(file)).toBe(said);
+      expect(yield* reviewSlackTrouble(file)).toBeUndefined();
       expect(fake.reactions()).toEqual([]);
       fake.refuse(null);
       expect(yield* reconcile).toBe("Slack: :eyes:");
@@ -79,7 +79,7 @@ test("a refused reaction names only the reactions Slack lacks, not the ones it h
       yield* reconcile(["eyes"]);
       fake.refuse("token_expired", "reactions.add");
       expect(yield* reconcile(["memo"])).toBe(
-        "Slack missing :memo:: Slack reactions.add: token_expired; sign in again in Desktop Settings › Connections",
+        "Slack missing :memo:: Slack reactions.add: token_expired; sign in again to Slack in Desktop Settings › Connections",
       );
       expect(fake.reactions()).toEqual(["eyes"]);
     }),

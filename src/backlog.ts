@@ -7,7 +7,7 @@ import type { MrState, ProjectBacklog } from "./board-model";
 import { gitlabHostOf } from "./config";
 import type { PluginEnv } from "./env";
 import { forgeOf } from "./forge/forge";
-import { forgeHttpLayer } from "./forge/http";
+import { withForgeHttp } from "./forge/http";
 import { LinearIndex } from "./linear-index";
 import { linearBacklog, linearCredentials, linearIssuesById, linearIssueState } from "./linear";
 import type { LinearIssue } from "./linear";
@@ -101,9 +101,7 @@ export const readIssues = Effect.fn("Backlog.readIssues")(function* (
   if (!here.ok) {
     return { ok: false as const, reason: here.reason };
   }
-  return yield* here.forge
-    .issues(here.project, env.home, shell, numbers)
-    .pipe(Effect.provide(forgeHttpLayer));
+  return yield* here.forge.issues(here.project, env.home, shell, numbers).pipe(withForgeHttp);
 });
 
 const taskOf = Effect.fn("Backlog.taskOf")(function* (
@@ -289,7 +287,7 @@ const judgedWith = Effect.fn("Backlog.judged")(function* (
           },
         ),
       { concurrency: 4 },
-    ).pipe(Effect.provide(forgeHttpLayer)),
+    ).pipe(withForgeHttp),
   );
   return Arr.map(items, (item) => {
     if (item.task === undefined) {

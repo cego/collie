@@ -191,7 +191,7 @@ import {
   giveLinear,
   giveToken,
   giveGithub,
-  giveSlackUser,
+  giveSlackGrantToHost,
   gitlabToken,
   helleOwner,
   linearOwner,
@@ -632,6 +632,17 @@ const main = Effect.gen(function* () {
   });
   const firstFailure = (each: ReadonlyArray<{ readonly failed: string | null }>) =>
     each[0]?.failed ?? null;
+  const doorForProfile = (profile: string) => {
+    const found = Option.getOrUndefined(
+      Arr.findFirst([...doors.values()], (one) => one.machine.profile === profile),
+    );
+    return found === undefined
+      ? undefined
+      : {
+          slackGrant: found.desktop.slackGrant(),
+          setSlackGrant: found.desktop.setSlackGrant,
+        };
+  };
   const given = yield* givenCredentials({
     dir: own,
     keyring,
@@ -639,7 +650,8 @@ const main = Effect.gen(function* () {
       gitlab: (route, text) => Effect.map(giveToken([route], gitlabHost(), text), firstFailure),
       helle: (route, text) => Effect.map(giveHelle([route], helle, text), firstFailure),
       linear: (route, text) => Effect.map(giveLinear([route], linear, text), firstFailure),
-      slack: (route, text) => Effect.map(giveSlackUser([route], text), firstFailure),
+      slack: (route, text) =>
+        giveSlackGrantToHost(route, text, doorForProfile(route.machine.profile), uuid),
     },
     tell: (item) => PubSub.publish(news, item).pipe(Effect.asVoid),
     skipped: (profile) =>
@@ -798,10 +810,16 @@ const main = Effect.gen(function* () {
   const slackUser = yield* slackUserSession({
     keyring,
     give: (text) => given.giveEvery(everyRoute(), "slack", text),
+    pullFromHosts: Effect.suspend(() =>
+      Effect.forEach(
+        [...doors.values()],
+        (door) => door.desktop.slackGrant().pipe(Effect.orElseSucceed(() => null)),
+        { concurrency: "unbounded" },
+      ),
+    ).pipe(Effect.map((all) => Arr.filter(all, (record) => record !== null))),
     retireBot: keyring.forgetSlackBot,
     open: openUrl,
   });
-  yield* slackUser.keepSignedIn.pipe(Effect.forkIn(scope));
   const codes = new Map<string, Queue.Queue<string>>();
   const loginAs = (job: string, route: ShellRoute) =>
     Effect.gen(function* () {
@@ -870,7 +888,7 @@ const main = Effect.gen(function* () {
             door === undefined
               ? Effect.succeed("it isn't connected; it is synced when it connects")
               : definitions.syncOn(settingsOf(door)),
-          give: given.giveLacking(route),
+          give: slackUser.adoptFromHosts.pipe(Effect.andThen(given.giveLacking(route))),
         },
       );
     });
@@ -1137,7 +1155,9 @@ const main = Effect.gen(function* () {
                 door === undefined ? Effect.void : syncOn(settingsOf(door)),
                 door === undefined ? Effect.void : readOwn(door),
                 door === undefined ? Effect.void : definitions.syncOn(settingsOf(door)),
-                route === undefined ? Effect.void : given.giveLacking(route),
+                route === undefined
+                  ? Effect.void
+                  : slackUser.adoptFromHosts.pipe(Effect.andThen(given.giveLacking(route))),
                 route?.pair === undefined
                   ? Effect.void
                   : route.pair.pipe(

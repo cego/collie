@@ -74,13 +74,13 @@ export const make = (world: World) => {
     { mode: 0o755 },
   );
   for (const tool of REFUSED) {
-    writeFileSync(
-      `${world.bin}/${tool}`,
-      `#!/bin/sh\necho "history-size: ${tool} refused" >&2\nexit 1\n`,
-      {
-        mode: 0o755,
-      },
-    );
+    const body =
+      tool === "gh"
+        ? `#!/bin/sh\n[ "$1" = auth ] && echo "You are not logged into any GitHub hosts." >&2\nexit 1\n`
+        : `#!/bin/sh\necho "history-size: ${tool} refused" >&2\nexit 1\n`;
+    writeFileSync(`${world.bin}/${tool}`, body, {
+      mode: 0o755,
+    });
   }
   copyFileSync(
     `${root}bench/history-size/workflows/bench-live.workflow.ts`,

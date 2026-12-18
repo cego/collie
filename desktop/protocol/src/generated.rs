@@ -15,6 +15,7 @@ pub enum FlockItem {
     Routed(Routed),
     Removed(Removed),
     Routes(Routes),
+    ConnectionAlerts(ConnectionAlerts),
     Onboarding(Onboarding),
     Doctored(Doctored),
     Synced(Synced),
@@ -1370,6 +1371,55 @@ pub struct Routes {
 pub enum RoutesTag {
     #[serde(rename = "Routes")]
     Routes,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionAlerts {
+    #[serde(rename = "_tag")]
+    pub tag: ConnectionAlertsTag,
+    pub machine: LostMachine,
+    pub alerts: Vec<ConnectionAlert>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ConnectionAlertsTag {
+    #[serde(rename = "ConnectionAlerts")]
+    ConnectionAlerts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionAlert {
+    pub id: Id,
+    pub state: ConnectionAlertState,
+    pub detail: String,
+    pub fix: String,
+    pub since: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Id {
+    #[serde(rename = "gitlab")]
+    Gitlab,
+    #[serde(rename = "github")]
+    Github,
+    #[serde(rename = "linear")]
+    Linear,
+    #[serde(rename = "helle")]
+    Helle,
+    #[serde(rename = "slack")]
+    Slack,
+    #[serde(rename = "docker")]
+    Docker,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ConnectionAlertState {
+    #[serde(rename = "broken")]
+    Broken,
+    #[serde(rename = "absent")]
+    Absent,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4901,20 +4951,6 @@ pub struct ConnectionReadingsSuccessItem {
 pub struct Connection {
     pub id: Id,
     pub reading: ConnectionReading,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Id {
-    #[serde(rename = "gitlab")]
-    Gitlab,
-    #[serde(rename = "github")]
-    Github,
-    #[serde(rename = "linear")]
-    Linear,
-    #[serde(rename = "helle")]
-    Helle,
-    #[serde(rename = "slack")]
-    Slack,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

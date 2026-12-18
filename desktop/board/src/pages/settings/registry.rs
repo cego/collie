@@ -64,7 +64,7 @@ fn harness_title(harness: &str) -> &'static str {
     }
 }
 
-const NOTIFICATIONS: [(&str, &str, &str); 10] = [
+const NOTIFICATIONS: [(&str, &str, &str); 11] = [
     (
         "needs-you",
         "A Run needs you",
@@ -106,6 +106,11 @@ const NOTIFICATIONS: [(&str, &str, &str); 10] = [
         "intent-changed",
         "The Intent changed",
         "a Run is given a new Intent",
+    ),
+    (
+        "connection-broken",
+        "A Connection broke",
+        "a Connection's login expires, breaks, or disappears",
     ),
 ];
 

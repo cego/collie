@@ -48,7 +48,9 @@ export { FindingDisposition, ReviewFinding } from "./task-context-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
 import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
-import { ConnectionLogin, HostConnections } from "./connection-model";
+import { ConnectionAlert, ConnectionLogin, HostConnections } from "./connection-model";
+export { ConnectionAlert };
+import { SlackGrantRecord } from "./slack-grant-model";
 import { HostDefinitions, SharedDefinition } from "./definitions-model";
 import { VerifySpecSchema } from "./verify-model";
 import { OwnInventory, OwnWords } from "./own-words-model";
@@ -2194,6 +2196,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   // WARNING: a toast raised with nobody subscribed is dropped.
   Rpc.make("toasts", { success: Toasted, stream: true }),
+  Rpc.make("connectionAlerts", { success: Schema.Array(ConnectionAlert), stream: true }),
   // WARNING: a channel that never declares is stamped cli, never a human.
   Rpc.make("declare", {
     payload: Declaration,
@@ -2642,6 +2645,12 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("fallbacks", { success: Schema.Array(AgentFallback), error: HostRefused }),
   Rpc.make("models", { success: Schema.Array(HarnessCatalogue), error: HostRefused }),
   Rpc.make("connections", { success: HostConnections, error: HostRefused }),
+  Rpc.make("slackGrant", { success: Schema.NullOr(SlackGrantRecord), error: HostRefused }),
+  Rpc.make("setSlackGrant", {
+    payload: { record: SlackGrantRecord, request: Schema.String },
+    success: SlackGrantRecord,
+    error: Schema.Union([HostRefused, RequestConflict]),
+  }),
   Rpc.make("slackChoices", { success: Schema.Never, error: HostRefused }),
   Rpc.make("connectionLogin", {
     payload: { id: Schema.Literals(["gitlab", "github"]) },

@@ -1,5 +1,7 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
+import { redact } from "./redact";
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import * as Struct from "effect/Struct";
 
 export const StepPlace = Schema.Union([
@@ -189,3 +191,59 @@ export const isolatedHint = (record: Verification) =>
   Arr.some(record.moved ?? [], (one) => one.class !== "lockfile")
     ? "to verify while you edit, run it in an isolated checkout of this tree: collie verify --isolated [--prepare <command>] -- <command>"
     : "";
+
+export interface ContainerRegistryAuthError {
+  readonly registry: string | null;
+  readonly detail: string;
+  readonly fix: string;
+}
+
+const CONTAINER_CONTEXT_RE =
+  /Error response from daemon:|docker:|podman:|buildah|skopeo|containerd|ctr:|buildkit|failed to solve:|failed to authorize:|failed to fetch (?:anonymous|oauth) token:|failed to resolve source metadata for|pull access denied|https?:\/\/[^\s"'/]+\/v2\/|Go to https?:\/\/[^\s"']+ to get your CLI password|no basic auth credentials|denied:\s*requested access/i;
+
+const REGISTRY_AUTH_SIGNAL_RE =
+  /Go to https?:\/\/[^\s"']+ to get your CLI password|unauthorized|authentication required|denied:\s*requested access|pull access denied|no basic auth credentials|invalid username\/password|incorrect username or password|token expired|expired token|failed to authorize|authorization failed/i;
+
+const REGISTRY_HOST_PATTERNS: ReadonlyArray<RegExp> = [
+  /https?:\/\/([^/\s"':]+(?::\d+)?)\/v2\//i,
+  /Go to https?:\/\/([^/\s"':]+(?::\d+)?)/i,
+  /failed to resolve source metadata for (?:docker\.io\/)?([a-z0-9.-]+\.[a-z]{2,}(?::\d+)?)\//i,
+  /https?:\/\/([^/\s"':]+(?::\d+)?)\/(?:service\/token|v1\/)/i,
+  /(?:pulling|from)\s+([a-z0-9.-]+\.[a-z]{2,}(?::\d+)?)\//i,
+];
+
+export const containerRegistryAuthError = (
+  verification: Pick<Verification, "result" | "tail"> & { readonly exit?: number },
+) => {
+  if (verification.result !== "fail") {
+    return null;
+  }
+  const combined = `${verification.tail.stderr}\n${verification.tail.stdout}`;
+  if (!CONTAINER_CONTEXT_RE.test(combined) || !REGISTRY_AUTH_SIGNAL_RE.test(combined)) {
+    return null;
+  }
+  let registry: string | null = null;
+  for (const pattern of REGISTRY_HOST_PATTERNS) {
+    const match = pattern.exec(combined);
+    if (match?.[1]) {
+      registry = match[1];
+      break;
+    }
+  }
+  const lines = Arr.filter(
+    Arr.map(Str.split(combined, /\r?\n/), Str.trim),
+    (line) => line.length > 0,
+  );
+  const matchedLine = Option.getOrElse(
+    Arr.findFirst(lines, (line) => REGISTRY_AUTH_SIGNAL_RE.test(line)),
+    () => lines[0] ?? "authentication failed",
+  );
+  const truncated = matchedLine.length > 240 ? `${Str.slice(0, 237)(matchedLine)}...` : matchedLine;
+  const safeLine = redact(truncated);
+  const fix = registry === null ? "docker login <registry>" : `docker login ${registry}`;
+  const detail =
+    registry === null
+      ? `Container registry authentication failed: ${safeLine}`
+      : `Container registry authentication failed for ${registry}: ${safeLine}`;
+  return { registry, detail, fix } satisfies ContainerRegistryAuthError;
+};

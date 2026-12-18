@@ -18,7 +18,7 @@ const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: 
 const WORKED = epochMs("2026-09-14T10:00:00Z");
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
-const REST_MS = 6000;
+const REST_MS = 15_000;
 const messageOf = flow(
   Schema.decodeUnknownResult(Wired),
   Result.getOrThrow,

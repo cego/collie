@@ -1,12 +1,15 @@
 import * as Arr from "effect/Array";
+import * as Base64Url from "effect/encoding/Base64Url";
+import { pipe } from "effect/Function";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Option, Path, Result, Schema, flow } from "effect";
+import { Clock, Effect, FileSystem, Option, Path, Result, Schema, flow } from "effect";
 import type { PluginEnv } from "./env";
 import { credentials, helleMe } from "./helle";
 import { helleUrlOf } from "./helle-url";
 import { linearCredentials, linearEnvPath, linearViewer } from "./linear";
 import type { ConnectionReading as Probe } from "./connection-model";
+import { isoAt } from "./time";
 
 export type { ConnectionReading as Probe } from "./connection-model";
 
@@ -288,6 +291,171 @@ export const probeAntigravity = Effect.fn("Connections.probeAntigravity")(functi
     state: "absent",
     detail: `no Antigravity OAuth token in ${dir}`,
     fix: "agy login",
+  } satisfies Probe;
+});
+
+export const DOCKER_LOGIN_FIX = "run docker login <registry>";
+
+export const dockerConfigPath = (env: Pick<PluginEnv, "home" | "raw">) => {
+  const custom = Str.trim(env.raw["DOCKER_CONFIG"] ?? "");
+  const base = custom.length > 0 ? pipe(custom, Str.replace(/\/+$/, "")) : `${env.home}/.docker`;
+  return `${base}/config.json`;
+};
+
+const normalizeRegistryHost = (raw: string) => {
+  const trimmed = Str.trim(raw);
+  if (Str.includes("://")(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.host.length > 0) {
+        return parsed.host;
+      }
+    } catch {
+      return Str.split(trimmed, "/")[0] || trimmed;
+    }
+  }
+  return Str.split(trimmed, "/")[0] || trimmed;
+};
+
+const JwtPayloadSchema = Schema.fromJsonString(Schema.Struct({ exp: Schema.Finite }));
+const decodeJwtPayload = Schema.decodeUnknownOption(JwtPayloadSchema);
+
+const jwtExpiryMs = (password: string) => {
+  const parts = Str.split(password, ".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return null;
+  }
+  const bytes = Base64Url.decode(parts[1]);
+  if (Result.isFailure(bytes)) {
+    return null;
+  }
+  const decoded = decodeJwtPayload(Buffer.from(bytes.success).toString("utf8"));
+  return Option.isSome(decoded) ? decoded.value.exp * 1000 : null;
+};
+
+const DockerConfigSchema = Schema.Struct({
+  auths: Schema.optionalKey(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        auth: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+  credsStore: Schema.optionalKey(Schema.String),
+  credHelpers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+const decodeDockerConfig = Schema.decodeUnknownResult(Schema.fromJsonString(DockerConfigSchema));
+
+export const probeDocker = Effect.fn("Connections.probeDocker")(function* (env: PluginEnv) {
+  const fs = yield* FileSystem.FileSystem;
+  const file = dockerConfigPath(env);
+  if (!(yield* fs.exists(file))) {
+    return {
+      state: "absent",
+      detail: `no Docker config at ${file}`,
+      fix: DOCKER_LOGIN_FIX,
+    } satisfies Probe;
+  }
+  const text = yield* fs.readFileString(file).pipe(Effect.result);
+  if (Result.isFailure(text)) {
+    return {
+      state: "broken",
+      detail: `${file} could not be read`,
+      fix: `fix permissions on ${file}, or ${DOCKER_LOGIN_FIX}`,
+    } satisfies Probe;
+  }
+  const parsed = decodeDockerConfig(text.success);
+  if (Result.isFailure(parsed)) {
+    return {
+      state: "broken",
+      detail: `${file} is not valid Docker config JSON`,
+      fix: `fix or remove ${file}, then ${DOCKER_LOGIN_FIX}`,
+    } satisfies Probe;
+  }
+  const config = parsed.success;
+  const authEntries = Rec.toEntries(config.auths ?? {});
+  const helperEntries = Arr.filter(
+    Rec.toEntries(config.credHelpers ?? {}),
+    ([, helper]) => Str.trim(helper).length > 0,
+  );
+  const credsStore = Str.trim(config.credsStore ?? "");
+  if (authEntries.length === 0 && helperEntries.length === 0 && credsStore.length === 0) {
+    return {
+      state: "absent",
+      detail: `no container registries configured in ${file}`,
+      fix: DOCKER_LOGIN_FIX,
+    } satisfies Probe;
+  }
+
+  const now = yield* Clock.currentTimeMillis;
+  const hosts: Array<string> = [];
+  const expired: Array<{ readonly host: string; readonly at: string }> = [];
+  let nearestExpiry: { readonly host: string; readonly ms: number; readonly at: string } | null =
+    null;
+
+  for (const [registry, entry] of authEntries) {
+    const host = normalizeRegistryHost(registry);
+    if (!hosts.includes(host)) {
+      hosts.push(host);
+    }
+    const rawAuth = Str.trim(entry.auth ?? "");
+    if (rawAuth.length === 0) {
+      continue;
+    }
+    const decoded = Buffer.from(rawAuth, "base64").toString("utf8");
+    const colon = Str.indexOf(":")(decoded);
+    const password = Option.isSome(colon) ? Str.slice(colon.value + 1)(decoded) : decoded;
+    const expMs = jwtExpiryMs(password);
+    if (expMs === null) {
+      continue;
+    }
+    const at = isoAt(expMs);
+    if (expMs <= now) {
+      expired.push({ host, at });
+    } else if (nearestExpiry === null || expMs < nearestExpiry.ms) {
+      nearestExpiry = { host, ms: expMs, at };
+    }
+  }
+
+  for (const [registry] of helperEntries) {
+    const host = normalizeRegistryHost(registry);
+    if (!hosts.includes(host)) {
+      hosts.push(host);
+    }
+  }
+
+  if (expired.length > 0) {
+    const summary = Arr.join(
+      Arr.map(expired, ({ host, at }) => `${host} (expired ${at})`),
+      ", ",
+    );
+    const fix = Arr.join(
+      Arr.dedupe(Arr.map(expired, ({ host }) => `docker login ${host}`)),
+      " && ",
+    );
+    return {
+      state: "broken",
+      detail: `Docker registry login expired for ${summary}`,
+      fix,
+    } satisfies Probe;
+  }
+
+  const account = hosts.length > 0 ? Arr.join(hosts, ", ") : `credsStore:${credsStore}`;
+  const detailParts: Array<string> = [];
+  if (hosts.length > 0) {
+    detailParts.push(Arr.join(hosts, ", "));
+  }
+  if (credsStore.length > 0) {
+    detailParts.push(`credsStore ${credsStore}`);
+  }
+  if (nearestExpiry !== null) {
+    detailParts.push(`nearest token expires ${nearestExpiry.at}`);
+  }
+  return {
+    state: "ok",
+    account,
+    detail: Arr.join(detailParts, " · "),
   } satisfies Probe;
 });
 

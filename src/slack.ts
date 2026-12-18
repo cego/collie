@@ -83,8 +83,14 @@ export const SlackOAuthAnswer = Schema.Struct({
 });
 
 const slackCall = (token: string | null, client?: HttpClient.HttpClient) => {
-  const safe = (message: string) =>
-    redact(token === null ? message : Arr.join(Str.split(message, token), "<redacted>"));
+  const safe = (message: string, secrets: ReadonlyArray<string | undefined> = []) =>
+    redact(
+      Arr.reduce([token ?? undefined, ...secrets], message, (said, secret) =>
+        secret !== undefined && secret !== ""
+          ? Arr.join(Str.split(said, secret), "<redacted>")
+          : said,
+      ),
+    );
   const call = <S extends Schema.Decoder<unknown>>(
     method: string,
     schema: S,
@@ -123,7 +129,9 @@ const slackCall = (token: string | null, client?: HttpClient.HttpClient) => {
         return yield* Effect.fail(`Slack ${method} returned an unreadable answer`);
       }
       if (!status.value.ok) {
-        return yield* Effect.fail(safe(`Slack ${method}: ${status.value.error ?? "refused"}`));
+        return yield* Effect.fail(
+          safe(`Slack ${method}: ${status.value.error ?? "refused"}`, [parameters.refresh_token]),
+        );
       }
       const decoded = Schema.decodeOption(schema)(json);
       return Option.isSome(decoded)
@@ -137,6 +145,10 @@ const slackCall = (token: string | null, client?: HttpClient.HttpClient) => {
     );
   return call;
 };
+
+export type SlackOAuth = (
+  parameters: Record<string, string>,
+) => Effect.Effect<typeof SlackOAuthAnswer.Type, string>;
 
 export const slackOAuth = (parameters: Record<string, string>, client?: HttpClient.HttpClient) =>
   slackCall(null, client)("oauth.v2.access", SlackOAuthAnswer, parameters);

@@ -27,7 +27,11 @@ import type { ShellRoute } from "./machine";
 import { CHILD_CWD, childEnv, which } from "./login-env";
 import { ranWith, shOn, tracked } from "./onboarding";
 import { redact } from "../../../src/redact";
-import { decodeGrant, slackUserLines } from "./slack-user";
+import type { HostRefused, RequestConflict } from "../../../src/board-model";
+import type * as RpcClientError from "effect/rpc/RpcClientError";
+import { isNewerSlackGrantRecord } from "../../../src/slack-grant-model";
+import type { SlackGrantRecord } from "../../../src/slack-grant-model";
+import { decodeGrant, decodeGrantRecord, slackUserLines } from "./slack-user";
 import { linearViewer } from "../../../src/linear";
 
 export const GITLAB = `https://${GITLAB_HOST}`;
@@ -294,6 +298,67 @@ export const giveSlackUser = (routes: ReadonlyArray<ShellRoute>, text: string) =
         grant.accessToken,
       );
 };
+
+type SlackGrantRpcFailure = HostRefused | RequestConflict | RpcClientError.RpcClientError;
+
+export interface SlackGrantDoor {
+  readonly slackGrant: Effect.Effect<SlackGrantRecord | null, SlackGrantRpcFailure>;
+  readonly setSlackGrant: (asked: {
+    readonly record: SlackGrantRecord;
+    readonly request: string;
+  }) => Effect.Effect<SlackGrantRecord, SlackGrantRpcFailure>;
+}
+
+const isUnsupportedSlackGrantRpc = (error: SlackGrantRpcFailure) => error._tag === "RpcClientError";
+
+const slackRpcError = (error: SlackGrantRpcFailure, record: SlackGrantRecord) => {
+  const raw =
+    error._tag === "HostRefused"
+      ? error.reason
+      : error._tag === "RequestConflict"
+        ? error.reason
+        : error.message;
+  const tokens = record.kind === "grant" ? [record.accessToken, record.refreshToken] : [];
+  return redact(
+    Arr.reduce(tokens, raw, (said, token) =>
+      token !== "" ? Arr.join(Str.split(said, token), "<redacted>") : said,
+    ),
+  );
+};
+
+export const giveSlackGrantToHost = (
+  route: ShellRoute,
+  text: string,
+  door: SlackGrantDoor | undefined,
+  request: Effect.Effect<string>,
+) =>
+  Effect.gen(function* () {
+    const legacy = () =>
+      giveSlackUser([route], text).pipe(Effect.map((all) => all[0]?.failed ?? null));
+    if (door === undefined) {
+      return "it isn't connected; it is synced when it connects";
+    }
+    const record: SlackGrantRecord = decodeGrantRecord(text) ?? {
+      kind: "signed_out",
+      signedOutAt: 0,
+    };
+    const current = yield* door.slackGrant.pipe(Effect.result);
+    if (current._tag === "Failure") {
+      return isUnsupportedSlackGrantRpc(current.failure)
+        ? yield* legacy()
+        : slackRpcError(current.failure, record);
+    }
+    if (!isNewerSlackGrantRecord(record, current.success)) {
+      return null;
+    }
+    const sent = yield* door.setSlackGrant({ record, request: yield* request }).pipe(Effect.result);
+    if (sent._tag === "Failure") {
+      return isUnsupportedSlackGrantRpc(sent.failure)
+        ? yield* legacy()
+        : slackRpcError(sent.failure, record);
+    }
+    return null;
+  });
 
 export const oneLine = (value: string) => value !== "" && !/[\r\n]/.test(value);
 

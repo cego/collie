@@ -31,7 +31,10 @@ Turning on PKCE marks the app as a public client, and only Slack support can und
 
 **D3. Desktop owns the grant.** Desktop keeps the refresh token in its keyring, renews it,
 and gives each Machine only the current access token. A Machine never renews, because a
-rotated refresh token works only once.
+rotated refresh token works only once. _(Superseded by
+[ADR-draft-a-connection-renews-on-the-host-and-alerts-when-broken](draft-a-connection-renews-on-the-host-and-alerts-when-broken.md)
+D1–D3: Desktop hands each host the whole grant, the hosts renew it under one leader and share
+each renewal, and Desktop takes a newer grant from them.)_
 
 **D4. Never the bot instead.** Before posting, the host checks with Slack that the token
 belongs to the human who signed in, in their workspace. A missing, expired or

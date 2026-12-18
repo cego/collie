@@ -16,8 +16,7 @@ use rune_kit::{
 };
 use serde_json::json;
 
-const CONNECTION_WORDS: &str =
-    "connections gitlab github gh linear host token helle slack credentials glab gitlab_host";
+const CONNECTION_WORDS: &str = "connections gitlab github gh linear host token helle slack docker credentials glab gitlab_host";
 const OWN_WORDS: &str = "each machine's own projects.root chat_harness harnesses found remembered linear.team gitlab.assignee";
 const ABOUT_WORDS: &str = "about version update collie desktop";
 
@@ -1918,6 +1917,10 @@ fn connections_view(app: &App, page: &Settings, k: &Kit, layer: &mut Vec<El>) ->
         )),
         Id::Linear => details.extend(linear_details(k, page)),
         Id::Slack => {}
+        Id::Docker => details.push(muted(
+            k,
+            "Docker registry logins live in ~/.docker/config.json on each Machine. Run `docker login <host>` there, then refresh Connections.",
+        )),
     }
     out = out.child(
         col()

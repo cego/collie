@@ -175,9 +175,14 @@ const fakesIn = Effect.fn("World.fakesIn")(function* (dir: string) {
     )
     .pipe(Effect.orDie);
   // WARNING: /usr/bin may hold the machine's own glab and gh, which doctor would ask a real forge.
-  for (const tool of ["codex", "pi", "opencode", "glab", "gh"]) {
+  for (const tool of ["codex", "pi", "opencode", "glab"]) {
     yield* fs.writeFileString(`${harnesses}/${tool}`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   }
+  yield* fs.writeFileString(
+    `${harnesses}/gh`,
+    `#!/bin/sh\n[ "$1" = auth ] && echo "You are not logged into any GitHub hosts." >&2\nexit 1\n`,
+    { mode: 0o755 },
+  );
   const socket = `${dir}/hc.sock`;
   const core = yield* serveFakeHc(
     socket,

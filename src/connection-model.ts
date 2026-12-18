@@ -3,8 +3,34 @@ import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import { Schema, SchemaGetter } from "effect";
 
-export const ConnectionId = Schema.Literals(["gitlab", "github", "linear", "helle", "slack"]);
+export const ConnectionId = Schema.Literals([
+  "gitlab",
+  "github",
+  "linear",
+  "helle",
+  "slack",
+  "docker",
+]);
 export type ConnectionId = typeof ConnectionId.Type;
+
+export const CONNECTION_NAMES = {
+  gitlab: "GitLab",
+  github: "GitHub",
+  linear: "Linear",
+  helle: "Helle",
+  slack: "Slack",
+  docker: "Docker",
+} satisfies Record<ConnectionId, string>;
+
+export const ConnectionAlert = Schema.Struct({
+  id: ConnectionId,
+  state: Schema.Literals(["broken", "absent"]),
+  detail: Schema.String,
+  fix: Schema.String,
+  since: Schema.String,
+  runId: Schema.optionalKey(Schema.String),
+}).annotate({ identifier: "ConnectionAlert" });
+export type ConnectionAlert = typeof ConnectionAlert.Type;
 
 export const ConnectionReading = Schema.Union([
   Schema.Struct({ state: Schema.Literal("ok"), account: Schema.String, detail: Schema.String }),

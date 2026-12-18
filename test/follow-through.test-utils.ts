@@ -823,8 +823,7 @@ export const register = (share: number) => {
               (view) => view?.status.status === "suspended",
             );
             const sentence = yield* cardSentence(runId);
-            expect(sentence).toContain("Slack missing :eyes: :memo:");
-            expect(sentence).toContain("sign in again");
+            expect(sentence).toBe("Waiting for @ann to change mk/collie!7.");
           }),
         );
       }),

@@ -15,6 +15,9 @@ export class HelleError extends Data.TaggedError("HelleError")<{
   readonly message: string;
 }> {}
 
+export const isHelleConnectionFailure = (message: string) =>
+  /^helle credentials:|answered (?:401|403)\b/i.test(message);
+
 const failed = (message: string) => new HelleError({ message });
 
 const REQUEST_MS = 15_000;

@@ -147,9 +147,11 @@ import {
   HelleError,
   credentials,
   helleHolders,
+  isHelleConnectionFailure,
   releaseClaim,
   waitForHelle,
 } from "./helle";
+import { helleEnvPath } from "./connection-probes";
 import type { HelleClaim } from "./helle";
 import { helleUrlOf } from "./helle-url";
 import { currentPid, signalProcess } from "./lock";
@@ -168,7 +170,7 @@ import {
   recoveriesIn,
 } from "./metrics";
 import type { Metric } from "./metrics";
-import { ForgeHttp, forgeHttpLayer } from "./forge/http";
+import { ForgeHttp, forgeHttpLayer, forgeHttpLayerWith } from "./forge/http";
 import { followRequest } from "./follow-through";
 import { EngineTouches, engineTouchesLayer, touching } from "./engine-touches";
 import { ciJob, sharedFailure, takeTarget } from "./ci-job";
@@ -390,7 +392,9 @@ import { recordHostConnectionNews } from "./environment-news";
 import { ConnectionRows } from "./connection-rows";
 import { Branches } from "./branches";
 import { isDirectMessage, slackApi, slackText } from "./slack";
-import { slackUserToken } from "./slack-credentials";
+import { containerRegistryAuthError } from "./verify-model";
+import { isSlackAuthFailure, SLACK_FIX, slackUserToken } from "./slack-credentials";
+import type { SlackPeerLookup } from "./slack-credentials";
 import {
   REVIEW_SLACK,
   reconcileReviewSlack,
@@ -665,6 +669,16 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly fingerprint: string;
   }
 
+  export interface ContainerRegistryAuthError {
+    readonly registry: string | null;
+    readonly detail: string;
+    readonly fix: string;
+  }
+
+  export function containerRegistryAuthError(
+    verification: Pick<Verification, "result" | "tail"> & { readonly exit?: number },
+  ): ContainerRegistryAuthError | null;
+
   /** One test of a check, as its runner named it: the file, and the name with \` > \` between describes. */
   export interface FailedTest {
     readonly file: string;
@@ -683,6 +697,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly start: Snapshot;
     readonly end: Snapshot;
     readonly exit: number;
+    readonly tail: { readonly stdout: string; readonly stderr: string };
     readonly expect: "pass" | "fail";
     readonly result: "pass" | "fail" | "unstable";
     readonly at: string;
@@ -4702,6 +4717,17 @@ export const hostLayer: (options: {
   readonly userDir?: string;
   readonly toast?: Toast;
   readonly slack?: typeof slackApi;
+  readonly slackPeers?: SlackPeerLookup;
+  readonly onConnectionReading?: (
+    id: ConnectionId,
+    reading: ConnectionReading,
+    runId?: string,
+  ) => Effect.Effect<void>;
+  readonly onConnectionFailure?: (
+    id: ConnectionId,
+    reason: string,
+    options?: { readonly runId?: string; readonly fix?: string },
+  ) => Effect.Effect<void>;
   readonly herd?: Herd;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly placing?: { readonly herdr: Herdr; readonly env: PluginEnv };
@@ -4817,6 +4843,25 @@ export const hostLayer: (options: {
       const untilStopped = (runId: string) => untilSet(runId, STOP);
       yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.orDie);
       const toast = options.toast;
+      const reportConnectionFailure = (
+        id: ConnectionId,
+        reason: string,
+        reportOpts?: { readonly runId?: string; readonly fix?: string },
+      ) =>
+        options.onConnectionFailure === undefined
+          ? Effect.void
+          : options.onConnectionFailure(id, reason, reportOpts).pipe(Effect.ignore);
+      const reportHelleFailure = (message: string, runId?: string) =>
+        isHelleConnectionFailure(message)
+          ? Effect.gen(function* () {
+              const env = Option.getOrUndefined(yield* currentEnv.pipe(Effect.option));
+              const fix =
+                env === undefined
+                  ? "check HELLE_API_TOKEN"
+                  : `check HELLE_API_TOKEN in ${helleEnvPath(env)}`;
+              yield* reportConnectionFailure("helle", message, { runId, fix });
+            })
+          : Effect.void;
       const notifying = yield* Semaphore.make(1);
       const passedOverHere = (runId: string, cause: ParkCause, recoveries: ReadonlyArray<Metric>) =>
         Effect.gen(function* () {
@@ -4898,12 +4943,21 @@ export const hostLayer: (options: {
             if (toast !== undefined) {
               yield* toast(title, body, SOUND[kind], runId).pipe(Effect.ignore);
             }
-            if (channel === "" || row === null) {
+            if (
+              channel === "" ||
+              row === null ||
+              (kind === "connection-broken" &&
+                (about.subject === "slack" || Str.startsWith("connection:slack:")(about.key ?? "")))
+            ) {
               return;
             }
             yield* Effect.gen(function* () {
               const reading = yield* host.connection("slack");
               if (reading.state !== "ok") {
+                yield* reportConnectionFailure("slack", reading.detail, {
+                  runId,
+                  fix: reading.fix,
+                });
                 if (reading.state === "broken") {
                   yield* appendLog(
                     runDir(dir, runId),
@@ -4917,16 +4971,24 @@ export const hostLayer: (options: {
               }
               const { env } = yield* placing;
               const slack = options.slack ?? slackApi;
-              yield* slack(yield* slackUserToken(env, slack)).post(
+              yield* slack(yield* slackUserToken(env, slack, undefined, options.slackPeers)).post(
                 channel,
                 slackText(`${title}\n${body}`),
               );
             }).pipe(
               Effect.catch((reason) =>
-                appendLog(
-                  runDir(dir, runId),
-                  `Slack notification (${kind}) was not posted: ${isText(reason) ? reason : "Slack's credential file could not be read"}`,
-                ).pipe(Effect.ignore),
+                Effect.gen(function* () {
+                  const detail = isText(reason)
+                    ? reason
+                    : "Slack's credential file could not be read";
+                  if (!isText(reason) || isSlackAuthFailure(detail)) {
+                    yield* reportConnectionFailure("slack", detail, { runId, fix: SLACK_FIX });
+                  }
+                  yield* appendLog(
+                    runDir(dir, runId),
+                    `Slack notification (${kind}) was not posted: ${detail}`,
+                  ).pipe(Effect.ignore);
+                }),
               ),
             );
           }),
@@ -5839,6 +5901,9 @@ export const hostLayer: (options: {
           if (provider !== null) {
             const reading = yield* connectionOnMachine({ ...env, cwd: asked.cwd }, provider);
             yield* recordHostConnectionNews(env, provider, reading);
+            if (options.onConnectionReading !== undefined) {
+              yield* options.onConnectionReading(provider, reading);
+            }
             if (reading.state !== "ok") {
               const refused: Sdk.MrReady = {
                 ok: false,
@@ -6597,7 +6662,15 @@ export const hostLayer: (options: {
                 name: asked.name,
               }).pipe(Effect.provideService(RunRecords, runRecords));
             }
-            return yield* check(asked, passAsked(asked));
+            const ran = yield* check(asked, passAsked(asked));
+            const registryAuth = containerRegistryAuthError(ran);
+            if (registryAuth !== null) {
+              yield* reportConnectionFailure("docker", registryAuth.detail, {
+                runId: asked.runId,
+                fix: registryAuth.fix,
+              });
+            }
+            return ran;
           }),
         approved: (runId) => under(approvedOf(dir, runId)),
         config: (dotted) =>
@@ -6620,8 +6693,17 @@ export const hostLayer: (options: {
             const run = yield* Effect.serviceOption(Run);
             const cwd = Option.isSome(run) ? (yield* host.place(run.value.id)).cwd : env.cwd;
             return yield* under(
-              connectionOnMachine({ ...env, cwd }, id, options.slack).pipe(
+              connectionOnMachine({ ...env, cwd }, id, options.slack, options.slackPeers).pipe(
                 Effect.tap((reading) => recordHostConnectionNews(env, id, reading)),
+                Effect.tap((reading) =>
+                  options.onConnectionReading === undefined
+                    ? Effect.void
+                    : options.onConnectionReading(
+                        id,
+                        reading,
+                        Option.isSome(run) ? run.value.id : undefined,
+                      ),
+                ),
               ),
             );
           }),
@@ -6644,17 +6726,33 @@ export const hostLayer: (options: {
               }
               const { env } = yield* placing;
               const slack = options.slack ?? slackApi;
-              const api = slack(yield* slackUserToken(env, slack));
+              const api = slack(yield* slackUserToken(env, slack, undefined, options.slackPeers));
               const posted = yield* api.post(asked.channel, `<${mr}|${slackText(title)}>`);
               const link = yield* api.permalink(posted.channel, posted.ts).pipe(Effect.result);
+              if (link._tag === "Failure" && isSlackAuthFailure(link.failure)) {
+                yield* reportConnectionFailure("slack", link.failure, {
+                  runId: asked.runId,
+                  fix: SLACK_FIX,
+                });
+              }
               return link._tag === "Success"
                 ? { posted: true, link: link.success }
                 : { posted: true, why: `permalink missing: ${link.failure}` };
             }).pipe(
-              Effect.orElseSucceed((reason) => ({
-                posted: false,
-                why: isText(reason) ? reason : "Slack approval post could not be completed",
-              })),
+              Effect.catch((reason) =>
+                Effect.gen(function* () {
+                  const why = isText(reason)
+                    ? reason
+                    : "Slack approval post could not be completed";
+                  if (!isText(reason) || isSlackAuthFailure(why)) {
+                    yield* reportConnectionFailure("slack", why, {
+                      runId: asked.runId,
+                      fix: SLACK_FIX,
+                    });
+                  }
+                  return { posted: false, why };
+                }),
+              ),
             ),
           ),
         mr: (asked) => under(Effect.map(mergeRequestHere(asked, true), (found) => found.ready)),
@@ -7158,6 +7256,11 @@ export const hostLayer: (options: {
           ).pipe(
             Effect.provide(FetchHttpClient.layer),
             Effect.provideContext(services),
+            Effect.tapError((cause) =>
+              cause instanceof HelleError
+                ? reportHelleFailure(cause.message, asked.runId)
+                : Effect.void,
+            ),
             // WARNING: a refusal by Helle means this Run cannot take the claim; the author's own failures pass through.
             Effect.mapError((cause: HelleError | E) =>
               cause instanceof HelleError ? new WorkflowError({ reason: cause.message }) : cause,
@@ -7167,12 +7270,20 @@ export const hostLayer: (options: {
         },
         holders: (asked) =>
           Effect.gen(function* () {
-            return yield* helleHolders(yield* helleWhere(asked.cwd, asked.deploys));
-          }).pipe(
-            Effect.provide(FetchHttpClient.layer),
-            Effect.provideContext(services),
-            Effect.mapError((cause) => new WorkflowError({ reason: cause.message })),
-          ),
+            const run = yield* Effect.serviceOption(Run);
+            return yield* Effect.gen(function* () {
+              return yield* helleHolders(yield* helleWhere(asked.cwd, asked.deploys));
+            }).pipe(
+              Effect.provide(FetchHttpClient.layer),
+              Effect.provideContext(services),
+              Effect.tapError((cause) =>
+                cause instanceof HelleError
+                  ? reportHelleFailure(cause.message, Option.isSome(run) ? run.value.id : undefined)
+                  : Effect.void,
+              ),
+              Effect.mapError((cause) => new WorkflowError({ reason: cause.message })),
+            );
+          }),
         release: (runId) =>
           Effect.gen(function* () {
             const env = yield* currentEnv.pipe(Effect.orDie);
@@ -7195,6 +7306,8 @@ export const hostLayer: (options: {
               );
               if (released._tag === "Success") {
                 given.add(one.slug);
+              } else {
+                yield* reportHelleFailure(released.failure.message, runId);
               }
             }
             yield* updateClaims(file, (now) => Arr.filter(now, (one) => !given.has(one.slug)));
@@ -7204,11 +7317,14 @@ export const hostLayer: (options: {
             );
           }).pipe(
             Effect.provideContext(services),
-            Effect.catch(() =>
-              recordedClaims(claimPath(dir, runId)).pipe(
-                Effect.map((held) => Arr.map(held, (one) => one.slug)),
-                Effect.provideContext(services),
-              ),
+            Effect.catch((cause) =>
+              Effect.gen(function* () {
+                if (cause instanceof HelleError) {
+                  yield* reportHelleFailure(cause.message, runId);
+                }
+                const held = yield* recordedClaims(claimPath(dir, runId));
+                return Arr.map(held, (one) => one.slug);
+              }).pipe(Effect.provideContext(services)),
             ),
           ),
         measure: (asked) =>
@@ -8482,14 +8598,27 @@ export const hostLayer: (options: {
             ),
           ),
         slackTarget: (link, target) =>
-          under(
-            Effect.gen(function* () {
-              const { env } = yield* placing;
-              const slack = options.slack ?? slackApi;
-              const api = slack(yield* slackUserToken(env, slack));
-              return yield* targetFromSlack(link, api, target);
-            }),
-          ).pipe(Effect.mapError((reason) => new WorkflowError({ reason }))),
+          Effect.gen(function* () {
+            const run = yield* Effect.serviceOption(Run);
+            return yield* under(
+              Effect.gen(function* () {
+                const { env } = yield* placing;
+                const slack = options.slack ?? slackApi;
+                const api = slack(yield* slackUserToken(env, slack, undefined, options.slackPeers));
+                return yield* targetFromSlack(link, api, target);
+              }),
+            ).pipe(
+              Effect.tapError((reason) =>
+                isSlackAuthFailure(reason)
+                  ? reportConnectionFailure("slack", reason, {
+                      runId: Option.isSome(run) ? run.value.id : undefined,
+                      fix: SLACK_FIX,
+                    })
+                  : Effect.void,
+              ),
+              Effect.mapError((reason) => new WorkflowError({ reason })),
+            );
+          }),
         reviewSlack: (asked) =>
           under(
             Effect.gen(function* () {
@@ -8537,7 +8666,14 @@ export const hostLayer: (options: {
                 created,
                 permalink: asked.permalink,
                 wanted: asked.wanted,
-                api: slackUserToken(env, slack).pipe(Effect.map(slack)),
+                api: slackUserToken(env, slack, undefined, options.slackPeers).pipe(
+                  Effect.map(slack),
+                ),
+                onConnectionFailure: (reason) =>
+                  reportConnectionFailure("slack", reason, {
+                    runId: asked.runId,
+                    fix: SLACK_FIX,
+                  }),
               });
             }),
           ),
@@ -10074,6 +10210,12 @@ export interface RegistryOptions {
   readonly locate?: Locate;
   readonly userDir?: string;
   readonly placing?: { readonly herdr: Herdr; readonly env: PluginEnv };
+  readonly slackPeers?: SlackPeerLookup;
+  readonly onConnectionReading?: (
+    id: ConnectionId,
+    reading: ConnectionReading,
+    runId?: string,
+  ) => Effect.Effect<void>;
   readonly namesTasks?: boolean;
   readonly supersedeGraceMs?: number | undefined;
   readonly settleTries?: number | undefined;
@@ -10101,6 +10243,17 @@ export const foundationLayer: (options: {
   readonly userDir?: string;
   readonly toast?: Toast;
   readonly slack?: typeof slackApi;
+  readonly slackPeers?: SlackPeerLookup;
+  readonly onConnectionReading?: (
+    id: ConnectionId,
+    reading: ConnectionReading,
+    runId?: string,
+  ) => Effect.Effect<void>;
+  readonly onConnectionFailure?: (
+    id: ConnectionId,
+    reason: string,
+    options?: { readonly runId?: string; readonly fix?: string },
+  ) => Effect.Effect<void>;
   readonly herd?: Herd;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly messagePoll?: Duration.Input | undefined;
@@ -10134,7 +10287,14 @@ export const foundationLayer: (options: {
         Layer.provideMerge(storeLayer(options.dir).pipe(Layer.provideMerge(engineLayer(options)))),
       ),
     ),
-    Layer.provideMerge(forgeHttpLayer),
+    Layer.provideMerge(
+      options.onConnectionFailure === undefined
+        ? forgeHttpLayer
+        : forgeHttpLayerWith({
+            onAuthFailure: (failure) =>
+              options.onConnectionFailure!(failure.forge, failure.reason, { fix: failure.fix }),
+          }),
+    ),
   );
 
 const keptRevisions = Layer.effect(RevisionRows)(
@@ -10166,6 +10326,8 @@ const makeRegistry: (
   const locate = options?.locate;
   const userDir = options?.userDir ?? dir;
   const catalogue = options?.catalogue;
+  const slackPeers = options?.slackPeers;
+  const onConnectionReading = options?.onConnectionReading;
   const engine = yield* WorkflowEngine.WorkflowEngine;
   const touches = Option.getOrUndefined(yield* Effect.serviceOption(EngineTouches));
   const fs = yield* FileSystem.FileSystem;
@@ -13153,13 +13315,16 @@ const makeRegistry: (
         const reading =
           readings.get(id) ??
           (request !== undefined
-            ? yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
+            ? yield* connectionOnMachine({ ...placing.env, cwd }, id, undefined, slackPeers).pipe(
                 Effect.tap((read) =>
                   Effect.flatMap(Clock.currentTimeMillis, (at) =>
                     Context.get(bun, ConnectionRows).put({ id, cwd }, read, at),
                   ),
                 ),
                 Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
+                Effect.tap((read) =>
+                  onConnectionReading === undefined ? Effect.void : onConnectionReading(id, read),
+                ),
                 Effect.provideContext(bun),
               )
             : yield* Context.get(bun, ConnectionRows).of({ id, cwd }));
@@ -13441,7 +13606,12 @@ const makeRegistry: (
         settled.input,
       );
       for (const id of needed) {
-        const reading = yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
+        const reading = yield* connectionOnMachine(
+          { ...placing.env, cwd },
+          id,
+          undefined,
+          slackPeers,
+        ).pipe(
           Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
           Effect.provideContext(bun),
         );

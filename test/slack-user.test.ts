@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { Effect, FileSystem } from "effect";
 import { redact } from "../src/redact";
 import { slackApi } from "../src/slack";
-import { slackUserToken } from "../src/slack-credentials";
+import { SLACK_FIX, slackUserToken } from "../src/slack-credentials";
 import { connectionOnMachine } from "../src/connections";
 import { fakeSlack } from "./support/slack";
 import { runEffect } from "./support/effect";
@@ -29,7 +29,7 @@ const machine = (lines: string | null, bot?: string) =>
 const signedIn = (token: string, user: string, team: string) =>
   `SLACK_USER_TOKEN=${token}\nSLACK_USER_ID=${user}\nSLACK_TEAM_ID=${team}\nSLACK_USER_SCOPES=chat:write,channels:read,groups:read,reactions:write,reactions:read,channels:history,groups:history,search:read\n`;
 
-const FIX = "Open Desktop to renew Slack, or sign in again";
+const FIX = SLACK_FIX;
 const SIGN_IN = "Sign in to Slack in Desktop Settings › Connections";
 
 test("a Machine's slack Connection is the human's sign-in, read from Slack's answer about the token", () =>

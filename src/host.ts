@@ -201,9 +201,18 @@ import { Notifier } from "./notify";
 import { machineMemory } from "./memory";
 import { Usage, usageLayer } from "./usage";
 import { HarnessCatalogues, catalogueLayer } from "./catalogue";
-import { connectionsOnMachine } from "./connections";
+import {
+  clearConnectionProbeCache,
+  connectionOnMachine,
+  connectionsOnMachine,
+} from "./connections";
+import { ConnectionHealth, connectionHealthLayer } from "./connection-health";
+import type { ConnectionHealthService } from "./connection-health";
 import { recordHostConnectionNews } from "./environment-news";
 import { SLACK_BOT_RETIRED } from "./slack-credentials";
+import type { SlackPeerLookup } from "./slack-credentials";
+import { readSlackGrantRecord, writeSlackGrantRecord } from "./slack-grant";
+import type { SlackGrantRecord } from "./slack-grant";
 import { readConnectionLogin } from "./connection-login";
 import { Schedules, schedulesLayer } from "./schedules";
 import { dataHomeOf, desktopRootOf } from "./desktop";
@@ -269,7 +278,7 @@ import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
 import { mrIdIn, projectHere, shell } from "./mr";
 import { takeUp } from "./take-up";
-import { ForgeHttp, forgeHttpLayer } from "./forge/http";
+import { ForgeHttp, forgeHttpLayerWith } from "./forge/http";
 import { forgeOf } from "./forge/forge";
 import { fetchRef, followDetail } from "./run-detail";
 import { buildMachineOwn, buildRunDetail } from "./views";
@@ -481,6 +490,7 @@ import {
   currentPid,
   ensureLockDir,
   holderLives,
+  holdsLock,
   hostLockOf,
   lockHolder,
   releaseOwnLock,
@@ -973,6 +983,7 @@ const HEALER_READS = new Set([
   "board",
   "boardFresh",
   "toasts",
+  "connectionAlerts",
   "progress",
   "runFile",
   "changeDiff",
@@ -3213,6 +3224,7 @@ const sideJobsLayer = (
   dir: string,
   installation: string,
   stamp: string,
+  connectionHealth?: ConnectionHealthService,
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -3294,6 +3306,13 @@ const sideJobsLayer = (
           sweepers,
           nudged,
           recover,
+          slackPeers: {
+            installation,
+            livePeerInstallations: peers.liveInstallations,
+            queryPeers: peers.querySlackGrants,
+            pushToPeers: (record) => peers.pushSlackGrant(record),
+          },
+          connectionHealth,
         }).pipe(
           (jobs) =>
             model === undefined
@@ -3341,6 +3360,40 @@ const CLEANUP_TRAIL = 50;
 const SETTINGS_TRAIL = 50;
 const HELLE_TRAIL = 200;
 const DEFINITIONS_TRAIL = 50;
+const SLACK_GRANT_TRAIL = 50;
+const SlackGrantAuditSummary = Schema.Struct({
+  kind: Schema.Literals(["grant", "signed_out"]),
+  sessionId: Schema.optionalKey(Schema.String),
+  generation: Schema.optionalKey(Schema.Finite),
+  signedInAt: Schema.optionalKey(Schema.Finite),
+  signedOutAt: Schema.optionalKey(Schema.Finite),
+  applied: Schema.optionalKey(Schema.Boolean),
+});
+const summarizeSlackGrant = (record: SlackGrantRecord, applied?: boolean) => {
+  if (record.kind === "grant") {
+    const summary: typeof SlackGrantAuditSummary.Type =
+      applied === undefined
+        ? {
+            kind: "grant",
+            sessionId: record.sessionId,
+            generation: record.generation,
+            signedInAt: record.signedInAt,
+          }
+        : {
+            kind: "grant",
+            sessionId: record.sessionId,
+            generation: record.generation,
+            signedInAt: record.signedInAt,
+            applied,
+          };
+    return summary;
+  }
+  const summary: typeof SlackGrantAuditSummary.Type =
+    applied === undefined
+      ? { kind: "signed_out", signedOutAt: record.signedOutAt }
+      : { kind: "signed_out", signedOutAt: record.signedOutAt, applied };
+  return summary;
+};
 const USAGE_TRAIL = 200;
 const FILES_TRAIL = 1000;
 const UPLOADS_TRAIL = 1000;
@@ -3402,6 +3455,12 @@ export const frontDoorHandlers = (
   toasted: PubSub.PubSub<Toasted>,
   reconnects: Effect.Effect<number>,
   userDirMoved: Effect.Effect<void>,
+  pushSlackGrant: (
+    record: SlackGrantRecord,
+    excludeInstallation?: string,
+  ) => Effect.Effect<void> = () => Effect.void,
+  slackPeers?: SlackPeerLookup,
+  connectionHealth?: ConnectionHealthService,
 ) =>
   ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
@@ -5054,15 +5113,88 @@ export const frontDoorHandlers = (
           ),
         models: () => harnesses.catalogues,
         connections: () =>
-          connectionsOnMachine(env).pipe(
+          connectionsOnMachine(env, undefined, slackPeers).pipe(
             Effect.tap((readings) =>
               Effect.forEach(
                 readings,
-                ({ id, reading }) => recordHostConnectionNews(env, id, reading),
+                ({ id, reading }) =>
+                  Effect.andThen(
+                    recordHostConnectionNews(env, id, reading),
+                    connectionHealth === undefined
+                      ? Effect.void
+                      : connectionHealth.observe(id, reading, { source: "read" }),
+                  ),
                 { discard: true },
               ),
             ),
           ),
+        slackGrant: (_, { client }) =>
+          Effect.gen(function* () {
+            const who = whoOf(client);
+            if (who.origin !== "host" && who.origin !== "desktop") {
+              return yield* new HostRefused({
+                reason: "only Desktop or a paired host may read Slack's grant",
+              });
+            }
+            const record = yield* readSlackGrantRecord(env).pipe(
+              Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            );
+            const grantTrail = (yield* Path.Path).join(env.stateDir, "slack-grant");
+            yield* recordAudit(grantTrail, {
+              operation: "slack_grant",
+              request: yield* (yield* SecureRandom.SecureRandom).uuidV4(),
+              ...who,
+              result: Schema.NullOr(SlackGrantAuditSummary),
+              value: record === null ? null : summarizeSlackGrant(record),
+            }).pipe(Effect.andThen(trimAudit(grantTrail, SLACK_GRANT_TRAIL)), Effect.orDie);
+            return record;
+          }).pipe(Effect.provideContext(bun)),
+        setSlackGrant: ({ record, request }, { client }) =>
+          Effect.gen(function* () {
+            const who = whoOf(client);
+            if (who.origin !== "host" && who.origin !== "desktop") {
+              return yield* new HostRefused({
+                reason: "only Desktop or a paired host may set Slack's grant",
+              });
+            }
+            const written = yield* writeSlackGrantRecord(env, record).pipe(
+              Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            );
+            if (written.applied) {
+              clearConnectionProbeCache();
+              if (connectionHealth !== undefined) {
+                if (written.record.kind === "signed_out") {
+                  yield* connectionHealth.clearIntentional("slack");
+                } else {
+                  yield* connectionHealth.observe(
+                    "slack",
+                    {
+                      state: "ok",
+                      account: written.record.userId,
+                      detail: `${written.record.userName} in ${written.record.teamName}`,
+                    },
+                    { source: "read" },
+                  );
+                }
+              }
+              yield* Effect.forkIn(
+                pushSlackGrant(
+                  written.record,
+                  who.origin === "host" ? who.from?.machine?.installation : undefined,
+                ),
+                layerScope,
+              );
+            }
+            const grantTrail = (yield* Path.Path).join(env.stateDir, "slack-grant");
+            yield* recordAudit(grantTrail, {
+              operation: "set_slack_grant",
+              request,
+              ...who,
+              result: SlackGrantAuditSummary,
+              value: summarizeSlackGrant(written.record, written.applied),
+            }).pipe(Effect.andThen(trimAudit(grantTrail, SLACK_GRANT_TRAIL)), Effect.orDie);
+            return written.record;
+          }).pipe(Effect.provideContext(bun)),
         slackChoices: () => Effect.fail(new HostRefused({ reason: SLACK_BOT_RETIRED })),
         connectionLogin: ({ id }) =>
           readConnectionLogin(env, id).pipe(
@@ -6815,6 +6947,10 @@ export const frontDoorHandlers = (
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
         toasts: () => awaitingEvents(Stream.fromPubSub(toasted)),
+        connectionAlerts: () =>
+          awaitingEvents(
+            connectionHealth === undefined ? Stream.succeed([]) : connectionHealth.changes,
+          ),
         wrote: ({ paths, fromHook }) =>
           Effect.andThen(
             Effect.sync(() => {
@@ -7146,6 +7282,19 @@ const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
       ),
       Effect.andThen(Effect.logWarning(`still stopping after ${Duration.format(grace)}; exiting`)),
       Effect.andThen(Effect.sleep(flush)),
+      // WARNING: Socket gone before lock release, or a successor's ask reaches this exiting host.
+      Effect.andThen(
+        holdsLock(lock).pipe(
+          Effect.flatMap((held) =>
+            held
+              ? FileSystem.FileSystem.pipe(
+                  Effect.flatMap((fs) => fs.remove(socketOf(dir), { force: true })),
+                  Effect.ignore,
+                )
+              : Effect.void,
+          ),
+        ),
+      ),
       // WARNING: Released here, rather than left for the next host to judge stale.
       Effect.andThen(releaseOwnLock(lock)),
       Effect.catch((failed) =>
@@ -7357,6 +7506,7 @@ const own = (
         reconnected: Ref.update(reconnects, (count) => count + 1),
         dir,
         userDir: env.userDir,
+        slackEnv: env,
         build: BUILD,
         ...development,
         connect: (peer) =>
@@ -7370,6 +7520,7 @@ const own = (
               identity: client.identity(),
               settings: client.settings(),
               sharedDefinitions: client.sharedDefinitions(),
+              slackGrant: client.slackGrant(),
             })),
           ),
         installation,
@@ -7401,6 +7552,30 @@ const own = (
         Effect.provideService(Reactivity.Reactivity, Context.get(writer, Reactivity.Reactivity)),
       ),
     );
+    const slackPeerLookup: SlackPeerLookup = {
+      queryPeers: peers.querySlackGrants,
+      pushToPeers: (record) => peers.pushSlackGrant(record),
+    };
+    const connectionHealth = yield* Effect.provide(
+      ConnectionHealth,
+      connectionHealthLayer({
+        stateDir: dir,
+        userDir: env.userDir,
+        probe: (id) =>
+          connectionOnMachine(env, id, undefined, slackPeerLookup).pipe(Effect.provideContext(bun)),
+        onToast: (toast) => PubSub.publish(toasted, toast).pipe(Effect.asVoid),
+      }),
+    ).pipe(Effect.provideContext(bun));
+    const onConnectionReading = (
+      id: Parameters<ConnectionHealthService["observe"]>[0],
+      reading: Parameters<ConnectionHealthService["observe"]>[1],
+      runId?: string,
+    ) => connectionHealth.observe(id, reading, { source: "read", runId }).pipe(Effect.asVoid);
+    const onConnectionFailure = (
+      id: Parameters<ConnectionHealthService["reportFailure"]>[0],
+      reason: string,
+      opts?: Parameters<ConnectionHealthService["reportFailure"]>[2],
+    ) => connectionHealth.reportFailure(id, reason, opts).pipe(Effect.asVoid);
     // WARNING: scoped as Layer.launch is, so a stop ends the server before the rest of the host.
     return yield* Effect.scoped(
       Effect.gen(function* () {
@@ -7419,8 +7594,11 @@ const own = (
                   toasted,
                   Ref.get(reconnects),
                   peers.userDirMoved,
+                  peers.pushSlackGrant,
+                  slackPeerLookup,
+                  connectionHealth,
                 ),
-                sideJobsLayer(panels, peers, dir, installation, stamp),
+                sideJobsLayer(panels, peers, dir, installation, stamp, connectionHealth),
                 doorFeedLayer(door, panels),
                 questionsLayer,
                 slowRpcsLayer,
@@ -7461,6 +7639,8 @@ const own = (
                           supersedeGraceMs: graceMs,
                           namesTasks: true,
                           placing: { herdr, env: { ...env, stateDir: dir } },
+                          slackPeers: slackPeerLookup,
+                          onConnectionReading,
                           keep:
                             runModel === undefined
                               ? undefined
@@ -7485,6 +7665,9 @@ const own = (
                     {
                       dir,
                       userDir: env.userDir,
+                      slackPeers: slackPeerLookup,
+                      onConnectionReading,
+                      onConnectionFailure,
                       toast: (title, body, sound, runId) =>
                         PubSub.publish(toasted, {
                           runId,
@@ -7577,7 +7760,12 @@ const own = (
                 ),
               ),
             ),
-            Layer.provide(forgeHttpLayer),
+            Layer.provide(
+              forgeHttpLayerWith({
+                onAuthFailure: (failure) =>
+                  onConnectionFailure(failure.forge, failure.reason, { fix: failure.fix }),
+              }),
+            ),
             Layer.provide(movedFactsLayer),
             Layer.tap(() => Effect.forkScoped(onceAnswering)),
           ),

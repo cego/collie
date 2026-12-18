@@ -4,8 +4,10 @@ import type { FileSystem, Path, PlatformError } from "effect";
 import type { ConnectionId, ConnectionReading } from "./connection-model";
 import type { PluginEnv } from "./env";
 import {
+  DOCKER_LOGIN_FIX,
   helleEnvPath,
   LINEAR_MCP_FIX,
+  probeDocker,
   probeGitlab,
   probeGithub,
   probeHelle,
@@ -16,6 +18,7 @@ import type { Runner } from "./mr";
 import type { ChildProcessSpawner } from "effect/process";
 import { redact } from "./redact";
 import { probeSlack, SLACK_FIX } from "./slack-credentials";
+import type { SlackPeerLookup } from "./slack-credentials";
 import { slackApi } from "./slack";
 import { GLAB_RELOGIN } from "./forge/gitlab";
 import { ghLogin } from "./forge/github";
@@ -185,6 +188,7 @@ export const connectionProbes = (
   env: PluginEnv,
   run: Runner<ChildProcessSpawner.ChildProcessSpawner> = shell,
   slack = slackApi,
+  slackPeers?: SlackPeerLookup,
 ) =>
   [
     {
@@ -199,7 +203,8 @@ export const connectionProbes = (
     },
     { id: "helle", read: probeHelle(env), fix: `check HELLE_API_TOKEN in ${helleEnvPath(env)}` },
     { id: "linear", read: probeLinear(env), fix: LINEAR_MCP_FIX },
-    { id: "slack", read: probeSlack(env, slack), fix: SLACK_FIX },
+    { id: "slack", read: probeSlack(env, slack, undefined, slackPeers), fix: SLACK_FIX },
+    { id: "docker", read: probeDocker(env), fix: DOCKER_LOGIN_FIX },
   ] satisfies ReadonlyArray<
     ConnectionProbe<
       FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner,
@@ -210,10 +215,18 @@ export const connectionProbes = (
 export const connectionsOnMachine = (
   env: PluginEnv,
   run: Runner<ChildProcessSpawner.ChildProcessSpawner> = shell,
-) => readConnections(connectionProbes(env, run));
+  slackPeers?: SlackPeerLookup,
+) => readConnections(connectionProbes(env, run, undefined, slackPeers));
 
-export const connectionOnMachine = (env: PluginEnv, id: ConnectionId, slack = slackApi) =>
-  readConnections(Arr.filter(connectionProbes(env, shell, slack), (probe) => probe.id === id)).pipe(
+export const connectionOnMachine = (
+  env: PluginEnv,
+  id: ConnectionId,
+  slack = slackApi,
+  slackPeers?: SlackPeerLookup,
+) =>
+  readConnections(
+    Arr.filter(connectionProbes(env, shell, slack, slackPeers), (probe) => probe.id === id),
+  ).pipe(
     Effect.map(
       (read) =>
         read[0]?.reading ?? {

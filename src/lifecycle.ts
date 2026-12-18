@@ -21,6 +21,7 @@ import type { Recorded } from "./report";
 import { metricsOf } from "./metrics";
 import { descendantsOf, usageOf, withChildren } from "./usage-ledger-model";
 import type { OutcomeRecords } from "./outcomes";
+import type { ConnectionAlert } from "./connection-model";
 import {
   Duration,
   Effect,
@@ -1031,25 +1032,39 @@ const boardClient = (env: PluginEnv) =>
     return yield* frontDoor(socketOf(env.stateDir));
   });
 
-export const boardSnapshot: (
-  env: PluginEnv,
-) => Effect.Effect<
-  { readonly ok: true; readonly value: BoardSnapshot } | Failure,
+export const boardSnapshotFrom = (client: Effect.Success<ReturnType<typeof frontDoor>>) =>
+  Effect.gen(function* () {
+    // WARNING: a host older than boardFresh answers only the stream, whose first value may predate this caller's writes.
+    const first = yield* client.boardFresh().pipe(
+      Effect.asSome,
+      Effect.catchCause(() => Stream.runHead(client.board())),
+    );
+    const noAlerts: ReadonlyArray<ConnectionAlert> = [];
+    const alerts = yield* client.connectionAlerts().pipe(
+      Stream.runHead,
+      Effect.map(Option.getOrElse(() => noAlerts)),
+      Effect.catchCause(() => Effect.succeed(noAlerts)),
+    );
+    if (first._tag === "Some" && first.value._tag === "Snapshot") {
+      return { ok: true as const, value: first.value, alerts };
+    }
+    return err("operation_failed", "The workflow host sent no board.");
+  });
+
+export const boardSnapshot: (env: PluginEnv) => Effect.Effect<
+  | {
+      readonly ok: true;
+      readonly value: BoardSnapshot;
+      readonly alerts: ReadonlyArray<ConnectionAlert>;
+    }
+  | Failure,
   never,
   Client
 > = (env) =>
   Effect.scoped(
     Effect.gen(function* () {
       const client = yield* boardClient(env);
-      // WARNING: a host older than boardFresh answers only the stream, whose first value may predate this caller's writes.
-      const first = yield* client.boardFresh().pipe(
-        Effect.asSome,
-        Effect.catchCause(() => Stream.runHead(client.board())),
-      );
-      if (first._tag === "Some" && first.value._tag === "Snapshot") {
-        return { ok: true as const, value: first.value };
-      }
-      return err("operation_failed", "The workflow host sent no board.");
+      return yield* boardSnapshotFrom(client);
     }).pipe(Effect.catch((cause: HostFailure) => Effect.succeed(refusal(cause)))),
   );
 

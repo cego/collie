@@ -17,7 +17,7 @@ use crate::board::{MovedCard, Target};
 use crate::calls::CallError;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
 use collie_desktop_chat::chat::{Background, Listed};
-use collie_desktop_protocol::generated::{About, Scope as ChatScope, State, Suggestion, Task};
+use collie_desktop_protocol::generated::{About, Id, Scope as ChatScope, State, Suggestion, Task};
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, el, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -361,6 +361,16 @@ impl App {
             Page::About => pages::about::About::opened(self),
             Page::Manager => pages::manager::Manager::opened(self),
         }
+    }
+
+    pub fn open_connection(&mut self, id: Id) {
+        self.open_page(Page::Settings);
+        let page = &mut self.pages.settings;
+        page.query.clear();
+        page.only_set = false;
+        page.section = "Connections".into();
+        page.opened = Some(id);
+        page.reveal = Some("Connections");
     }
 
     /// Shows or hides the chat beside the board; while it is in its own window, brings that
@@ -722,12 +732,16 @@ fn nav_entry(app: &App, page: Page) -> Entry {
         Page::Unsorted => app.unsorted_count(),
         _ => 0,
     };
+    let badge = match page {
+        Page::Settings if !app.board.flock.alerts.is_empty() => Some("!".to_string()),
+        _ => (needs > 0).then(|| needs.to_string()),
+    };
     Entry {
         key: page.key().to_string(),
         name: page.title().to_string(),
         icon: Some(page.icon()),
         detail: None,
-        badge: (needs > 0).then(|| needs.to_string()),
+        badge,
         selected: app.nav.page == page,
         takes: (page == Page::Unsorted).then_some(None),
         dashed: false,
@@ -900,6 +914,141 @@ fn page_of(app: &App, k: &Kit, layer: &mut Vec<El>, cx: &Cx<App>) -> El {
     }
 }
 
+struct AlertGroup {
+    id: Id,
+    machines: Vec<String>,
+    details: Vec<String>,
+    fixes: Vec<String>,
+}
+
+fn alert_groups(app: &App) -> Vec<AlertGroup> {
+    let mut groups: Vec<AlertGroup> = Vec::new();
+    for (profile, alerts) in app.board.flock.alerts.iter() {
+        let machine = app
+            .machines
+            .iter()
+            .find(|shown| shown.machine.profile == profile)
+            .map(|shown| shown.machine.name.clone())
+            .or_else(|| {
+                app.board
+                    .flock
+                    .routes
+                    .get(profile)
+                    .map(|known| known.name.clone())
+            })
+            .unwrap_or_else(|| profile.to_string());
+        for alert in alerts {
+            let group = match groups.iter_mut().find(|group| group.id == alert.id) {
+                Some(group) => group,
+                None => {
+                    groups.push(AlertGroup {
+                        id: alert.id.clone(),
+                        machines: Vec::new(),
+                        details: Vec::new(),
+                        fixes: Vec::new(),
+                    });
+                    groups.last_mut().unwrap()
+                }
+            };
+            if !group.machines.contains(&machine) {
+                group.machines.push(machine.clone());
+            }
+            if !group.details.contains(&alert.detail) {
+                group.details.push(alert.detail.clone());
+            }
+            if !group.fixes.contains(&alert.fix) {
+                group.fixes.push(alert.fix.clone());
+            }
+        }
+    }
+    groups
+}
+
+fn connection_alert_banner(app: &App, k: &Kit) -> Option<El> {
+    let groups = alert_groups(app);
+    if groups.is_empty() {
+        return None;
+    }
+    let rows: Vec<El> = groups
+        .iter()
+        .map(|group| {
+            let name = pages::settings::connections::title(&group.id);
+            let id_name = pages::settings::connections::id_name(&group.id);
+            let machines = group.machines.join(", ");
+            let details = group.details.join(" · ");
+            let fixes = group.fixes.join(" · ");
+            let title = format!("{name} connection needs attention on {machines}");
+            let target = group.id.clone();
+            let button_label = format!("Open {name} in Settings");
+            row()
+                .key(format!("connection-alert-{id_name}"))
+                .role("group")
+                .label(format!("{title}. {details}. Fix: {fixes}"))
+                .gap(12.0)
+                .w_full()
+                .center_y()
+                .child(
+                    col()
+                        .gap(2.0)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(
+                            text(title)
+                                .key(format!("connection-alert-{id_name}-title"))
+                                .font(k.ty.ui_medium)
+                                .color(k.c.danger.fg)
+                                .wrap()
+                                .w_full(),
+                        )
+                        .child(
+                            text(format!("{details} · Fix: {fixes}"))
+                                .key(format!("connection-alert-{id_name}-detail"))
+                                .font(k.ty.text_small)
+                                .color(k.c.text_base)
+                                .wrap()
+                                .w_full(),
+                        ),
+                )
+                .child(
+                    Button::new(button_label.clone())
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |app: &mut App| app.open_connection(target.clone()))
+                        .build(k)
+                        .key(format!("connection-alert-{id_name}-settings"))
+                        .label(button_label),
+                )
+        })
+        .collect();
+    let summary = groups
+        .iter()
+        .map(|group| {
+            let name = pages::settings::connections::title(&group.id);
+            format!(
+                "{name} on {}: {} Fix: {}",
+                group.machines.join(", "),
+                group.details.join(" · "),
+                group.fixes.join(" · ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(
+        col()
+            .key("connection-alert-banner")
+            .role("alert")
+            .label(format!("Connection alerts: {summary}"))
+            .description(summary)
+            .gap(8.0)
+            .padding(12.0)
+            .w_full()
+            .fill(k.c.danger.bg)
+            .border(1.0, k.c.danger.border)
+            .children(rows),
+    )
+}
+
 pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     let k = collie_desktop_theme::kit(cx.system_dark());
     let side = collie_desktop_theme::sidebar(cx.system_dark());
@@ -916,6 +1065,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .w_full()
+        .children(connection_alert_banner(app, k))
         .child(page_pane(app, k, &mut layer, cx))
         .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_sidebar(width));
     let split = SplitView::new(main)

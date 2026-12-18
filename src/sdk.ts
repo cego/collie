@@ -261,6 +261,8 @@ export {
 export { leaveOutstanding, leaveReview } from "./finding-status";
 
 export type { FailedTest, Snapshot, Verification } from "./verify";
+export { containerRegistryAuthError } from "./verify-model";
+export type { ContainerRegistryAuthError } from "./verify-model";
 export type { VerifySpec } from "./verify-spec";
 export type { CiJob, TakeTarget, TargetFailure } from "./ci-job";
 export type { JobState, PipelineStart } from "./forge/forge";
