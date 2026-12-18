@@ -1,4 +1,4 @@
-//! Instants as `whenOf` in `desktop/src/shared/flow.ts` says them, on this computer's clock.
+//! Instants as `whenOf` in `desktop/src/shared/when.ts` says them, on this computer's clock.
 
 use std::sync::OnceLock;
 

@@ -457,21 +457,27 @@ export default defineWorkflow({
       }).pipe(Effect.scoped),
     ));
 
-  test("a module on Effect's earlier workflow path runs on the host's own objects, beside the current one", () =>
+  test("a module importing the removed effect/unstable/workflow path fails cleanly instead of resolving through a legacy alias", () =>
     runEffect(
       Effect.gen(function* () {
         const { wf, state } = yield* workspace("collie-engine-paths-");
-        const host = yield* openHost(state);
-        const loaded = yield* host.ask({ op: "load", entry: `${wf}/paths.workflow.ts` });
-        expect(loaded.ok).toBe(true);
-        yield* host.ask({ op: "start", id: "paths", runId: "r1", input: { note: "n" } });
-        const done = yield* host.until({ op: "poll", id: "paths", runId: "r1" }, complete);
-        expect(done.value).toBe("n:before+after:same");
-        const ran = Arr.filter(
-          yield* events(state, "r1"),
-          (line) => !pipe_(line, Str.startsWith("aligned")),
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.copyFile(`${fixtures}/paths.workflow.ts`, `${wf}/paths.workflow.ts`);
+        yield* fs.writeFileString(
+          `${wf}/legacy-root.workflow.ts`,
+          `import * as Legacy from "effect/unstable/workflow";\nexport default Legacy;\n`,
         );
-        expect(ran).toEqual(["before", "after"]);
+        const host = yield* openHost(state);
+        const subpath = yield* host.ask({ op: "load", entry: `${wf}/paths.workflow.ts` });
+        expect(subpath.ok).toBe(false);
+        expect(subpath.detail ?? "").toContain("effect/unstable/workflow");
+
+        const root = yield* host.ask({ op: "load", entry: `${wf}/legacy-root.workflow.ts` });
+        expect(root.ok).toBe(false);
+        expect(root.detail ?? "").toContain("effect/unstable/workflow");
+
+        const current = yield* host.ask({ op: "load", entry: `${wf}/echo.workflow.ts` });
+        expect(current.ok).toBe(true);
         yield* host.stop;
       }).pipe(Effect.scoped),
     ));

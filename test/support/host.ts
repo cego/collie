@@ -512,7 +512,6 @@ export const workspace = Effect.fn("HostTest.workspace")(function* (prefix: stri
     "posted-review.workflow.ts",
     "named-like-an-agent.workflow.ts",
     "plain.workflow.ts",
-    "paths.workflow.ts",
     "broken.workflow.ts",
     "echo.workflow.ts",
     "unwired.workflow.ts",

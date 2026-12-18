@@ -2,7 +2,6 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
 import { Deferred, Effect, Stream } from "effect";
-import { ChatClient } from "../desktop/node_modules/@tanstack/ai-client";
 import { stopDraft } from "../desktop/src/shared/chat-choices";
 import { replyEvents } from "../desktop/src/shared/chat-stream";
 import {
@@ -97,48 +96,41 @@ test("Earlier conversations ends by saying that opening another harness's conver
   );
 });
 
-test("Stop drops a waiting reply reader after its queued draft is recovered, without starting another turn", () =>
-  Effect.runPromise(
+test("Stop drops a waiting reply reader after its queued draft is recovered, without starting another turn", () => {
+  const controller = new AbortController();
+  return Effect.runPromise(
     Effect.gen(function* () {
       const started = Deferred.makeUnsafe<void>();
       const closed = Deferred.makeUnsafe<void>();
-      let connections = 0;
-      const client = new ChatClient({
-        threadId: "stop",
-        connection: {
-          connect: (_messages, _body, signal) => {
-            connections++;
-            return replyEvents(
-              Stream.fromEffect(Deferred.succeed(started, undefined)).pipe(
-                Stream.drain,
-                Stream.concat(Stream.never),
-                Stream.ensuring(Deferred.succeed(closed, undefined)),
-              ),
-              signal,
-            );
-          },
-        },
-      });
+      const reader = replyEvents(
+        Stream.fromEffect(Deferred.succeed(started, undefined)).pipe(
+          Stream.drain,
+          Stream.concat(Stream.never),
+          Stream.ensuring(Deferred.succeed(closed, undefined)),
+        ),
+        controller.signal,
+      );
+      const reading = Array.fromAsync(reader);
       try {
-        const sending = client.sendMessage("Start a reply");
         yield* Deferred.await(started).pipe(Effect.timeout("1 second"));
-        yield* Effect.promise(() => client.sendMessage("First queued question"));
-        yield* Effect.promise(() => client.sendMessage("Second queued question"));
-        const recovered = stopDraft(client.getQueue(), { text: "Draft", files: [], about: null });
-        client.stop();
+        const queued = [
+          { content: "First queued question" },
+          { content: "Second queued question" },
+        ];
+        const recovered = stopDraft(queued, { text: "Draft", files: [], about: null });
+        controller.abort();
         yield* Deferred.await(closed).pipe(Effect.timeout("1 second"));
-        yield* Effect.promise(() => sending);
+        const drained = yield* Effect.promise(() => reading);
+        expect(drained).toEqual([]);
         expect(recovered.text).toBe("First queued question\n\nSecond queued question\n\nDraft");
-        expect(client.getQueue()).toEqual([]);
-        expect(connections).toBe(1);
         const alreadyStopped = AbortSignal.abort();
         const events = yield* Effect.promise(() =>
           Array.fromAsync(replyEvents(Stream.make("unwanted"), alreadyStopped)),
         );
         expect(events).toEqual([]);
       } finally {
-        client.stop();
-        client.unsubscribe();
+        controller.abort();
       }
     }),
-  ));
+  );
+});

@@ -3062,8 +3062,8 @@ back the folders as you had them.
 The tree stays beside the diffs as you scroll,
 highlights the file being read, scrolls itself to keep that file's row in view, and opens
 the folder it is in; a click in the tree, or a finding's jump, highlights its file at once,
-until you next scroll. The diffs are drawn in the tree's order with `@pierre/diffs` in the github-light
-and github-dark colours as Desktop's theme follows. A file is read from the host when
+until you next scroll. The diffs are drawn in the tree's order with Desktop's native
+diff viewer (rune-kit) in colours matching Desktop's light and dark themes. A file is read from the host when
 it is opened, holding a placeholder about as tall as its changed lines until it is drawn, and again when the Run changes how many lines it adds or removes, with no
 line cap; a file with more than
 500 changed lines, or a binary one, starts collapsed. Each file's header has a **Viewed**
@@ -3100,12 +3100,13 @@ the title where present; recovery does not write that start again. **Merge reque
 merge watch last read — title, state, pipeline or checks, approvals and comments — with
 Open in browser. The header's **Details** opens the Task's Details drawer, the same one the
 board's card menu opens (below), on the record's Run. There is no Facts
-tab any more: a link or a remembered tab that names `facts` opens the Task with Details open. Markdown is rendered with
-Comark: tables, Shiki-highlighted code and mermaid diagrams, with anything that could run
-and every inline style removed, because agents write it. The view's own policy lets nothing
-on a page load from the network, and nothing may move Desktop's window off its own page;
-rendered markdown is kept inside its own box. A web link in it opens in your browser, never
-in Desktop.
+tab any more: a link or a remembered tab that names `facts` opens the Task with Details open. Markdown in a record is rendered
+natively with rune-kit: headings, lists, tables, and code blocks coloured by rune-kit's built-in
+lexers. Because agents write it, rune-kit drops raw HTML and loads nothing from the network, and
+nothing may move Desktop's window off its own page; rendered markdown stays inside its own box.
+In the Flock chat, markdown also passes through Desktop's markdown policy (stripping scripted
+URLs and shortening bare URLs), falls back to syntect grammars for extra code languages, and
+opens web links in your browser, never in Desktop.
 
 On the **Plan & chat** tab you can write a Review comment on what you read: select text in the spec,
 in an expanded ticket or in a plan file a link opened, and a comment box with **Comment**

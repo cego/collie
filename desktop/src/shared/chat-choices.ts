@@ -1,7 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import type { QueuedMessage } from "@tanstack/ai-client";
 import { Option, Schema } from "effect";
 import { DEFAULT_MODEL, HARNESS_MODELS } from "../../../src/harness-choice";
 import { isString } from "../../../src/schema";
@@ -428,6 +427,19 @@ export interface ChatDraft {
   readonly text: string;
   readonly files: ReadonlyArray<Attached>;
   readonly about: About | null;
+}
+
+export type QueuedContentPart =
+  | { readonly type: "text"; readonly content: string }
+  | { readonly type: "document" | "image" | "audio" | "video" };
+
+export interface QueuedMessage {
+  readonly content:
+    | string
+    | {
+        readonly content: string | ReadonlyArray<QueuedContentPart>;
+        readonly metadata?: { readonly about?: unknown } | undefined;
+      };
 }
 
 const decodeAbout = Schema.decodeUnknownOption(About);

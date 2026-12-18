@@ -1,9 +1,9 @@
 // WARNING: no Bun-only import: the view bundles this module.
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import * as Option from "effect/Option";
 import { pipe } from "effect/Function";
-import type { FileDiffMetadata, SelectedLineRange, SelectionSide } from "@pierre/diffs";
+
+export type SelectionSide = "additions" | "deletions";
 
 export interface PlanAnchor {
   readonly _tag: "Plan";
@@ -59,49 +59,6 @@ export const planAnchor = (file: string, selected: string, run?: string) => {
       ? { _tag: "Plan", file, quote: selected }
       : { _tag: "Plan", file, quote: selected, run };
   return anchor;
-};
-
-const hunkAt = (file: FileDiffMetadata, line: number, side: SelectionSide) =>
-  Option.getOrUndefined(
-    Arr.findFirst(
-      Arr.map(file.hunks, (hunk) =>
-        side === "additions"
-          ? { start: hunk.additionStart, count: hunk.additionCount, index: hunk.additionLineIndex }
-          : { start: hunk.deletionStart, count: hunk.deletionCount, index: hunk.deletionLineIndex },
-      ),
-      ({ start, count }) => line >= start && line < start + count,
-    ),
-  );
-
-export const inHunks = (file: FileDiffMetadata, line: number, side: SelectionSide) =>
-  hunkAt(file, line, side) !== undefined;
-
-const textAt = (file: FileDiffMetadata, line: number, side: SelectionSide) => {
-  const hunk = hunkAt(file, line, side);
-  if (hunk === undefined) {
-    return [];
-  }
-  const text = (side === "additions" ? file.additionLines : file.deletionLines)[
-    hunk.index + line - hunk.start
-  ];
-  return text === undefined ? [] : [pipe(text, Str.replace(/\r?\n$/, ""))];
-};
-
-// WARNING: a selection crossing to the other side anchors its first line alone, since the two sides number apart.
-export const diffAnchor: (
-  path: string,
-  range: SelectedLineRange,
-  file: FileDiffMetadata,
-) => DiffAnchor = (path, range, file) => {
-  const side = range.side ?? "additions";
-  const end = (range.endSide ?? side) === side ? range.end : range.start;
-  const first = Math.min(range.start, end);
-  const last = Math.max(range.start, end);
-  const lines: Array<string> = [];
-  for (let line = first; line <= last; line++) {
-    lines.push(...textAt(file, line, side));
-  }
-  return { _tag: "Diff", path, side, first, last, lines };
 };
 
 const QUOTE_MAX = 300;

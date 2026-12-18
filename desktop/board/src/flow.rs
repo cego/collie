@@ -20,7 +20,7 @@ pub struct Spot {
 }
 
 pub struct Row<'a> {
-    pub run: &'a str,
+    pub run: String,
     pub name: String,
     /// The lane's title and what is said under it: its Machine and how it runs.
     pub title: String,
@@ -38,7 +38,7 @@ pub(crate) fn written(value: &impl Serialize) -> String {
 
 pub fn rows(flow: &DetailFlow) -> Vec<Row<'_>> {
     let lanes = flow.lanes.iter().map(|lane| Row {
-        run: &lane.run,
+        run: lane.run.clone(),
         name: format!(
             "{}, {}, on {}, {}",
             lane.title,
@@ -50,13 +50,29 @@ pub fn rows(flow: &DetailFlow) -> Vec<Row<'_>> {
         meta: format!("{} · {}", lane.machine, written(&lane.execution)),
         nodes: &lane.nodes,
     });
-    let release = flow.release.iter().map(|nodes| Row {
-        run: "release",
-        name: "Release".into(),
-        title: "Release".into(),
-        meta: String::new(),
-        nodes,
-    });
+    let release: Vec<Row> = match &flow.releases {
+        Some(several) if several.len() > 1 => several
+            .iter()
+            .map(|one| Row {
+                run: format!("release:{}", one.mr),
+                name: format!("Release {}", one.short),
+                title: format!("Release {}", one.short),
+                meta: String::new(),
+                nodes: &one.nodes,
+            })
+            .collect(),
+        _ => flow
+            .release
+            .iter()
+            .map(|nodes| Row {
+                run: "release".into(),
+                name: "Release".into(),
+                title: "Release".into(),
+                meta: String::new(),
+                nodes,
+            })
+            .collect(),
+    };
     lanes.chain(release).collect()
 }
 
@@ -94,7 +110,7 @@ pub fn announcements(before: &DetailFlow, after: &DetailFlow) -> Vec<String> {
     for row in rows(after) {
         for node in row.nodes {
             let spot = Spot {
-                run: row.run.into(),
+                run: row.run.clone(),
                 node: node.id.clone(),
             };
             let asked_before =
@@ -137,7 +153,7 @@ pub fn moved(flow: &DetailFlow, focus: &Spot, key: &Key) -> Option<Spot> {
     let target = &rows[row.clamp(0, rows.len() as isize - 1) as usize];
     let at = at.clamp(0, target.nodes.len() as isize - 1) as usize;
     Some(Spot {
-        run: target.run.into(),
+        run: target.run.clone(),
         node: target.nodes[at].id.clone(),
     })
 }
@@ -149,7 +165,7 @@ pub fn active(flow: &DetailFlow) -> Option<Spot> {
         .iter()
         .flat_map(|row| {
             row.nodes.iter().map(move |node| Spot {
-                run: row.run.into(),
+                run: row.run.clone(),
                 node: node.id.clone(),
             })
         })
@@ -190,7 +206,7 @@ impl FlowMap {
     pub fn new(flow: DetailFlow) -> FlowMap {
         let first = rows(&flow).iter().find_map(|row| {
             row.nodes.first().map(|node| Spot {
-                run: row.run.into(),
+                run: row.run.clone(),
                 node: node.id.clone(),
             })
         });
@@ -482,7 +498,7 @@ fn lane<S: 'static>(
                 line = line.child(link(node, k));
             }
             let here = current.is_some_and(|c| c.run == lane.run && c.node == node.id);
-            line = line.child(step(map, lens, lane.run, node, each, here, k));
+            line = line.child(step(map, lens, &lane.run, node, each, here, k));
         }
         lines = lines.child(line);
         for node in chunk.iter() {
@@ -547,11 +563,11 @@ pub fn flow_map<S: 'static>(
     let mut under: HashMap<(String, String), Vec<El>> = HashMap::new();
     let mut top = Vec::new();
     for mut row in rows(&map.flow) {
-        if let Some(label) = labels.get(row.run) {
+        if let Some(label) = labels.get(&row.run) {
             row.name = format!("{}, {label}", row.name);
             row.meta = format!("{} · {label}", row.meta);
         }
-        match started_under(&map.flow.lanes, row.run, open) {
+        match started_under(&map.flow.lanes, &row.run, open) {
             Some(at) => {
                 let drawn = lane(map, lens, row, current.as_ref(), &mut HashMap::new(), k);
                 under.entry(at).or_default().push(drawn);

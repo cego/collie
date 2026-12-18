@@ -10,6 +10,7 @@ mod clock;
 mod comments;
 mod evidence;
 mod finished;
+mod flow_parity;
 mod flow_terminal;
 mod guidance;
 mod machines;

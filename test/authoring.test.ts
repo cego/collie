@@ -269,9 +269,24 @@ test("checking a module where an older Effect was provisioned moves it to the ho
           env: { ...process.env, TMPDIR: tmp },
         })).exitCode,
       ).toBe(0);
-      yield* fs.copyFile(`${fixtures}paths.workflow.ts`, `${dir}/paths.workflow.ts`);
+      yield* fs.writeFileString(
+        `${dir}/stale-type.workflow.ts`,
+        Arr.join(
+          [
+            `import { defineWorkflow } from "collie";`,
+            `import { Effect, Schema } from "effect";`,
+            `import type * as BeforeActivity from "effect/unstable/workflow/Activity";`,
+            `export default defineWorkflow({`,
+            `  id: "stale-type",`,
+            `  output: Schema.String,`,
+            `  run: () => Effect.succeed("ok" as unknown as typeof BeforeActivity extends never ? string : string),`,
+            `});`,
+          ],
+          "\n",
+        ),
+      );
 
-      const checked = yield* checkModule({ path: `${dir}/paths.workflow.ts`, layer: "user" });
+      const checked = yield* checkModule({ path: `${dir}/stale-type.workflow.ts`, layer: "user" });
 
       const installed = yield* fs.readFileString(`${dir}/node_modules/effect/package.json`);
       expect(installed).toContain(`"version": "${TOOLCHAIN.effect}"`);

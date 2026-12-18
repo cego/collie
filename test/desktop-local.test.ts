@@ -173,6 +173,36 @@ test("Desktop's main process never reaches Collie's own host client", () =>
     }),
   ));
 
+test("Desktop Core bundles none of the legacy Flow projection", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const reached: Array<string> = [];
+      const built = yield* Effect.promise(() =>
+        Bun.build({
+          entrypoints: [`${root}desktop/src/bun/index.ts`],
+          target: "bun",
+          external: ["@anthropic-ai/claude-agent-sdk", "@modelcontextprotocol/sdk/*"],
+          plugins: [
+            {
+              name: "legacy-flow",
+              setup(build) {
+                build.onLoad(
+                  { filter: /\/desktop\/src\/shared\/(flow|keep-equal|step-timing)\.ts$/ },
+                  (args) => {
+                    reached.push(args.path);
+                    return undefined;
+                  },
+                );
+              },
+            },
+          ],
+        }),
+      );
+      expect(Arr.filter(built.logs, (log) => log.level === "error")).toEqual([]);
+      expect(reached).toEqual([]);
+    }),
+  ));
+
 const snapshot: (installation: string) => BoardSnapshot = (installation) => ({
   _tag: "Snapshot",
   installation,
