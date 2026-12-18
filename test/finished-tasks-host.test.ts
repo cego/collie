@@ -14,6 +14,7 @@ import type { TaskView } from "../src/board-model";
 import { recordsAt } from "../src/records";
 import { migrations } from "../src/store";
 import { TaskSchema } from "../src/task";
+import { nowIso } from "../src/time";
 import { proves } from "./support/world";
 import { task as card, taskMr } from "./support/task";
 import { hostedOver } from "./agent-questions.test-utils";
@@ -371,6 +372,10 @@ for (const [by, nextState] of [
             yield* CardRows.use((rows) => rows.write([], [], [{ task, at: 1000 }])).pipe(
               Effect.provide(recordsAt(world.state)),
             );
+            yield* door.setSettings({
+              settings: [{ key: "board.done_days", value: 7, at: yield* nowIso }],
+              request: `refresh-archive-${by}-${nextState}`,
+            });
           }
           yield* until(boardIds, (ids) => !ids.includes(task));
           expect(Arr.map((yield* door.finishedTasks({})).tasks, (one) => one.task)).toContain(task);
