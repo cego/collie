@@ -5,8 +5,17 @@ import { expect, test } from "bun:test";
 import { Clock, Effect, Fiber, FileSystem, Schema, flow, Result } from "effect";
 import { TestClock } from "effect/testing";
 import { withCodex, currentContext } from "../src/codex";
-import { atBoundary, awaitReady, Unsubmitted } from "../src/compaction";
+import {
+  atBoundary,
+  awaitReady,
+  pollCompaction,
+  readControl,
+  RECONCILE_AFTER_MS,
+  Unsubmitted,
+} from "../src/compaction";
 import type { CompactionPort, CompactionOutcome } from "../src/compaction";
+import { HerdrError } from "../src/herdr";
+import type { AgentStatus } from "../src/herdr";
 import { codexPort, servedEndpoint } from "../src/compactors";
 import type { Channel } from "../src/dispatcher";
 import { handOverClaim } from "../src/engine";
@@ -511,5 +520,107 @@ test("a compaction waits for room before it is asked for, and a stop in that wai
         dispatch: false,
         reason: "build-r1: the Run was stopped while its compaction waited for disk",
       });
+    }),
+  ));
+
+test("pollCompaction waits for herdr-core to settle on failure confirmations and reconciled outcomes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const failureDir = yield* controlled({ deadline: Date.now() - 1000 });
+      let failureStatus: AgentStatus = "working";
+      const warnings: Array<string> = [];
+      const failureDeps = {
+        ...deps(
+          failureDir,
+          port({
+            poll: () => Effect.succeed({ kind: "failure", reason: "compaction rejected" } as const),
+          }),
+        ),
+        herdr: {
+          agentList: () => Effect.succeed([]),
+          agentTurn: () => Effect.succeed({ status: failureStatus, turn: 3, since: null }),
+        },
+        warn: (line: string) => Effect.sync(() => void warnings.push(line)),
+      };
+
+      expect(yield* pollCompaction(failureDeps, "build-r1")).toBeNull();
+      expect((yield* readControl(failureDir, "build-r1"))?.attempt).not.toBeNull();
+
+      failureStatus = "blocked";
+      expect(yield* pollCompaction(failureDeps, "build-r1")).toBeNull();
+      expect((yield* readControl(failureDir, "build-r1"))?.attempt).not.toBeNull();
+      expect(warnings).toEqual([]);
+
+      failureStatus = "idle";
+      expect(yield* pollCompaction(failureDeps, "build-r1")).toEqual({ dispatch: true });
+      expect((yield* readControl(failureDir, "build-r1"))?.attempt).toBeNull();
+      expect(warnings.some((line) => line.includes("compaction rejected"))).toBe(true);
+
+      const reconcileDir = yield* controlled({
+        deadline: Date.now() - RECONCILE_AFTER_MS - 1000,
+      });
+      let reconcileStatus: AgentStatus = "working";
+      const reconcileDeps = {
+        ...deps(
+          reconcileDir,
+          port({
+            poll: () => Effect.succeed(null),
+            reconcile: () => Effect.succeed({ kind: "success" } as const),
+          }),
+        ),
+        herdr: {
+          agentList: () => Effect.succeed([]),
+          agentTurn: () => Effect.succeed({ status: reconcileStatus, turn: 4, since: null }),
+        },
+      };
+
+      expect(yield* pollCompaction(reconcileDeps, "build-r1")).toBeNull();
+      expect((yield* readControl(reconcileDir, "build-r1"))?.attempt).not.toBeNull();
+
+      reconcileStatus = "blocked";
+      expect(yield* pollCompaction(reconcileDeps, "build-r1")).toBeNull();
+      expect((yield* readControl(reconcileDir, "build-r1"))?.attempt).not.toBeNull();
+
+      reconcileStatus = "idle";
+      expect(yield* pollCompaction(reconcileDeps, "build-r1")).toEqual({ dispatch: true });
+      expect((yield* readControl(reconcileDir, "build-r1"))?.attempt).toBeNull();
+    }),
+  ));
+
+test("pollCompaction degrades to unknown and resolves when herdr-core fails after reporting working", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const stateDir = yield* controlled({ deadline: Date.now() - 1000 });
+      let calls = 0;
+      const pollDeps = {
+        ...deps(
+          stateDir,
+          port({
+            poll: () => Effect.succeed({ kind: "success" } as const),
+          }),
+        ),
+        herdr: {
+          agentList: () => Effect.succeed([]),
+          agentTurn: () => {
+            calls += 1;
+            if (calls === 1) {
+              return Effect.succeed({ status: "working" as const, turn: 2, since: null });
+            }
+            return Effect.fail(
+              new HerdrError({
+                message: "core terminal.get failed",
+                detail: "agent not found",
+                code: "agent_not_found",
+              }),
+            );
+          },
+        },
+      };
+
+      expect(yield* pollCompaction(pollDeps, "build-r1")).toBeNull();
+      expect((yield* readControl(stateDir, "build-r1"))?.attempt).not.toBeNull();
+
+      expect(yield* pollCompaction(pollDeps, "build-r1")).toEqual({ dispatch: true });
+      expect((yield* readControl(stateDir, "build-r1"))?.attempt).toBeNull();
     }),
   ));

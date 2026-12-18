@@ -326,7 +326,7 @@ export interface CompactionDeps {
   ports: CompactionPorts;
   stateDir: string;
   configured: number;
-  herdr: Pick<Herdr, "agentList"> & Partial<Pick<Herdr, "terminalRead">>;
+  herdr: Pick<Herdr, "agentList"> & Partial<Pick<Herdr, "terminalRead" | "agentTurn">>;
   log: (line: string) => Effect.Effect<void, PortError, PortServices>;
   warn: (line: string) => Effect.Effect<void, PortError, PortServices>;
   sample?: (
@@ -997,6 +997,16 @@ const resolved = Effect.fn("Compaction.resolved")(function* (
         )
       : outcome;
   if (settled === null) {
+    return null;
+  }
+  const status =
+    deps.herdr.agentTurn === undefined
+      ? ("unknown" as const)
+      : yield* deps.herdr.agentTurn(ctx.agent).pipe(
+          Effect.map((turn) => turn.status),
+          Effect.orElseSucceed(() => "unknown" as const),
+        );
+  if (status === "working" || status === "blocked") {
     return null;
   }
   yield* writeControl(deps.stateDir, { ...record, attempt: null });
