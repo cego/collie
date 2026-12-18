@@ -85,7 +85,10 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `actions.ts`                 | The closed union of everything a model may propose, with no effects                                                                   |
 | `tools.ts`                   | Native chat's answers to that Toolkit, read from this Machine's own files and host                                                    |
 | `mcp.ts`                     | That Toolkit over MCP on stdio, which is how Claude Code reaches it                                                                   |
-| `engine.ts`                  | Effect's workflow engine, the SDK the binary serves a module, and where generations live                                              |
+| `engine.ts`                  | Effect's workflow engine facade: `foundationLayer` wiring and public re-exports for the SDK, host services, and Run registry          |
+| `engine-sdk.ts`              | Workflow author SDK declarations (`SDK_DECLARATIONS`), module loading, workflow registration, generation staging, and toolchain glue  |
+| `engine-host.ts`             | `Host` and `Oversight` service layer (`hostLayer`), Helle claims, target-branch and recovery helpers, and placement/review state      |
+| `engine-registry.ts`         | Run registry (`Registry`, `registryLayer`), Effect workflow engine layer, admission and input settling, recovery, and Run views       |
 | `host.ts`                    | The one host per state directory: facade wiring, server lifecycle, `HostRpcs` handlers, and public re-exports                         |
 | `host-rpcs.ts`               | `HostRpcs` and served RPC schemas, host errors, slow-RPC/first-value timing, voicing, and healer/manager handler bounds               |
 | `host-board.ts`              | Host board projection, `SharedBoard` cache and sweepers, Door feed wiring, side-jobs layer, and question tending                      |
