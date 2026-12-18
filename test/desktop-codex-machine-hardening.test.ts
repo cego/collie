@@ -310,10 +310,21 @@ for await (const chunk of Bun.stdin.stream()) {
 }
 `,
       );
+      const mapping = `${dir}/codex-threads.json`;
+      const writes: Array<string> = [];
+      const renames: Array<{ readonly from: string; readonly to: string }> = [];
       const delayedFs: FileSystem.FileSystem = {
         ...realFs,
         readFileString: (path, encoding) =>
           Effect.sleep("20 millis").pipe(Effect.andThen(realFs.readFileString(path, encoding))),
+        writeFileString: (path, data, options) =>
+          Effect.sync(() => {
+            writes.push(path);
+          }).pipe(Effect.andThen(realFs.writeFileString(path, data, options))),
+        rename: (oldPath, newPath) =>
+          Effect.sync(() => {
+            renames.push({ from: oldPath, to: newPath });
+          }).pipe(Effect.andThen(realFs.rename(oldPath, newPath))),
       };
       const services = yield* Effect.context<
         SecureRandom.SecureRandom | FileSystem.FileSystem
@@ -339,9 +350,105 @@ for await (const chunk of Bun.stdin.stream()) {
         { concurrency: "unbounded" },
       );
 
-      const raw = yield* realFs.readFileString(`${dir}/codex-threads.json`);
+      expect(writes).toHaveLength(ids.length);
+      expect(writes).not.toContain(mapping);
+      expect(renames).toHaveLength(ids.length);
+      for (const move of renames) {
+        expect(move.to).toBe(mapping);
+        expect(move.from).not.toBe(mapping);
+        expect(writes).toContain(move.from);
+      }
+
+      const entries = yield* realFs.readDirectory(dir);
+      expect(Arr.filter(entries, Str.endsWith(".tmp"))).toEqual([]);
+
+      const raw = yield* realFs.readFileString(mapping);
       const parsed = yield* Schema.decodeEffect(ThreadMap)(raw);
       expect(Rec.keys(parsed).sort()).toEqual(ids);
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+test("remember() preserves existing codex-threads.json and removes temp file when rename fails", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const dir = yield* realFs.makeTempDirectoryScoped({ prefix: "codex-remember-atomic-fail-" });
+      const mapping = `${dir}/codex-threads.json`;
+      const script = `${dir}/fast-threads.ts`;
+      yield* writeFakeServer(
+        realFs,
+        script,
+        `let buf = "";
+for await (const chunk of Bun.stdin.stream()) {
+  buf += new TextDecoder().decode(chunk);
+  let idx: number;
+  while ((idx = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, idx);
+    buf = buf.slice(idx + 1);
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ id: msg.id, result: { userAgent: "fake" } }) + "\\n");
+    } else if (msg.method === "account/read") {
+      process.stdout.write(JSON.stringify({ id: msg.id, result: { account: { type: "chatgpt" }, requiresOpenaiAuth: true } }) + "\\n");
+    } else if (msg.method === "thread/resume") {
+      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32600, message: "no rollout found for thread" } }) + "\\n");
+    } else if (msg.method === "thread/start") {
+      const tid = "thread-" + process.pid + "-" + Math.random().toString(36).slice(2);
+      process.stdout.write(JSON.stringify({ id: msg.id, result: { thread: { id: tid } } }) + "\\n");
+    } else if (msg.method === "turn/start") {
+      process.stdout.write(JSON.stringify({ id: msg.id, result: { turn: { id: "t1", status: "inProgress" } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ method: "turn/completed", params: { turn: { id: "t1", status: "completed", error: null } } }) + "\\n");
+    }
+  }
+}
+`,
+      );
+      let failRename = false;
+      const faultyFs: FileSystem.FileSystem = {
+        ...realFs,
+        rename: (oldPath, newPath) =>
+          failRename
+            ? realFs.rename(`${oldPath}.missing`, newPath)
+            : realFs.rename(oldPath, newPath),
+      };
+      const services = yield* Effect.context<
+        SecureRandom.SecureRandom | FileSystem.FileSystem
+      >().pipe(Effect.provideService(FileSystem.FileSystem, faultyFs));
+      const context = makeContext(dir, Effect.runPromiseWith(services));
+      const endpoint = yield* loopbackTools(context);
+      const driver = codexDriver(context, endpoint, () => Promise.resolve({}), [
+        process.execPath,
+        script,
+      ]);
+
+      const first = yield* driver.open("conv-first", "default", null);
+      yield* Effect.addFinalizer(() => first.close);
+      yield* first.offer("hi");
+      const firstEvents = yield* turn(first);
+      expect(firstEvents.at(-1)).toMatchObject({ type: "RUN_FINISHED" });
+
+      failRename = true;
+      const second = yield* driver.open("conv-second", "default", null);
+      yield* Effect.addFinalizer(() => second.close);
+      const outcome = yield* second.events.pipe(
+        Stream.runDrain,
+        Effect.exit,
+        Effect.timeoutOption("5 seconds"),
+      );
+      expect(Option.isSome(outcome)).toBe(true);
+      if (Option.isSome(outcome)) {
+        expect(Exit.isFailure(outcome.value)).toBe(true);
+        if (Exit.isFailure(outcome.value)) {
+          expect(Cause.hasDies(outcome.value.cause)).toBe(false);
+        }
+      }
+
+      const raw = yield* realFs.readFileString(mapping);
+      const parsed = yield* Schema.decodeEffect(ThreadMap)(raw);
+      expect(Rec.keys(parsed)).toEqual(["conv-first"]);
+
+      const entries = yield* realFs.readDirectory(dir);
+      expect(Arr.filter(entries, Str.endsWith(".tmp"))).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   ));
 
