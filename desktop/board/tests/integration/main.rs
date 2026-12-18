@@ -8,6 +8,7 @@ mod change_diff;
 mod chat;
 mod clock;
 mod comments;
+mod connection_alerts;
 mod evidence;
 mod finished;
 mod flow_terminal;

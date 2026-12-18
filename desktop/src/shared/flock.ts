@@ -35,6 +35,7 @@ import { MachineUsage } from "./usage";
 import { MachineCatalogue } from "./settings-agents";
 import { MachineConnections } from "./connections";
 import { SlackChannel } from "../../../src/slack";
+import { ConnectionAlert } from "../../../src/connection-model";
 import { CHECK_INS, Grant, ProjectRef, QuietHours } from "../../../src/project";
 import { keepOwn, OwnReading } from "./machine-own";
 import {
@@ -158,6 +159,12 @@ export type MachineRouted = typeof MachineRouted.Type;
 export const MachineRemoved = Schema.TaggedStruct("Removed", { machine: KnownMachine });
 export type MachineRemoved = typeof MachineRemoved.Type;
 
+export const MachineConnectionAlerts = Schema.TaggedStruct("ConnectionAlerts", {
+  machine: KnownMachine,
+  alerts: Schema.Array(ConnectionAlert),
+});
+export type MachineConnectionAlerts = typeof MachineConnectionAlerts.Type;
+
 export const MachineRoutes = Schema.TaggedStruct("Routes", {
   profiles: Schema.Array(Schema.String),
 });
@@ -266,6 +273,7 @@ export const FlockItem = Schema.Union([
   MachineRouted,
   MachineRemoved,
   MachineRoutes,
+  MachineConnectionAlerts,
   MachineOnboarding,
   MachineDoctored,
   MachineSynced,
@@ -1131,6 +1139,7 @@ export interface Flock {
   readonly definitions: ReadonlyMap<string, string | null>;
   readonly given: ReadonlyMap<string, CredentialsGiven>;
   readonly links: ReadonlyMap<string, PeerView>;
+  readonly alerts: ReadonlyMap<string, ReadonlyArray<ConnectionAlert>>;
 }
 
 export type CredentialsGiven = Partial<
@@ -1150,6 +1159,7 @@ export const EMPTY_FLOCK: Flock = {
   definitions: new Map(),
   given: new Map(),
   links: new Map(),
+  alerts: new Map(),
 };
 
 const removed = (flock: Flock, profile: string) => {
@@ -1169,6 +1179,7 @@ const removed = (flock: Flock, profile: string) => {
     definitions: without(flock.definitions),
     given: without(flock.given),
     links: without(flock.links),
+    alerts: without(flock.alerts),
     machines: new Map(
       Arr.filter([...flock.machines], ([, { machine }]) => machine.profile !== profile),
     ),
@@ -1220,6 +1231,15 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
       ...flock,
       given: new Map(flock.given).set(profile, { ...had, [credential]: { given, failed } }),
     };
+  }
+  if ("_tag" in item && item._tag === "ConnectionAlerts") {
+    const alerts = new Map(flock.alerts);
+    if (item.alerts.length === 0) {
+      alerts.delete(item.machine.profile);
+    } else {
+      alerts.set(item.machine.profile, item.alerts);
+    }
+    return { ...flock, alerts };
   }
   if ("_tag" in item && item._tag === "Routes") {
     const kept = new Set(item.profiles);

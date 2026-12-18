@@ -12,6 +12,7 @@ import { Away, awayFrom, runOwner, searchFlock } from "../../../src/artefact-sea
 import type { AmbiguousRun } from "../../../src/artefact-search";
 import type { FlockSearch, SearchDoor } from "../../../src/artefact-search";
 import type { TaskRunEvidence } from "../../../src/task-context-model";
+import type { ConnectionAlert } from "../../../src/connection-model";
 import {
   Cause,
   Clock,
@@ -383,6 +384,7 @@ export const openDoors = (
           chat,
           closed: Effect.raceAllFirst([desktop.closed, record.closed, chat.closed]),
           board: identity.faces === true ? desktop.faces() : desktop.board(),
+          connectionAlerts: desktop.connectionAlerts(),
           toasts: desktop.toasts(),
         })),
       ),
@@ -398,6 +400,7 @@ export interface BoardSource {
   readonly machine?: KnownMachine;
   readonly closed?: Effect.Effect<never, RouteFailure>;
   readonly board: Stream.Stream<BoardMessage, { readonly message: string }>;
+  readonly connectionAlerts?: Stream.Stream<ReadonlyArray<ConnectionAlert>, unknown>;
   readonly toasts?: Stream.Stream<Toasted, unknown>;
 }
 
@@ -1190,6 +1193,22 @@ export const flockStream = <D extends BoardSource>(
                 upgradeThenReopen(route, installation, from),
               ),
             );
+            const noAlerts: ReadonlyArray<ConnectionAlert> = [];
+            const alerts = (
+              door.connectionAlerts === undefined
+                ? Stream.succeed(noAlerts)
+                : door.connectionAlerts.pipe(
+                    Stream.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause) ? Stream.empty : Stream.succeed(noAlerts),
+                    ),
+                  )
+            ).pipe(
+              Stream.map((alerts): FlockItem => ({
+                _tag: "ConnectionAlerts",
+                machine: route.machine,
+                alerts,
+              })),
+            );
             // WARNING: a route merged into another may toast in the moment before it ends.
             const toasts = (door.toasts ?? Stream.empty).pipe(
               Stream.tap((toast) =>
@@ -1205,9 +1224,13 @@ export const flockStream = <D extends BoardSource>(
               // WARNING: a host too old to send toasts still shows its board.
               Stream.ignoreCause,
             );
-            return Stream.merge(Stream.merge(board, upgrade, { haltStrategy: "left" }), toasts, {
-              haltStrategy: "left",
-            }).pipe(
+            return Stream.merge(
+              Stream.merge(Stream.merge(board, upgrade, { haltStrategy: "left" }), alerts, {
+                haltStrategy: "left",
+              }),
+              toasts,
+              { haltStrategy: "left" },
+            ).pipe(
               Stream.interruptWhen(door.closed ?? Effect.never),
               Stream.interruptWhen(
                 Queue.take(reopens[at]!).pipe(

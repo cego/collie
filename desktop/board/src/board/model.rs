@@ -3,8 +3,8 @@
 //! their owner; this is a faithful copy.
 
 use collie_desktop_protocol::generated::{
-    Credential, FlockItem, Herd, Link, LostMachine, LostState, Machine, Message, Onboarding, Part,
-    Phase, Project, Reading, Run, State, Suggestion, Task,
+    ConnectionAlert, Credential, FlockItem, Herd, Link, LostMachine, LostState, Machine, Message,
+    Onboarding, Part, Phase, Project, Reading, Run, State, Suggestion, Task,
 };
 use std::collections::HashMap;
 
@@ -102,6 +102,7 @@ pub struct Flock {
     pub definitions: Ordered<Option<String>>,
     pub given: Ordered<Vec<(Credential, GivenOne)>>,
     pub links: Ordered<Link>,
+    pub alerts: Ordered<Vec<ConnectionAlert>>,
     /// Whether any item has been heard since the subscription started.
     pub heard: bool,
 }
@@ -116,6 +117,7 @@ fn removed(machines: &mut Vec<Shown>, flock: &mut Flock, profile: &str) {
     flock.definitions.remove(profile);
     flock.given.remove(profile);
     flock.links.remove(profile);
+    flock.alerts.remove(profile);
     machines.retain(|shown| shown.machine.profile != profile);
 }
 
@@ -158,6 +160,13 @@ pub fn apply_item(machines: &mut Vec<Shown>, flock: &mut Flock, item: FlockItem)
                 .set(&synced.machine.profile, synced.failed),
         },
         FlockItem::Linked(linked) => flock.links.set(&linked.machine.profile, linked.link),
+        FlockItem::ConnectionAlerts(alerts) => {
+            if alerts.alerts.is_empty() {
+                flock.alerts.remove(&alerts.machine.profile);
+            } else {
+                flock.alerts.set(&alerts.machine.profile, alerts.alerts);
+            }
+        }
         FlockItem::OwnRead(read) => {
             let kept = keep_own(read.reading, flock.own.get(&read.machine.profile));
             flock.own.set(&read.machine.profile, kept);

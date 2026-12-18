@@ -29,7 +29,7 @@ export const ConnectionAlert = Schema.Struct({
   fix: Schema.String,
   since: Schema.String,
   runId: Schema.optionalKey(Schema.String),
-});
+}).annotate({ identifier: "ConnectionAlert" });
 export type ConnectionAlert = typeof ConnectionAlert.Type;
 
 export const ConnectionReading = Schema.Union([

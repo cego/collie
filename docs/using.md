@@ -603,6 +603,13 @@ is left.
 **One board per Herd**, drawn by [Desktop](#collie-desktop) and printed as plain text by `collie board`
 ([ADR-0009](adr/0009-the-collie-tab-is-the-herds.md)). The host keeps one core terminal in the Herd's own directory, `collie-chat`, which holds [native chat](#talking-to-collie-about-a-herd); it starts it when it starts and once more, under the same name, whenever it ends. No workspace layout is needed.
 
+When any Machine reports a broken or absent Connection, Desktop draws a persistent Connection alert
+banner above every page, including an open Run record. Each row names the Connection, the affected
+Machines, the cause and the fix, with an action that opens **Settings → Connections** focused on
+that Connection; the **Settings** row in the sidebar is marked while alerts are active. Both go as
+soon as every Machine's alert list is empty or the Machine is removed. `collie board` prints a
+compact alert strip above the board with the same Connection, cause and fix.
+
 One core session is one **Herd**, and one Herd has one board: two boards would be two
 views disagreeing about the same Runs. There is no per-workspace board and no view to
 switch to: one workspace's work is its own cards on this one, and the search is what narrows
@@ -2554,7 +2561,7 @@ that Machine skips it too.
 
 ### Connections
 
-**Settings → Connections** shows GitLab, GitHub, Linear, Helle and Slack.
+**Settings → Connections** shows GitLab, GitHub, Linear, Helle, Slack and Docker.
 Each card names its account and the Machines that can reach it. The nav counts cards that need you.
 **Details** lists each Machine's reading and fix, plus the workflows that declare the Connection.
 The **With it** and **Without it** text comes from those declarations; a **needs** row says **Does not start**.
@@ -2575,6 +2582,10 @@ Linear's **Set up on <machine>** onboards that Machine, adds its missing MCP, an
 It restores a previously skipped Linear step while preserving the Machine's other skipped steps.
 The card shows each Machine's remembered team read-only. Renovate asks through Linear when that answer is unset.
 Helle's **Connect** opens the existing paste flow.
+
+Docker has no Connect button: each Machine reads its own registry logins from `~/.docker/config.json`
+(or `DOCKER_CONFIG`), and **Details** shows per-Machine registry status. Where a login is missing or
+expired, run `docker login <host>` there and refresh Connections.
 
 What only you can give is asked once, in **Connections**, and
 never pasted on a command line. Desktop keeps the Flock's credentials in a file of Desktop's own,
@@ -2704,7 +2715,7 @@ scope's rule once:
   **Board**, **Chat** and **Notifications**. Agents is split into **Who does the work**,
   **What agents may do**, **Context and patience**, and **Advanced**, which is collapsed and
   holds `models.<harness>`, `agent_profile` and `claude_subagents`. Runs keeps **Release
-  approvals** apart. Notifications groups its ten switches by kind, **Needs you**,
+  approvals** apart. Notifications groups its eleven switches by kind, **Needs you**,
   **Outcomes** and **Collie acted for you**, each group with a switch that turns all of it,
   above **Post notifications to**. Chat holds
   the Flock chat's **Machine rule** (`machine_rule`) and **Flock chat speaks first**
@@ -4784,7 +4795,8 @@ after its repair), gets a parked run moving through a Heal before it needed you
 (`run-healed`), or records a merge request it opened
 (`mr-opened`); when a card is something you could go and try (`slice-ready`); and when
 Collie corrects a run's drift by itself (`correction-sent`) or gives up on it
-(`drift-unresolved`) — each once per run and thing, however often the work is replayed or
+(`drift-unresolved`), or when a Machine's Connection login expires, breaks, or disappears
+(`connection-broken`) — each once per run and thing, however often the work is replayed or
 its host restarts Its title is the repository and what the task is called —
 `collie · Offer banner fix finished` — or the run's id where it belongs to no task.
 The host sends each toast to every Desktop connected to it, over a paired link too, and

@@ -93,7 +93,7 @@ impl Fold {
 
     pub fn apply(&mut self, item: &FlockItem) {
         match item {
-            FlockItem::Notice(_) => {}
+            FlockItem::Notice(_) | FlockItem::ConnectionAlerts(_) => {}
             FlockItem::Routed(routed) => {
                 let machine = routed.machine.clone();
                 match self

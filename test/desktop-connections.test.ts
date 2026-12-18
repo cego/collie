@@ -7,7 +7,17 @@ import {
   mergeConnections,
   workflowConnections,
 } from "../desktop/src/shared/connections";
-import { Effect, FileSystem } from "effect";
+import { Effect, FileSystem, Stream } from "effect";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import type * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcServer from "effect/rpc/RpcServer";
+import { applyItem, EMPTY_FLOCK } from "../desktop/src/shared/flock";
+import { flockStream } from "../desktop/src/bun/machine";
+import type { BoardSource, Route } from "../desktop/src/bun/machine";
+import { BoardMessage, FrontDoorRpcs } from "../src/board-model";
+import type { ConnectionAlert } from "../src/connection-model";
 import { hosted } from "./support/hosted";
 import { readDefinitions } from "../src/authoring";
 import { tokenPage } from "../src/gitlab-token";
@@ -181,3 +191,148 @@ test("the Flock offers the Machine with a working GitLab login to the Machine th
     mergeConnections([{ machine: "vm-mk", connections: [{ id: "gitlab", reading: lacking }] }]),
   ).toMatchObject([{ state: "absent", account: null, fix: "glab auth login" }]);
 });
+
+const connectionMachine = {
+  profile: "p-vm",
+  name: "vm",
+  target: "mk@vm",
+  route: "link" as const,
+};
+const connectionSnapshot = {
+  _tag: "Snapshot" as const,
+  installation: "i-vm",
+  build: "0.132.3",
+  protocol: 4,
+  herds: [],
+  tasks: [],
+  seq: 0,
+};
+
+test("ConnectionAlerts fold per Machine and clear on an empty list or when the Machine leaves", () => {
+  const alerts: ReadonlyArray<ConnectionAlert> = [
+    {
+      id: "gitlab",
+      state: "broken",
+      detail: "token expired",
+      fix: "glab auth login",
+      since: "2026-10-08T10:00:00Z",
+    },
+  ];
+  const raised = applyItem(EMPTY_FLOCK, {
+    _tag: "ConnectionAlerts",
+    machine: connectionMachine,
+    alerts,
+  });
+  expect(raised.alerts.get("p-vm")).toEqual(alerts);
+  const cleared = applyItem(raised, {
+    _tag: "ConnectionAlerts",
+    machine: connectionMachine,
+    alerts: [],
+  });
+  expect(cleared.alerts.has("p-vm")).toBe(false);
+  const removed = applyItem(raised, { _tag: "Removed", machine: connectionMachine });
+  expect(removed.alerts.has("p-vm")).toBe(false);
+});
+
+test("a Machine's connectionAlerts stream reaches the flock stream as ConnectionAlerts", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const alerts: ReadonlyArray<ConnectionAlert> = [
+        {
+          id: "docker",
+          state: "broken",
+          detail: "registry JWT expired",
+          fix: "docker login registry.cego.dk",
+          since: "2026-10-08T10:00:00Z",
+        },
+      ];
+      const route: Route<BoardSource> = {
+        machine: connectionMachine,
+        open: () =>
+          Effect.succeed({
+            machine: connectionMachine,
+            identity: { installation: "i-vm", protocol: 4, build: "0.132.3" },
+            board: Stream.make(connectionSnapshot).pipe(Stream.concat(Stream.never)),
+            connectionAlerts: Stream.make(alerts),
+          }),
+        collie: () => Effect.die("no upgrade expected"),
+      };
+      const seen = yield* flockStream([route], new Map(), "0.132.3").pipe(
+        Stream.filter((item) => "_tag" in item && item._tag === "ConnectionAlerts"),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.timeoutOption("1 second"),
+      );
+      expect(Option.getOrUndefined(seen)).toEqual([
+        { _tag: "ConnectionAlerts", machine: connectionMachine, alerts },
+      ]);
+    }),
+  ));
+
+test("an older host without connectionAlerts still sends its board and degrades to empty alerts", () =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const Older = RpcGroup.make(Rpc.make("board", { success: BoardMessage, stream: true }));
+        type Rpcs = RpcGroup.Rpcs<typeof FrontDoorRpcs>;
+        let toClient: (message: RpcMessage.FromServer<Rpcs>) => Effect.Effect<void> = () =>
+          Effect.void;
+        const server = yield* RpcServer.makeNoSerialization(Older, {
+          // WARNING: the older server's responses use the same RPC envelopes.
+          onFromServer: (message) => toClient(message),
+        }).pipe(
+          Effect.provide(
+            Older.toLayer({
+              board: () =>
+                Stream.make({
+                  _tag: "Snapshot",
+                  build: "0.105.0",
+                  protocol: 4,
+                  installation: "i-vm",
+                  herds: [],
+                  tasks: [],
+                  seq: 0,
+                }).pipe(Stream.concat(Stream.never)),
+            }),
+          ),
+        );
+        const client = yield* RpcClient.makeNoSerialization(FrontDoorRpcs, {
+          supportsAck: true,
+          // WARNING: a newer client can send a tag the older server does not know.
+          onFromClient: ({ message }) => server.write(0, message as never),
+        });
+        toClient = client.write;
+        const route: Route<BoardSource> = {
+          machine: connectionMachine,
+          open: () =>
+            Effect.succeed({
+              machine: connectionMachine,
+              identity: { installation: "i-vm", protocol: 4, build: "0.105.0" },
+              board: client.client.board(),
+              connectionAlerts: client.client.connectionAlerts(),
+            }),
+          collie: () => Effect.die("no upgrade expected"),
+        };
+        const seen = yield* flockStream([route], new Map(), "0.105.0").pipe(
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.timeoutOption("1 second"),
+        );
+        const items = Option.getOrUndefined(seen);
+        expect(items).toBeDefined();
+        if (items === undefined) {
+          return;
+        }
+        expect(
+          Arr.some(items, (item) => !("_tag" in item) && item.message._tag === "Snapshot"),
+        ).toBe(true);
+        expect(
+          Arr.some(
+            items,
+            (item) =>
+              "_tag" in item && item._tag === "ConnectionAlerts" && item.alerts.length === 0,
+          ),
+        ).toBe(true);
+      }),
+    ),
+  ));

@@ -6,7 +6,14 @@ use collie_desktop_protocol::generated::{
     SlackUserChannelsSuccessItem,
 };
 
-pub const IDS: [Id; 5] = [Id::Gitlab, Id::Github, Id::Linear, Id::Helle, Id::Slack];
+pub const IDS: [Id; 6] = [
+    Id::Gitlab,
+    Id::Github,
+    Id::Linear,
+    Id::Helle,
+    Id::Slack,
+    Id::Docker,
+];
 
 pub fn id_name(id: &Id) -> &'static str {
     match id {

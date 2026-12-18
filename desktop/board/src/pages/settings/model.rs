@@ -267,7 +267,13 @@ pub const NOTIFICATION_GROUPS: [(&str, &str, &[&str]); 3] = [
     (
         "outcomes",
         "Outcomes",
-        &["run-done", "run-failed", "mr-opened", "slice-ready"],
+        &[
+            "run-done",
+            "run-failed",
+            "mr-opened",
+            "slice-ready",
+            "connection-broken",
+        ],
     ),
     (
         "acted",

@@ -1601,6 +1601,72 @@ fn a_notification_groups_switch_turns_every_kind_in_it() {
     );
 }
 
+#[test]
+fn connection_broken_notification_is_listed_default_on_and_switches_off() {
+    let unset = row(&flock(json!({})), "notifications.connection-broken");
+    assert_eq!(unset.group, "Notifications");
+    assert_eq!(unset.kind, registry::Kind::Boolean);
+    assert_eq!(unset.effective(), "true");
+    assert_eq!(unset.default_said, "Default: on");
+    let (harness, mut runtime) = opened_on("Notifications");
+    assert!(element(&runtime, "setting-flock-notifications-connection-broken").is_some());
+    tap(
+        &mut runtime,
+        "flock-notifications-connection-broken",
+        1000.0,
+    );
+    assert_eq!(
+        harness.fake.asked_of("setFlockSetting"),
+        [json!({ "key": "notifications.connection-broken", "value": "false" })]
+    );
+}
+
+#[test]
+fn docker_is_a_connection_card_with_each_machines_registry_status_and_login_guidance() {
+    let (harness, mut runtime) = opened_on("Connections");
+    harness.fake.will_answer(
+        "connectionReadings",
+        Ok(json!([
+            { "profile": "laptop", "name": "laptop", "problem": null, "workflows": [],
+              "connections": [ok("docker", "registry.cego.dk")] },
+            { "profile": "vm", "name": "vm", "problem": null, "workflows": [],
+              "connections": [{
+                  "id": "docker",
+                  "reading": {
+                      "state": "broken",
+                      "detail": "registry.cego.dk JWT expired at 2026-12-18T00:00:00Z",
+                      "fix": "docker login registry.cego.dk"
+                  }
+              }] },
+        ])),
+    );
+    tap(&mut runtime, "refresh-connections", 1000.0);
+    settle(&harness, &mut runtime, 1200.0);
+    let card = element(&runtime, "connection-docker").expect("the Docker card");
+    assert!(
+        card.label
+            .as_deref()
+            .is_some_and(|label| label.contains("Docker") && label.contains("On 1 of 2 Machines")),
+        "{:?}",
+        card.label
+    );
+    assert!(element(&runtime, "connect-docker").is_none());
+    tap(&mut runtime, "details-docker", 1400.0);
+    let details = element(&runtime, "connection-details").expect("the Docker details");
+    let words: String = runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.starts_with(&details.path))
+        .filter_map(|e| e.text.or(e.label))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(words.contains("laptop"), "{words}");
+    assert!(words.contains("vm"), "{words}");
+    assert!(words.contains("registry.cego.dk JWT expired"), "{words}");
+    assert!(words.contains("docker login registry.cego.dk"), "{words}");
+    assert!(words.contains("docker login <host>"), "{words}");
+}
+
 // The settings-sync panel.
 
 const HELD_AT: &str = "2026-11-01T09:00:00.000Z";
