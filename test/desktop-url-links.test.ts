@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Path } from "effect";
 import type { Scope } from "effect";
-import { isWebUrl, urlScheme } from "../desktop/src/bun/url";
+import { isWebUrl, urlScheme, webUrl } from "../desktop/src/bun/url";
 import { linkHandlers, openerArgv } from "../desktop/src/bun/links";
 import type { LinkDeps } from "../desktop/src/bun/links";
 
@@ -27,6 +27,23 @@ test("the URL validator recognizes schemes and allows only http and https", () =
   ]) {
     expect(isWebUrl(url)).toBe(false);
   }
+});
+
+test("the URL validator rejects whitespace, controls and non-http(s):// forms", () => {
+  for (const url of [
+    " http://example.test/",
+    "http://example.test/ ",
+    "http://example.test/\n",
+    "http://example.test/\tpath",
+    "http://example.test/\u0000",
+    "http:/etc/passwd",
+    "https:example.test",
+    String.raw`http:\\example.test`,
+  ]) {
+    expect(isWebUrl(url)).toBe(false);
+    expect(webUrl(url)).toBeNull();
+  }
+  expect(webUrl("HTTP://Example.TEST:80/a/../b")).toBe("http://example.test/b");
 });
 
 type Recorded = {
@@ -92,6 +109,28 @@ test("openUrl allows http and https and rejects file, javascript, data, smb and 
     }),
   ));
 
+test("openUrl rejects whitespace and single-slash forms and forwards the canonical URL", () =>
+  run(
+    Effect.gen(function* () {
+      const calls = recorded();
+      const links = linkHandlers(deps(calls));
+      for (const url of [
+        " https://example.test/",
+        "https://example.test/ ",
+        "https://example.test/\tpath",
+        "http:/etc/passwd",
+        "https:example.test",
+      ]) {
+        expect(yield* links.openUrl(url)).toBe(false);
+      }
+      expect(yield* links.openUrl("HTTP://Example.TEST:80/a/../b")).toBe(true);
+      expect(calls.spawns).toEqual([
+        { argv: ["xdg-open", "http://example.test/b"], detached: false },
+      ]);
+      expect(calls.external).toEqual([]);
+    }),
+  ));
+
 test("openUrl falls back to the platform opener only for allowed URLs", () =>
   run(
     Effect.gen(function* () {
@@ -130,6 +169,22 @@ test("openLink opens http and https links and rejects unsafe schemes", () =>
       expect(calls.window).toEqual(["https://example.test/"]);
       expect(calls.spawns).toEqual([
         { argv: ["xdg-open", "https://example.test/"], detached: false },
+      ]);
+    }),
+  ));
+
+test("openLink forwards only canonical web URLs to appWindow and the opener", () =>
+  run(
+    Effect.gen(function* () {
+      const calls = recorded();
+      const links = linkHandlers(deps(calls));
+      for (const url of [" https://example.test/", "https://example.test/ ", "http:/etc/passwd"]) {
+        expect(yield* links.openLink(url)).toBe(false);
+      }
+      expect(yield* links.openLink("HTTPS://Example.TEST:443/a/../b")).toBe(true);
+      expect(calls.window).toEqual(["https://example.test/b"]);
+      expect(calls.spawns).toEqual([
+        { argv: ["xdg-open", "https://example.test/b"], detached: false },
       ]);
     }),
   ));
@@ -221,6 +276,30 @@ test("openLink rejects file URLs when the evidence directory is missing or not p
       const exposed = recorded();
       expect(yield* linkHandlers(deps(exposed, { evidenceDir: root })).openLink(url)).toBe(false);
       expect(exposed.spawns).toEqual([]);
+    }),
+  ));
+
+test("openLink rejects file URLs when the evidence directory is empty or relative", () =>
+  run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "collie-evidence-relative-" });
+      yield* fs.chmod(root, 0o700);
+      const file = path.join(root, "report.html");
+      yield* fs.writeFileString(file, "report");
+      const url = `file://${encodeURI(file)}`;
+      const original = process.cwd();
+      process.chdir(root);
+      try {
+        for (const evidenceDir of ["", "."]) {
+          const calls = recorded();
+          expect(yield* linkHandlers(deps(calls, { evidenceDir })).openLink(url)).toBe(false);
+          expect(calls.spawns).toEqual([]);
+        }
+      } finally {
+        process.chdir(original);
+      }
     }),
   ));
 

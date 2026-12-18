@@ -1,7 +1,7 @@
 import { Effect, FileSystem, Option, Path } from "effect";
 import * as Str from "effect/String";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isWebUrl, urlScheme } from "./url";
+import { urlScheme, webUrl } from "./url";
 
 export type LinkDeps = {
   readonly opener: string;
@@ -43,11 +43,14 @@ const privateRoot = (root: string) =>
 
 const evidenceFile = (url: string, root: string | undefined) =>
   Effect.gen(function* () {
-    if (root === undefined || urlScheme(url) !== "file:") {
+    if (root === undefined || root === "" || urlScheme(url) !== "file:") {
       return null;
     }
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    if (!path.isAbsolute(root)) {
+      return null;
+    }
     const decoded = yield* Effect.try(() => fileURLToPath(url)).pipe(Effect.option);
     if (Option.isNone(decoded)) {
       return null;
@@ -98,19 +101,23 @@ export const linkHandlers = (deps: LinkDeps) => {
       return yield* launch(argv, false);
     });
 
-  const openUrl = (url: string) => (isWebUrl(url) ? openWith(url) : Effect.succeed(false));
+  const openUrl = (url: string) => {
+    const web = webUrl(url);
+    return web === null ? Effect.succeed(false) : openWith(web);
+  };
 
   const openLink = (url: string) =>
     Effect.gen(function* () {
-      if (isWebUrl(url)) {
-        const command = yield* deps.appWindow(url).pipe(Effect.orElseSucceed(() => null));
+      const web = webUrl(url);
+      if (web !== null) {
+        const command = yield* deps.appWindow(web).pipe(Effect.orElseSucceed(() => null));
         if (command !== null && command.length > 0) {
           const opened = yield* launch(command, true);
           if (opened) {
             return true;
           }
         }
-        return yield* openWith(url);
+        return yield* openWith(web);
       }
       const file = yield* evidenceFile(url, deps.evidenceDir);
       if (file === null) {

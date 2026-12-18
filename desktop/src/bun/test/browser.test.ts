@@ -54,6 +54,20 @@ test("the command is the entry's, not one of its actions'", () => {
   ).toEqual(["/opt/chrome/chrome", `--app=${URL_}`]);
 });
 
+test("an app window accepts only a canonical web URL", () => {
+  for (const url of [
+    " https://example.test/",
+    "https://example.test/ ",
+    "http:/etc/passwd",
+    "file:///etc/passwd",
+  ]) {
+    expect(appWindow("chromium.desktop", entry("chromium %U"), url)).toBeNull();
+  }
+  expect(
+    appWindow("chromium.desktop", entry("chromium %U"), "HTTPS://Example.TEST:443/a/../b"),
+  ).toEqual(["chromium", "--app=https://example.test/b"]);
+});
+
 test("an entry with no command opens an ordinary tab", () => {
   expect(appWindow("google-chrome.desktop", "[Desktop Entry]\nName=Chrome\n", URL_)).toBeNull();
 });
