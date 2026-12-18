@@ -905,6 +905,38 @@ fn repeated_layout_after_catalogue_trouble_asks_at_most_once_until_retry_or_reco
         "a failed catalogue read must not storm on layout"
     );
     assert!(shows(&runtime, "manager-catalogues-retry"));
+    assert!(runtime.state.pages.settings.catalogue_problem.is_some());
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "_tag": "Saved",
+            "machine": { "installation": "i-other", "profile": "p-other", "name": "other" },
+            "herds": [], "tasks": [], "at": 1.0
+        }))
+        .unwrap(),
+    );
+    assert!(
+        runtime.state.pages.settings.catalogue_problem.is_some(),
+        "an offline Saved Machine must not clear the catalogue trouble"
+    );
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "_tag": "Lost", "machine": { "profile": "p-other", "name": "other" },
+            "state": "unreachable", "reason": "gone", "at": 1.0
+        }))
+        .unwrap(),
+    );
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "_tag": "Removed", "machine": { "profile": "p-other", "name": "other" }
+        }))
+        .unwrap(),
+    );
+    assert!(
+        runtime.state.pages.settings.catalogue_problem.is_some(),
+        "removing a Lost Machine must not clear the catalogue trouble"
+    );
+    relayout(&mut runtime);
+    assert_eq!(harness.fake.asked_of("catalogues").len(), 1);
     tap(&mut runtime, "manager-catalogues-retry", &mut at);
     assert_eq!(harness.fake.asked_of("catalogues").len(), 2);
     assert!(harness.fake.answer(
@@ -920,8 +952,35 @@ fn repeated_layout_after_catalogue_trouble_asks_at_most_once_until_retry_or_reco
     );
     runtime.state.apply(
         serde_json::from_value(json!({
+            "_tag": "Reconnecting", "machine": { "profile": "p-vm", "name": "vm" }, "at": 2.0
+        }))
+        .unwrap(),
+    );
+    relayout(&mut runtime);
+    assert_eq!(harness.fake.asked_of("catalogues").len(), 2);
+    runtime.state.apply(snapshot(
+        vec![project("pay", "Payments", Some(face(json!({}))))],
+        json!([]),
+    ));
+    relayout(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("catalogues").len(),
+        3,
+        "a Machine that reconnects is asked again"
+    );
+    assert!(harness.fake.answer(
+        "catalogues",
+        Err(collie_desktop_board::calls::CallError(
+            "catalogues failed".into()
+        )),
+    ));
+    settle(&harness, &mut runtime);
+    relayout(&mut runtime);
+    assert_eq!(harness.fake.asked_of("catalogues").len(), 3);
+    runtime.state.apply(
+        serde_json::from_value(json!({
             "_tag": "Lost", "machine": { "profile": "p-vm", "name": "vm" },
-            "state": "unreachable", "reason": "gone", "at": 1.0
+            "state": "unreachable", "reason": "gone", "at": 3.0
         }))
         .unwrap(),
     );
@@ -934,8 +993,43 @@ fn repeated_layout_after_catalogue_trouble_asks_at_most_once_until_retry_or_reco
     relayout(&mut runtime);
     assert_eq!(
         harness.fake.asked_of("catalogues").len(),
-        3,
-        "a Machine that reconnects is asked again"
+        4,
+        "a Lost Machine that merges is asked again"
+    );
+    assert!(harness.fake.answer(
+        "catalogues",
+        Err(collie_desktop_board::calls::CallError(
+            "catalogues failed".into()
+        )),
+    ));
+    settle(&harness, &mut runtime);
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "_tag": "Removed", "machine": { "profile": "p-vm", "name": "vm" }
+        }))
+        .unwrap(),
+    );
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "_tag": "Saved",
+            "machine": { "installation": "i-vm", "profile": "p-vm", "name": "vm" },
+            "herds": [], "tasks": [], "at": 4.0
+        }))
+        .unwrap(),
+    );
+    assert!(
+        runtime.state.pages.settings.catalogue_problem.is_some(),
+        "a Saved arrival must not clear the catalogue trouble"
+    );
+    runtime.state.apply(snapshot(
+        vec![project("pay", "Payments", Some(face(json!({}))))],
+        json!([]),
+    ));
+    relayout(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("catalogues").len(),
+        5,
+        "a Saved Machine that becomes live is asked again"
     );
 }
 
