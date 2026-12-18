@@ -1990,6 +1990,9 @@ export const migrate = (stateDir: string | undefined) =>
     yield* sql`CREATE INDEX IF NOT EXISTS collie_narratives_run_ordinal ON collie_narratives (run, ordinal)`.pipe(
       Effect.orDie,
     );
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_runs_execution ON collie_runs (execution)`.pipe(
+      Effect.orDie,
+    );
     if (!had46 || !had50 || !had51) {
       const migratedRows = yield* sql<{ readonly n: number }>`
         SELECT (SELECT count(*) FROM collie_run_lines) + (SELECT count(*) FROM collie_run_usage_events) AS n

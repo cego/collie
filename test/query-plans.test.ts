@@ -1063,3 +1063,153 @@ test("collie_release_claims lookups use indexed plans without table scans", () =
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));
+
+test("retention sweeper revalidation queries use indexes and bounded statement counts", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const layer = runRecordsLayer.pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* Store;
+        const records = yield* RunRecords;
+
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS cluster_messages (
+            id INTEGER PRIMARY KEY,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            processed BOOLEAN NOT NULL DEFAULT FALSE,
+            request_id INTEGER NOT NULL,
+            payload TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS cluster_messages_entity_id_idx
+          ON cluster_messages (entity_id, processed)
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS cluster_replies (
+            id INTEGER PRIMARY KEY,
+            request_id INTEGER NOT NULL,
+            payload TEXT NOT NULL
+          )
+        `;
+
+        for (const n of [1, 2]) {
+          yield* store.admit({
+            run: `run-prune-${n}`,
+            request: `req-prune-${n}`,
+            workflow: "implement",
+            project: "/project",
+            input: {},
+            provenance: {},
+            options: {},
+            generation: "gen-1",
+            execution: `exec-prune-${n}`,
+            task: `task-prune-${n}`,
+            parent: null,
+          });
+          yield* store.accepted(`run-prune-${n}`);
+          yield* sql`
+            INSERT OR REPLACE INTO collie_archive (task, archived_at)
+            VALUES (${`task-prune-${n}`}, ${1000})
+          `;
+          yield* (
+            records.recordUsageEntries?.(`run-prune-${n}`, [
+              {
+                what: "request",
+                key: `k-${n}`,
+                at: "2026-12-01T00:00:00Z",
+                agent: "build",
+                session: `s-${n}`,
+                parent: null,
+                step: "build",
+                harness: "codex",
+                model: "gpt-5.4",
+                effort: null,
+                head: null,
+                input: 10,
+                cacheRead: 0,
+                cacheCreation: 0,
+                output: 5,
+                reasoning: 0,
+              },
+            ]) ?? Effect.void
+          );
+        }
+
+        yield* sql`
+          INSERT INTO cluster_messages (id, entity_type, entity_id, processed, request_id, payload)
+          VALUES
+            (101, 'Workflow/implement', 'exec-prune-1', 1, 101, '{}'),
+            (102, 'Workflow/implement', 'exec-prune-2', 1, 102, '{}')
+        `;
+        yield* sql`
+          INSERT INTO cluster_replies (id, request_id, payload)
+          VALUES (201, 101, '{"ok":true}')
+        `;
+
+        const usagePruned = yield* issued(
+          records.pruneUsageEvents?.(["run-prune-1", "run-prune-2"], 2000) ?? Effect.succeed(0),
+        );
+        expect(usagePruned.value).toBe(2);
+        expect(usagePruned.statements).toBeLessThanOrEqual(4);
+
+        const clusterPruned = yield* issued(
+          records.pruneClusterExecution?.("exec-prune-1", 2000) ?? Effect.succeed(0),
+        );
+        expect(clusterPruned.value).toBe(1);
+        expect(clusterPruned.statements).toBeLessThanOrEqual(8);
+
+        yield* sql`
+          UPDATE collie_archive SET archived_at = NULL WHERE task = 'task-prune-2'
+        `;
+        const clusterSkipped = yield* issued(
+          records.pruneClusterExecution?.("exec-prune-2", 2000) ?? Effect.succeed(0),
+        );
+        expect(clusterSkipped.value).toBe(0);
+        expect(clusterSkipped.statements).toBeLessThanOrEqual(4);
+
+        assertIndexed(
+          "RunRecords.pruneClusterExecution",
+          yield* explain(
+            sql,
+            `SELECT 1 AS ok
+             FROM collie_runs r
+             JOIN collie_archive a ON a.task = COALESCE(r.task, r.run)
+             WHERE r.execution = ?
+               AND a.archived_at IS NOT NULL
+               AND a.archived_at <= ?
+             LIMIT 1`,
+            ["exec-prune-1", 2000],
+          ),
+          { requireSubstrings: ["collie_runs_execution"] },
+        );
+
+        assertIndexed(
+          "RunRecords.pruneUsageEvents",
+          yield* explain(
+            sql,
+            `DELETE FROM collie_run_usage_events
+             WHERE run IN (?, ?)
+               AND EXISTS (
+                 SELECT 1
+                 FROM collie_runs r
+                 JOIN collie_archive a ON a.task = COALESCE(r.task, r.run)
+                 WHERE r.run = collie_run_usage_events.run
+                   AND a.archived_at IS NOT NULL
+                   AND a.archived_at <= ?
+               )`,
+            ["run-prune-1", "run-prune-2", 2000],
+          ),
+          { requireSubstrings: ["collie_run_usage_events_run"] },
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
