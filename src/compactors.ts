@@ -2031,8 +2031,8 @@ const stopOpencode = (
     }
 
     yield* once(server);
-    const stopped = yield* untilProcesses(stillRunning(server), (alive) => !alive, 50, deadline);
-    if (!stopped) {
+    const alive = yield* untilProcesses(stillRunning(server), (alive) => !alive, 50, deadline);
+    if (alive) {
       const seconds = Math.round(budgetMs / 1000);
       return {
         state: "submitted",
