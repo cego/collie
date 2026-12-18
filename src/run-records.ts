@@ -618,12 +618,26 @@ export const markWorked = (run: string) =>
     `;
   });
 
+// WARNING: bumped before dirty-marking SQL so concurrent summary computation sees mutations even before a summary row exists.
+const outcomeMutationEpochs = new Map<string, number>();
+
+export const outcomeMutationEpochOf = (run: string) => outcomeMutationEpochs.get(run) ?? 0;
+
+const bumpOutcomeMutationEpoch = (run: string) => {
+  outcomeMutationEpochs.set(run, (outcomeMutationEpochs.get(run) ?? 0) + 1);
+};
+
 export const markOutcomeSummaryDirty = (run: string) =>
   run === ""
     ? Effect.void
     : Effect.gen(function* () {
+        bumpOutcomeMutationEpoch(run);
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`UPDATE collie_run_outcome_summaries SET dirty = 1 WHERE run = ${run} AND dirty = 0`;
+        yield* sql`
+          UPDATE collie_run_outcome_summaries
+          SET dirty = 1, version = version + 1
+          WHERE run = ${run}
+        `;
       });
 
 export const markOutcomeSummariesDirty = (runs: ReadonlyArray<string>) => {
@@ -632,8 +646,15 @@ export const markOutcomeSummariesDirty = (runs: ReadonlyArray<string>) => {
     return Effect.void;
   }
   return Effect.gen(function* () {
+    for (const run of unique) {
+      bumpOutcomeMutationEpoch(run);
+    }
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`UPDATE collie_run_outcome_summaries SET dirty = 1 WHERE run IN ${sql.in(unique)} AND dirty = 0`;
+    yield* sql`
+      UPDATE collie_run_outcome_summaries
+      SET dirty = 1, version = version + 1
+      WHERE run IN ${sql.in(unique)}
+    `;
   });
 };
 

@@ -10,13 +10,43 @@ import type { RunView } from "./engine";
 import { isSuperseded, isUnanswered } from "./store";
 import type { Metrics } from "./board-model";
 import { epochMs, took } from "./time";
-import { measuresOf } from "./outcomes";
-import type { Measures, OutcomeRecords } from "./outcomes";
+import { measuresFromSummaries, summarizeRunMeasures } from "./outcomes";
+import type { Measures, OutcomeRecords, RunMeasuresSummary } from "./outcomes";
 import type { Metric, RecoveryAction } from "./metrics";
 
 const asJsonText = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Json)), Result.getOrThrow);
 const isText = Schema.is(Schema.String);
 export const resultText = (value: Schema.Json) => (isText(value) ? value : asJsonText(value));
+
+export type SummaryStatus =
+  | { readonly status: "complete"; readonly value: Schema.Json }
+  | { readonly status: "failed"; readonly reason: string; readonly entry: string }
+  | { readonly status: "ended"; readonly at: string }
+  | { readonly status: "suspended" }
+  | { readonly status: "pending" };
+
+export interface RunReportSummary {
+  readonly runId: string;
+  readonly created: string;
+  readonly workflow: string;
+  readonly parent: string | null;
+  readonly project: string;
+  readonly status: RunView["status"]["status"];
+  readonly statusText: string | null;
+  readonly mr: string | null;
+  readonly stopped: boolean;
+  readonly answered: number;
+  readonly open: number;
+  readonly rework: number;
+  readonly verifications: {
+    readonly pass: number;
+    readonly fail: number;
+    readonly unstable: number;
+  };
+  readonly closes: ReadonlyArray<number>;
+  readonly questions: ReadonlyArray<{ readonly name: string; readonly answer: string | null }>;
+  readonly measures: RunMeasuresSummary;
+}
 
 export interface WorkflowTally {
   readonly workflow: string;
@@ -73,23 +103,106 @@ export interface Recorded {
 
 const CLOSES = /Closes #(\d+)/gi;
 
-const closesIn = (input: RunView["input"]) => {
+export const closesIn = (input: RunView["input"]) => {
   const texts = Arr.filter(Rec.values(input), (value): value is string => isText(value));
-  return Arr.flatMap(texts, (text) =>
-    Arr.map([...pipe(text, Str.matchAll(CLOSES))], (match) => Number(match[1])),
-  );
+  return [
+    ...new Set(
+      Arr.flatMap(texts, (text) =>
+        Arr.map([...pipe(text, Str.matchAll(CLOSES))], (match) => Number(match[1])),
+      ),
+    ),
+  ];
 };
 
 type Mutable<T> = { -readonly [K in keyof T]: Mutable<T[K]> };
 
-export function reportOf(
-  views: ReadonlyArray<RunView>,
-  metrics: ReadonlyMap<string, Metrics>,
+export function summarizeRunReport(opts: {
+  readonly runId: string;
+  readonly created: string;
+  readonly workflow: string;
+  readonly parent: string | null;
+  readonly project: string;
+  readonly status: SummaryStatus;
+  readonly mr: string | null;
+  readonly stopped: boolean;
+  readonly decisions: ReadonlyArray<{
+    readonly name: string;
+    readonly answer: string | null;
+    readonly superseded?: string | null | undefined;
+  }>;
+  readonly input: RunView["input"];
+  readonly runMetrics: {
+    readonly rework: number;
+    readonly verifications: {
+      readonly pass: number;
+      readonly fail: number;
+      readonly unstable: number;
+    };
+  };
+  readonly metrics: ReadonlyArray<Metric>;
+  readonly records: OutcomeRecords | null;
+}) {
+  const {
+    runId,
+    created,
+    workflow,
+    parent,
+    project,
+    status,
+    mr,
+    stopped,
+    decisions,
+    input,
+    runMetrics,
+    metrics,
+    records,
+  } = opts;
+  const open = Arr.filter(decisions, isUnanswered).length;
+  const answered = Arr.filter(
+    decisions,
+    (decision) => !isUnanswered(decision) && !isSuperseded(decision),
+  ).length;
+  const questions = Arr.map(
+    Arr.filter(decisions, (decision) => !isSuperseded(decision)),
+    ({ name, answer }) => ({ name, answer }),
+  );
+  const statusText =
+    status.status === "failed"
+      ? status.reason
+      : status.status === "complete"
+        ? resultText(status.value)
+        : null;
+  const returned: RunReportSummary = {
+    runId,
+    created,
+    workflow,
+    parent,
+    project,
+    status: status.status,
+    statusText,
+    mr,
+    stopped,
+    answered,
+    open,
+    rework: runMetrics.rework,
+    verifications: {
+      pass: runMetrics.verifications.pass,
+      fail: runMetrics.verifications.fail,
+      unstable: runMetrics.verifications.unstable,
+    },
+    closes: closesIn(input),
+    questions,
+    measures: summarizeRunMeasures({ runId, records, metrics }),
+  };
+  return returned;
+}
+
+export function reportFromSummaries(
+  summaries: ReadonlyArray<RunReportSummary>,
   since: string | null,
-  recorded: ReadonlyMap<string, Recorded> = new Map(),
 ) {
   const from = since === null ? -Infinity : epochMs(since);
-  const recent = Arr.filter(views, (view) => epochMs(view.created) >= from);
+  const recent = Arr.filter(summaries, (summary) => epochMs(summary.created) >= from);
   const kept = Arr.sortWith(
     recent,
     (value) => value,
@@ -99,8 +212,8 @@ export function reportOf(
   const failed: Mutable<Report["failed"]> = [];
   const completed: Mutable<Report["completed"]> = [];
   const stopped: Mutable<Report["stopped"]> = [];
-  for (const view of kept) {
-    const { runId, workflow, status } = view;
+  for (const summary of kept) {
+    const { runId, workflow, status } = summary;
     let tally = tallies.get(workflow);
     if (tally === undefined) {
       tally = {
@@ -121,66 +234,94 @@ export function reportOf(
       tallies.set(workflow, tally);
     }
     tally.total++;
-    tally[status.status]++;
-    if (status.status === "failed") {
-      failed.push({ runId, workflow, reason: status.reason });
+    tally[status]++;
+    if (status === "failed") {
+      failed.push({ runId, workflow, reason: summary.statusText ?? "" });
     }
-    if (status.status === "complete") {
+    if (status === "complete") {
       completed.push({
         runId,
         workflow,
-        value: resultText(status.value),
-        mr: view.mr,
+        value: summary.statusText ?? "",
+        mr: summary.mr,
       });
     }
-    if (view.controls.includes(STOP)) {
+    if (summary.stopped) {
       tally.stopped++;
       stopped.push({ runId, workflow });
     }
-    if (view.mr !== null) {
+    if (summary.mr !== null) {
       tally.withMr++;
     }
-    tally.open += Arr.filter(view.waiting, isUnanswered).length;
-    tally.answered += Arr.filter(
-      view.waiting,
-      (decision) => !isUnanswered(decision) && !isSuperseded(decision),
-    ).length;
-    const recorded = metrics.get(runId);
-    if (recorded !== undefined) {
-      tally.rework += recorded.rework;
-      tally.verifications.pass += recorded.verifications.pass;
-      tally.verifications.fail += recorded.verifications.fail;
-      tally.verifications.unstable += recorded.verifications.unstable;
-    }
+    tally.open += summary.open;
+    tally.answered += summary.answered;
+    tally.rework += summary.rework;
+    tally.verifications.pass += summary.verifications.pass;
+    tally.verifications.fail += summary.verifications.fail;
+    tally.verifications.unstable += summary.verifications.unstable;
   }
   const workflows = Arr.sortWith(
     [...tallies.values()],
     (value) => value,
     (a, b) => Num.sign(b.total - a.total || pipe(a.workflow, Str.localeCompare(b.workflow))),
   );
-  const runs = Arr.map(kept, (view) => ({
-    runId: view.runId,
-    workflow: view.workflow,
-    parent: view.parent,
-    project: view.project,
-    created: view.created,
-    status: view.status.status,
-    closes: [...new Set(closesIn(view.input))],
-    mr: view.mr,
-    merged: recorded.get(view.runId)?.records?.disposition === "merged",
-    questions: Arr.map(
-      Arr.filter(view.waiting, (decision) => !isSuperseded(decision)),
-      ({ name, answer }) => ({ name, answer }),
-    ),
+  const runs = Arr.map(kept, (summary) => ({
+    runId: summary.runId,
+    workflow: summary.workflow,
+    parent: summary.parent,
+    project: summary.project,
+    created: summary.created,
+    status: summary.status,
+    closes: summary.closes,
+    mr: summary.mr,
+    merged: summary.measures.recordsReadable && summary.measures.disposition === "merged",
+    questions: summary.questions,
   }));
-  const measures = measuresOf(
-    Arr.map(kept, ({ runId }) => ({
-      runId,
-      records: recorded.get(runId)?.records ?? null,
-      metrics: recorded.get(runId)?.metrics ?? [],
-    })),
+  const measures = measuresFromSummaries(Arr.map(kept, (summary) => summary.measures));
+  const returned: Report = {
+    since,
+    total: kept.length,
+    runs,
+    workflows,
+    failed,
+    completed,
+    stopped,
+    measures,
+  };
+  return returned;
+}
+
+const ZERO_METRICS = { rework: 0, verifications: { pass: 0, fail: 0, unstable: 0 } } as const;
+
+export function reportOf(
+  views: ReadonlyArray<RunView>,
+  metrics: ReadonlyMap<string, Metrics>,
+  since: string | null,
+  recorded: ReadonlyMap<string, Recorded> = new Map(),
+) {
+  return reportFromSummaries(
+    Arr.map(views, (view) => {
+      const m = metrics.get(view.runId);
+      const r = recorded.get(view.runId);
+      return summarizeRunReport({
+        runId: view.runId,
+        created: view.created,
+        workflow: view.workflow,
+        parent: view.parent,
+        project: view.project,
+        status: view.status,
+        mr: view.mr,
+        stopped: view.controls.includes(STOP),
+        decisions: view.waiting,
+        input: view.input,
+        runMetrics:
+          m === undefined ? ZERO_METRICS : { rework: m.rework, verifications: m.verifications },
+        metrics: r?.metrics ?? [],
+        records: r?.records ?? null,
+      });
+    }),
+    since,
   );
-  return { since, total: kept.length, runs, workflows, failed, completed, stopped, measures };
 }
 
 const capped = (lines: ReadonlyArray<string>, cap = 20) =>

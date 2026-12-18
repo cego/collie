@@ -13,10 +13,11 @@ import type { HostServices } from "../src/engine";
 import { Herdr } from "../src/herdr";
 import { stringifyJson } from "../src/json";
 import { readLaunches, recordLaunch, reviewerRoundIn } from "../src/launches";
-import type { Launched } from "../src/launches";
+import type { Launched, Launches } from "../src/launches";
 import { metricsOf, readMetrics } from "../src/metrics";
 import { outcomeRecordsOf } from "../src/outcomes";
 import type { OutcomeRecords } from "../src/outcomes";
+import { computeSummaries, readReport } from "../src/outcome-summaries";
 import { reportOf } from "../src/report";
 import type { Recorded } from "../src/report";
 import {
@@ -31,6 +32,7 @@ import { Store } from "../src/store";
 import { fastForward, runEffect } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
 import { fixtures, until } from "./support/host";
+import { issued } from "./support/records";
 import { Rig } from "./support/recorder";
 
 const ROOT = new URL("../", import.meta.url).pathname;
@@ -222,22 +224,80 @@ const seedHistoricalRun = (
     }
   });
 
+type RegistryServices =
+  | Registry
+  | Store
+  | RunRecords
+  | Launches
+  | Deliveries
+  | SqlClient.SqlClient
+  | FileSystem.FileSystem
+  | HostServices;
+
+const bootRegistry = <A, E>(
+  rig: Rig,
+  body: (ctx: {
+    readonly rig: Rig;
+    readonly polls: Map<string, number>;
+    readonly promptReads: Array<string>;
+  }) => Effect.Effect<A, E, RegistryServices>,
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const env = rig.pluginEnv({ COLLIE_ROOT: ROOT });
+      const polls = new Map<string, number>();
+      const promptReads: Array<string> = [];
+      const spyFs = FileSystem.makeNoop({
+        ...realFs,
+        readFileString: (filePath, encoding) =>
+          Effect.suspend(() => {
+            if (Str.endsWith(".prompt.md")(filePath)) {
+              promptReads.push(filePath);
+            }
+            return realFs.readFileString(filePath, encoding);
+          }),
+      });
+      const countedEngine = Layer.effect(WorkflowEngine.WorkflowEngine)(
+        Effect.map(WorkflowEngine.WorkflowEngine, (engine) => {
+          const poll: typeof engine.poll = (workflow, execution) => {
+            polls.set(execution, (polls.get(execution) ?? 0) + 1);
+            return engine.poll(workflow, execution);
+          };
+          return { ...engine, poll };
+        }),
+      );
+      const layer = registryLayer(env.stateDir, {
+        placing: { herdr: new Herdr(env), env },
+      }).pipe(
+        Layer.provideMerge(countedEngine),
+        Layer.provideMerge(
+          agentsLayer({
+            dir: env.stateDir,
+            env,
+            herdr: new Herdr(env),
+            harness: "claude",
+            model: "opus",
+            permissions: "auto",
+            compactAtTokens: 0,
+            pollMs: 20,
+            collectMs: 60_000,
+          }),
+        ),
+        Layer.provideMerge(cardRowsLayer),
+        Layer.provideMerge(foundationLayer({ dir: env.stateDir, userDir: rig.userDir })),
+        Layer.provideMerge(Layer.succeed(FileSystem.FileSystem, spyFs)),
+      );
+      return yield* body({ rig, polls, promptReads }).pipe(Effect.provide(layer));
+    }),
+  );
+
 const withRegistry = <A, E>(
   body: (ctx: {
     readonly rig: Rig;
     readonly polls: Map<string, number>;
     readonly promptReads: Array<string>;
-  }) => Effect.Effect<
-    A,
-    E,
-    | Registry
-    | Store
-    | RunRecords
-    | Deliveries
-    | SqlClient.SqlClient
-    | FileSystem.FileSystem
-    | HostServices
-  >,
+  }) => Effect.Effect<A, E, RegistryServices>,
 ) =>
   runEffect(
     fastForward(
@@ -248,50 +308,7 @@ const withRegistry = <A, E>(
           const realFs = yield* FileSystem.FileSystem;
           yield* realFs.makeDirectory(rig.projectDir, { recursive: true });
           yield* installFakeSkills(rig.root);
-          const env = rig.pluginEnv({ COLLIE_ROOT: ROOT });
-          const polls = new Map<string, number>();
-          const promptReads: Array<string> = [];
-          const spyFs = FileSystem.makeNoop({
-            ...realFs,
-            readFileString: (filePath, encoding) =>
-              Effect.suspend(() => {
-                if (Str.endsWith(".prompt.md")(filePath)) {
-                  promptReads.push(filePath);
-                }
-                return realFs.readFileString(filePath, encoding);
-              }),
-          });
-          const countedEngine = Layer.effect(WorkflowEngine.WorkflowEngine)(
-            Effect.map(WorkflowEngine.WorkflowEngine, (engine) => {
-              const poll: typeof engine.poll = (workflow, execution) => {
-                polls.set(execution, (polls.get(execution) ?? 0) + 1);
-                return engine.poll(workflow, execution);
-              };
-              return { ...engine, poll };
-            }),
-          );
-          const layer = registryLayer(env.stateDir, {
-            placing: { herdr: new Herdr(env), env },
-          }).pipe(
-            Layer.provideMerge(countedEngine),
-            Layer.provideMerge(
-              agentsLayer({
-                dir: env.stateDir,
-                env,
-                herdr: new Herdr(env),
-                harness: "claude",
-                model: "opus",
-                permissions: "auto",
-                compactAtTokens: 0,
-                pollMs: 20,
-                collectMs: 60_000,
-              }),
-            ),
-            Layer.provideMerge(cardRowsLayer),
-            Layer.provideMerge(foundationLayer({ dir: env.stateDir, userDir: rig.userDir })),
-            Layer.provideMerge(Layer.succeed(FileSystem.FileSystem, spyFs)),
-          );
-          return yield* body({ rig, polls, promptReads }).pipe(Effect.provide(layer));
+          return yield* bootRegistry(rig, body);
         }),
       ),
     ),
@@ -633,5 +650,259 @@ test("post-settlement mutations refresh materialized summaries and Store.retire 
       expect(yield* dirtyState()).toBeNull();
       const afterRetire = yield* registry.report(null);
       expect(afterRetire.total).toBe(0);
+    }),
+  ));
+
+test("restarted host skips engine.poll on settled live-generation Runs and serves clean summaries in one SQL statement", () =>
+  runEffect(
+    fastForward(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const rig = yield* Rig.make();
+          yield* Effect.addFinalizer(() => rig.close().pipe(Effect.ignore));
+          const realFs = yield* FileSystem.FileSystem;
+          yield* realFs.makeDirectory(rig.projectDir, { recursive: true });
+          yield* installFakeSkills(rig.root);
+
+          const beforeRestart = yield* bootRegistry(rig, () =>
+            Effect.gen(function* () {
+              const registry = yield* Registry;
+              const store = yield* Store;
+              const sql = yield* SqlClient.SqlClient;
+              const hello = yield* registry.load(`${fixtures}/hello.workflow.ts`);
+              const started = yield* registry.start({
+                generation: hello,
+                request: "req-before-restart",
+                project: rig.projectDir,
+                input: { name: "world" },
+                task: "task-before-restart",
+              });
+              yield* until(
+                () => registry.view(started.runId),
+                (view) => view?.status.status === "complete",
+              );
+              const row = yield* store.run(started.runId);
+              const [summary] = yield* sql<{
+                readonly dirty: number;
+                readonly updated_at: string;
+              }>`
+                SELECT dirty, updated_at FROM collie_run_outcome_summaries WHERE run = ${started.runId}
+              `;
+              expect(summary?.dirty).toBe(0);
+              return {
+                runId: started.runId,
+                execution: row!.execution,
+                generation: row!.generation,
+                updatedAt: summary!.updated_at,
+              };
+            }),
+          );
+
+          yield* bootRegistry(rig, ({ polls, promptReads }) =>
+            Effect.gen(function* () {
+              const registry = yield* Registry;
+              const store = yield* Store;
+              const sql = yield* SqlClient.SqlClient;
+
+              yield* sql`
+                INSERT INTO collie_runs (
+                  run, execution, request, generation, workflow, project, task, parent,
+                  input, admitted, accepted, checkout, placing, provenance, options
+                ) VALUES (
+                  'run-hist-live-gen', 'exec-hist-live-gen', 'req-hist-live-gen', ${beforeRestart.generation},
+                  'hello', ${rig.projectDir}, 'task-hist-live-gen', NULL,
+                  '{"name":"legacy"}',
+                  '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', ${rig.projectDir},
+                  '{}', '{}', '{}'
+                )
+              `;
+              yield* sql`
+                INSERT INTO collie_run_facts (run, name, data)
+                VALUES ('run-hist-live-gen', 'terminal.json', '{"status":"complete","value":"historical"}')
+              `;
+              yield* sql`
+                INSERT INTO collie_runs (
+                  run, execution, request, generation, workflow, project, task, parent,
+                  input, admitted, accepted, checkout, placing, provenance, options
+                ) VALUES (
+                  'run-live-unsettled', 'exec-live-unsettled', 'req-live-unsettled', ${beforeRestart.generation},
+                  'hello', ${rig.projectDir}, 'task-live-unsettled', NULL,
+                  '{"name":"pending"}',
+                  '2026-12-11T00:00:00.000Z', '2026-12-11T00:00:00.000Z', ${rig.projectDir},
+                  '{}', '{}', '{}'
+                )
+              `;
+
+              polls.clear();
+              promptReads.length = 0;
+
+              const coldReport = yield* registry.report(null);
+              expect(coldReport.total).toBe(3);
+              expect(polls.get("exec-live-unsettled")).toBeGreaterThanOrEqual(1);
+              expect(polls.get(beforeRestart.execution)).toBeUndefined();
+              expect(polls.get("exec-hist-live-gen")).toBeUndefined();
+              expect(promptReads).toEqual([]);
+
+              const [afterColdPersisted] = yield* sql<{ readonly updated_at: string }>`
+                SELECT updated_at FROM collie_run_outcome_summaries WHERE run = ${beforeRestart.runId}
+              `;
+              expect(afterColdPersisted?.updated_at).toBe(beforeRestart.updatedAt);
+
+              const [afterColdBackfilled] = yield* sql<{
+                readonly dirty: number;
+                readonly updated_at: string;
+              }>`
+                SELECT dirty, updated_at FROM collie_run_outcome_summaries WHERE run = 'run-hist-live-gen'
+              `;
+              expect(afterColdBackfilled?.dirty).toBe(0);
+
+              yield* store.retire(["run-live-unsettled"], () => Effect.void);
+              polls.clear();
+              promptReads.length = 0;
+
+              const warm = yield* issued(registry.report(null));
+              expect(warm.statements).toBe(1);
+              expect(polls.size).toBe(0);
+              expect(promptReads).toEqual([]);
+              expect(warm.value.total).toBe(2);
+              expect(Arr.map(warm.value.completed, (one) => one.runId)).toContain(
+                beforeRestart.runId,
+              );
+              expect(Arr.map(warm.value.completed, (one) => one.runId)).toContain(
+                "run-hist-live-gen",
+              );
+
+              const afterWarm = yield* sql<{ readonly run: string; readonly updated_at: string }>`
+                SELECT run, updated_at FROM collie_run_outcome_summaries ORDER BY run
+              `;
+              expect(afterWarm).toEqual(
+                Arr.sortWith(
+                  [
+                    { run: beforeRestart.runId, updated_at: beforeRestart.updatedAt },
+                    { run: "run-hist-live-gen", updated_at: afterColdBackfilled!.updated_at },
+                  ],
+                  (one) => one.run,
+                  Order.String,
+                ),
+              );
+            }),
+          );
+        }),
+      ),
+    ),
+  ));
+
+test("a mutation landing during summary computation is never overwritten as clean", () =>
+  withRegistry(({ rig }) =>
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const records = yield* RunRecords;
+      const sql = yield* SqlClient.SqlClient;
+      const stateDir = rig.pluginEnv({ COLLIE_ROOT: ROOT }).stateDir;
+
+      const runId = "run-race-summary";
+      yield* sql`
+        INSERT INTO collie_runs (
+          run, execution, request, generation, workflow, project, task, parent,
+          input, admitted, accepted, checkout, placing, provenance, options
+        ) VALUES (
+          ${runId}, 'exec-race-summary', 'req-race-summary', 'gen-implement',
+          'implement', ${rig.projectDir}, 'task-race-summary', NULL,
+          '{"goal":"Race test"}',
+          '2026-12-12T00:00:00.000Z', '2026-12-12T00:00:00.000Z', ${rig.projectDir},
+          '{}', '{}', '{}'
+        )
+      `;
+
+      const row = yield* store.run(runId);
+      expect(row).not.toBeNull();
+
+      const settledStatus = () => Effect.succeed({ status: "complete", value: "done" } as const);
+
+      yield* computeSummaries({
+        stateDir,
+        rows: [row!],
+        resolveStatus: () =>
+          records
+            .append(runId, VERIFICATIONS_JOURNAL, [
+              stringifyJson({
+                id: "ver-race-1",
+                run: runId,
+                at: "2026-12-12T00:05:00.000Z",
+                name: "typecheck",
+                executable: "/usr/bin/bun",
+                argv: ["run", "typecheck"],
+                cwd: rig.projectDir,
+                start: { head_sha: "abc", fingerprint: "fp1" },
+                end: { head_sha: "abc", fingerprint: "fp1" },
+                exit: 0,
+                result: "pass",
+                seconds: 1,
+                by: "collie",
+              }),
+            ])
+            .pipe(Effect.as({ status: "complete", value: "done" } as const)),
+      });
+
+      const [afterRace1Row] = yield* sql<{ readonly dirty: number }>`
+        SELECT dirty FROM collie_run_outcome_summaries WHERE run = ${runId}
+      `;
+      expect(afterRace1Row?.dirty).not.toBe(0);
+
+      const afterFirstRace = yield* readReport({
+        stateDir,
+        since: null,
+        resolveStatus: settledStatus,
+      });
+      expect(afterFirstRace.measures.verifications.total).toBe(1);
+
+      const [cleanRow] = yield* sql<{ readonly dirty: number }>`
+        SELECT dirty FROM collie_run_outcome_summaries WHERE run = ${runId}
+      `;
+      expect(cleanRow?.dirty).toBe(0);
+
+      yield* records.append(runId, "operations.jsonl", [
+        stringifyJson({
+          at: "2026-12-12T00:06:00.000Z",
+          operation: "steer",
+          request: "steer-race-1",
+          actor: { origin: "desktop", requestId: "steer-race-1" },
+          result: "ok",
+        }),
+      ]);
+
+      yield* computeSummaries({
+        stateDir,
+        rows: [row!],
+        resolveStatus: () =>
+          records
+            .append(runId, DISPOSITION_JOURNAL, [
+              stringifyJson({
+                at: "2026-12-12T00:07:00.000Z",
+                kind: "merged",
+                by: "human",
+                ref: "https://github.com/cego/collie/pull/555",
+                note: null,
+              }),
+            ])
+            .pipe(Effect.as({ status: "complete", value: "done" } as const)),
+      });
+
+      const [stillDirty] = yield* sql<{ readonly dirty: number }>`
+        SELECT dirty FROM collie_run_outcome_summaries WHERE run = ${runId}
+      `;
+      expect(stillDirty?.dirty).toBe(1);
+
+      const afterSecondRace = yield* readReport({
+        stateDir,
+        since: null,
+        resolveStatus: settledStatus,
+      });
+      expect(afterSecondRace.measures.dispositions.merged.count).toBe(1);
+      expect(afterSecondRace.measures.steering.byOrigin.human.count).toBe(1);
+      const [refreshedRow] = yield* sql<{ readonly dirty: number }>`
+        SELECT dirty FROM collie_run_outcome_summaries WHERE run = ${runId}
+      `;
+      expect(refreshedRow?.dirty).toBe(0);
     }),
   ));

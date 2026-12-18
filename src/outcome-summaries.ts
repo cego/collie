@@ -1,55 +1,36 @@
 import * as Arr from "effect/Array";
-import * as Num from "effect/Number";
 import * as Option from "effect/Option";
-import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { pipe } from "effect/Function";
 import { Data, DateTime, Effect, Result, Schema, flow } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import type * as Types from "effect/Types";
 import { AuditLine } from "./audit";
 import { STOP } from "./controls";
-import { stringifyJson } from "./json";
 import { Launches } from "./launches";
 import type { Launched } from "./launches";
-import { MetricSchema, metricsOf, recoveriesIn } from "./metrics";
-import type { Metric } from "./metrics";
-import { originOf, reasonOf, resumesIn, roundsOfLaunches } from "./outcomes";
-import type { Measures, Origin, OutcomeRecords } from "./outcomes";
+import { MetricSchema, metricsOf } from "./metrics";
+import { resumesIn, roundsOfLaunches, steeringIn } from "./outcomes";
+import type { OutcomeRecords } from "./outcomes";
 import { ParkCause } from "./park-cause";
-import { resultText } from "./report";
-import type { Report, WorkflowTally } from "./report";
+import { reportFromSummaries, summarizeRunReport } from "./report";
+import type { RunReportSummary, SummaryStatus } from "./report";
 import { RecoveryAction, ReportRunStatus } from "./report-model";
 import {
   MERGE_REQUEST,
   METRICS_JOURNAL,
+  outcomeMutationEpochOf,
   RunRecords,
   STEPS,
   VERIFICATIONS_JOURNAL,
 } from "./run-records";
 import { Deliveries, DeliverySchema } from "./steering";
-import { isSuperseded, isUnanswered, Store } from "./store";
-import type { DecisionRow, RunRow } from "./store";
+import { Store } from "./store";
+import type { RunRow } from "./store";
 import { StepLine } from "./steps";
 import { epochMs, nowIso } from "./time";
 
-const STEERING = ["steer", "followup", "deliver", "correction"] as const;
-type SteeringKind = (typeof STEERING)[number];
-
 const DISPOSITIONS = ["merged", "superseded", "abandoned"] as const;
-type DispositionKind = (typeof DISPOSITIONS)[number];
-
-const COLLECT_EXPIRY = "has written nothing";
-const CLOSES = /Closes #(\d+)/gi;
 const CHUNK_SIZE = 500;
 const TERMINAL = "terminal.json";
-
-export type SummaryStatus =
-  | { readonly status: "complete"; readonly value: Schema.Json }
-  | { readonly status: "failed"; readonly reason: string; readonly entry: string }
-  | { readonly status: "ended"; readonly at: string }
-  | { readonly status: "suspended" }
-  | { readonly status: "pending" };
 
 const TerminalStatusSchema = Schema.Union([
   Schema.Struct({ status: Schema.Literal("complete"), value: Schema.Json }),
@@ -137,7 +118,6 @@ const decodeInputJson = Schema.decodeUnknownOption(
 const decodeTerminalStatus = Schema.decodeUnknownOption(
   Schema.fromJsonString(TerminalStatusSchema),
 );
-const isText = Schema.is(Schema.String);
 const isReportRunStatus = Schema.is(ReportRunStatus);
 const isDispositionKind = Schema.is(Schema.Literals(DISPOSITIONS));
 
@@ -147,46 +127,6 @@ const EMPTY_DETAIL: SummaryDetail = {
   parks: { byCause: [], byReason: [], collectExpiries: 0 },
   recoveries: [],
 };
-
-export interface OutcomeSummaryRow {
-  readonly run: string;
-  readonly admitted: string;
-  readonly workflow: string;
-  readonly parent: string | null;
-  readonly project: string;
-  readonly status: ReportRunStatus;
-  readonly status_text: string | null;
-  readonly mr: string | null;
-  readonly stopped: number;
-  readonly answered: number;
-  readonly open: number;
-  readonly rework: number;
-  readonly verifications_pass: number;
-  readonly verifications_fail: number;
-  readonly verifications_unstable: number;
-  readonly rounds_reached: number | null;
-  readonly rounds_cap: number | null;
-  readonly disposition: DispositionKind | null;
-  readonly steering_steer: number;
-  readonly steering_followup: number;
-  readonly steering_deliver: number;
-  readonly steering_correction: number;
-  readonly steering_human: number;
-  readonly steering_chat: number;
-  readonly steering_agent: number;
-  readonly steering_host: number;
-  readonly verifications_total: number;
-  readonly verifications_agent: number;
-  readonly verifications_collie: number;
-  readonly verifications_repeated: number;
-  readonly verifications_executable_only: number;
-  readonly peak_context_tokens: number | null;
-  readonly peak_context_agent: string | null;
-  readonly records_readable: number;
-  readonly detail_json: string;
-  readonly dirty: number;
-  readonly updated_at: string;
-}
 
 interface JoinedSummaryRow {
   readonly run: string;
@@ -230,44 +170,21 @@ interface JoinedSummaryRow {
   readonly updated_at: string | null;
 }
 
+interface PendingPersist {
+  readonly summary: RunReportSummary;
+  readonly updatedAt: string;
+  readonly epochBefore: number;
+  readonly versionBefore: number | null;
+}
+
 export class InvalidReportSince extends Data.TaggedError("InvalidReportSince")<{
   readonly since: string;
 }> {}
 
-const median = (values: ReadonlyArray<number>) => {
-  if (values.length === 0) {
-    return null;
-  }
-  const sorted = Arr.sortWith(
-    values,
-    (value) => value,
-    (a, b) => Num.sign(a - b),
-  );
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
-};
-
-const executableName = (path: string) => Str.split(path, "/").at(-1) ?? path;
-
-const closesInInput = (raw: string) => {
-  const input = Option.getOrUndefined(decodeInputJson(raw));
-  if (input === undefined) {
-    return [];
-  }
-  const texts = Arr.filter(Rec.values(input), (value): value is string => isText(value));
-  return [
-    ...new Set(
-      Arr.flatMap(texts, (text) =>
-        Arr.map([...pipe(text, Str.matchAll(CLOSES))], (match) => Number(match[1])),
-      ),
-    ),
-  ];
-};
-
 const isSettledStatus = (status: SummaryStatus["status"]) =>
   status === "complete" || status === "failed" || status === "ended";
 
-const asSummaryRow = (row: JoinedSummaryRow) => {
+const fromJoinedRow = (row: JoinedSummaryRow) => {
   if (
     row.summary_run === null ||
     row.dirty !== 0 ||
@@ -280,784 +197,171 @@ const asSummaryRow = (row: JoinedSummaryRow) => {
   ) {
     return null;
   }
+  const detail = Option.getOrElse(decodeSummaryDetail(row.detail_json), () => EMPTY_DETAIL);
   const disposition =
     row.disposition !== null && isDispositionKind(row.disposition) ? row.disposition : null;
-  const returned: OutcomeSummaryRow = {
-    run: row.summary_run,
-    admitted: row.summary_admitted ?? row.admitted,
+  const returned: RunReportSummary = {
+    runId: row.summary_run,
+    created: row.summary_admitted ?? row.admitted,
     workflow: row.workflow,
     parent: row.parent,
     project: row.project,
     status: row.status,
-    status_text: row.status_text,
+    statusText: row.status_text,
     mr: row.mr,
-    stopped: row.stopped ?? 0,
+    stopped: row.stopped === 1,
     answered: row.answered ?? 0,
     open: row.open ?? 0,
     rework: row.rework ?? 0,
-    verifications_pass: row.verifications_pass ?? 0,
-    verifications_fail: row.verifications_fail ?? 0,
-    verifications_unstable: row.verifications_unstable ?? 0,
-    rounds_reached: row.rounds_reached,
-    rounds_cap: row.rounds_cap,
-    disposition,
-    steering_steer: row.steering_steer ?? 0,
-    steering_followup: row.steering_followup ?? 0,
-    steering_deliver: row.steering_deliver ?? 0,
-    steering_correction: row.steering_correction ?? 0,
-    steering_human: row.steering_human ?? 0,
-    steering_chat: row.steering_chat ?? 0,
-    steering_agent: row.steering_agent ?? 0,
-    steering_host: row.steering_host ?? 0,
-    verifications_total: row.verifications_total ?? 0,
-    verifications_agent: row.verifications_agent ?? 0,
-    verifications_collie: row.verifications_collie ?? 0,
-    verifications_repeated: row.verifications_repeated ?? 0,
-    verifications_executable_only: row.verifications_executable_only ?? 0,
-    peak_context_tokens: row.peak_context_tokens,
-    peak_context_agent: row.peak_context_agent,
-    records_readable: row.records_readable ?? 1,
-    detail_json: row.detail_json,
-    dirty: row.dirty,
-    updated_at: row.updated_at,
-  };
-  return returned;
-};
-
-export const buildSummaryRow = (opts: {
-  readonly row: RunRow;
-  readonly status: SummaryStatus;
-  readonly mr: string | null;
-  readonly stopped: boolean;
-  readonly decisions: ReadonlyArray<DecisionRow>;
-  readonly metrics: ReadonlyArray<Metric>;
-  readonly records: OutcomeRecords | null;
-  readonly updatedAt: string;
-}) => {
-  const { row, status, mr, stopped, decisions, metrics, records, updatedAt } = opts;
-  const open = Arr.filter(decisions, isUnanswered).length;
-  const answered = Arr.filter(
-    decisions,
-    (decision) => !isUnanswered(decision) && !isSuperseded(decision),
-  ).length;
-  const questions = Arr.map(
-    Arr.filter(decisions, (decision) => !isSuperseded(decision)),
-    ({ decision, answer }) => ({ name: decision, answer }),
-  );
-  const runMetrics = metricsOf(metrics, row.admitted);
-
-  const halts = Arr.filter(metrics, (line) => line.kind === "halt");
-  const moved = Arr.map(records?.moved ?? [], epochMs);
-  const parkCauses = new Map<
-    ParkCause,
-    { count: number; waits: Array<number>; humanResumes: number }
-  >();
-  const parkCauseOf = (cause: ParkCause) => {
-    const kept = parkCauses.get(cause) ?? { count: 0, waits: [], humanResumes: 0 };
-    parkCauses.set(cause, kept);
-    return kept;
-  };
-  const parkReasons = new Map<string, number>();
-  let collectExpiries = 0;
-
-  for (const line of halts) {
-    const at = epochMs(line.at);
-    const kept = parkCauseOf(line.cause ?? "unknown");
-    kept.count += 1;
-    const next = Arr.findFirst(moved, (when) => when > at);
-    if (Option.isSome(next)) {
-      kept.waits.push(next.value - at);
-    }
-    if (pipe(line.note, Str.includes(COLLECT_EXPIRY))) {
-      collectExpiries += 1;
-    } else {
-      const reason = reasonOf(line.note);
-      parkReasons.set(reason, (parkReasons.get(reason) ?? 0) + 1);
-    }
-  }
-
-  for (const resume of records?.resumes ?? []) {
-    if (originOf(resume.origin) !== "human") {
-      continue;
-    }
-    const at = epochMs(resume.at);
-    const parkedFor = Arr.findLast(halts, (line) => epochMs(line.at) <= at);
-    if (Option.isNone(parkedFor)) {
-      continue;
-    }
-    const parkedAt = epochMs(parkedFor.value.at);
-    if (Arr.some(moved, (when) => when > parkedAt && when < at)) {
-      continue;
-    }
-    parkCauseOf(parkedFor.value.cause ?? "unknown").humanResumes += 1;
-  }
-
-  const recoveries = new Map<
-    string,
-    {
-      cause: ParkCause;
-      action: RecoveryAction;
-      count: number;
-      waits: Array<number>;
-      falseRecoveries: number;
-      escalations: number;
-      healMs: number;
-    }
-  >();
-  for (const line of recoveriesIn(metrics)) {
-    if (line.action === undefined) {
-      continue;
-    }
-    if (line.action === "resumed" && line.outcome !== "resumed") {
-      continue;
-    }
-    if (line.action === "healed" && (line.outcome === "skipped" || line.outcome === "claimed")) {
-      continue;
-    }
-    const cause = line.cause ?? "unknown";
-    const key = `${cause} ${line.action}`;
-    const kept = recoveries.get(key) ?? {
-      cause,
-      action: line.action,
-      count: 0,
-      waits: [],
-      falseRecoveries: 0,
-      escalations: 0,
-      healMs: 0,
-    };
-    recoveries.set(key, kept);
-    kept.count += 1;
-    if (line.outcome === "output-written") {
-      kept.waits.push(line.value);
-    }
-    if (line.action === "healed" && line.outcome !== "started") {
-      kept.healMs += line.value;
-      if (line.outcome === "recovered") {
-        kept.waits.push(line.value);
-      } else {
-        kept.escalations += 1;
-      }
-      if (line.outcome === "false-recovery") {
-        kept.falseRecoveries += 1;
-      }
-    }
-    if (line.action === "resumed") {
-      const claim =
-        Option.getOrUndefined(
-          Arr.findFirst(
-            metrics,
-            (one) => one.recoveryId === line.recoveryId && one.outcome === "claimed",
-          ),
-        ) ?? line;
-      const nextPark = Option.getOrUndefined(
-        Arr.findFirst(
-          halts,
-          (one) =>
-            epochMs(one.at) >= epochMs(claim.at) &&
-            (line.park === undefined ||
-              one.park !== line.park ||
-              (one.since !== undefined && one.since !== line.since)),
-        ),
-      );
-      if (nextPark?.cause === cause) {
-        kept.falseRecoveries += 1;
-      } else {
-        const next = Option.getOrUndefined(Arr.findFirst(moved, (at) => at >= epochMs(claim.at)));
-        kept.waits.push(
-          next === undefined || line.since === undefined
-            ? line.value
-            : Math.max(0, next - epochMs(line.since)),
-        );
-      }
-    }
-  }
-
-  const peak = Arr.reduce<Metric, Metric | null>(
-    Arr.filter(metrics, (line) => line.kind === "context"),
-    null,
-    (top, line) => (top === null || line.value > top.value ? line : top),
-  );
-
-  let roundsReached: number | null = null;
-  let roundsCap: number | null = null;
-  let disposition: DispositionKind | null = null;
-  const steeringKinds: Record<SteeringKind, number> = {
-    steer: 0,
-    followup: 0,
-    deliver: 0,
-    correction: 0,
-  };
-  const steeringOrigins: Record<Origin, number> = {
-    human: 0,
-    chat: 0,
-    agent: 0,
-    host: 0,
-  };
-  let verificationsTotal = 0;
-  let verificationsAgent = 0;
-  let verificationsRepeated = 0;
-  let verificationsExecutableOnly = 0;
-
-  if (records !== null) {
-    const rally = Arr.filter(records.rounds, (one) => one.of > 1);
-    if (rally.length > 0) {
-      roundsReached = Math.max(...Arr.map(rally, (one) => one.round));
-      roundsCap = Math.max(...Arr.map(rally, (one) => one.of));
-    }
-    disposition = records.disposition;
-    for (const { kind, origin } of records.steering) {
-      steeringKinds[kind] += 1;
-      steeringOrigins[originOf(origin)] += 1;
-    }
-    if (records.verifications.length > 0) {
-      const seen = new Set<string>();
-      for (const one of records.verifications) {
-        if (one.by === "agent") {
-          verificationsAgent += 1;
-        }
-        const key = stringifyJson([
-          one.name,
-          one.executable,
-          one.argv,
-          one.cwd,
-          one.start,
-          one.result,
-          one.by,
-        ]);
-        if (seen.has(key)) {
-          verificationsRepeated += 1;
-        }
-        seen.add(key);
-        if (one.name === executableName(one.executable)) {
-          verificationsExecutableOnly += 1;
-        }
-      }
-      verificationsTotal = records.verifications.length;
-    }
-  }
-
-  const detail: SummaryDetail = {
-    closes: closesInInput(row.input),
-    questions,
-    parks: {
-      byCause: Arr.map([...parkCauses], ([cause, one]) => ({
-        cause,
-        count: one.count,
-        waits: one.waits,
-        humanResumes: one.humanResumes,
-      })),
-      byReason: Arr.map([...parkReasons], ([reason, count]) => ({ reason, count })),
-      collectExpiries,
-    },
-    recoveries: [...recoveries.values()],
-  };
-
-  const statusText =
-    status.status === "failed"
-      ? status.reason
-      : status.status === "complete"
-        ? resultText(status.value)
-        : null;
-
-  const returned: OutcomeSummaryRow = {
-    run: row.run,
-    admitted: row.admitted,
-    workflow: row.workflow,
-    parent: row.parent,
-    project: row.project,
-    status: status.status,
-    status_text: statusText,
-    mr,
-    stopped: stopped ? 1 : 0,
-    answered,
-    open,
-    rework: runMetrics.rework,
-    verifications_pass: runMetrics.verifications.pass,
-    verifications_fail: runMetrics.verifications.fail,
-    verifications_unstable: runMetrics.verifications.unstable,
-    rounds_reached: roundsReached,
-    rounds_cap: roundsCap,
-    disposition,
-    steering_steer: steeringKinds.steer,
-    steering_followup: steeringKinds.followup,
-    steering_deliver: steeringKinds.deliver,
-    steering_correction: steeringKinds.correction,
-    steering_human: steeringOrigins.human,
-    steering_chat: steeringOrigins.chat,
-    steering_agent: steeringOrigins.agent,
-    steering_host: steeringOrigins.host,
-    verifications_total: verificationsTotal,
-    verifications_agent: verificationsAgent,
-    verifications_collie: verificationsTotal - verificationsAgent,
-    verifications_repeated: verificationsRepeated,
-    verifications_executable_only: verificationsExecutableOnly,
-    peak_context_tokens: peak?.value ?? null,
-    peak_context_agent: peak?.subject ?? null,
-    records_readable: records === null ? 0 : 1,
-    detail_json: encodeSummaryDetail(detail),
-    dirty: 0,
-    updated_at: updatedAt,
-  };
-  return returned;
-};
-
-type Mutable<T> = { -readonly [K in keyof T]: Mutable<T[K]> };
-
-export const reportFromSummaries = (
-  summaries: ReadonlyArray<OutcomeSummaryRow>,
-  since: string | null,
-) => {
-  const from = since === null ? -Infinity : epochMs(since);
-  const recent = Arr.filter(summaries, (summary) => epochMs(summary.admitted) >= from);
-  const kept = Arr.sortWith(
-    recent,
-    (value) => value,
-    (a, b) => Num.sign(epochMs(a.admitted) - epochMs(b.admitted)),
-  );
-
-  const tallies = new Map<string, Mutable<WorkflowTally>>();
-  const failed: Mutable<Report["failed"]> = [];
-  const completed: Mutable<Report["completed"]> = [];
-  const stopped: Mutable<Report["stopped"]> = [];
-  const runs: Array<Report["runs"][number]> = [];
-
-  const rounds: Array<{ runId: string; reached: number; cap: number }> = [];
-  const dispositions: Record<DispositionKind, Array<string>> = {
-    merged: [],
-    superseded: [],
-    abandoned: [],
-  };
-  const steeringRuns: Array<Measures["steering"]["runs"][number]> = [];
-  const steeringByOrigin: Record<Origin, { count: number; runs: Array<string> }> = {
-    human: { count: 0, runs: [] },
-    chat: { count: 0, runs: [] },
-    agent: { count: 0, runs: [] },
-    host: { count: 0, runs: [] },
-  };
-  const verificationRuns: Array<Measures["verifications"]["runs"][number]> = [];
-  let repeatedCount = 0;
-  const repeatedRuns: Array<string> = [];
-  let executableOnlyCount = 0;
-  const executableOnlyRuns: Array<string> = [];
-  const parkCauses = new Map<
-    ParkCause,
-    { count: number; runs: Array<string>; waits: Array<number>; humanResumes: number }
-  >();
-  const parkReasons = new Map<string, { count: number; runs: Array<string> }>();
-  let collectExpiryCount = 0;
-  const collectExpiryRuns: Array<string> = [];
-  const recoveryByKey = new Map<
-    string,
-    {
-      cause: ParkCause;
-      action: RecoveryAction;
-      count: number;
-      runs: Array<string>;
-      waits: Array<number>;
-      falseRecoveries: number;
-      escalations: number;
-      healMs: number;
-    }
-  >();
-  const peakContext: Array<Measures["peakContext"][number]> = [];
-
-  for (const summary of kept) {
-    const detail = Option.getOrElse(decodeSummaryDetail(summary.detail_json), () => EMPTY_DETAIL);
-    const { run: runId, workflow, status } = summary;
-    let tally = tallies.get(workflow);
-    if (tally === undefined) {
-      tally = {
-        workflow,
-        total: 0,
-        complete: 0,
-        ended: 0,
-        failed: 0,
-        suspended: 0,
-        pending: 0,
-        stopped: 0,
-        withMr: 0,
-        answered: 0,
-        open: 0,
-        rework: 0,
-        verifications: { pass: 0, fail: 0, unstable: 0 },
-      };
-      tallies.set(workflow, tally);
-    }
-    tally.total += 1;
-    tally[status] += 1;
-    if (status === "failed") {
-      failed.push({ runId, workflow, reason: summary.status_text ?? "" });
-    }
-    if (status === "complete") {
-      completed.push({
-        runId,
-        workflow,
-        value: summary.status_text ?? "",
-        mr: summary.mr,
-      });
-    }
-    if (summary.stopped === 1) {
-      tally.stopped += 1;
-      stopped.push({ runId, workflow });
-    }
-    if (summary.mr !== null) {
-      tally.withMr += 1;
-    }
-    tally.open += summary.open;
-    tally.answered += summary.answered;
-    tally.rework += summary.rework;
-    tally.verifications.pass += summary.verifications_pass;
-    tally.verifications.fail += summary.verifications_fail;
-    tally.verifications.unstable += summary.verifications_unstable;
-
-    runs.push({
-      runId,
-      workflow,
-      parent: summary.parent,
-      project: summary.project,
-      created: summary.admitted,
-      status,
-      closes: detail.closes,
-      mr: summary.mr,
-      merged: summary.records_readable === 1 && summary.disposition === "merged",
-      questions: detail.questions,
-    });
-
-    for (const entry of detail.parks.byCause) {
-      const agg = parkCauses.get(entry.cause) ?? { count: 0, runs: [], waits: [], humanResumes: 0 };
-      parkCauses.set(entry.cause, agg);
-      agg.count += entry.count;
-      if (entry.count > 0) {
-        agg.runs.push(runId);
-      }
-      agg.waits.push(...entry.waits);
-      agg.humanResumes += entry.humanResumes;
-    }
-    for (const entry of detail.parks.byReason) {
-      const agg = parkReasons.get(entry.reason) ?? { count: 0, runs: [] };
-      parkReasons.set(entry.reason, agg);
-      agg.count += entry.count;
-      if (entry.count > 0) {
-        agg.runs.push(runId);
-      }
-    }
-    if (detail.parks.collectExpiries > 0) {
-      collectExpiryCount += detail.parks.collectExpiries;
-      collectExpiryRuns.push(runId);
-    }
-    for (const entry of detail.recoveries) {
-      const key = `${entry.cause} ${entry.action}`;
-      const agg = recoveryByKey.get(key) ?? {
-        cause: entry.cause,
-        action: entry.action,
-        count: 0,
-        runs: [],
-        waits: [],
-        falseRecoveries: 0,
-        escalations: 0,
-        healMs: 0,
-      };
-      recoveryByKey.set(key, agg);
-      agg.count += entry.count;
-      if (entry.count > 0) {
-        agg.runs.push(runId);
-      }
-      agg.waits.push(...entry.waits);
-      agg.falseRecoveries += entry.falseRecoveries;
-      agg.escalations += entry.escalations;
-      agg.healMs += entry.healMs;
-    }
-    peakContext.push({
-      runId,
-      tokens: summary.peak_context_tokens,
-      agent: summary.peak_context_agent,
-    });
-
-    if (summary.records_readable !== 1) {
-      continue;
-    }
-    if (summary.rounds_reached !== null && summary.rounds_cap !== null) {
-      rounds.push({ runId, reached: summary.rounds_reached, cap: summary.rounds_cap });
-    }
-    if (summary.disposition !== null) {
-      dispositions[summary.disposition].push(runId);
-    }
-    const steeringTotal =
-      summary.steering_steer +
-      summary.steering_followup +
-      summary.steering_deliver +
-      summary.steering_correction;
-    if (steeringTotal > 0) {
-      steeringRuns.push({
-        runId,
-        steer: summary.steering_steer,
-        followup: summary.steering_followup,
-        deliver: summary.steering_deliver,
-        correction: summary.steering_correction,
-        byOrigin: {
-          human: summary.steering_human,
-          chat: summary.steering_chat,
-          agent: summary.steering_agent,
-          host: summary.steering_host,
-        },
-      });
-      if (summary.steering_human > 0) {
-        steeringByOrigin.human.count += summary.steering_human;
-        steeringByOrigin.human.runs.push(runId);
-      }
-      if (summary.steering_chat > 0) {
-        steeringByOrigin.chat.count += summary.steering_chat;
-        steeringByOrigin.chat.runs.push(runId);
-      }
-      if (summary.steering_agent > 0) {
-        steeringByOrigin.agent.count += summary.steering_agent;
-        steeringByOrigin.agent.runs.push(runId);
-      }
-      if (summary.steering_host > 0) {
-        steeringByOrigin.host.count += summary.steering_host;
-        steeringByOrigin.host.runs.push(runId);
-      }
-    }
-    if (summary.verifications_total > 0) {
-      verificationRuns.push({
-        runId,
-        total: summary.verifications_total,
-        agent: summary.verifications_agent,
-        collie: summary.verifications_collie,
-      });
-      if (summary.verifications_repeated > 0) {
-        repeatedCount += summary.verifications_repeated;
-        repeatedRuns.push(runId);
-      }
-      if (summary.verifications_executable_only > 0) {
-        executableOnlyCount += summary.verifications_executable_only;
-        executableOnlyRuns.push(runId);
-      }
-    }
-  }
-
-  const workflows = Arr.sortWith(
-    [...tallies.values()],
-    (value) => value,
-    (a, b) => Num.sign(b.total - a.total || pipe(a.workflow, Str.localeCompare(b.workflow))),
-  );
-  const disposed =
-    dispositions.merged.length + dispositions.superseded.length + dispositions.abandoned.length;
-  const share = (of: ReadonlyArray<string>) => (disposed === 0 ? null : of.length / disposed);
-  const atCapRuns = Arr.map(
-    Arr.filter(rounds, (one) => one.reached >= one.cap),
-    (one) => one.runId,
-  );
-
-  const measures: Measures = {
-    rounds: {
-      runs: rounds,
-      median: median(Arr.map(rounds, (one) => one.reached)),
-      atCap: { count: atCapRuns.length, runs: atCapRuns },
-    },
-    dispositions: {
-      merged: {
-        count: dispositions.merged.length,
-        runs: dispositions.merged,
-        share: share(dispositions.merged),
-      },
-      superseded: {
-        count: dispositions.superseded.length,
-        runs: dispositions.superseded,
-        share: share(dispositions.superseded),
-      },
-      abandoned: {
-        count: dispositions.abandoned.length,
-        runs: dispositions.abandoned,
-        share: share(dispositions.abandoned),
-      },
-    },
-    steering: {
-      runs: steeringRuns,
-      byOrigin: {
-        human: steeringByOrigin.human,
-        chat: steeringByOrigin.chat,
-        agent: steeringByOrigin.agent,
-        host: steeringByOrigin.host,
-      },
-    },
     verifications: {
-      total: Arr.reduce(verificationRuns, 0, (sum, one) => sum + one.total),
-      runs: verificationRuns,
-      byCollector: {
-        agent: Arr.reduce(verificationRuns, 0, (sum, one) => sum + one.agent),
-        collie: Arr.reduce(verificationRuns, 0, (sum, one) => sum + one.collie),
+      pass: row.verifications_pass ?? 0,
+      fail: row.verifications_fail ?? 0,
+      unstable: row.verifications_unstable ?? 0,
+    },
+    closes: detail.closes,
+    questions: detail.questions,
+    measures: {
+      runId: row.summary_run,
+      recordsReadable: (row.records_readable ?? 1) === 1,
+      rounds:
+        row.rounds_reached !== null && row.rounds_cap !== null
+          ? { reached: row.rounds_reached, cap: row.rounds_cap }
+          : null,
+      disposition,
+      steering: {
+        steer: row.steering_steer ?? 0,
+        followup: row.steering_followup ?? 0,
+        deliver: row.steering_deliver ?? 0,
+        correction: row.steering_correction ?? 0,
+        byOrigin: {
+          human: row.steering_human ?? 0,
+          chat: row.steering_chat ?? 0,
+          agent: row.steering_agent ?? 0,
+          host: row.steering_host ?? 0,
+        },
       },
-      repeated: { count: repeatedCount, runs: repeatedRuns },
-      executableOnly: { count: executableOnlyCount, runs: executableOnlyRuns },
+      verifications: {
+        total: row.verifications_total ?? 0,
+        agent: row.verifications_agent ?? 0,
+        collie: row.verifications_collie ?? 0,
+        repeated: row.verifications_repeated ?? 0,
+        executableOnly: row.verifications_executable_only ?? 0,
+      },
+      parks: detail.parks,
+      recoveries: detail.recoveries,
+      peakContext: {
+        tokens: row.peak_context_tokens,
+        agent: row.peak_context_agent,
+      },
     },
-    parks: {
-      byCause: Arr.sortWith(
-        Arr.map([...parkCauses], ([cause, { count, runs: ofRuns, waits, humanResumes }]) => ({
-          cause,
-          count,
-          runs: ofRuns,
-          toNextStep:
-            waits.length === 0 ? null : { median: median(waits)!, max: Math.max(...waits) },
-          humanResumes,
-        })),
-        (value) => value,
-        (a, b) => Num.sign(b.count - a.count || pipe(a.cause, Str.localeCompare(b.cause))),
-      ),
-      byReason: Arr.sortWith(
-        Arr.map([...parkReasons], ([reason, { count, runs: ofRuns }]) => ({
-          reason,
-          count,
-          runs: ofRuns,
-        })),
-        (value) => value,
-        (a, b) => Num.sign(b.count - a.count || pipe(a.reason, Str.localeCompare(b.reason))),
-      ),
-      collectExpiries: { count: collectExpiryCount, runs: collectExpiryRuns },
-    },
-    recoveries: {
-      byCause: Arr.sortWith(
-        Arr.map(
-          [...recoveryByKey.values()],
-          ({ cause, action, count, runs: ofRuns, waits, falseRecoveries, escalations, healMs }) => {
-            const result: Types.Mutable<Measures["recoveries"]["byCause"][number]> = {
-              cause,
-              action,
-              count,
-              runs: ofRuns,
-              recovered: waits.length,
-              toRecover: median(waits),
-            };
-            if (action === "resumed" || action === "healed") {
-              result.falseRecoveries = falseRecoveries;
-            }
-            if (action === "healed") {
-              result.escalations = escalations;
-              result.healMs = healMs;
-            }
-            return result;
-          },
-        ),
-        (value) => value,
-        (a, b) => Num.sign(b.count - a.count || pipe(a.cause, Str.localeCompare(b.cause))),
-      ),
-    },
-    peakContext,
-  };
-
-  const returned: Report = {
-    since,
-    total: kept.length,
-    runs,
-    workflows,
-    failed,
-    completed,
-    stopped,
-    measures,
   };
   return returned;
 };
 
-const persistSummaries = (sql: SqlClient.SqlClient, rows: ReadonlyArray<OutcomeSummaryRow>) => {
-  if (rows.length === 0) {
+const detailOf = (summary: RunReportSummary) =>
+  encodeSummaryDetail({
+    closes: summary.closes,
+    questions: summary.questions,
+    parks: summary.measures.parks,
+    recoveries: summary.measures.recoveries,
+  });
+
+const persistSummaries = (sql: SqlClient.SqlClient, items: ReadonlyArray<PendingPersist>) => {
+  if (items.length === 0) {
     return Effect.void;
   }
   return sql
     .withTransaction(
       Effect.forEach(
-        rows,
-        (row) => sql`
-          INSERT INTO collie_run_outcome_summaries (
-            run, admitted, workflow, parent, project, status, status_text, mr,
-            stopped, answered, open, rework,
-            verifications_pass, verifications_fail, verifications_unstable,
-            rounds_reached, rounds_cap, disposition,
-            steering_steer, steering_followup, steering_deliver, steering_correction,
-            steering_human, steering_chat, steering_agent, steering_host,
-            verifications_total, verifications_agent, verifications_collie,
-            verifications_repeated, verifications_executable_only,
-            peak_context_tokens, peak_context_agent,
-            records_readable, detail_json, dirty, updated_at
-          ) VALUES (
-            ${row.run}, ${row.admitted}, ${row.workflow}, ${row.parent}, ${row.project},
-            ${row.status}, ${row.status_text}, ${row.mr},
-            ${row.stopped}, ${row.answered}, ${row.open}, ${row.rework},
-            ${row.verifications_pass}, ${row.verifications_fail}, ${row.verifications_unstable},
-            ${row.rounds_reached}, ${row.rounds_cap}, ${row.disposition},
-            ${row.steering_steer}, ${row.steering_followup}, ${row.steering_deliver}, ${row.steering_correction},
-            ${row.steering_human}, ${row.steering_chat}, ${row.steering_agent}, ${row.steering_host},
-            ${row.verifications_total}, ${row.verifications_agent}, ${row.verifications_collie},
-            ${row.verifications_repeated}, ${row.verifications_executable_only},
-            ${row.peak_context_tokens}, ${row.peak_context_agent},
-            ${row.records_readable}, ${row.detail_json}, 0, ${row.updated_at}
-          )
-          ON CONFLICT (run) DO UPDATE SET
-            admitted = excluded.admitted,
-            workflow = excluded.workflow,
-            parent = excluded.parent,
-            project = excluded.project,
-            status = excluded.status,
-            status_text = excluded.status_text,
-            mr = excluded.mr,
-            stopped = excluded.stopped,
-            answered = excluded.answered,
-            open = excluded.open,
-            rework = excluded.rework,
-            verifications_pass = excluded.verifications_pass,
-            verifications_fail = excluded.verifications_fail,
-            verifications_unstable = excluded.verifications_unstable,
-            rounds_reached = excluded.rounds_reached,
-            rounds_cap = excluded.rounds_cap,
-            disposition = excluded.disposition,
-            steering_steer = excluded.steering_steer,
-            steering_followup = excluded.steering_followup,
-            steering_deliver = excluded.steering_deliver,
-            steering_correction = excluded.steering_correction,
-            steering_human = excluded.steering_human,
-            steering_chat = excluded.steering_chat,
-            steering_agent = excluded.steering_agent,
-            steering_host = excluded.steering_host,
-            verifications_total = excluded.verifications_total,
-            verifications_agent = excluded.verifications_agent,
-            verifications_collie = excluded.verifications_collie,
-            verifications_repeated = excluded.verifications_repeated,
-            verifications_executable_only = excluded.verifications_executable_only,
-            peak_context_tokens = excluded.peak_context_tokens,
-            peak_context_agent = excluded.peak_context_agent,
-            records_readable = excluded.records_readable,
-            detail_json = excluded.detail_json,
-            dirty = 0,
-            updated_at = excluded.updated_at
-        `,
+        items,
+        ({ summary, updatedAt, epochBefore, versionBefore }) =>
+          Effect.gen(function* () {
+            if (outcomeMutationEpochOf(summary.runId) !== epochBefore) {
+              return;
+            }
+            const { measures } = summary;
+            const stopped = summary.stopped ? 1 : 0;
+            const recordsReadable = measures.recordsReadable ? 1 : 0;
+            const roundsReached = measures.rounds?.reached ?? null;
+            const roundsCap = measures.rounds?.cap ?? null;
+            const detailJson = detailOf(summary);
+            if (versionBefore === null) {
+              yield* sql`
+                INSERT INTO collie_run_outcome_summaries (
+                  run, admitted, workflow, parent, project, status, status_text, mr,
+                  stopped, answered, open, rework,
+                  verifications_pass, verifications_fail, verifications_unstable,
+                  rounds_reached, rounds_cap, disposition,
+                  steering_steer, steering_followup, steering_deliver, steering_correction,
+                  steering_human, steering_chat, steering_agent, steering_host,
+                  verifications_total, verifications_agent, verifications_collie,
+                  verifications_repeated, verifications_executable_only,
+                  peak_context_tokens, peak_context_agent,
+                  records_readable, detail_json, dirty, version, updated_at
+                )
+                SELECT
+                  ${summary.runId}, ${summary.created}, ${summary.workflow}, ${summary.parent}, ${summary.project},
+                  ${summary.status}, ${summary.statusText}, ${summary.mr},
+                  ${stopped}, ${summary.answered}, ${summary.open}, ${summary.rework},
+                  ${summary.verifications.pass}, ${summary.verifications.fail}, ${summary.verifications.unstable},
+                  ${roundsReached}, ${roundsCap}, ${measures.disposition},
+                  ${measures.steering.steer}, ${measures.steering.followup}, ${measures.steering.deliver}, ${measures.steering.correction},
+                  ${measures.steering.byOrigin.human}, ${measures.steering.byOrigin.chat}, ${measures.steering.byOrigin.agent}, ${measures.steering.byOrigin.host},
+                  ${measures.verifications.total}, ${measures.verifications.agent}, ${measures.verifications.collie},
+                  ${measures.verifications.repeated}, ${measures.verifications.executableOnly},
+                  ${measures.peakContext.tokens}, ${measures.peakContext.agent},
+                  ${recordsReadable}, ${detailJson}, 0, 1, ${updatedAt}
+                WHERE EXISTS (SELECT 1 FROM collie_runs WHERE run = ${summary.runId})
+                ON CONFLICT (run) DO NOTHING
+              `;
+              return;
+            }
+            yield* sql`
+              UPDATE collie_run_outcome_summaries SET
+                admitted = ${summary.created},
+                workflow = ${summary.workflow},
+                parent = ${summary.parent},
+                project = ${summary.project},
+                status = ${summary.status},
+                status_text = ${summary.statusText},
+                mr = ${summary.mr},
+                stopped = ${stopped},
+                answered = ${summary.answered},
+                open = ${summary.open},
+                rework = ${summary.rework},
+                verifications_pass = ${summary.verifications.pass},
+                verifications_fail = ${summary.verifications.fail},
+                verifications_unstable = ${summary.verifications.unstable},
+                rounds_reached = ${roundsReached},
+                rounds_cap = ${roundsCap},
+                disposition = ${measures.disposition},
+                steering_steer = ${measures.steering.steer},
+                steering_followup = ${measures.steering.followup},
+                steering_deliver = ${measures.steering.deliver},
+                steering_correction = ${measures.steering.correction},
+                steering_human = ${measures.steering.byOrigin.human},
+                steering_chat = ${measures.steering.byOrigin.chat},
+                steering_agent = ${measures.steering.byOrigin.agent},
+                steering_host = ${measures.steering.byOrigin.host},
+                verifications_total = ${measures.verifications.total},
+                verifications_agent = ${measures.verifications.agent},
+                verifications_collie = ${measures.verifications.collie},
+                verifications_repeated = ${measures.verifications.repeated},
+                verifications_executable_only = ${measures.verifications.executableOnly},
+                peak_context_tokens = ${measures.peakContext.tokens},
+                peak_context_agent = ${measures.peakContext.agent},
+                records_readable = ${recordsReadable},
+                detail_json = ${detailJson},
+                dirty = 0,
+                version = version + 1,
+                updated_at = ${updatedAt}
+              WHERE run = ${summary.runId} AND version = ${versionBefore}
+            `;
+          }),
         { discard: true },
       ),
     )
     .pipe(Effect.orDie);
-};
-
-const steeringFrom = (
-  auditLines: ReadonlyArray<AuditLine>,
-  deliveryLines: ReadonlyArray<string>,
-) => {
-  const steering: Array<{ kind: SteeringKind; origin: string }> = [];
-  for (const line of auditLines) {
-    for (const kind of STEERING) {
-      if (line.operation === kind) {
-        steering.push({ kind, origin: line.actor.origin });
-      }
-    }
-  }
-  const corrections = new Set<string>();
-  for (const raw of deliveryLines) {
-    const parsed = Option.getOrUndefined(decodeDeliveryLine(raw));
-    if (parsed !== undefined && parsed.cause.kind === "correction") {
-      corrections.add(parsed.causal_key);
-    }
-  }
-  for (const _ of corrections) {
-    steering.push({ kind: "correction", origin: "evaluator" });
-  }
-  return steering;
 };
 
 export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* (opts: {
@@ -1066,7 +370,7 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
   readonly resolveStatus: (row: RunRow, finalAt: string | null) => Effect.Effect<SummaryStatus>;
 }) {
   const { stateDir, rows, resolveStatus } = opts;
-  const computed = new Map<string, OutcomeSummaryRow>();
+  const computed = new Map<string, RunReportSummary>();
   if (rows.length === 0) {
     return computed;
   }
@@ -1076,10 +380,23 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
   const launches = yield* Launches;
   const deliveries = yield* Deliveries;
   const updatedAt = yield* nowIso;
-  const toPersist: Array<OutcomeSummaryRow> = [];
+  const toPersist: Array<PendingPersist> = [];
 
   for (const chunk of Arr.chunksOf(rows, CHUNK_SIZE)) {
     const ids = Arr.map(chunk, (row) => row.run);
+    // WARNING: capture each Run's epoch and summary version before reading its records so concurrent writes are never marked clean.
+    const epochsBefore = new Map<string, number>();
+    for (const id of ids) {
+      epochsBefore.set(id, outcomeMutationEpochOf(id));
+    }
+    const existingRows = yield* sql<{ readonly run: string; readonly version: number }>`
+      SELECT run, version FROM collie_run_outcome_summaries WHERE run IN ${sql.in(ids)}
+    `.pipe(Effect.orDie);
+    const versionsBefore = new Map<string, number>();
+    for (const one of existingRows) {
+      versionsBefore.set(one.run, one.version);
+    }
+
     const [
       decisionsByRun,
       terminalsByRun,
@@ -1136,7 +453,11 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
       const rawMr = mrsByRun.get(row.run);
       const mr = rawMr === undefined ? null : Str.trim(rawMr) || null;
       const stopped = Arr.some(controlsByRun.get(row.run) ?? [], (one) => one.control === STOP);
-      const decisions = decisionsByRun.get(row.run) ?? [];
+      const decisions = Arr.map(decisionsByRun.get(row.run) ?? [], (one) => ({
+        name: one.decision,
+        answer: one.answer,
+        superseded: one.superseded,
+      }));
       const metrics = Arr.flatMap(metricLinesByRun.get(row.run) ?? [], (line) =>
         Option.toArray(decodeMetricLine(line)),
       );
@@ -1149,15 +470,17 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
       const verifications = Arr.flatMap(verificationBriefsByRun.get(row.run) ?? [], (line) =>
         Option.toArray(decodeVerificationBrief(line)),
       );
+      const decodedDeliveries = Arr.flatMap(deliveriesByRun.get(row.run) ?? [], (line) =>
+        Option.toArray(decodeDeliveryLine(line)),
+      );
       const runLaunches: ReadonlyArray<Launched> = launchesByRun.get(row.run) ?? [];
       const rounds = yield* roundsOfLaunches(stateDir, row.run, runLaunches);
       const disposition = dispositionsByRun.get(row.run)?.kind ?? null;
-      const steering = steeringFrom(auditLines, deliveriesByRun.get(row.run) ?? []);
 
       const records: OutcomeRecords = {
         rounds,
         disposition,
-        steering,
+        steering: steeringIn(auditLines, decodedDeliveries),
         verifications: Arr.map(verifications, (one) => ({
           name: one.name,
           executable: one.executable,
@@ -1173,19 +496,31 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
         resumes: resumesIn(auditLines),
       };
 
-      const summary = buildSummaryRow({
-        row,
+      const input = Option.getOrElse(decodeInputJson(row.input), () => ({}));
+      const runMetrics = metricsOf(metrics, row.admitted);
+      const summary = summarizeRunReport({
+        runId: row.run,
+        created: row.admitted,
+        workflow: row.workflow,
+        parent: row.parent,
+        project: row.project,
         status,
         mr,
         stopped,
         decisions,
+        input,
+        runMetrics: { rework: runMetrics.rework, verifications: runMetrics.verifications },
         metrics,
         records,
-        updatedAt,
       });
       computed.set(row.run, summary);
       if (isSettledStatus(status.status)) {
-        toPersist.push(summary);
+        toPersist.push({
+          summary,
+          updatedAt,
+          epochBefore: epochsBefore.get(row.run) ?? 0,
+          versionBefore: versionsBefore.get(row.run) ?? null,
+        });
       }
     }
   }
@@ -1243,10 +578,10 @@ export const readReport = Effect.fn("OutcomeSummaries.readReport")(function* (op
       `
   ).pipe(Effect.orDie);
 
-  const clean = new Map<string, OutcomeSummaryRow>();
+  const clean = new Map<string, RunReportSummary>();
   const missing: Array<string> = [];
   for (const row of joined) {
-    const cached = asSummaryRow(row);
+    const cached = fromJoinedRow(row);
     if (cached !== null) {
       clean.set(row.run, cached);
     } else {
@@ -1254,7 +589,7 @@ export const readReport = Effect.fn("OutcomeSummaries.readReport")(function* (op
     }
   }
 
-  let fresh = new Map<string, OutcomeSummaryRow>();
+  let fresh = new Map<string, RunReportSummary>();
   if (missing.length > 0) {
     const runRows: Array<RunRow> = [];
     for (const chunk of Arr.chunksOf(missing, CHUNK_SIZE)) {
@@ -1263,7 +598,7 @@ export const readReport = Effect.fn("OutcomeSummaries.readReport")(function* (op
     fresh = yield* computeSummaries({ stateDir, rows: runRows, resolveStatus });
   }
 
-  const ordered: Array<OutcomeSummaryRow> = [];
+  const ordered: Array<RunReportSummary> = [];
   for (const row of joined) {
     const found = clean.get(row.run) ?? fresh.get(row.run);
     if (found !== undefined) {

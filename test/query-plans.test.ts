@@ -1184,17 +1184,24 @@ test("collie_run_outcome_summaries is a normal ROWID table with indexed report q
 
         const dirtyOne = yield* explain(
           sql,
-          `UPDATE collie_run_outcome_summaries SET dirty = 1 WHERE run = ? AND dirty = 0`,
+          `UPDATE collie_run_outcome_summaries SET dirty = 1, version = version + 1 WHERE run = ?`,
           ["run-1"],
         );
         assertIndexed("OutcomeSummaries.markDirtyOne", dirtyOne);
 
         const dirtyMany = yield* explain(
           sql,
-          `UPDATE collie_run_outcome_summaries SET dirty = 1 WHERE run IN (?, ?) AND dirty = 0`,
+          `UPDATE collie_run_outcome_summaries SET dirty = 1, version = version + 1 WHERE run IN (?, ?)`,
           ["run-1", "run-2"],
         );
         assertIndexed("OutcomeSummaries.markDirtyMany", dirtyMany);
+
+        const casUpdate = yield* explain(
+          sql,
+          `UPDATE collie_run_outcome_summaries SET dirty = 0, version = version + 1, updated_at = ? WHERE run = ? AND version = ?`,
+          ["2026-12-10T00:00:00.000Z", "run-1", 1],
+        );
+        assertIndexed("OutcomeSummaries.casUpdate", casUpdate);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

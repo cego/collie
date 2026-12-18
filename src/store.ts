@@ -978,6 +978,7 @@ export const migrations = (imports: {
         records_readable INTEGER NOT NULL DEFAULT 1,
         detail_json TEXT NOT NULL,
         dirty INTEGER NOT NULL DEFAULT 0,
+        version INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       )
     `;

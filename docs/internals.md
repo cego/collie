@@ -1456,7 +1456,9 @@ normal `ROWID` table keyed by `run` and indexed on `(admitted, run)`. Each row s
 Run's pre-aggregated report fields (`workflow`, `parent`, `project`, `status`, `status_text`,
 `mr`, `stopped`, decision and verification counts, reviewer rounds, Disposition, steering and
 verification tallies, peak context, and compact JSON `detail_json` for issue closes, question
-rows, parks, and recoveries) together with a `dirty` flag.
+rows, parks, and recoveries) together with `dirty` and `version` columns. Both `reportOf`
+(`src/report.ts`) and `readReport` (`src/outcome-summaries.ts`) share `summarizeRunReport`,
+`reportFromSummaries`, `summarizeRunMeasures`, and `measuresFromSummaries`.
 
 Reviewer rounds are captured at agent launch time in `src/agents.ts` (`landedOn`) using
 `reviewerRoundIn` (`src/launches.ts`) and persisted on the `collie_launches` record (`round`
@@ -1473,8 +1475,11 @@ recomputing a missing or dirty row it trusts `terminal.json` before falling back
 `resolveStatus`. Verification briefs are read from `collie_run_lines` without decompressing
 `collie_run_blobs`.
 
-Post-settlement mutations mark the Run's summary row dirty (`dirty = 1`) inside the mutating
-transaction so the next report recomputes and clears it:
+Post-settlement mutations bump the Run's in-process mutation epoch and mark its summary row
+dirty (`dirty = 1, version = version + 1`) inside the mutating transaction. Summary writes
+snapshot each Run's epoch and row `version` before reading records, skip persistence when the
+epoch advances mid-compute, and guard updates with `WHERE run = ? AND version = ?` so a
+concurrent mutation is never overwritten as clean:
 
 - Appending to `operations.jsonl`, `steering/disposition.jsonl`,
   `evidence/steering/verifications.jsonl`, `steps.jsonl`, or `evidence/metrics.jsonl`
