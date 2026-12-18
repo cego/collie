@@ -87,7 +87,11 @@ pub fn apply_staged(install: &Path, bundle: &str, release_key: &str) -> Applied 
     }
     let staged = install.join(".update");
     let archive = staged.join(format!("{bundle}.tar"));
-    let pending = archive.is_file();
+    let pending = match fs::symlink_metadata(&archive) {
+        Ok(meta) => meta.is_file(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Applied::Nothing,
+        Err(_) => false,
+    };
     // Keep the lock outside .update: removing a locked file lets a later launcher acquire
     // a different inode while an earlier launcher still holds the original one.
     let _lock = match lock_install(install) {
@@ -95,12 +99,19 @@ pub fn apply_staged(install: &Path, bundle: &str, release_key: &str) -> Applied 
         Err(e) => return Applied::Refused(format!("the installation could not be locked: {e}")),
     };
     let installed = install.join(bundle);
-    let Ok(tar) = fs::read(archive) else {
-        return if pending {
-            Applied::Relaunch
-        } else {
-            Applied::Nothing
-        };
+    let tar = match fs::read(&archive) {
+        Ok(tar) => tar,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return if pending {
+                Applied::Relaunch
+            } else {
+                Applied::Nothing
+            };
+        }
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staged);
+            return Applied::Refused(format!("the staged update could not be read: {e}"));
+        }
     };
     let signature = fs::read_to_string(staged.join(format!("{bundle}.tar.sig"))).ok();
     let applied = match verify(&tar, signature.as_deref(), release_key) {
