@@ -2,6 +2,7 @@
 //! chosen Change run's own record serves the Inspector, its link summary shown until it comes.
 
 use collie_desktop_board::App;
+use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::flow::Spot;
 use collie_desktop_board::flow::model::Target;
@@ -168,4 +169,45 @@ fn closing_the_record_stops_the_changes_read() {
     assert_eq!(reading(&harness), [RUN, "r-rust"]);
     app.back();
     assert!(reading(&harness).is_empty());
+}
+
+#[test]
+fn a_failed_or_ended_child_read_is_reopened_for_the_same_change() {
+    let harness = Harness::new();
+    let mut app = opened(&harness);
+    app.select(at_change("c-rust", Some("review")));
+    let asked = |harness: &Harness<App>| {
+        harness
+            .fake
+            .asked_of("runDetail")
+            .iter()
+            .filter(|p| p["runId"] == "r-rust")
+            .count()
+    };
+    assert_eq!(asked(&harness), 1);
+    harness
+        .fake
+        .push_to("runDetail", "r-rust", Err(CallError("link lost".into())));
+    harness.settle(&mut app);
+    assert_eq!(asked(&harness), 2, "a failed child read was not reopened");
+    assert_eq!(reading(&harness), [RUN, "r-rust"]);
+    harness
+        .fake
+        .push_to("runDetail", "r-rust", Ok(detail("r-rust", Value::Null)));
+    harness.settle(&mut app);
+    assert_eq!(
+        app.child_detail()
+            .and_then(|shown| shown.detail.map(|d| d.id.clone())),
+        Some("r-rust".into())
+    );
+    harness.fake.end_to("runDetail", "r-rust");
+    harness.settle(&mut app);
+    assert_eq!(asked(&harness), 3, "an ended child read was not reopened");
+    assert_eq!(reading(&harness), [RUN, "r-rust"]);
+    let shown = app.child_detail().unwrap();
+    assert!(
+        shown.detail.is_none(),
+        "the old child record survived reopening"
+    );
+    assert_eq!(shown.change.name, "desktop-rust");
 }

@@ -52,6 +52,25 @@ fn link(run: Option<&str>, state: &str, extra: Value) -> Value {
 /// to come; \`rust\`, \`cons\` and \`perf\` are the states of desktop-rust's review,
 /// consolidation's checks and performance's build, and of those Changes.
 fn waves_with(rust: &str, cons: &str, perf: &str) -> DetailFlow {
+    let rust_waiting = rust == "needs-you";
+    let rust_state = if rust_waiting { "waiting" } else { rust };
+    let rust_steps = if rust_waiting {
+        json!([micro("build", "done"),
+            {"id": "review", "label": "review", "state": "waiting", "wait": "decision"},
+            micro("checks", "expected")])
+    } else {
+        json!([
+            micro("build", "done"),
+            micro("review", rust),
+            micro("checks", "expected")
+        ])
+    };
+    let cons_extra = if cons == "failed" {
+        json!({"attention": "cargo test --workspace failed",
+            "steps": [micro("build", "done"), micro("checks", cons)]})
+    } else {
+        json!({"steps": [micro("build", "done"), micro("checks", cons)]})
+    };
     let runs = vec![
         change(
             "c-sec",
@@ -71,23 +90,20 @@ fn waves_with(rust: &str, cons: &str, perf: &str) -> DetailFlow {
             "desktop-rust",
             link(
                 Some("r-rust"),
-                rust,
+                rust_state,
                 json!({
             "name": "desktop-rust", "model": "codex/gpt-5.4",
             "heartbeat": "Review r2 · waiting on you", "branch": "collie/desktop-rust",
-            "steps": [micro("build", "done"), micro("review", rust), micro("checks", "expected")]}),
+            "wait": if rust_waiting { Some("decision") } else { None },
+            "attention": if rust_waiting { Some("Keep the zero-copy pointer or add a SafeHandle?") } else { None },
+            "steps": rust_steps}),
             ),
         ),
         change(
             "c-cons",
             1,
             ".--consolidation",
-            link(
-                Some("r-cons"),
-                cons,
-                json!({
-            "steps": [micro("build", "done"), micro("checks", cons)]}),
-            ),
+            link(Some("r-cons"), cons, cons_extra),
         ),
         change(
             "c-perf",
@@ -280,6 +296,55 @@ fn only_a_standalone_run_is_offered_mark_superseded_by_a_later_standalone_run() 
 }
 
 #[test]
+fn an_offer_started_run_with_a_parent_is_still_a_standalone_run() {
+    let run = |id: &str, workflow: &str, extra: Value| {
+        let mut one = json!({"installation": "i-vm", "run": id, "workflow": workflow,
+            "state": "running", "created": "2026-12-18T09:00:00Z", "finished": null,
+            "evidence": [], "unavailable": null});
+        for (k, v) in extra.as_object().unwrap() {
+            one[k] = v.clone();
+        }
+        one
+    };
+    let read: TaskRunsSuccess = serde_json::from_value(json!({"runs": [
+        run("r-follow", "follow-up", json!({"parent": RUN})),
+        run("r-rust", "implement", json!({"parent": RUN, "wave": 1, "change": "desktop-rust"})),
+        run(RUN, "implement", json!({})),
+        run("r-old", "implement", json!({})),
+    ], "task": "t1", "older": 0, "unreadable": null}))
+    .unwrap();
+    let flow = waves();
+    let from_current = history(&read, RUN, Some(&flow));
+    assert_eq!(from_current.current.as_deref(), Some(RUN));
+    assert_eq!(
+        from_current.earlier,
+        ["r-follow", "r-old"],
+        "an offer-started Run disappeared from earlier runs"
+    );
+    let from_follow = history(&read, "r-follow", Some(&flow));
+    assert_eq!(
+        from_follow.current.as_deref(),
+        Some("r-follow"),
+        "an offer-started Run was attributed to its parent"
+    );
+    assert_eq!(from_follow.earlier, [RUN, "r-old"]);
+    let later = |run: &str| -> Vec<String> {
+        later_runs(&read, run, Some(&flow))
+            .into_iter()
+            .map(|l| l.run)
+            .collect()
+    };
+    assert_eq!(
+        later("r-old"),
+        ["r-follow", RUN],
+        "an offer-started Run was not offered as a successor"
+    );
+    assert_eq!(later(RUN), ["r-follow"]);
+    assert!(later("r-follow").is_empty());
+    assert!(later("r-rust").is_empty());
+}
+
+#[test]
 fn durations_read_in_whole_units_from_seconds_to_hours() {
     assert_eq!(duration(42_000.0), "42s");
     assert_eq!(duration(258_000.0), "4m 18s");
@@ -337,6 +402,57 @@ fn shown(g: &Graph, entry: &str) -> Shown {
         .find(|c| c.entry == entry)
         .unwrap()
         .shown
+}
+
+#[test]
+fn a_change_waiting_on_a_decision_or_approval_is_needs_you_and_attended() {
+    for wait in ["decision", "approval"] {
+        let g = graph(
+            &flow(vec![node(
+                "changes",
+                "workflow",
+                "running",
+                json!({"title": "Change runs"}),
+                vec![change(
+                    "c-wait",
+                    1,
+                    "waiting-change",
+                    link(
+                        Some("r-wait"),
+                        "waiting",
+                        json!({
+                            "name": "waiting-change",
+                            "wait": wait,
+                            "attention": "Answer the waiting-change question",
+                            "steps": [{
+                                "id": "review", "label": "review",
+                                "state": "waiting", "wait": wait
+                            }]
+                        }),
+                    ),
+                )],
+            )]),
+            RUN,
+        );
+        assert_eq!(shown(&g, "c-wait"), Shown::NeedsYou, "{wait} link");
+        let change = &g.phases[0].waves[0].changes[0];
+        assert_eq!(change.steps[0].shown, Shown::NeedsYou, "{wait} micro-step");
+        assert_eq!(rollup(&g).needs_you, 1, "{wait} rollup");
+        let filtered = filtered(&g, Filter::NeedsYou);
+        assert_eq!(
+            filtered.phases[0].waves[0].changes.len(),
+            1,
+            "{wait} filter"
+        );
+        let items = attention(&g);
+        assert_eq!(items.len(), 1, "{wait} attention: {items:?}");
+        assert_eq!(items[0].target, at_change("c-wait", Some("review")));
+        assert_eq!(
+            items[0].said.as_deref(),
+            Some("Answer the waiting-change question")
+        );
+        assert_eq!(auto_focus(&g), Some(at_change("c-wait", Some("review"))));
+    }
 }
 
 #[test]
@@ -473,6 +589,181 @@ fn a_workflow_step_that_needs_you_or_failed_is_attention_and_focused_before_its_
 }
 
 #[test]
+fn a_rolled_up_workflow_step_does_not_duplicate_attention_or_steal_focus() {
+    let needs = graph(
+        &flow(vec![node(
+            "changes",
+            "workflow",
+            "needs-you",
+            json!({"title": "Change runs"}),
+            vec![change(
+                "c-rust",
+                1,
+                "desktop-rust",
+                link(
+                    Some("r-rust"),
+                    "waiting",
+                    json!({
+                        "name": "desktop-rust", "wait": "decision",
+                        "attention": "Keep the zero-copy pointer or add a SafeHandle?",
+                        "steps": [
+                            micro("build", "done"),
+                            {"id": "review", "label": "review", "state": "waiting", "wait": "decision"}
+                        ]
+                    }),
+                ),
+            )],
+        )]),
+        RUN,
+    );
+    assert_eq!(
+        attention(&needs)
+            .into_iter()
+            .map(|a| a.target)
+            .collect::<Vec<_>>(),
+        [at_change("c-rust", Some("review"))],
+        "the workflow Step duplicated its child's alert"
+    );
+    assert_eq!(
+        auto_focus(&needs),
+        Some(at_change("c-rust", Some("review")))
+    );
+    assert_eq!(rollup(&needs).needs_you, 1);
+    let failed = graph(
+        &flow(vec![node(
+            "changes",
+            "workflow",
+            "failed",
+            json!({"title": "Change runs"}),
+            vec![change(
+                "c-cons",
+                1,
+                "consolidation",
+                link(
+                    Some("r-cons"),
+                    "failed",
+                    json!({
+                        "name": "consolidation", "attention": "cargo test failed",
+                        "steps": [micro("build", "done"), micro("checks", "failed")]
+                    }),
+                ),
+            )],
+        )]),
+        RUN,
+    );
+    assert_eq!(
+        attention(&failed)
+            .into_iter()
+            .map(|a| a.target)
+            .collect::<Vec<_>>(),
+        [at_change("c-cons", Some("checks"))],
+        "the workflow Step duplicated its child's failure"
+    );
+    assert_eq!(
+        auto_focus(&failed),
+        Some(at_change("c-cons", Some("checks")))
+    );
+    assert_eq!(rollup(&failed).failed, 1);
+}
+
+#[test]
+fn a_workflow_steps_own_hold_need_or_failure_is_counted_attended_and_focused() {
+    let child = || {
+        vec![change(
+            "c-sec",
+            1,
+            "security",
+            link(Some("r-sec"), "done", json!({"name": "security"})),
+        )]
+    };
+    let held = graph(
+        &flow(vec![node(
+            "changes",
+            "workflow",
+            "running",
+            json!({"title": "Change runs", "wait": "hold"}),
+            child(),
+        )]),
+        RUN,
+    );
+    assert_eq!(
+        rollup(&held).held,
+        1,
+        "a held workflow Step was not counted"
+    );
+    assert_eq!(rollup(&held).done, 1);
+    for (state, said) in [
+        ("needs-you", "Orchestrator needs you"),
+        ("failed", "Orchestrator failed"),
+    ] {
+        let g = graph(
+            &flow(vec![node(
+                "changes",
+                "workflow",
+                state,
+                json!({"title": "Change runs", "said": said}),
+                child(),
+            )]),
+            RUN,
+        );
+        let sum = rollup(&g);
+        assert_eq!(
+            sum.needs_you,
+            usize::from(state == "needs-you"),
+            "{state} rollup"
+        );
+        assert_eq!(sum.failed, usize::from(state == "failed"), "{state} rollup");
+        assert_eq!(sum.done, 1);
+        let items = attention(&g);
+        assert_eq!(items.len(), 1, "{state} attention: {items:?}");
+        assert_eq!(items[0].target, Target::Step(spot("changes")));
+        assert_eq!(items[0].said.as_deref(), Some(said));
+        assert_eq!(auto_focus(&g), Some(Target::Step(spot("changes"))));
+    }
+}
+
+#[test]
+fn a_changes_own_need_or_failure_is_attended_even_with_done_micro_steps() {
+    for (state, wait, want_shown) in [
+        ("waiting", Some("decision"), Shown::NeedsYou),
+        ("failed", None, Shown::Failed),
+    ] {
+        let g = graph(
+            &flow(vec![node(
+                "changes",
+                "workflow",
+                "running",
+                json!({"title": "Change runs"}),
+                vec![change(
+                    "c-blocked",
+                    1,
+                    "blocked-change",
+                    link(
+                        Some("r-blocked"),
+                        state,
+                        json!({
+                            "name": "blocked-change", "wait": wait,
+                            "attention": "Blocked outside its micro-steps",
+                            "steps": [micro("build", "done"), micro("review", "done")]
+                        }),
+                    ),
+                )],
+            )]),
+            RUN,
+        );
+        assert_eq!(shown(&g, "c-blocked"), want_shown, "{state}");
+        let items = attention(&g);
+        assert_eq!(items.len(), 1, "{state} attention: {items:?}");
+        assert_eq!(items[0].target, at_change("c-blocked", None));
+        assert_eq!(
+            items[0].said.as_deref(),
+            Some("Blocked outside its micro-steps")
+        );
+        assert_eq!(auto_focus(&g), Some(at_change("c-blocked", None)));
+    }
+}
+
+#[test]
 fn auto_focus_takes_needs_you_then_failed_then_running_then_the_latest_done() {
     let focus = |f: DetailFlow| auto_focus(&graph(&f, RUN));
     assert_eq!(focus(waves()), Some(at_change("c-rust", Some("review"))));
@@ -603,6 +894,35 @@ fn keys_move_across_steps_and_lanes_and_along_a_lanes_micro_steps() {
         );
     }
     assert_eq!(pressed(&g, Some(&plan), &text("6"), false), None);
+}
+
+#[test]
+fn with_no_selection_only_navigation_keys_start_at_the_first_row() {
+    let g = graph(&waves(), RUN);
+    let first = Target::Step(spot("plan-in"));
+    for key in [
+        text("j"),
+        Key::Down,
+        Key::Up,
+        Key::Left,
+        Key::Right,
+        Key::Enter,
+    ] {
+        assert_eq!(
+            pressed(&g, None, &key, false),
+            Some(Press::Go(first.clone())),
+            "{key:?}"
+        );
+    }
+    for key in [Key::Escape, Key::Tab, text("x"), text("g"), text("0")] {
+        assert_eq!(
+            pressed(&g, None, &key, false),
+            None,
+            "{key:?} selected a row with nothing chosen"
+        );
+    }
+    assert_eq!(pressed(&g, None, &Key::Down, true), None);
+    assert_eq!(pressed(&g, None, &text("2"), false), Some(Press::View(1)));
 }
 
 #[test]

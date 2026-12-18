@@ -171,12 +171,14 @@ fn linked(flow: Option<&DetailFlow>) -> Vec<(&str, &str)> {
 
 /// The standalone Run `one` belongs to: its own id, or its parent's for a Change run.
 fn standalone_of<'a>(one: &'a TaskRun, linked: &[(&'a str, &'a str)]) -> &'a str {
-    one.parent.as_deref().unwrap_or_else(|| {
-        linked
-            .iter()
-            .find(|(child, _)| *child == one.run)
-            .map_or(one.run.as_str(), |(_, parent)| parent)
-    })
+    if let Some((_, parent)) = linked.iter().find(|(child, _)| *child == one.run) {
+        return parent;
+    }
+    let change_run = one.parent.is_some() && (one.wave.is_some() || one.change.is_some());
+    if change_run {
+        return one.parent.as_deref().unwrap_or(one.run.as_str());
+    }
+    one.run.as_str()
 }
 
 pub fn history(read: &TaskRunsSuccess, open: &str, flow: Option<&DetailFlow>) -> History {

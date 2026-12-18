@@ -2255,7 +2255,10 @@ impl App {
             .as_ref()
             .zip(self.chosen_change().and_then(|change| change.run))
             .map(|(record, run)| (record.installation.clone(), run));
-        if self.child.as_ref().map(|read| &read.run) == wanted.as_ref().map(|(_, run)| run) {
+        let same = self.child.as_ref().is_some_and(|read| {
+            Some(&read.run) == wanted.as_ref().map(|(_, run)| run) && read.stop.is_some()
+        });
+        if same {
             return;
         }
         if let Some(stop) = self.child.take().and_then(|read| read.stop) {
@@ -2272,16 +2275,11 @@ impl App {
                 installation,
                 run_id: run.clone(),
             },
-            move |app: &mut App, heard: Result<KeptRecord, _>| {
-                if let Ok(kept) = heard {
-                    app.child_heard(read, kept);
-                }
+            move |app: &mut App, heard: Result<KeptRecord, _>| match heard {
+                Ok(kept) => app.child_heard(read, kept),
+                Err(_) => app.child_read_ended(read),
             },
-            move |app: &mut App| {
-                if let Some(child) = app.child.as_mut().filter(|c| c.read == read) {
-                    child.stop = None;
-                }
-            },
+            move |app: &mut App| app.child_read_ended(read),
         );
         self.child = Some(ChildRead {
             run,
@@ -2297,5 +2295,16 @@ impl App {
         {
             child.kept = Some(kept);
         }
+    }
+
+    /// Drops a child read that failed or ended, so the still-chosen Change reads it again.
+    fn child_read_ended(&mut self, read: u64) {
+        if !self.child.as_ref().is_some_and(|child| child.read == read) {
+            return;
+        }
+        if let Some(stop) = self.child.take().and_then(|child| child.stop) {
+            stop();
+        }
+        self.follow_child();
     }
 }

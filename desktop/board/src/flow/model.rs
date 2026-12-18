@@ -4,7 +4,8 @@
 
 use super::Spot;
 use collie_desktop_protocol::generated::{
-    DetailFlow, FlowLinkMr, FlowLinkMrState, FlowLinkWait, GlyphState, NodeKind, NodeRun, Wait,
+    DetailFlow, FlowLinkMr, FlowLinkMrState, FlowLinkWait, GlyphState, Node, NodeKind, NodeRun,
+    Wait,
 };
 use rune::Key;
 
@@ -90,6 +91,7 @@ pub struct Phase {
     pub spot: Spot,
     pub title: String,
     pub shown: Shown,
+    pub said: Option<String>,
     pub waves: Vec<Wave>,
 }
 
@@ -157,7 +159,7 @@ pub fn clean_name(raw: &str) -> String {
     raw.strip_prefix(".--").unwrap_or(raw).into()
 }
 
-fn shown_of(state: &GlyphState, held: bool) -> Shown {
+fn shown_of(state: &GlyphState, wait: Option<&FlowLinkWait>) -> Shown {
     let shown = match state {
         GlyphState::Done => Shown::Done,
         GlyphState::Running | GlyphState::Waiting => Shown::Running,
@@ -167,17 +169,38 @@ fn shown_of(state: &GlyphState, held: bool) -> Shown {
         GlyphState::NotRun => Shown::Skipped,
         GlyphState::Expected => Shown::Queued,
     };
-    match shown {
-        Shown::Running | Shown::NeedsYou | Shown::Queued if held => Shown::Held,
+    match (shown, wait) {
+        (Shown::Running | Shown::NeedsYou | Shown::Queued, Some(FlowLinkWait::Hold)) => Shown::Held,
+        (
+            Shown::Running | Shown::NeedsYou | Shown::Queued,
+            Some(FlowLinkWait::Decision | FlowLinkWait::Approval),
+        ) => Shown::NeedsYou,
         _ => shown,
     }
+}
+
+fn phase_wait(node: &Node) -> Option<FlowLinkWait> {
+    (node.wait == Some(Wait::Hold)).then_some(FlowLinkWait::Hold)
+}
+
+fn phase_said(node: &Node) -> Option<String> {
+    let open = node
+        .questions
+        .iter()
+        .find(|q| q.open == Some(true))
+        .and_then(|q| q.text.clone().flatten());
+    open.or_else(|| node.said.clone())
+        .or_else(|| node.why.clone().flatten())
+        .filter(|said| !said.is_empty())
 }
 
 /// A Change from a workflow Step's entry, its summary read from the link the host embedded.
 pub fn change_of(entry: &NodeRun) -> Change {
     let link = entry.link.clone().flatten();
-    let hold = Some(FlowLinkWait::Hold);
-    let held = entry.wait == Some(Wait::Hold) || link.as_ref().is_some_and(|l| l.wait == hold);
+    let wait = link
+        .as_ref()
+        .and_then(|l| l.wait.clone())
+        .or_else(|| (entry.wait == Some(Wait::Hold)).then_some(FlowLinkWait::Hold));
     let state = link.as_ref().map_or(&entry.state, |l| &l.state);
     let mr = link.as_ref().and_then(|l| l.mr.clone());
     let open = mr.as_ref().is_some_and(|mr| {
@@ -186,7 +209,7 @@ pub fn change_of(entry: &NodeRun) -> Change {
             Some(FlowLinkMrState::Merged | FlowLinkMrState::Closed)
         )
     });
-    let shown = match shown_of(state, held) {
+    let shown = match shown_of(state, wait.as_ref()) {
         Shown::Done if open => Shown::Ready,
         shown => shown,
     };
@@ -226,7 +249,7 @@ pub fn change_of(entry: &NodeRun) -> Change {
             .unwrap_or_default()
             .into_iter()
             .map(|step| MicroStep {
-                shown: shown_of(&step.state, step.wait == hold),
+                shown: shown_of(&step.state, step.wait.as_ref()),
                 id: step.id,
                 label: step.label,
                 started: step.started,
@@ -264,13 +287,15 @@ pub fn graph(flow: &DetailFlow, run: &str) -> Graph {
                 }
             }
             waves.sort_by_key(|w| w.n);
+            let wait = phase_wait(node);
             Phase {
                 spot: Spot {
                     run: lane.run.clone(),
                     node: node.id.clone(),
                 },
                 title: node.title.clone(),
-                shown: shown_of(&node.state, node.wait == Some(Wait::Hold)),
+                shown: shown_of(&node.state, wait.as_ref()),
+                said: phase_said(node),
                 waves,
             }
         })
@@ -290,12 +315,30 @@ fn bucket(shown: Shown) -> Option<Filter> {
     }
 }
 
-/// Each item the graph counts: a Step that started no Change runs, or each Change run.
+fn change_asks(change: &Change) -> bool {
+    matches!(change.shown, Shown::NeedsYou | Shown::Failed)
+        || change
+            .steps
+            .iter()
+            .any(|step| matches!(step.shown, Shown::NeedsYou | Shown::Failed))
+}
+
+/// Whether a Step's state is its own rather than a workflow Step's rollup of its Changes.
+fn phase_own(phase: &Phase) -> bool {
+    phase.waves.is_empty()
+        || phase.shown == Shown::Held
+        || (matches!(phase.shown, Shown::NeedsYou | Shown::Failed)
+            && !phase.waves.iter().flat_map(|w| &w.changes).any(change_asks))
+}
+
+/// Each item the graph counts: a Step's own state, and each Change run.
 fn counted(graph: &Graph) -> impl Iterator<Item = Shown> + '_ {
     graph.phases.iter().flat_map(|phase| {
         let changes = phase.waves.iter().flat_map(|w| &w.changes).map(|c| c.shown);
-        let own = phase.waves.is_empty().then_some(phase.shown);
-        own.into_iter().chain(changes)
+        phase_own(phase)
+            .then_some(phase.shown)
+            .into_iter()
+            .chain(changes)
     })
 }
 
@@ -356,21 +399,33 @@ fn change_target(phase: &Phase, change: &Change, micro: Option<String>) -> Targe
     }
 }
 
+fn change_ask_target(phase: &Phase, change: &Change) -> Target {
+    let micro_asks = change
+        .steps
+        .iter()
+        .any(|step| matches!(step.shown, Shown::NeedsYou | Shown::Failed));
+    if matches!(change.shown, Shown::NeedsYou | Shown::Failed) && !micro_asks {
+        change_target(phase, change, None)
+    } else {
+        change_target(phase, change, best_micro(change))
+    }
+}
+
 pub fn attention(graph: &Graph) -> Vec<Attention> {
     let asks = |shown: Shown| matches!(shown, Shown::NeedsYou | Shown::Failed);
     let mut items = Vec::new();
     for phase in &graph.phases {
-        if asks(phase.shown) {
+        if phase_own(phase) && asks(phase.shown) {
             items.push(Attention {
                 target: Target::Step(phase.spot.clone()),
                 title: phase.title.clone(),
-                said: None,
+                said: phase.said.clone(),
             });
         }
         for change in phase.waves.iter().flat_map(|w| &w.changes) {
-            if asks(change.shown) {
+            if change_asks(change) {
                 items.push(Attention {
-                    target: change_target(phase, change, best_micro(change)),
+                    target: change_ask_target(phase, change),
                     title: change.name.clone(),
                     said: change.attention.clone(),
                 });
@@ -380,12 +435,12 @@ pub fn attention(graph: &Graph) -> Vec<Attention> {
     items
 }
 
-/// Every focusable item in order: a Step that started no Change runs, or each micro-step of
-/// each Change, or the Change itself where it lists none.
+/// Every focusable item in order: a Step that owns its state, each micro-step of a Change,
+/// and a Change whose own attention state its micro-steps do not carry.
 fn leaves(graph: &Graph) -> Vec<(Target, Shown)> {
     let mut all = Vec::new();
     for phase in &graph.phases {
-        if phase.waves.is_empty() || matches!(phase.shown, Shown::NeedsYou | Shown::Failed) {
+        if phase_own(phase) {
             all.push((Target::Step(phase.spot.clone()), phase.shown));
         }
         for change in phase.waves.iter().flat_map(|w| &w.changes) {
@@ -397,6 +452,15 @@ fn leaves(graph: &Graph) -> Vec<(Target, Shown)> {
                     change_target(phase, change, Some(step.id.clone())),
                     step.shown,
                 ));
+            }
+            if !change.steps.is_empty()
+                && change_asks(change)
+                && !change
+                    .steps
+                    .iter()
+                    .any(|step| matches!(step.shown, Shown::NeedsYou | Shown::Failed))
+            {
+                all.push((change_target(phase, change, None), change.shown));
             }
         }
     }
@@ -510,7 +574,13 @@ pub fn pressed(graph: &Graph, at: Option<&Target>, key: &Key, typing: bool) -> O
         })
         .collect();
     let Some(at) = at else {
-        return rows.first().cloned().map(Press::Go);
+        let navigates = matches!(
+            key,
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter
+        ) || matches!(key, Key::Text(t) if t == "j" || t == "k");
+        return navigates
+            .then(|| rows.first().cloned().map(Press::Go))
+            .flatten();
     };
     let (phase, change) = found(graph, at)?;
     let row = match (at, change) {

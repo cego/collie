@@ -358,6 +358,19 @@ pub mod testing {
             }
         }
 
+        /// Ends the open stream of `tag` asked for `run` without an error, as the core ends one.
+        pub fn end_to(&self, tag: &str, run: &str) {
+            let streams = self.streams.lock().unwrap();
+            for (_, _, each) in streams
+                .iter()
+                .filter(|(t, payload, _)| t == tag && payload["runId"] == run)
+            {
+                if let Some((_, ended)) = each.lock().unwrap().take() {
+                    ended();
+                }
+            }
+        }
+
         pub fn asked_of(&self, tag: &str) -> Vec<Value> {
             let asked = self.asked.lock().unwrap();
             asked
