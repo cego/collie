@@ -28,6 +28,14 @@
 
 A Run stops only on **No progress** (Q23) or on a decision only the user can make. Transient failures (rate limits, network, a harness crash, herdr not ready) are retried with backoff for up to an hour each and never count as a round (Q28).
 
+**No progress** evaluates structured progress metadata alongside cited files (failing test identifiers and counts, Check result/exit digests, and blocking review finding sets):
+
+- When a Check cites only test files or a review finding cites a single file, any non-empty workspace edit (production code, helpers, fixtures, tests, or configuration) counts as a meaningful attempt rather than stopping at round 2.
+- Shrinking or turning over the failing test set or blocking review finding set across rounds resets the repeated-failure stagnation counter even when the coarse Check name stays the same.
+- Empty diffs with identical failures, identical non-shrinking failure signatures repeating for 3 consecutive rounds, or reaching the 6-round cap still trigger **No progress** deterministically.
+
+On the first **No progress** trigger inside a Slice or inside the whole-change gate, Collie performs one bounded host-orchestrated recovery handover instead of parking immediately. Collie retires the wedged builder through the `takesOver` / `handOver` seam, re-runs agent selection to launch one fresh implementer incarnation, and includes a concise diagnostic Hand-over summarizing prior rounds' failure signatures, files touched, prior builder notes, and the stagnation reason. Round tracking resets for that single fresh cycle. If the fresh incarnation also triggers **No progress**, the Run parks with cause `no-progress` (`needs-you`) without a second fresh-agent handover and without launching an external Heal Run (D12).
+
 **D6. What agents hand back** (Q24):
 
 - the builder: a note (what changed, what it fixed on the way, what it assumed) and its pushed head;

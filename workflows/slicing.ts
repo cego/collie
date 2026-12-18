@@ -46,6 +46,7 @@ import {
 } from "collie";
 import type {
   Finding,
+  HandOverGiven,
   Integration,
   Place,
   Round,
@@ -351,6 +352,9 @@ const Checked = Schema.Struct({
       files: Schema.NullOr(Schema.Array(text)),
       said: text,
       forge: Schema.optionalKey(Schema.Boolean),
+      tests: Schema.optionalKey(Schema.Array(text)),
+      count: Schema.optionalKey(Schema.Number),
+      digest: Schema.optionalKey(text),
     }),
   ),
   changed: Schema.Array(text),
@@ -436,6 +440,52 @@ const noteOf = (built: Built) =>
     ],
     "\n",
   );
+
+const failureOf = ({ key, files, tests, count, digest }: Failed) => ({
+  key,
+  files,
+  ...(tests === undefined ? {} : { tests }),
+  ...(count === undefined ? {} : { count }),
+  ...(digest === undefined ? {} : { digest }),
+});
+
+const diagnosticHandOver = (about: {
+  readonly reason: string;
+  readonly rounds: ReadonlyArray<Round>;
+  readonly notes: ReadonlyArray<string>;
+}) => {
+  const touched = Arr.dedupe(Arr.flatMap(about.rounds, (one) => one.changedSinceLast));
+  const roundLines = Arr.map(about.rounds, (one, i) => {
+    const signatures = Arr.join(
+      Arr.map(one.failures, (f) => {
+        const detail =
+          f.tests !== undefined && f.tests.length > 0
+            ? ` [${Arr.join(f.tests.slice(0, 5), "; ")}${f.tests.length > 5 ? `; +${f.tests.length - 5} more` : ""}]`
+            : f.files !== null && f.files.length > 0
+              ? ` (${Arr.join(f.files, ", ")})`
+              : f.digest !== undefined
+                ? ` (${f.digest})`
+                : "";
+        return `${f.key}${detail}`;
+      }),
+      ", ",
+    );
+    const files =
+      one.changedSinceLast.length === 0 ? "(none)" : Arr.join(one.changedSinceLast, ", ");
+    return `- Round ${i + 1} (${short(one.head)}): ${signatures}; touched: ${files}`;
+  });
+  const recentNotes = about.notes.slice(-3);
+  return Arr.join(
+    [
+      `Fresh-agent recovery after no-progress: ${about.reason}`,
+      "Prior rounds:",
+      ...roundLines,
+      `Files touched across prior rounds: ${touched.length === 0 ? "none" : Arr.join(touched, ", ")}`,
+      ...(recentNotes.length === 0 ? [] : ["Prior builder notes:", ...recentNotes]),
+    ],
+    "\n",
+  );
+};
 
 const carriedTo = (
   runId: string,
@@ -685,6 +735,7 @@ const provenBy = <R, RS, ES>(ask: {
   readonly place: Place;
   readonly told: Omit<Schema.Struct<typeof Given>["Type"], "verify">;
   readonly from: { readonly agent: string; readonly last: string; readonly domain?: WorkDomain };
+  readonly accepted: ReadonlyArray<string>;
   readonly tickets: ReadonlyArray<Slice>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
@@ -712,6 +763,8 @@ const provenBy = <R, RS, ES>(ask: {
     let disputes: ReadonlyArray<string> = [];
     let rounds: Array<Round> = [];
     let since = "";
+    let recovered = false;
+    const gateNotes: Array<string> = [];
     const agents = yield* Agents;
     const onto = ontoOf(place);
     const defaultMerged = Effect.map(host.evidence(runId, cwd), (got) => got.mergeBase ?? null);
@@ -922,13 +975,46 @@ const provenBy = <R, RS, ES>(ask: {
       }
       rounds.push({
         head: now.head,
-        failures: Arr.map(failures, ({ key, files }) => ({ key, files })),
+        failures: Arr.map(failures, failureOf),
         changedSinceLast: now.changed,
       });
       const stop = noProgress(rounds);
+      let recoveryHandOver: {
+        readonly takesOver: { readonly agent: string; readonly why: string };
+        readonly handOver: HandOverGiven;
+      } | null = null;
       if (stop !== null) {
-        yield* ask.parks(`gate.round-${n}`, `checks: ${stop}`, "no-progress");
-        rounds = [];
+        if (!recovered) {
+          recovered = true;
+          const previousAgent = from.agent;
+          const freshAgent = `${previousAgent}-gate-fresh`;
+          from = { ...from, agent: freshAgent };
+          const diagnostic = diagnosticHandOver({
+            reason: stop,
+            rounds,
+            notes: gateNotes,
+          });
+          yield* Activity.make({
+            name: `gate.round-${n}.recovery`,
+            execute: host.record(
+              runId,
+              `gate: no-progress (${stop}); retiring ${previousAgent} and handing over to fresh agent ${freshAgent}`,
+            ),
+          });
+          recoveryHandOver = {
+            takesOver: { agent: previousAgent, why: "stalled with no progress" },
+            handOver: {
+              slice: true,
+              accepted: [...ask.accepted],
+              checks: Arr.map(yield* host.approved(runId), (one) => one.name),
+              diagnostic,
+            },
+          };
+          rounds = [];
+        } else {
+          yield* ask.parks(`gate.round-${n}`, `checks: ${stop}`, "no-progress");
+          rounds = [];
+        }
       }
       since = now.head;
       const operation = `gate.round-${n + 1}`;
@@ -939,6 +1025,7 @@ const provenBy = <R, RS, ES>(ask: {
         pushes: true,
         repairs: "until-no-progress",
         output: SliceBuilt,
+        ...(recoveryHandOver ?? {}),
         operation,
         instructions: prompts.gate,
         input: {
@@ -955,6 +1042,7 @@ const provenBy = <R, RS, ES>(ask: {
           proof: proofOf(held),
         },
       });
+      gateNotes.push(noteOf(built));
       claimed = { ...claimed, ...claimsOf(built) };
       from = { ...from, last: operation };
       disputes = built.disputed ?? [];
@@ -1436,9 +1524,12 @@ export const slicePath = (ask: {
               continue;
             }
             const tests = ran.failed ?? [];
+            const testIds = Arr.dedupe(Arr.map(tests, (one) => `${one.file}: ${one.name}`));
             failures.push({
               key: `check:${spec.name}`,
               files: tests.length === 0 ? null : Arr.dedupe(Arr.map(tests, (one) => one.file)),
+              ...(testIds.length > 0 ? { tests: testIds, count: testIds.length } : {}),
+              digest: `${ran.result}:${ran.exit}`,
               said: `Check ${spec.name} was ${ran.result} (exit ${ran.exit}) at ${short(head)}${
                 tests.length === 0
                   ? ""
@@ -1630,10 +1721,10 @@ export const slicePath = (ask: {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
         // WARNING: leave domain unset when a legacy ticket omits **Domain:** so choose() runs run-option, repo detection, and classifier fallback instead of stamping "general".
         const sliceDomain = ticket.domain ?? undefined;
-        const agent = holder === null ? BUILDER : `${BUILDER}-${stem}`;
+        let agent = holder === null ? BUILDER : `${BUILDER}-${stem}`;
+        let recovered = false;
         const about = { ticket: { file: ticket.file, title: ticket.title } };
         const doing = {
-          agent,
           role: "implementer",
           domain: sliceDomain,
           pushes: true,
@@ -1660,6 +1751,7 @@ export const slicePath = (ask: {
               );
         const first = {
           ...doing,
+          agent,
           operation: ticket.file,
           instructions: recovers === undefined ? prompts.slice : prompts.recovery,
           input: {
@@ -1744,18 +1836,50 @@ export const slicePath = (ask: {
           }
           rounds.push({
             head: now.head,
-            failures: Arr.map(failures, ({ key, files }) => ({ key, files })),
+            failures: Arr.map(failures, failureOf),
             changedSinceLast: now.changed,
           });
           const stop = noProgress(rounds);
+          let recoveryHandOver: {
+            readonly takesOver: { readonly agent: string; readonly why: string };
+            readonly handOver: HandOverGiven;
+          } | null = null;
           if (stop !== null) {
-            yield* parks(`${stem}.round-${n}`, `${ticket.file}: ${stop}`, "no-progress");
-            rounds = [];
+            if (!recovered) {
+              recovered = true;
+              const previousAgent = agent;
+              agent = `${previousAgent}-fresh`;
+              const diagnostic = diagnosticHandOver({
+                reason: stop,
+                rounds,
+                notes,
+              });
+              yield* Activity.make({
+                name: `${stem}.round-${n}.recovery`,
+                execute: host.record(
+                  runId,
+                  `${ticket.file}: no-progress (${stop}); retiring ${previousAgent} and handing over to fresh agent ${agent}`,
+                ),
+              });
+              recoveryHandOver = {
+                takesOver: { agent: previousAgent, why: "stalled with no progress" },
+                handOver: {
+                  ...handOver,
+                  diagnostic,
+                },
+              };
+              rounds = [];
+            } else {
+              yield* parks(`${stem}.round-${n}`, `${ticket.file}: ${stop}`, "no-progress");
+              rounds = [];
+            }
           }
           since = now.head;
           last = `${stem}.round-${n + 1}`;
           built = yield* agentWork({
             ...doing,
+            agent,
+            ...(recoveryHandOver ?? {}),
             operation: last,
             instructions: prompts.fix,
             input: {

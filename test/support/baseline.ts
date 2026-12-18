@@ -4523,12 +4523,24 @@ scenario(
           ...disputing,
           output: { ...disputing.output, disputed: ["R1-1: the header is data here"] },
         };
-        yield* rig.queueOutputs([slicedAs("made the first"), FOUND, disputes, disputes]);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          FOUND,
+          disputes,
+          disputes,
+          disputes,
+          disputes,
+        ]);
         const why = yield* driven(
           { entry: shipped("implement"), runId, input: { plan, ...FINISH } },
           (run) =>
             Effect.gen(function* () {
-              for (const question of ["01-first.dispute-2", "01-first.dispute-3"]) {
+              for (const question of [
+                "01-first.dispute-2",
+                "01-first.dispute-3",
+                "01-first.dispute-4",
+                "01-first.dispute-5",
+              ]) {
                 yield* stallAsked(run, question);
                 yield* run.answer(question, "Reviewer stands");
               }
@@ -4583,7 +4595,12 @@ scenario(
         const { bin } = yield* onSlices(runId);
         yield* fixedOnlyBy(runId, "fixed");
         const plan = yield* planOf(ONE_SLICE);
-        yield* rig.queueOutputs([slicedAs("made the first"), slicedAs("changed nothing")]);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          slicedAs("changed nothing"),
+          slicedAs("fresh tried"),
+          slicedAs("fresh changed nothing"),
+        ]);
         const why = yield* parkedOn({
           entry: shipped("implement"),
           runId,
@@ -4593,7 +4610,7 @@ scenario(
 
         expect(why).toContain("01-first.md: check:unit failed again at");
         expect(yield* parkedCause(runId)).toBe("no-progress");
-        expect(yield* prompts()).toHaveLength(2);
+        expect(yield* prompts()).toHaveLength(4);
       }),
     ),
 );
@@ -4612,6 +4629,10 @@ scenario(
           slicedAs("made b", committing("b")),
           slicedAs("made c", committing("c")),
           slicedAs("made d", committing("d")),
+          slicedAs("made e", committing("e")),
+          slicedAs("made f", committing("f")),
+          slicedAs("made g", committing("g")),
+          slicedAs("made h", committing("h")),
           slicedAs("fixed it", committing("fixed")),
           CLEAN_SYNTHESIS,
           deliveredAs(forge, "passed"),
@@ -4621,12 +4642,185 @@ scenario(
 
         expect(why).toContain("3 rounds brought back a failure from the round before");
         expect(yield* parkedCause(runId)).toBe("no-progress");
-        expect(yield* prompts()).toHaveLength(4);
+        expect(yield* prompts()).toHaveLength(8);
         expect(said(yield* resumed(options))).toBe(SLICES_MR);
         expect(yield* asked(runId, "mr")).toContain("- 01-first.md — fixed it");
         yield* bin.restore();
         expect(yield* parkedWhy(runId)).toBe("");
-        expect(yield* asked(runId, "01-first.round-5")).toContain("Round 5 of 01-first.md");
+        expect(yield* asked(runId, "01-first.round-9")).toContain("Round 9 of 01-first.md");
+      }),
+    ),
+);
+
+scenario(
+  "slice path: first no-progress retires the wedged builder, launches one fresh implementer with diagnostic handover, and succeeds when it converges",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-fresh-converge";
+        const { bin, forge } = yield* onSlices(runId);
+        yield* fixedOnlyBy(runId, "fixed");
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first", committing("work")),
+          slicedAs("still stuck"),
+          slicedAs("fresh fix", committing("fixed")),
+          CLEAN_SYNTHESIS,
+          deliveredAs(forge, "passed"),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        const build = agentName(runId, "build", null, 1);
+        const fresh = agentName(runId, "build-fresh", null, 1);
+        expect(yield* implementedOn(runId)).toEqual([
+          ["01-first.md", build],
+          ["01-first.round-2", build],
+          ["01-first.round-3", fresh],
+          ["mr", agentName(runId, "deliver", null, 1)],
+        ]);
+        expect(yield* quietBefore(runId, build, fresh)).toBe(true);
+        const freshPrompt = yield* asked(runId, "01-first.round-3");
+        expect(freshPrompt).toContain("You take over 01-first.round-3");
+        expect(freshPrompt).toContain("Fresh-agent recovery after no-progress:");
+        expect(freshPrompt).toContain("check:unit");
+        expect(freshPrompt).toContain("made the first");
+        expect(yield* parkedWhy(runId)).toBe("");
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a fresh implementer that also triggers no-progress parks no-progress without a second handover or Heal",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-fresh-still-stuck";
+        const { bin } = yield* onSlices(runId);
+        yield* fixedOnlyBy(runId, "fixed");
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          slicedAs("still stuck"),
+          slicedAs("fresh attempt"),
+          slicedAs("fresh still stuck"),
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain("01-first.md: check:unit failed again at");
+        expect(yield* parkedCause(runId)).toBe("no-progress");
+        expect(PARK_CAUSES["no-progress"]).toMatchObject({
+          kind: "needs-you",
+          neverHeals: true,
+        });
+        const build = agentName(runId, "build", null, 1);
+        const fresh = agentName(runId, "build-fresh", null, 1);
+        expect(yield* implementedOn(runId)).toEqual([
+          ["01-first.md", build],
+          ["01-first.round-2", build],
+          ["01-first.round-3", fresh],
+          ["01-first.round-4", fresh],
+        ]);
+        expect(yield* quietBefore(runId, build, fresh)).toBe(true);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: whole-change gate performs one bounded fresh-agent handover with diagnostic summary and succeeds when it converges",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-gate-fresh-converge";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const concluded = slicedAs("added conclusion", committing("report.md"));
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          { ...CLEAN_SYNTHESIS, supported: true },
+          slicedAs("still no conclusion"),
+          {
+            ...concluded,
+            output: {
+              ...concluded.output,
+              conclusion: "root cause found",
+              evidence: [`${rig.projectDir}/report.md`],
+              patch: true,
+            },
+          },
+          deliveredAs(forge, "passed"),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+          options: { outcome: "investigation" },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        const build = agentName(runId, "build", null, 1);
+        const fresh = agentName(runId, "build-gate-fresh", null, 1);
+        expect(yield* implementedOn(runId)).toEqual([
+          ["01-first.md", build],
+          ["gate.round-2", build],
+          ["gate.round-3", fresh],
+          ["mr", agentName(runId, "deliver", null, 1)],
+        ]);
+        expect(yield* quietBefore(runId, build, fresh)).toBe(true);
+        const freshPrompt = yield* asked(runId, "gate.round-3");
+        expect(freshPrompt).toContain("You take over gate.round-3");
+        expect(freshPrompt).toContain("Fresh-agent recovery after no-progress:");
+        expect(freshPrompt).toContain("the investigation reports no conclusion");
+        expect(freshPrompt).toContain("still no conclusion");
+      }),
+    ),
+);
+
+scenario(
+  "slice path: whole-change gate fresh implementer that also triggers no-progress parks no-progress without a second handover",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-gate-fresh-stuck";
+        const { bin } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          { ...CLEAN_SYNTHESIS, supported: true },
+          slicedAs("still no conclusion"),
+          slicedAs("fresh no conclusion"),
+          slicedAs("fresh still no conclusion"),
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+          options: { outcome: "investigation" },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain("checks: the investigation reports no conclusion failed again at");
+        expect(yield* parkedCause(runId)).toBe("no-progress");
+        const build = agentName(runId, "build", null, 1);
+        const fresh = agentName(runId, "build-gate-fresh", null, 1);
+        expect(yield* implementedOn(runId)).toEqual([
+          ["01-first.md", build],
+          ["gate.round-2", build],
+          ["gate.round-3", fresh],
+          ["gate.round-4", fresh],
+        ]);
+        expect(yield* quietBefore(runId, build, fresh)).toBe(true);
       }),
     ),
 );
@@ -7305,10 +7499,17 @@ const outcomeChangedAtChecks = (
     const options = { entry: shipped("implement"), runId, input, host };
     const parking =
       how.recovery === true
-        ? [slicedAs("made the first"), slicedAs("cannot make unit pass")]
+        ? [
+            slicedAs("made the first"),
+            slicedAs("cannot make unit pass"),
+            slicedAs("fresh cannot make unit pass"),
+            slicedAs("fresh still cannot make unit pass"),
+          ]
         : [
             ...(how.slices ?? [slicedAs("made the first"), CLEAN_SYNTHESIS]),
             slicedAs("cannot run lint"),
+            slicedAs("fresh cannot run lint"),
+            slicedAs("fresh still cannot run lint"),
           ];
     yield* rig.queueOutputs(parking);
     const answering = (
@@ -7418,8 +7619,8 @@ scenario(
         );
 
         expect(result).toBe(SLICES_MR);
-        expect(opened(ops, "gate.review-3.")).toBe(true);
-        expect(opened(ops, "gate.round-4")).toBe(false);
+        expect(opened(ops, "gate.review-5.")).toBe(true);
+        expect(opened(ops, "gate.round-6")).toBe(false);
       }),
     ),
 );
@@ -7468,11 +7669,11 @@ scenario(
         );
 
         expect(result).toBe(SLICES_MR);
-        expect(opened(ops, "gate.review-3.")).toBe(true);
+        expect(opened(ops, "gate.review-5.")).toBe(true);
         const shaOf = (argv: ReadonlyArray<string>) =>
           exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
         const blocker = yield* shaOf(["git", "rev-parse", "origin/mk/one-registry"]);
-        const reviewing = yield* asked(runId, "gate.review-3.review-1");
+        const reviewing = yield* asked(runId, "gate.review-5.review-1");
         expect(reviewing).toContain(`the whole change since ${blocker}`);
         expect(reviewing).not.toContain(yield* shaOf(["git", "rev-parse", "origin/master"]));
       }),
@@ -7497,7 +7698,7 @@ scenario(
         expect(result).toBe(SLICES_MR);
         const shaOf = (argv: ReadonlyArray<string>) =>
           exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
-        const reviewing = yield* asked(runId, "gate.review-3.review-1");
+        const reviewing = yield* asked(runId, "gate.review-5.review-1");
         const base = Option.getOrThrow(
           Option.flatMap(Str.match(/the whole change since ([0-9a-f]{40})/)(reviewing), (found) =>
             Option.fromNullishOr(found[1]),
@@ -7535,7 +7736,7 @@ scenario(
         const shaOf = (argv: ReadonlyArray<string>) =>
           exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
         const shared = yield* shaOf(["git", "rev-parse", "origin/shared/x"]);
-        const reviewing = yield* asked(runId, "gate.review-3.review-1");
+        const reviewing = yield* asked(runId, "gate.review-5.review-1");
         expect(reviewing).toContain(`the whole change since ${shared}`);
         expect(yield* shaOf(["git", "diff", "--name-only", `${shared}..feature`])).toBe("ours");
       }),
@@ -7571,7 +7772,7 @@ scenario(
         expect(yield* runLog(runId)).toContain(
           `no merge base with the branch the merge request opens onto, so the whole change is reviewed from the first Slice's base ${first}`,
         );
-        expect(yield* asked(runId, "gate.review-3.review-1")).toContain(
+        expect(yield* asked(runId, "gate.review-5.review-1")).toContain(
           `the whole change since ${first}`,
         );
       }),
@@ -7592,7 +7793,7 @@ scenario(
 
         expect(result).toContain("failed again at");
         expect(yield* parkedCause(runId)).toBe("no-progress");
-        expect(opened(ops, "gate.review-4.")).toBe(true);
+        expect(opened(ops, "gate.review-6.")).toBe(true);
         expect(opened(ops, "mr.")).toBe(false);
       }),
     ),
@@ -7623,8 +7824,8 @@ scenario(
         );
 
         expect(result).toBe(SLICES_MR);
-        expect(yield* asked(runId, "gate.review-3.review-1")).toContain("the count is off by one");
-        expect(opened(ops, "gate.round-4")).toBe(false);
+        expect(yield* asked(runId, "gate.review-5.review-1")).toContain("the count is off by one");
+        expect(opened(ops, "gate.round-6")).toBe(false);
       }),
     ),
 );
@@ -7647,14 +7848,14 @@ scenario(
             { ...FOUND, behavior_preserved: true },
             deliveredAs(forge, "passed"),
           ],
-          { last: { "gate.dispute-4": "Builder stands" } },
+          { last: { "gate.dispute-6": "Builder stands" } },
         );
 
         expect(result).toBe(SLICES_MR);
-        expect(yield* asked(runId, "gate.review-4.review-2-1")).toContain(
+        expect(yield* asked(runId, "gate.review-6.review-2-1")).toContain(
           "the count is off by one",
         );
-        expect(opened(ops, "gate.round-5")).toBe(false);
+        expect(opened(ops, "gate.round-7")).toBe(false);
         expect(yield* runLog(runId)).toContain(
           "The whole change: the user ruled for the builder: R1-1: the header is data here",
         );
@@ -7676,12 +7877,12 @@ scenario(
         ]);
 
         expect(result).toBe(SLICES_MR);
-        const handed = yield* asked(runId, "gate.round-4");
+        const handed = yield* asked(runId, "gate.round-6");
         expect(handed).toContain("did not find outcome refactor proved");
         expect(handed).toContain("It never shows the behavior is kept.");
-        expect(opened(ops, "gate.review-3.")).toBe(true);
-        expect(opened(ops, "gate.review-4.")).toBe(true);
-        expect(opened(ops, "gate.round-5")).toBe(false);
+        expect(opened(ops, "gate.review-5.")).toBe(true);
+        expect(opened(ops, "gate.review-6.")).toBe(true);
+        expect(opened(ops, "gate.round-7")).toBe(false);
       }),
     ),
 );
@@ -7700,11 +7901,11 @@ scenario(
         ]);
 
         expect(result).toBe(SLICES_MR);
-        const handed = yield* asked(runId, "gate.round-4");
+        const handed = yield* asked(runId, "gate.round-6");
         expect(handed).toContain("[R1-1] [major] the count is off by one (src/count.ts)");
         expect(handed).toContain("It counts rows. It counts one too many.");
         expect(handed).not.toContain("did not find outcome");
-        expect(opened(ops, "gate.review-4.")).toBe(true);
+        expect(opened(ops, "gate.review-6.")).toBe(true);
         expect(yield* wasAsked(runId, "mr")).toBe(true);
       }),
     ),
@@ -7989,9 +8190,9 @@ scenario(
         );
 
         expect(result).toBe(SLICES_MR);
-        expect(opened(ops, "gate.review-3.")).toBe(true);
-        expect(opened(ops, "gate.round-4")).toBe(false);
-        expect(opened(ops, "gate.review-4.")).toBe(false);
+        expect(opened(ops, "gate.review-5.")).toBe(true);
+        expect(opened(ops, "gate.round-6")).toBe(false);
+        expect(opened(ops, "gate.review-6.")).toBe(false);
         expect(yield* asked("r-slices-whole-description", "mr")).toContain(DESCRIPTION_GAP);
       }),
     ),
@@ -8045,7 +8246,7 @@ scenario(
         ]);
 
         expect(result).toBe(SLICES_MR);
-        const repair = yield* asked(runId, "gate.round-4");
+        const repair = yield* asked(runId, "gate.round-6");
         expect(repair).toContain(OFF_BY_ONE.title);
         expect(repair).not.toContain(DESCRIPTION_GAP);
         expect(repair).not.toContain(DESCRIPTION_SAID);
@@ -24481,16 +24682,20 @@ export const register = (pass: "shipped" | "unrelated", share: number) => {
 
   afterEach(() => runEffect(rig.close()));
   for (const one of Arr.filter(scenarios, (one) => mine.has(one.name))) {
-    test(pass === "unrelated" ? `${one.name} (under an unrelated id)` : one.name, () => {
-      renamed = pass === "unrelated";
-      return withForges(() =>
-        one
-          .body()
-          .then(() => runEffect(noCommandSubstitution()))
-          .then(() => runEffect(undeclaredWork()))
-          .then((loose) => expect(loose).toEqual([])),
-      );
-    });
+    test(
+      pass === "unrelated" ? `${one.name} (under an unrelated id)` : one.name,
+      () => {
+        renamed = pass === "unrelated";
+        return withForges(() =>
+          one
+            .body()
+            .then(() => runEffect(noCommandSubstitution()))
+            .then(() => runEffect(undeclaredWork()))
+            .then((loose) => expect(loose).toEqual([])),
+        );
+      },
+      60_000,
+    );
   }
   if (pass === "shipped" && share === 0) {
     for (const one of shippedOnly) {

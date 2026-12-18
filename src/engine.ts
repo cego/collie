@@ -2362,6 +2362,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly accepted?: ReadonlyArray<string>;
     /** Render the trimmed Slice hand-over instead. */
     readonly slice?: true;
+    /** Concise diagnostic summary for a fresh-agent recovery hand-over. */
+    readonly diagnostic?: string;
   }
 
   /** A message handed to the live agent in this role of a Run this one came from, or null. */
@@ -2765,6 +2767,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export interface Failure {
     readonly key: string;
     readonly files: ReadonlyArray<string> | null;
+    readonly tests?: ReadonlyArray<string>;
+    readonly count?: number;
+    readonly digest?: string;
   }
 
   /** One unaccepted round of a Slice: the head it ran on, what failed, and what changed since the last. */
