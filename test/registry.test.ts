@@ -11,6 +11,7 @@ import {
   REGISTERED,
   registerAgent,
   registerOf,
+  removeRegistered,
 } from "../src/registry";
 import type { AgentEntry, RegistryScope } from "../src/registry";
 import { StoreWrites } from "../src/store-writes";
@@ -223,4 +224,30 @@ test("an agent another connection registers is in the next read of every registe
       );
       expect(agents(yield* everyRegistered)).toEqual(["impl-1", "impl-2"]);
     }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("removeRegistered deletes only matching agent/runId/paneId rows and notifies StoreWrites", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const moved: Array<string> = [];
+      yield* Effect.gen(function* () {
+        yield* registerAgent(here, entry({ agent: "impl-1", runId: "r1", paneId: "p-1" }));
+        yield* registerAgent(
+          there,
+          entry({ agent: "impl-2", runId: "r2", paneId: "p-2", workspaceId: "w2" }),
+        );
+        moved.length = 0;
+
+        const removed = yield* removeRegistered([
+          { agent: "impl-1", runId: "r1", paneId: "p-1" },
+          { agent: "impl-2", runId: "r2", paneId: "p-wrong" },
+        ]);
+        expect(removed).toBe(1);
+        expect(agents(yield* everyRegistered)).toEqual(["impl-2"]);
+      }).pipe(
+        Effect.provide(recordsAt(stateDir)),
+        Effect.provideService(StoreWrites, (runs) => moved.push(...runs)),
+      );
+      expect(moved).toEqual(["r1"]);
+    }),
   ));

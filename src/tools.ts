@@ -70,7 +70,7 @@ import { DEFAULT_LINES, linesError } from "./text-lines";
 import { modelsLines } from "./catalogue-model";
 import { connectionsLines } from "./connection-model";
 import { machineName, peersOf } from "./peers";
-import { cleanupLines } from "./cleanup";
+import { cleanupSummaryLines } from "./cleanup";
 import { isOpen, readTask, sameProject } from "./task";
 import { guidanceListing, guidanceText, pendingFor, projectAbout } from "./proposals";
 import { describedText, sourcesText } from "./project-model";
@@ -1473,7 +1473,7 @@ const installationFacts = Effect.fn("Tools.installation")(function* (env: Plugin
       sweepable === null
         ? "cleanup: nothing swept here yet"
         : sweepable.ok
-          ? `cleanup, as \`collie cleanup\` lists it:\n${shortened(cleanupLines(sweepable.value, false), CLEANUP_LINES)}`
+          ? `cleanup, as \`collie cleanup\` summarizes it:\n${shortened(cleanupSummaryLines(sweepable.value, false), CLEANUP_LINES)}`
           : `cleanup: ${sweepable.error.message}`,
       scheduled === null
         ? "schedules: none"

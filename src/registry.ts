@@ -77,6 +77,12 @@ export function scopeFor(cwd: string) {
 
 export const REGISTERED = "collie/registered";
 
+export interface AgentTarget {
+  readonly agent: string;
+  readonly runId: string;
+  readonly paneId: string;
+}
+
 export interface RegisteredApi {
   readonly all: Effect.Effect<ReadonlyArray<AgentEntry>>;
   readonly ofRuns: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<AgentEntry>>;
@@ -86,6 +92,7 @@ export interface RegisteredApi {
     entry: AgentEntry,
     alive?: { readonly agents: ReadonlyArray<AgentInfo>; readonly listedAt: string },
   ) => Effect.Effect<ReadonlyArray<AgentEntry>>;
+  readonly remove: (targets: ReadonlyArray<AgentTarget>) => Effect.Effect<number>;
 }
 
 export class Registered extends Context.Service<Registered, RegisteredApi>()("collie/Registered") {}
@@ -169,6 +176,49 @@ export const registeredLayer = Layer.effect(Registered)(
           Effect.orDie,
         );
       },
+      remove: (targets) => {
+        if (targets.length === 0) {
+          return Effect.succeed(0);
+        }
+        const keys = new Set(Arr.map(targets, (t) => `${t.agent}\0${t.runId}\0${t.paneId}`));
+        const names = Arr.dedupe(Arr.map(targets, (t) => t.agent));
+        return Effect.gen(function* () {
+          const rows = yield* sql<{
+            readonly rowid: number;
+            readonly record: string;
+          }>`
+            SELECT rowid, record FROM collie_agents WHERE agent IN ${sql.in(names)}
+          `;
+          const rowids: Array<number> = [];
+          const runIds: Array<string> = [];
+          for (const row of rows) {
+            const parsed = decodeEntry(row.record);
+            if (
+              Option.isSome(parsed) &&
+              keys.has(`${parsed.value.agent}\0${parsed.value.runId}\0${parsed.value.paneId}`)
+            ) {
+              rowids.push(row.rowid);
+              runIds.push(parsed.value.runId);
+            }
+          }
+          if (rowids.length === 0) {
+            return 0;
+          }
+          yield* sql`DELETE FROM collie_agents WHERE rowid IN ${sql.in(rowids)}`;
+          told?.(Arr.dedupe(runIds));
+          return rowids.length;
+        }).pipe(
+          sql.withTransaction,
+          Effect.tap((count) =>
+            count > 0
+              ? Effect.sync(() => void writes++).pipe(
+                  Effect.andThen(reactivity.invalidate([REGISTERED])),
+                )
+              : Effect.void,
+          ),
+          Effect.orDie,
+        );
+      },
     };
     return returned;
   }),
@@ -179,6 +229,8 @@ export const registeredForRuns = (runs: ReadonlyArray<string>) =>
   Registered.use((registered) => registered.ofRuns(runs));
 export const registeredNamed = (agents: ReadonlyArray<string>) =>
   Registered.use((registered) => registered.named(agents));
+export const removeRegistered = (targets: ReadonlyArray<AgentTarget>) =>
+  Registered.use((registered) => registered.remove(targets));
 
 // WARNING: an entry registered before core's listing, whose agent core lacks, is dropped.
 export const registerAgent = (

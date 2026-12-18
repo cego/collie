@@ -5641,7 +5641,24 @@ every ten minutes, whether or not a pane is open. A sweep removes:
   new Run joined it or a steer reopened it, waits again.
 
 - **Worktrees** Collie made, once they are **Settled** (see
-  [What a run does to your repository](#what-a-run-does-to-your-repository)).
+  [What a run does to your repository](#what-a-run-does-to-your-repository)). Long-abandoned
+  Collie-created worktrees with no live Run, live agent, active Check, or open Merge Request are
+  also reclaimed past their abandonment TTL (`worktree_abandon_clean_days`, default 14 days for
+  clean, pushed checkouts; `worktree_abandon_dirty_days`, default 30 days for dirty or unpushed
+  checkouts). Clean, pushed worktrees are removed without `--force`. Dirty or unpushed worktrees
+  are first snapshotted into a verified recovery archive under
+  `${stateDir}/worktree-archives/<slug>-<timestamp>/` containing `bundle.git` (unpushed commits),
+  `working.patch` (tracked edits), `untracked.tar.gz` (untracked non-ignored files), and
+  `manifest.json` (metadata and restore commands), without mutating refs or stashes in your
+  repository. If archive verification fails, removal aborts and the worktree stays untouched.
+  The archive path is logged in `cleanup.jsonl`, and recovery archives expire after 30 days.
+  To restore an archived worktree, run the commands in its `manifest.json` (`git fetch` the
+  bundle, `git apply working.patch`, and `tar -xzf untracked.tar.gz`).
+- **Defunct agent registry rows** in `collie_agents`: orphaned rows whose Run no longer exists,
+  settled or archived legacy Herdr 1 rows, and dead `core` rows whose Run settled and whose
+  terminal has left core past the listing race-guard and 1-hour grace TTL. `collie doctor`
+  remains strictly read-only and caps its Herdr 1 warning output to a 5-entry sample plus
+  `"…and M more"`.
 - **Build caches** in a worktree Collie made, such as a Cargo `target`, once no Run that has
   not ended works in that worktree, even while the worktree itself is kept. A build cache
   is a directory git ignores that holds a `CACHEDIR.TAG`. Nothing else in the worktree is
@@ -5687,7 +5704,7 @@ every ten minutes, whether or not a pane is open. A sweep removes:
   agent was closed: ended with SIGTERM, then SIGKILL. A live agent's processes, its open
   pane's own, and those of a Run this host does not know are kept
   ([internals](internals.md#agent-leftovers)).
-- **Tasks**, a year after they were archived, with every one of their Runs, once nothing
+- **Tasks**, 30 days after they were archived, with every one of their Runs, once nothing
   — an agent, a checkout, another Run — needs them. A Task still on the board is never judged.
 
 Finished Runs' idle agents are closed once idle for `idle_close_ms`. A Run with a
@@ -5703,10 +5720,12 @@ closed; later steering offers the Run's Follow-up
 An entry of the state directory that is no kind Collie knows is listed as kept and never
 removed. [Schedules](#schedules) under `schedules/` are the host's own: listed as kept, and never swept.
 
-`collie cleanup` lists what a sweep would remove now, with each item's size and the total,
-and what Collie keeps and why. A listing is judged against the latest board the host has
-built; a sweep builds its own and judges every item again, so a listing can overstate what
-is left but never removes anything. `collie cleanup --apply` sweeps now; chat can do the same.
+`collie cleanup` lists every item a sweep would remove now, with each item's size and the total,
+and every item Collie keeps and why. `collie_installation` groups and caps large `kept` backlogs
+by kind and reason so installation status stays compact. A listing is judged against the latest
+board the host has built; a sweep builds its own and judges every item again, so a listing can
+overstate what is left but never removes anything. `collie cleanup --apply` sweeps now; chat can
+do the same.
 The Flock chat sweeps the Machine a `cleanup` names in its `machine` field, and refuses one
 that names none while several Machines are reachable; Native chat sweeps its own Machine.
 `collie --machine <machine> cleanup` lists another Machine's, and Desktop's **Clean up…** on

@@ -644,9 +644,29 @@ branch `git branch -d` refuses is what is left to look at, so the board says whi
 and what git said about it, for as long as a removal is news.
 
 Note what condition 2 does not do on its own: a checkout is still only removed once 3, 4
-and 5 hold too. Never `--force`, never `-D`: git's refusals are the last guard, so a wrong judgement here can only
-fail to clean, never delete work. Only paths some run recorded with `created_by_collie`
-are candidates.
+and 5 hold too. Never `--force`, never `-D` for normal settlement: git's refusals are the last
+guard, so a wrong judgement here can only fail to clean, never delete work. Only paths some run
+recorded with `created_by_collie` are candidates.
+
+Long-abandoned Collie-created checkouts follow
+[ADR-draft-abandoned-worktrees-are-archived-before-reclamation](adr/draft-abandoned-worktrees-are-archived-before-reclamation.md):
+when no live Run, live agent or unlisted server, active Check, or open Merge Request holds the
+checkout—and it is not a repository main checkout, Collie's plugin root, or the Host's `cwd`—clean,
+pushed checkouts past `worktree_abandon_clean_days` (default 14 days) are removed with
+`git worktree remove -- <path>` (without `--force`) and `git branch -d -- <branch>`. Dirty or
+unpushed checkouts past `worktree_abandon_dirty_days` (default 30 days) are first archived into
+`${stateDir}/worktree-archives/<slug>-<timestamp>/` (`bundle.git`, `working.patch`,
+`untracked.tar.gz`, `manifest.json`) and verified (`git bundle verify --`, `tar -tzf`, patch size,
+and manifest decode) before `git worktree remove --force -- <path>` runs without mutating any
+source repository ref or stash. Verification failure aborts removal. The archive path is logged in
+`cleanup.jsonl`, and `worktreeArchivesSweeper` expires archives after 30 days.
+
+Defunct `collie_agents` rows are swept by `registeredAgentsSweeper` (`src/cleanup.ts`), pruning
+orphaned rows, settled or archived legacy Herdr 1 rows, and dead `core` rows past the listing
+race-guard and 1-hour grace TTL while preserving live rows. `collie doctor`'s `onHerdrOne` check
+remains read-only and caps its output at 5 entries plus `"…and M more"`. `collie_installation`
+renders cleanup output through `cleanupSummaryLines` to group and cap large `kept` backlogs while
+`collie cleanup` keeps per-item output via `cleanupLines`.
 
 Pruning is the worktree kind of the host's cleanup sweep (`src/cleanup.ts`), which runs
 every ten minutes beside its merge watch and News, so it happens with no pane open. A

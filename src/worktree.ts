@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
-import { Clock, Duration, Effect, FileSystem, Option, Path, Schema } from "effect";
+import { Clock, DateTime, Duration, Effect, FileSystem, Option, Path, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { isSettled } from "./herdr";
 import type { Herdr, AgentInfo } from "./herdr";
@@ -46,6 +46,8 @@ import { COMPACTION_PORTS } from "./compactors";
 import { endAgent, endedLine, runLog } from "./agent-end";
 import { readLaunches } from "./launches";
 import { installDependencies } from "./dependencies";
+import { epochMs } from "./time";
+import { stringifyJson } from "./json";
 
 // WARNING: decided by the Workflow's checkout declaration, never its name: a fork would inherit its parent's directory.
 export function mutates(checkout: CheckoutKind) {
@@ -1310,7 +1312,32 @@ export const checkoutRefusal = Effect.fn("worktree.checkoutRefusal")(function* (
 
 const RECHECK_MS = 3 * 60_000;
 const REPORT_MS = 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+export const WORKTREE_ARCHIVES_DIR = "worktree-archives";
+export const WORKTREE_ABANDON_CLEAN_MS = 14 * DAY_MS;
+export const WORKTREE_ABANDON_DIRTY_MS = 30 * DAY_MS;
 export const PRUNE_FILE = "worktrees.json";
+
+export const WorktreeArchiveManifest = Schema.Struct({
+  version: Schema.Literal(1),
+  repo: Schema.String,
+  worktree_path: Schema.String,
+  branch: Schema.String,
+  head_sha: Schema.NullOr(Schema.String),
+  run_id: Schema.NullOr(Schema.String),
+  task_id: Schema.NullOr(Schema.String),
+  made_at: Schema.String,
+  archived_at: Schema.String,
+  reason: Schema.String,
+  files: Schema.Struct({
+    bundle: Schema.NullOr(Schema.String),
+    working_patch: Schema.NullOr(Schema.String),
+    untracked: Schema.NullOr(Schema.String),
+  }),
+  restore_commands: Schema.Array(Schema.String),
+});
+export const WorktreeArchiveManifestJson = Schema.fromJsonString(WorktreeArchiveManifest);
+const decodeWorktreeArchiveManifest = Schema.decodeUnknownOption(WorktreeArchiveManifestJson);
 
 const PruneEntry = Schema.Struct({
   checked_at: Schema.Finite,
@@ -1381,6 +1408,7 @@ export const NOTHING_SETTLING: Settling = {
 
 interface InUse {
   paths: ReadonlyMap<string, string>;
+  agentPaths: ReadonlyMap<string, string>;
   agents: ReadonlyArray<AgentInfo>;
 }
 
@@ -1401,6 +1429,7 @@ const inUse = Effect.fn("worktree.inUse")(function* (
     return null;
   }
   const paths = new Map(opts.paths);
+  const agentPaths = new Map<string, string>();
   for (const agent of agents.success) {
     // WARNING: a finished Run's idle agent is what removal ends; counting it as work kept every checkout forever.
     if (opts.leftovers.has(agent.paneId) && agent.status !== "working") {
@@ -1410,6 +1439,7 @@ const inUse = Effect.fn("worktree.inUse")(function* (
     for (const dir of [agent.cwd, agent.foregroundCwd]) {
       if (dir) {
         paths.set(dir, "an agent is working in it");
+        agentPaths.set(dir, "an agent is working in it");
       }
     }
   }
@@ -1418,12 +1448,19 @@ const inUse = Effect.fn("worktree.inUse")(function* (
     return null;
   }
   for (const record of servers) {
-    paths.set(record.cwd, `${record.agent}'s server may still be writing in it`);
+    const why = `${record.agent}'s server may still be writing in it`;
+    paths.set(record.cwd, why);
+    agentPaths.set(record.cwd, why);
   }
-  if (opts.keep && !paths.has(opts.keep)) {
-    paths.set(opts.keep, "a run is starting in it");
+  if (opts.keep) {
+    if (!paths.has(opts.keep)) {
+      paths.set(opts.keep, "a run is starting in it");
+    }
+    if (!agentPaths.has(opts.keep)) {
+      agentPaths.set(opts.keep, "a run is starting in it");
+    }
   }
-  return { paths, agents: agents.success } satisfies InUse;
+  return { paths, agentPaths, agents: agents.success } satisfies InUse;
 });
 
 const inside = (at: string, dir: string | null | undefined) =>
@@ -1487,8 +1524,8 @@ const endLeftovers = Effect.fn("worktree.endLeftovers")(function* (
   return left;
 });
 
-function heldBy(use: InUse, worktree: { path: string }) {
-  for (const [dir, why] of use.paths) {
+function heldByPaths(paths: ReadonlyMap<string, string>, worktree: { path: string }) {
+  for (const [dir, why] of paths) {
     if (inside(worktree.path, dir)) {
       const returned: string | null = why;
       return returned;
@@ -1498,7 +1535,18 @@ function heldBy(use: InUse, worktree: { path: string }) {
   return returned;
 }
 
-type Verdict = { keep: string; why?: undefined } | { keep?: undefined; why: string };
+function heldBy(use: InUse, worktree: { path: string }) {
+  return heldByPaths(use.paths, worktree);
+}
+
+type Verdict =
+  | { keep: string; why?: undefined; archive?: undefined; abandoned?: undefined }
+  | {
+      keep?: undefined;
+      why: string;
+      abandoned?: true;
+      archive?: { readonly unpushed: number; readonly upstream: string | null };
+    };
 
 const keepIt: (keep: string) => Verdict = (keep) => ({ keep });
 const settledBecause: (why: string) => Verdict = (why) => ({ why });
@@ -1507,50 +1555,94 @@ const settled = Effect.fn("worktree.settled")(function* (
   worktree: Listed & { branch: string },
   opts: {
     repo: string;
+    hostCwd: string;
     use: InUse;
+    livePaths: ReadonlyMap<string, string>;
     run: Runner<ChildProcessSpawner.ChildProcessSpawner>;
     settling: Settling;
     project: string;
     repos?: ReadonlyArray<string>;
+    now: number;
+    lastActivity: number;
+    abandonCleanMs: number;
+    abandonDirtyMs: number;
   },
 ) {
   const { run, settling } = opts;
   const repoKeys = [opts.project, ...(opts.repos ?? [])];
-  if (settling.owedAt.has(worktree.path) || anyOwedOn(settling, repoKeys, worktree.branch)) {
-    return keepIt("its Task still owes work");
-  }
   const dirty = yield* run("git", ["status", "--porcelain"], worktree.path);
-  if (dirty.code !== 0) {
-    return keepIt("could not read the working tree");
-  }
-  if (Str.trim(dirty.stdout) !== "") {
-    return keepIt("uncommitted changes");
-  }
-
+  const dirtyReadable = dirty.code === 0;
+  const isDirty = dirtyReadable && Str.trim(dirty.stdout) !== "";
   const landed =
     settling.landedAt.get(worktree.path) ?? firstLandedOn(settling, repoKeys, worktree.branch);
   const upstream = yield* upstreamRemote(worktree, run);
-  const unpushed = yield* unpushedWork(worktree, run, upstream, landed?.heads ?? []);
-  if (unpushed) {
-    return unpushed;
+  const unpushed = yield* unpushedCountOf(worktree, run, upstream, landed?.heads ?? []);
+
+  const normalVerdict = yield* Effect.gen(function* () {
+    if (settling.owedAt.has(worktree.path) || anyOwedOn(settling, repoKeys, worktree.branch)) {
+      return keepIt("its Task still owes work");
+    }
+    if (!dirtyReadable) {
+      return keepIt("could not read the working tree");
+    }
+    if (isDirty) {
+      return keepIt("uncommitted changes");
+    }
+    if (unpushed.verdict !== null) {
+      return unpushed.verdict;
+    }
+
+    const held = heldBy(opts.use, worktree);
+    if (held) {
+      return keepIt(held);
+    }
+
+    // WARNING: a roaming checkout has no branch to ask about: its work was pushed to the Renovate branches it moved across.
+    const settledBy = worktree.branch === "" ? null : yield* landedBy(worktree, landed, opts);
+    if (settledBy !== null && settledBy.keep !== undefined) {
+      return settledBy;
+    }
+    // WARNING: checked last: a checkout is never removed from under its open Task.
+    const task = settling.taskHolds.get(worktree.path);
+    if (task !== undefined) {
+      return keepIt(task);
+    }
+    return settledBy ?? settledBecause("its Run is over and it holds nothing");
+  });
+
+  if (normalVerdict.keep === undefined) {
+    return normalVerdict;
   }
 
-  const held = heldBy(opts.use, worktree);
-  if (held) {
-    return keepIt(held);
+  if (
+    !dirtyReadable ||
+    !unpushed.readable ||
+    inside(worktree.path, opts.hostCwd) ||
+    heldByPaths(opts.livePaths, worktree) !== null ||
+    heldByPaths(opts.use.agentPaths, worktree) !== null ||
+    (worktree.branch !== "" && firstOpenOn(settling, repoKeys, worktree.branch) !== undefined)
+  ) {
+    return normalVerdict;
   }
 
-  // WARNING: a roaming checkout has no branch to ask about: its work was pushed to the Renovate branches it moved across.
-  const settledBy = worktree.branch === "" ? null : yield* landedBy(worktree, landed, opts);
-  if (settledBy !== null && settledBy.keep !== undefined) {
-    return settledBy;
+  const ageMs = opts.now - opts.lastActivity;
+  if (!isDirty && unpushed.count === 0 && ageMs >= opts.abandonCleanMs) {
+    const returned: Verdict = {
+      why: `abandoned clean worktree (${Math.floor(ageMs / DAY_MS)}d)`,
+      abandoned: true,
+    };
+    return returned;
   }
-  // WARNING: checked last: a checkout is never removed from under its open Task.
-  const task = settling.taskHolds.get(worktree.path);
-  if (task !== undefined) {
-    return keepIt(task);
+  if ((isDirty || unpushed.count > 0) && ageMs >= opts.abandonDirtyMs) {
+    const kind = isDirty && unpushed.count > 0 ? "dirty/unpushed" : isDirty ? "dirty" : "unpushed";
+    const returned: Verdict = {
+      why: `abandoned ${kind} worktree (${Math.floor(ageMs / DAY_MS)}d)`,
+      abandoned: true,
+      archive: { unpushed: unpushed.count, upstream },
+    };
+    return returned;
   }
-  return settledBy ?? settledBecause("its Run is over and it holds nothing");
+  return normalVerdict;
 });
 
 // WARNING: a remote branch that is gone counts as merged or abandoned on purpose.
@@ -1623,7 +1715,7 @@ function commits(result: { stdout: string }) {
 }
 
 // WARNING: a squash merge leaves only the merged head to go by; a pruned branch's commits live in the default branch's ref.
-const unpushedWork = Effect.fn("worktree.unpushedWork")(function* (
+const unpushedCountOf = Effect.fn("worktree.unpushedCountOf")(function* (
   worktree: { path: string },
   run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
   upstream: string | null,
@@ -1632,19 +1724,27 @@ const unpushedWork = Effect.fn("worktree.unpushedWork")(function* (
   const remotes = upstream === null ? "--remotes" : `--remotes=${upstream}`;
   const unique = yield* run("git", ["rev-list", "HEAD", "--not", remotes], worktree.path);
   if (unique.code !== 0) {
-    return keepIt("could not read what is unpushed");
+    return {
+      readable: false as const,
+      count: 0,
+      verdict: keepIt("could not read what is unpushed"),
+    };
   }
   const count = commits(unique);
   if (count === 0) {
-    return null;
+    return { readable: true as const, count: 0, verdict: null };
   }
   if (mergedHeads.length > 0) {
     const head = yield* run("git", ["rev-parse", "HEAD"], worktree.path);
     if (head.code === 0 && mergedHeads.includes(Str.trim(head.stdout))) {
-      return null;
+      return { readable: true as const, count: 0, verdict: null };
     }
   }
-  return keepIt(`${count} commit(s) on no remote`);
+  return {
+    readable: true as const,
+    count,
+    verdict: keepIt(`${count} commit(s) on no remote`),
+  };
 });
 
 const REVIEWING = "reviewing-";
@@ -1661,10 +1761,20 @@ function fromRuns(
   const mine = new Map<string, WorktreeRecord>();
   const projects = new Map<string, string>();
   const paths = new Map<string, string>();
+  const livePaths = new Map<string, string>();
+  const lastActivity = new Map<string, number>();
+  const meta = new Map<string, { readonly runId: string; readonly taskId: string | null }>();
   const panes = new Map<string, Set<string>>();
   const roaming = Arr.flatMap(runs, ({ worktree }) =>
     worktree?.created_by_collie && worktree.branch === "" ? [worktree.path] : [],
   );
+  const bumpActivity = (at: string, ts: number, runId: string, taskId: string | null) => {
+    const prev = lastActivity.get(at) ?? 0;
+    if (ts >= prev) {
+      lastActivity.set(at, ts);
+      meta.set(at, { runId, taskId });
+    }
+  };
   for (const run of runs) {
     const going = run.state === "running" || run.state === "waiting";
     const worktree = run.worktree?.created_by_collie ? run.worktree : null;
@@ -1687,14 +1797,22 @@ function fromRuns(
       !landed;
     if (going) {
       paths.set(run.cwd, "a run is still working in it");
+      livePaths.set(run.cwd, "a run is still working in it");
     } else if (checking.has(run.id)) {
       paths.set(run.cwd, "its check is still running in it");
+      livePaths.set(run.cwd, "its check is still running in it");
     } else if (resumable) {
       paths.set(run.cwd, `a ${run.state} run can resume in it`);
     }
     if (worktree !== null) {
       mine.set(worktree.path, worktree);
       projects.set(worktree.path, run.project);
+      const runTs = Math.max(
+        worktree.made_at ?? 0,
+        run.finished !== null ? epochMs(run.finished) : 0,
+        run.created !== "" ? epochMs(run.created) : 0,
+      );
+      bumpActivity(worktree.path, runTs, run.id, run.task);
     }
     if (at === undefined || going || resumable || checking.has(run.id)) {
       continue;
@@ -1707,7 +1825,7 @@ function fromRuns(
     }
     panes.set(at, left);
   }
-  return { mine, paths, panes, projects };
+  return { mine, paths, livePaths, lastActivity, meta, panes, projects };
 }
 
 interface PruneOptions {
@@ -1716,8 +1834,11 @@ interface PruneOptions {
   runs: ReadonlyArray<RunFacts>;
   registered: ReadonlyArray<AgentEntry>;
   cwd: string;
+  hostCwd?: string;
   keep?: string;
-  now?: number;
+  now?: number | undefined;
+  abandonCleanMs?: number | undefined;
+  abandonDirtyMs?: number | undefined;
   run?: Runner<ChildProcessSpawner.ChildProcessSpawner>;
   only?: string;
   dryRun?: boolean;
@@ -1730,6 +1851,7 @@ export interface Judged {
   path: string;
   keep?: string;
   why?: string;
+  archive?: string;
   removed: boolean;
 }
 
@@ -1759,6 +1881,7 @@ const prune = Effect.fn("worktree.prune")(function* (
 
   const { mine } = opts.recorded;
   const settling = opts.settling ?? NOTHING_SETTLING;
+  const hostCwd = opts.hostCwd ?? opts.cwd;
   const listing = opts.listing;
   // WARNING: match made_at too, or a human's checkout later made at the same path reads as Collie's.
   const candidates: Array<Listed & { branch: string }> = [];
@@ -1828,7 +1951,7 @@ const prune = Effect.fn("worktree.prune")(function* (
     [repo, remoteSlug],
     (key): key is string => key !== null && key !== "",
   );
-  const { paths, panes, projects } = fromRuns(
+  const { paths, livePaths, lastActivity, meta, panes, projects } = fromRuns(
     opts.runs,
     opts.registered,
     settling,
@@ -1856,15 +1979,25 @@ const prune = Effect.fn("worktree.prune")(function* (
     };
   }
 
+  const abandonCleanMs = opts.abandonCleanMs ?? WORKTREE_ABANDON_CLEAN_MS;
+  const abandonDirtyMs = opts.abandonDirtyMs ?? WORKTREE_ABANDON_DIRTY_MS;
+
   for (const worktree of due) {
     const name = nameOf(worktree);
+    const record = mine.get(worktree.path);
     const verdict = yield* settled(worktree, {
       repo,
+      hostCwd,
       use,
+      livePaths,
       run,
       settling,
       project: projects.get(worktree.path) ?? "",
       repos: repoKeys,
+      now,
+      lastActivity: lastActivity.get(worktree.path) ?? record?.made_at ?? now,
+      abandonCleanMs,
+      abandonDirtyMs,
     });
     if (opts.dryRun === true && verdict.keep === undefined) {
       judged.push({ path: worktree.path, why: verdict.why, removed: false });
@@ -1876,6 +2009,11 @@ const prune = Effect.fn("worktree.prune")(function* (
         ? yield* removeWorktree(opts.herdr, worktree, {
             name,
             why: verdict.why,
+            abandoned: verdict.abandoned === true,
+            archive: verdict.archive,
+            madeAt: record?.made_at ?? now,
+            now,
+            meta: meta.get(worktree.path) ?? null,
             repo,
             run,
             leftovers: panes.get(worktree.path) ?? new Set(),
@@ -1885,16 +2023,21 @@ const prune = Effect.fn("worktree.prune")(function* (
             registered: opts.registered,
           })
         : { line: `kept ${name} · ${verdict.keep}`, removed: false };
-    state[worktree.path] = { checked_at: now, repo, ...outcome };
-    judged.push({
-      path: worktree.path,
-      removed: outcome.removed,
-      ...(verdict.keep !== undefined
-        ? { keep: verdict.keep }
+    state[worktree.path] = { checked_at: now, repo, line: outcome.line, removed: outcome.removed };
+    const entry: Judged =
+      verdict.keep !== undefined
+        ? { path: worktree.path, removed: outcome.removed, keep: verdict.keep }
         : outcome.removed
-          ? { why: verdict.why }
-          : { keep: pipe_(outcome.line, Str.replace(/^kept [^·]* · /, "")) }),
-    });
+          ? { path: worktree.path, removed: outcome.removed, why: verdict.why }
+          : {
+              path: worktree.path,
+              removed: outcome.removed,
+              keep: pipe_(outcome.line, Str.replace(/^kept [^·]* · /, "")),
+            };
+    if (outcome.archive !== undefined) {
+      entry.archive = outcome.archive;
+    }
+    judged.push(entry);
   }
 
   return { lines: yield* conclude(round), judged };
@@ -1930,7 +2073,181 @@ function reported(state: PruneState, now: number, repo?: string) {
 interface Removal {
   line: string;
   removed: boolean;
+  archive?: string;
 }
+
+const archiveAndVerifyWorktree = Effect.fn("worktree.archiveAndVerifyWorktree")(function* (
+  worktree: Listed & { branch: string },
+  opts: {
+    stateDir: string;
+    repo: string;
+    why: string;
+    madeAt: number;
+    now: number;
+    meta: { readonly runId: string; readonly taskId: string | null } | null;
+    unpushed: number;
+    upstream: string | null;
+    run: Runner<ChildProcessSpawner.ChildProcessSpawner>;
+  },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const slug = slugify(worktree.branch || path.basename(worktree.path)) || "worktree";
+  const isoNow = DateTime.formatIso(DateTime.makeUnsafe(opts.now));
+  const stamp = Str.replaceAll(isoNow, /[:.]/g, "-");
+  const baseDir = path.join(opts.stateDir, WORKTREE_ARCHIVES_DIR, `${slug}-${stamp}`);
+  let archiveDir = baseDir;
+  for (
+    let suffix = 1;
+    yield* fs.exists(archiveDir).pipe(Effect.orElseSucceed(() => false));
+    suffix += 1
+  ) {
+    archiveDir = `${baseDir}-${suffix}`;
+  }
+  const abort = (reason: string) =>
+    fs
+      .remove(archiveDir, { recursive: true, force: true })
+      .pipe(Effect.ignore, Effect.as({ ok: false as const, reason }));
+
+  const created = yield* fs.makeDirectory(archiveDir, { recursive: true }).pipe(Effect.result);
+  if (created._tag === "Failure") {
+    return yield* abort("recovery archive directory could not be created");
+  }
+
+  const headRes = yield* opts.run("git", ["rev-parse", "HEAD"], worktree.path);
+  const headSha = headRes.code === 0 ? Str.trim(headRes.stdout) : null;
+
+  let bundleFile: string | null = null;
+  if (opts.unpushed > 0) {
+    const bundlePath = path.join(archiveDir, "bundle.git");
+    const remotes = opts.upstream === null ? "--remotes" : `--remotes=${opts.upstream}`;
+    const bundled = yield* opts.run(
+      "git",
+      ["bundle", "create", bundlePath, "HEAD", "--not", remotes],
+      worktree.path,
+    );
+    if (bundled.code !== 0) {
+      return yield* abort(
+        `recovery archive bundle failed: ${whatItSaid(bundled) || "git bundle create failed"}`,
+      );
+    }
+    const verified = yield* opts.run("git", ["bundle", "verify", "--", bundlePath], opts.repo);
+    if (verified.code !== 0) {
+      return yield* abort(
+        `recovery archive verification failed: ${whatItSaid(verified) || "git bundle verify failed"}`,
+      );
+    }
+    bundleFile = "bundle.git";
+  }
+
+  let patchFile: string | null = null;
+  const diffRes =
+    headSha !== null
+      ? yield* opts.run("git", ["diff", "HEAD", "--"], worktree.path)
+      : yield* opts.run("git", ["diff", "--"], worktree.path);
+  if (diffRes.code !== 0) {
+    return yield* abort(
+      `recovery archive diff failed: ${whatItSaid(diffRes) || "git diff failed"}`,
+    );
+  }
+  if (diffRes.stdout !== "") {
+    const patchPath = path.join(archiveDir, "working.patch");
+    const wrote = yield* fs.writeFileString(patchPath, diffRes.stdout).pipe(Effect.result);
+    if (wrote._tag === "Failure") {
+      return yield* abort("recovery archive could not write working.patch");
+    }
+    const stat = yield* fs.stat(patchPath).pipe(Effect.option);
+    if (Option.isNone(stat) || Number(stat.value.size) === 0) {
+      return yield* abort("recovery archive verification failed: working.patch is empty");
+    }
+    patchFile = "working.patch";
+  }
+
+  let untrackedFile: string | null = null;
+  const untrackedRes = yield* opts.run(
+    "git",
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    worktree.path,
+  );
+  if (untrackedRes.code !== 0) {
+    return yield* abort(
+      `recovery archive untracked listing failed: ${whatItSaid(untrackedRes) || "git ls-files failed"}`,
+    );
+  }
+  if (untrackedRes.stdout !== "") {
+    const listPath = path.join(archiveDir, ".untracked.list");
+    const tarPath = path.join(archiveDir, "untracked.tar.gz");
+    const wroteList = yield* fs.writeFileString(listPath, untrackedRes.stdout).pipe(Effect.result);
+    if (wroteList._tag === "Failure") {
+      return yield* abort("recovery archive could not write untracked file list");
+    }
+    const tarred = yield* opts.run(
+      "tar",
+      ["-czf", tarPath, "-C", worktree.path, "--null", "-T", listPath],
+      archiveDir,
+    );
+    yield* fs.remove(listPath, { force: true }).pipe(Effect.ignore);
+    if (tarred.code !== 0) {
+      return yield* abort(
+        `recovery archive untracked tar failed: ${whatItSaid(tarred) || "tar failed"}`,
+      );
+    }
+    const verifiedTar = yield* opts.run("tar", ["-tzf", tarPath], archiveDir);
+    if (verifiedTar.code !== 0) {
+      return yield* abort(
+        `recovery archive verification failed: ${whatItSaid(verifiedTar) || "tar verify failed"}`,
+      );
+    }
+    untrackedFile = "untracked.tar.gz";
+  }
+
+  const restoreCommands: Array<string> = [];
+  if (bundleFile !== null) {
+    restoreCommands.push(
+      `git -C ${opts.repo} fetch ${path.join(archiveDir, bundleFile)} HEAD:refs/heads/recovered-${slug}`,
+    );
+  }
+  if (patchFile !== null) {
+    restoreCommands.push(`git apply ${path.join(archiveDir, patchFile)}`);
+  }
+  if (untrackedFile !== null) {
+    restoreCommands.push(`tar -xzf ${path.join(archiveDir, untrackedFile)} -C <target>`);
+  }
+
+  const manifestPath = path.join(archiveDir, "manifest.json");
+  const manifestBody = stringifyJson(
+    {
+      version: 1,
+      repo: opts.repo,
+      worktree_path: worktree.path,
+      branch: worktree.branch,
+      head_sha: headSha,
+      run_id: opts.meta?.runId ?? null,
+      task_id: opts.meta?.taskId ?? null,
+      made_at: DateTime.formatIso(DateTime.makeUnsafe(opts.madeAt)),
+      archived_at: isoNow,
+      reason: opts.why,
+      files: {
+        bundle: bundleFile,
+        working_patch: patchFile,
+        untracked: untrackedFile,
+      },
+      restore_commands: restoreCommands,
+    },
+    2,
+  );
+  const wroteManifest = yield* fs
+    .writeFileString(manifestPath, `${manifestBody}\n`)
+    .pipe(Effect.result);
+  if (wroteManifest._tag === "Failure") {
+    return yield* abort("recovery archive could not write manifest.json");
+  }
+  const readBack = yield* fs.readFileString(manifestPath).pipe(Effect.option);
+  if (Option.isNone(readBack) || Option.isNone(decodeWorktreeArchiveManifest(readBack.value))) {
+    return yield* abort("recovery archive verification failed: manifest.json is invalid");
+  }
+  return { ok: true as const, dir: archiveDir };
+});
 
 const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
   herdr: Herdr,
@@ -1938,6 +2255,11 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
   opts: {
     name: string;
     why: string;
+    abandoned?: boolean;
+    archive?: { readonly unpushed: number; readonly upstream: string | null };
+    madeAt: number;
+    now: number;
+    meta: { readonly runId: string; readonly taskId: string | null } | null;
     repo: string;
     run: Runner<ChildProcessSpawner.ChildProcessSpawner>;
     leftovers: ReadonlySet<string>;
@@ -1951,8 +2273,51 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
     line: `kept ${opts.name} · ${why}`,
     removed: false,
   });
+
+  if (opts.archive !== undefined) {
+    const archived = yield* archiveAndVerifyWorktree(worktree, {
+      stateDir: opts.stateDir,
+      repo: opts.repo,
+      why: opts.why,
+      madeAt: opts.madeAt,
+      now: opts.now,
+      meta: opts.meta,
+      unpushed: opts.archive.unpushed,
+      upstream: opts.archive.upstream,
+      run: opts.run,
+    });
+    if (!archived.ok) {
+      return kept(archived.reason);
+    }
+    const dropped = yield* opts.run(
+      "git",
+      ["worktree", "remove", "--force", "--", worktree.path],
+      opts.repo,
+    );
+    if (dropped.code !== 0) {
+      return kept(whatItSaid(dropped) || "git would not remove it");
+    }
+    const running = yield* endLeftovers(herdr, {
+      at: worktree.path,
+      leftovers: opts.leftovers,
+      agents: opts.agents,
+      stateDir: opts.stateDir,
+      ports: opts.ports,
+      registered: opts.registered,
+    });
+    const agents = running === 0 ? "" : ` · ${running} agent(s) left running`;
+    return {
+      line: `♻ removed ${opts.name} · ${opts.why} (archived to ${archived.dir})${agents}`,
+      removed: true,
+      archive: archived.dir,
+    } satisfies Removal;
+  }
+
   // WARNING: never --force: git's own refusal to drop a dirty or unmerged checkout is the guard.
-  const dropped = yield* opts.run("git", ["worktree", "remove", worktree.path], opts.repo);
+  const removeArgs = opts.abandoned
+    ? ["worktree", "remove", "--", worktree.path]
+    : ["worktree", "remove", worktree.path];
+  const dropped = yield* opts.run("git", removeArgs, opts.repo);
   if (dropped.code !== 0) {
     return kept(whatItSaid(dropped) || "git would not remove it");
   }
@@ -1967,10 +2332,13 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
   });
 
   // WARNING: the checkout is gone, so this is a removal even if its branch stays; a kept entry would be forgotten.
+  const branchArgs = opts.abandoned
+    ? ["branch", "-d", "--", worktree.branch]
+    : ["branch", "-d", worktree.branch];
   const deleted =
     worktree.branch === ""
       ? { code: 0, stdout: "" }
-      : yield* opts.run("git", ["branch", "-d", worktree.branch], opts.repo);
+      : yield* opts.run("git", branchArgs, opts.repo);
   const why =
     deleted.code === 0
       ? opts.why
@@ -2024,6 +2392,7 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
   const judged: Array<Judged> = [];
   const listed = new Set<string>();
   const served = new Set<string>();
+  const hostCwd = opts.hostCwd ?? opts.cwd;
   for (const cwd of new Set([opts.cwd, ...recorded.mine.keys()])) {
     const own = cwd === opts.cwd;
     if (!own && (listed.has(cwd) || !(yield* fs.exists(cwd)))) {
@@ -2045,7 +2414,7 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
     for (const worktree of listing?.worktrees ?? []) {
       listed.add(worktree.path);
     }
-    const round = yield* prune({ ...opts, cwd, recorded, checking, listing });
+    const round = yield* prune({ ...opts, cwd, hostCwd, recorded, checking, listing });
     lines.push(...round.lines);
     judged.push(...Arr.filter(round.judged, (one) => !served.has(one.path)));
   }

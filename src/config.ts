@@ -315,8 +315,11 @@ export function autoCompactWindowAsWritten(value: YamlValue | undefined) {
   return isNumber(value) || isString(value) ? value : stringifyJson(value);
 }
 
+const positiveDaysOf = (value: YamlValue | undefined, fallback: number) =>
+  isNumber(value) && Number.isSafeInteger(value) && value >= 1 ? value : fallback;
+
 const doneDaysOf = (value: YamlValue | undefined) =>
-  isNumber(value) && Number.isSafeInteger(value) && value >= 1 ? value : FALLBACK_DEFAULTS.doneDays;
+  positiveDaysOf(value, FALLBACK_DEFAULTS.doneDays);
 
 const roleModelsOf = (value: YamlValue | undefined) => {
   if (isString(value) && Str.trim(value) !== "") {
@@ -361,6 +364,14 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
       : FALLBACK_DEFAULTS.boardQuietMs,
     doneDays: doneDaysOf(configValue(raw, "board.done_days")),
     idleCloseMs: isNumber(raw.idle_close_ms) ? raw.idle_close_ms : FALLBACK_DEFAULTS.idleCloseMs,
+    worktreeAbandonCleanDays: positiveDaysOf(
+      raw.worktree_abandon_clean_days,
+      FALLBACK_DEFAULTS.worktreeAbandonCleanDays,
+    ),
+    worktreeAbandonDirtyDays: positiveDaysOf(
+      raw.worktree_abandon_dirty_days,
+      FALLBACK_DEFAULTS.worktreeAbandonDirtyDays,
+    ),
     // WARNING: only an explicit false turns it off; keep the !== false test.
     runModel: raw.run_model !== false,
     memoryHold: isNumber(raw.memory_hold) ? raw.memory_hold : FALLBACK_DEFAULTS.memoryHold,

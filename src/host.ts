@@ -221,6 +221,7 @@ import {
   runCheckoutsSweeper,
   buildCachesSweeper,
   clusterMessagesSweeper,
+  registeredAgentsSweeper,
   retentionSweeper,
   usageLedgerSweeper,
   runnersSweeper,
@@ -234,6 +235,7 @@ import {
   judge,
   sweepAsked,
   sweepingWith,
+  worktreeArchivesSweeper,
   worktreesSweeper,
 } from "./cleanup";
 import type { FinishedSince, IdleSince, SweptBy } from "./cleanup";
@@ -2745,8 +2747,21 @@ const hostBoard = (dir: string) =>
         const herds = yield* liveHerds(herdr, env);
         const sessions = Arr.map(herds, (session) => session.herdr);
         const all = yield* board.runs;
+        const archived = yield* CardRows.use((rows) => rows.archive).pipe(
+          Effect.orElseSucceed(() => new Map()),
+          Effect.provideContext(bun),
+        );
         const tasks = yield* listTasks;
         const views = yield* board.views(herds).pipe(Effect.option);
+        const defaults = yield* loadDefaults(env.userDir).pipe(Effect.option);
+        const abandonCleanMs = Option.map(
+          defaults,
+          (d) => d.worktreeAbandonCleanDays * 24 * 60 * 60_000,
+        );
+        const abandonDirtyMs = Option.map(
+          defaults,
+          (d) => d.worktreeAbandonDirtyDays * 24 * 60 * 60_000,
+        );
         return [
           idleAgentsSweeper({
             stateDir: env.stateDir,
@@ -2755,10 +2770,10 @@ const hostBoard = (dir: string) =>
             idle,
             finishedSince,
             // WARNING: A config that cannot be read closes nothing.
-            idleCloseMs: yield* loadDefaults(env.userDir).pipe(
-              Effect.map((defaults) => defaults.idleCloseMs),
-              Effect.orElseSucceed(() => 0),
-            ),
+            idleCloseMs: Option.match(defaults, {
+              onNone: () => 0,
+              onSome: (d) => d.idleCloseMs,
+            }),
           }),
           worktreesSweeper({
             herdr,
@@ -2766,6 +2781,8 @@ const hostBoard = (dir: string) =>
             runs: all,
             registered: yield* registeredForRuns(Arr.map(all, (run) => run.id)),
             cwd: env.cwd,
+            abandonCleanMs: Option.getOrUndefined(abandonCleanMs),
+            abandonDirtyMs: Option.getOrUndefined(abandonDirtyMs),
             settling: settlingOf({
               stateDir: env.stateDir,
               runs: all,
@@ -2776,6 +2793,7 @@ const hostBoard = (dir: string) =>
             kept,
             bypassCache: freshKept,
           }),
+          worktreeArchivesSweeper(env.stateDir),
           generationsSweeper(generationsDir()),
           stateSweeper(env.stateDir, new Set(Arr.map(all, (run) => run.id))),
           uploadsSweeper(env.stateDir),
@@ -2783,6 +2801,11 @@ const hostBoard = (dir: string) =>
           runnersSweeper(`${env.stateDir}/runners`, BUILD),
           runnersSweeper(`${collieCache()}/runners`, BUILD),
           checksSweeper(checks),
+          registeredAgentsSweeper({
+            runs: all,
+            sessions,
+            archived,
+          }),
           agentLeftoversSweeper({
             stateDir: env.stateDir,
             runs: all,

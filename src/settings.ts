@@ -52,6 +52,8 @@ export interface Defaults {
   boardQuietMs: number;
   doneDays: number;
   idleCloseMs: number;
+  worktreeAbandonCleanDays: number;
+  worktreeAbandonDirtyDays: number;
   runModel: boolean;
   memoryHold: number;
   cpuHold: number | "off";
@@ -83,6 +85,8 @@ export const FALLBACK_DEFAULTS: Defaults = {
   boardQuietMs: 5 * 60 * 1000,
   doneDays: 1,
   idleCloseMs: 60 * 60 * 1000,
+  worktreeAbandonCleanDays: 14,
+  worktreeAbandonDirtyDays: 30,
   runModel: true,
   memoryHold: 10,
   cpuHold: 1.5,

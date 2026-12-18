@@ -101,6 +101,8 @@ const coreAnswers = Effect.fn("Doctor.coreAnswers")(function* (env: PluginEnv) {
   });
 });
 
+const HERDR_ONE_SAMPLE = 5;
+
 const onHerdrOne = Effect.fn("Doctor.onHerdrOne")(function* (env: PluginEnv) {
   const registered = (yield* anyRuns(env))
     ? yield* Effect.result(hostRegistered(env))
@@ -115,11 +117,14 @@ const onHerdrOne = Effect.fn("Doctor.onHerdrOne")(function* (env: PluginEnv) {
   if (left.length === 0) {
     return passed("nothing on this Machine is registered on Herdr 1");
   }
+  const shown = Arr.map(
+    Arr.take(left, HERDR_ONE_SAMPLE),
+    (entry) => `${entry.agent} (run ${entry.runId})`,
+  );
+  const more = left.length - shown.length;
+  const listed = more > 0 ? `${Arr.join(shown, ", ")}, …and ${more} more` : Arr.join(shown, ", ");
   return noted(
-    `registered on Herdr 1, which Collie no longer reaches: ${Arr.join(
-      Arr.map(left, (entry) => `${entry.agent} (run ${entry.runId})`),
-      ", ",
-    )}`,
+    `registered on Herdr 1, which Collie no longer reaches: ${listed}`,
     "collie run resume <run> starts its agents again on core",
   );
 });
