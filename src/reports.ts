@@ -20,6 +20,7 @@ import { Artefacts } from "./artefacts";
 import { factsOfView } from "./runs";
 import { nextLinked } from "./syncers/peers";
 import { closeAgainAfter } from "./syncers/reports";
+import { catchNonInterrupt } from "./syncers/rounds";
 import { logsOwed, newsOwed, offerLogsOwed, offerOwed } from "./manager-forward";
 
 export const reportsLayer = (opts: {
@@ -219,7 +220,7 @@ export const reportsLayer = (opts: {
               }
               return sweep;
             }).pipe(
-              Effect.catchCause((cause) => Effect.logWarning("a reports sweep failed", cause)),
+              catchNonInterrupt((cause) => Effect.logWarning("a reports sweep failed", cause)),
             ),
         ),
       );

@@ -1,7 +1,7 @@
 import { Effect, Schedule, Stream } from "effect";
 import type { Duration } from "effect";
 import { syncer } from "../costs";
-import { lookAgainAfter } from "./rounds";
+import { catchNonInterrupt, lookAgainAfter } from "./rounds";
 
 export const everyOnGit = <E, R>(
   spaced: Duration.Input,
@@ -12,7 +12,7 @@ export const everyOnGit = <E, R>(
     Effect.andThen(
       opts.waitFirst === true ? Effect.sleep(spaced) : Effect.void,
       round.pipe(
-        Effect.catchCause((cause) => Effect.logWarning("a Git round failed", cause)),
+        catchNonInterrupt((cause) => Effect.logWarning("a Git round failed", cause)),
         Effect.repeat(Schedule.spaced(spaced)),
       ),
     ),

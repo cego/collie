@@ -1,5 +1,17 @@
-import { Duration, Effect, Schedule } from "effect";
+import * as Arr from "effect/Array";
+import { Cause, Duration, Effect, Schedule } from "effect";
 import { syncer } from "../costs";
+
+export const catchNonInterrupt =
+  <E, B, E2, R2>(f: (cause: Cause.Cause<E>) => Effect.Effect<B, E2, R2>) =>
+  <A, R>(self: Effect.Effect<A, E, R>) =>
+    Effect.catchCause(self, (cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.failCause(
+            Cause.fromReasons<never>(Arr.filter(cause.reasons, Cause.isInterruptReason)),
+          )
+        : f(cause),
+    );
 
 const spacedTill = (every: Duration.Input, deadline: number | undefined) =>
   deadline === undefined

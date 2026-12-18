@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause";
+import { catchNonInterrupt } from "./syncers/rounds";
 
 import * as Rec from "effect/Record";
 import * as Arr from "effect/Array";
@@ -1226,7 +1227,7 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
     );
     yield* syncHeldDefinitions;
   }).pipe(
-    Effect.catchCause((cause) =>
+    catchNonInterrupt((cause) =>
       Effect.logWarning("could not offer shared settings and definitions", cause),
     ),
     Effect.provideContext(services),

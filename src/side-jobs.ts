@@ -33,6 +33,7 @@ import { recordWatchEvent } from "./watch-journal";
 import type { ReleaseClaimRow, StoreApi, WatchRow } from "./store";
 import { shell } from "./mr";
 import { append as appendNews, newsPath, read as readNews, retired, supersede } from "./news";
+import { catchNonInterrupt } from "./syncers/rounds";
 import { ENVIRONMENT_NEWS_PREFIX, recordHostConnectionNews } from "./environment-news";
 import { openFindings } from "./output";
 import type { Finding } from "./output";
@@ -134,7 +135,7 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
       run: event.run,
       text: event.text,
       significance: event.significance,
-    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    }).pipe(catchNonInterrupt(() => Effect.succeed(null)));
     if (queued !== null) {
       yield* remember(dir, event.key, yield* nowIso);
     }
@@ -346,7 +347,7 @@ export const gitSync = <E, R>(
       if (took >= GIT_SLOW_MS) {
         yield* Effect.logWarning(`git sync read ${due.size} branches in ${took} ms`);
       }
-    }).pipe(Effect.catchCause((cause) => Effect.logWarning("a Git sync round failed", cause)));
+    }).pipe(catchNonInterrupt((cause) => Effect.logWarning("a Git sync round failed", cause)));
   return Effect.flatMap(Branches, (branches) =>
     Stream.mergeAll(
       [
@@ -394,7 +395,7 @@ const keepRound = (env: PluginEnv, herdr: Herdr) =>
     }
     return true;
   }).pipe(
-    Effect.catchCause((cause) =>
+    catchNonInterrupt((cause) =>
       Effect.logWarning("could not keep the chat terminal", cause).pipe(Effect.as(false)),
     ),
   );
@@ -656,7 +657,7 @@ export const autoReleaseOver = (
               },
             });
           }).pipe(
-            Effect.catchCause((cause) =>
+            catchNonInterrupt((cause) =>
               Effect.logWarning("could not recover pending automatic release", cause).pipe(
                 Effect.as(null),
               ),
@@ -845,7 +846,7 @@ export const autoReleaseOver = (
       }
     }).pipe(
       Effect.provideContext(hosted),
-      Effect.catchCause((cause) => Effect.logWarning("could not start automatic release", cause)),
+      catchNonInterrupt((cause) => Effect.logWarning("could not start automatic release", cause)),
     );
   return autoRelease;
 };
@@ -920,7 +921,7 @@ export const mergeWatch = <E, R>(opts: {
         // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
         const still = Effect.filter(read, (row) => opts.watches.still(row.run, row.name));
         return Effect.flatMap(still, (rows) => settle(rows, new Map([[id, answer]]))).pipe(
-          Effect.catchCause((cause) => Effect.logWarning("could not judge a Watch", cause)),
+          catchNonInterrupt((cause) => Effect.logWarning("could not judge a Watch", cause)),
           Effect.provideContext(context),
         );
       },
@@ -938,9 +939,9 @@ export const mergeWatch = <E, R>(opts: {
       requested: opts.requested,
       intake: opts.intake,
     }).pipe(
-      Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
+      catchNonInterrupt((cause) => Effect.logWarning("could not list review requests", cause)),
     );
-  }).pipe(Effect.catchCause((cause) => Effect.logWarning("a side job's round failed", cause)));
+  }).pipe(catchNonInterrupt((cause) => Effect.logWarning("a side job's round failed", cause)));
   const woken = Stream.merge(
     opts.nudges ?? Stream.never,
     Stream.filter(opts.moved ?? Stream.never, () => (opts.nudged?.size ?? 0) > 0),
@@ -992,7 +993,7 @@ export const sideJobs = <E, R>(opts: {
             yield* news(env, yield* herds, runs, views, finishedTold);
             yield* keepDiffs(runs, kept);
           }).pipe(
-            Effect.catchCause((cause) => Effect.logWarning("a side job's round failed", cause)),
+            catchNonInterrupt((cause) => Effect.logWarning("a side job's round failed", cause)),
           ),
         ),
         sweepEvery(env.stateDir, opts.sweepers),
