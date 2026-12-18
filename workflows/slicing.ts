@@ -1290,22 +1290,39 @@ export const slicePath = (ask: {
       readings += 1;
       return Activity.make({
         name: `tickets.${readings}`,
-        success: Schema.Array(SliceSchema),
-        execute: orderedTicketsOf(
-          source.value,
-          place.options.repo ?? "",
-          place.options.change ?? "",
-        ),
+        success: Schema.Struct({
+          plan: Schema.String,
+          tickets: Schema.Array(SliceSchema),
+        }),
+        execute: Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const own = `${place.dir}/plan`;
+          const dir =
+            source.kind === "plan-dir" &&
+            (yield* fs.exists(`${own}/issues`).pipe(Effect.orElseSucceed(() => false)))
+              ? own
+              : source.value;
+          const rows = yield* orderedTicketsOf(
+            dir,
+            place.options.repo ?? "",
+            place.options.change ?? "",
+          );
+          return { plan: dir, tickets: rows };
+        }),
       }).pipe(
-        Effect.map((rows) =>
-          Arr.map(rows, (row) => {
+        Effect.map(({ plan, tickets: rows }) => {
+          if (plan !== source.value) {
+            source = { ...source, value: plan };
+            told = { ...told, inputs: { ...told.inputs, plan } };
+          }
+          return Arr.map(rows, (row) => {
             const slice: Slice = {
               ...row,
               domain: row.domain ?? null,
             };
             return slice;
-          }),
-        ),
+          });
+        }),
       );
     });
 

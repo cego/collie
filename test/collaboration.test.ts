@@ -4,10 +4,11 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { Deferred, Duration, Effect, Fiber, Layer, Queue, Stream } from "effect";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { runRecordsLayer } from "../src/run-records";
-import { storeLayer } from "../src/store";
+import { migrate, storeLayer } from "../src/store";
 import { TaskContext, appendEvent, editSpec, taskContextLayer } from "../src/task-context";
 import {
   DeliveryPhase,
@@ -1958,6 +1959,324 @@ test("taskRoom merges incremental seq > lastSeq deltas across Threads, Decisions
         const page3 = yield* collab.taskRoom({ task, lastSeq: page2.lastSeq });
         expect(page3.entries).toHaveLength(0);
         expect(page3.lastSeq).toBe(page2.lastSeq);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("notify with existing thread refuses cross-Project writes and deliveries", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const layer = makeTestLayer(deliveries);
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const opened = yield* collab.ask(
+          {
+            to: "task",
+            question: "Project B question",
+            task: "task-proj-b",
+            project: "project-b",
+            waitSeconds: 0,
+          },
+          {
+            request: "xp-ask-b",
+            actor: { origin: "agent", name: "agent-b", run: "run-b", agent: "agent-b" },
+          },
+        );
+        const beforeCount = deliveries.length;
+        const refused = yield* collab
+          .notify(
+            {
+              to: "task",
+              message: "Unauthorized cross-project note",
+              thread: opened.thread,
+              project: "project-a",
+            },
+            {
+              request: "xp-notify-a-to-b",
+              actor: { origin: "agent", name: "agent-a", run: "run-a", agent: "agent-a" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(refused._tag).toBe("ThreadCrossProject");
+        yield* collab.flushNotifications;
+        expect(deliveries.length).toBe(beforeCount);
+        const roomB = yield* collab.taskRoom({ task: "task-proj-b", lastSeq: 0 });
+        expect(
+          Arr.some(
+            roomB.entries,
+            (e) =>
+              e._tag === "ThreadMessage" &&
+              Str.includes("Unauthorized cross-project note")(e.message.body),
+          ),
+        ).toBe(false);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("reply idempotency rejects changed answer prefix, decision, or spec_revision and does not leak human Decision id", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const layer = makeTestLayer(deliveries, {
+        deliver: (opts) =>
+          Effect.succeed({
+            delivered: true,
+            resolvedTarget: opts.target,
+            decision: "human-dec-99",
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const task = "task-idem-reply";
+        const ask1 = yield* collab.ask(
+          {
+            to: "human",
+            question: "Should we proceed?",
+            task,
+            waitSeconds: 0,
+          },
+          {
+            request: "idem-ask-1",
+            actor: { origin: "agent", name: "builder", run: "run-1", agent: "builder" },
+          },
+        );
+        const first = yield* collab.reply(
+          {
+            thread: ask1.thread,
+            answer: "Yes\n\nbecause tests are green",
+          },
+          {
+            request: "idem-reply-1",
+            actor: { origin: "cli", name: "human", run: null, agent: null },
+          },
+        );
+        expect(first.decision).toBeUndefined();
+
+        const exactRetry = yield* collab.reply(
+          {
+            thread: ask1.thread,
+            answer: "Yes\n\nbecause tests are green",
+          },
+          {
+            request: "idem-reply-1",
+            actor: { origin: "cli", name: "human", run: null, agent: null },
+          },
+        );
+        expect(exactRetry.decision).toBeUndefined();
+
+        const prefixConflict = yield* collab
+          .reply(
+            {
+              thread: ask1.thread,
+              answer: "Yes",
+            },
+            {
+              request: "idem-reply-1",
+              actor: { origin: "cli", name: "human", run: null, agent: null },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(prefixConflict._tag).toBe("ThreadConflict");
+
+        const addedDecisionConflict = yield* collab
+          .reply(
+            {
+              thread: ask1.thread,
+              answer: "Yes\n\nbecause tests are green",
+              decision: "Added decision on retry",
+            },
+            {
+              request: "idem-reply-1",
+              actor: { origin: "cli", name: "human", run: null, agent: null },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(addedDecisionConflict._tag).toBe("ThreadConflict");
+
+        const addedSpecConflict = yield* collab
+          .reply(
+            {
+              thread: ask1.thread,
+              answer: "Yes\n\nbecause tests are green",
+              spec_revision: {
+                text: "# Spec\n\n### 01: One\n- [ ] Do it",
+                rationale: "Retry spec",
+              },
+            },
+            {
+              request: "idem-reply-1",
+              actor: { origin: "cli", name: "human", run: null, agent: null },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(addedSpecConflict._tag).toBe("ThreadConflict");
+
+        const ask2 = yield* collab.ask(
+          {
+            to: "task",
+            question: "Amend spec?",
+            task,
+            waitSeconds: 0,
+          },
+          {
+            request: "idem-ask-2",
+            actor: { origin: "agent", name: "builder", run: "run-1", agent: "builder" },
+          },
+        );
+        const specReply = yield* collab.reply(
+          {
+            thread: ask2.thread,
+            answer: "Amended",
+            decision: "Use spec v1",
+            spec_revision: {
+              text: "# Spec\n\n### 01: One\n- [ ] Do it",
+              expected: 0,
+              rationale: "Initial",
+            },
+          },
+          {
+            request: "idem-reply-2",
+            actor: { origin: "cli", name: "human", run: null, agent: null },
+          },
+        );
+        expect(specReply.decision).toBeString();
+        expect(specReply.specRevision).toBe(1);
+
+        const changedDecisionConflict = yield* collab
+          .reply(
+            {
+              thread: ask2.thread,
+              answer: "Amended",
+              decision: "Different decision text",
+              spec_revision: {
+                text: "# Spec\n\n### 01: One\n- [ ] Do it",
+                expected: 0,
+                rationale: "Initial",
+              },
+            },
+            {
+              request: "idem-reply-2",
+              actor: { origin: "cli", name: "human", run: null, agent: null },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(changedDecisionConflict._tag).toBe("ThreadConflict");
+
+        const changedSpecConflict = yield* collab
+          .reply(
+            {
+              thread: ask2.thread,
+              answer: "Amended",
+              decision: "Use spec v1",
+              spec_revision: {
+                text: "# Spec\n\n### 01: Changed\n- [ ] Do something else",
+                expected: 0,
+                rationale: "Initial",
+              },
+            },
+            {
+              request: "idem-reply-2",
+              actor: { origin: "cli", name: "human", run: null, agent: null },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(changedSpecConflict._tag).toBe("ThreadConflict");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("migration 70_collaboration_task_room backfills pre-existing Decisions, Spec revisions, Run milestones, and Thread messages", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const base = Layer.mergeAll(storeLayer(undefined), runRecordsLayer, taskContextLayer).pipe(
+        Layer.provideMerge(sqlite),
+        Layer.provide(Reactivity.layer),
+      );
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) => Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(Layer.provideMerge(base));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const collab = yield* Collaboration;
+        const task = "task-backfill";
+        const seededSpec = yield* editSpec({
+          task,
+          text: "# Spec\n\n## Tickets\n\n### 01: One\n**Repo:** .\n**Domain:** backend\n- [ ] Do it",
+          expected: 0,
+          rationale: "Seed",
+          actor: "human",
+          at: "2026-12-18T10:00:00.000Z",
+        });
+        expect(seededSpec).not.toBeNull();
+        yield* sql`DELETE FROM collie_task_room_events`;
+        yield* sql`
+          INSERT INTO collie_task_posts (task, seq, id, at, record)
+          VALUES (
+            ${task},
+            1,
+            ${"post-dec-1"},
+            ${"2026-12-18T10:01:00.000Z"},
+            ${'{"task":"task-backfill","seq":1,"id":"post-dec-1","kind":"decision","at":"2026-12-18T10:01:00.000Z","actor":{"by":"human","kind":"human"},"text":"Pre-migration decision","source":{"kind":"decision","run":null,"agent":null,"machine":null,"revision":1,"decision":"post-dec-1","report":null,"ref":null},"about":[],"question":false}'}
+          )
+        `;
+        yield* sql`
+          INSERT INTO collie_task_posts (task, seq, id, at, record)
+          VALUES (
+            ${task},
+            2,
+            ${"post-run-1"},
+            ${"2026-12-18T10:02:00.000Z"},
+            ${'{"task":"task-backfill","seq":2,"id":"post-run-1","kind":"run_started","at":"2026-12-18T10:02:00.000Z","actor":{"by":"host","kind":"host"},"text":"Run run-old started","source":{"kind":"run","run":"run-old","agent":null,"machine":null,"revision":null,"decision":null,"report":null,"ref":null},"about":[],"question":false}'}
+          )
+        `;
+        yield* sql`
+          INSERT INTO collie_task_posts (task, seq, id, at, record)
+          VALUES (
+            ${task},
+            3,
+            ${"post-note-1"},
+            ${"2026-12-18T10:03:00.000Z"},
+            ${'{"task":"task-backfill","seq":3,"id":"post-note-1","kind":"note","at":"2026-12-18T10:03:00.000Z","actor":{"by":"human","kind":"human"},"text":"Plain note","source":{"kind":"note","run":null,"agent":null,"machine":null,"revision":null,"decision":null,"report":null,"ref":null},"about":[],"question":false}'}
+          )
+        `;
+        yield* sql`
+          INSERT INTO collie_threads (
+            id, task, project, subject, status, delivery_state, owner,
+            owner_rung, owner_agent, reminded_turn, decision, grant_kind,
+            requester_origin, requester_name, requester_run, requester_agent,
+            waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+            created_at, updated_at
+          ) VALUES (
+            ${"thr-pre-1"}, ${task}, ${"proj-1"}, ${"Old question"}, ${"open"}, ${"delivered"},
+            ${"task"}, ${"task"}, ${null}, ${0}, ${null}, ${null},
+            ${"agent"}, ${"builder"}, ${"run-old"}, ${"builder"},
+            ${null}, ${null}, ${1}, ${0}, ${1},
+            ${"2026-12-18T10:04:00.000Z"}, ${"2026-12-18T10:04:00.000Z"}
+          )
+        `;
+        yield* sql`
+          INSERT INTO collie_thread_messages (
+            seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+            to_target, body, request, decision, spec_revision, at
+          ) VALUES (
+            1, ${"thr-pre-1"}, 1, ${"ask"}, ${"agent"}, ${"builder"}, ${"run-old"}, ${"builder"},
+            ${"task"}, ${"Pre-migration question"}, ${"pre-req-1"}, ${null}, ${null}, ${"2026-12-18T10:04:00.000Z"}
+          )
+        `;
+
+        yield* sql`DELETE FROM collie_migrations WHERE migration_id = 70`;
+        yield* migrate(undefined);
+
+        const room = yield* collab.taskRoom({ task, lastSeq: 0 });
+        expect(Arr.map(room.entries, (e) => e._tag)).toEqual([
+          "SpecRevision",
+          "Decision",
+          "RunMilestone",
+          "ThreadMessage",
+        ]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));

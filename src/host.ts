@@ -488,6 +488,7 @@ import {
 } from "./launches";
 import { readCheckpoints } from "./cards";
 import { planDirOf } from "./run-detail";
+import { workSourceOf } from "./strategies";
 import { syncPlanDirTickets } from "./task-hand-over";
 import type { TaskSpec } from "./task-context";
 import { factsOfView, newestFirst, settled } from "./runs";
@@ -4735,25 +4736,26 @@ export const frontDoorHandlers = (
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
           const liveRuns = Arr.filter(yield* hostStore.live, (one) => one.task === task);
-          const syncedDirs = new Set<string>();
           for (const one of liveRuns) {
             const view = yield* registry.view(one.run);
             if (view === null || terminalStatus(view.status)) {
               continue;
             }
-            const planDir = yield* planDirOf(factsOfView(env.stateDir, view)).pipe(
-              Effect.orElseSucceed(() => null),
-            );
-            if (planDir === null || syncedDirs.has(planDir)) {
+            const facts = factsOfView(env.stateDir, view);
+            if (workSourceOf(facts.settled) === null) {
+              continue;
+            }
+            const sourcePlanDir = yield* planDirOf(facts).pipe(Effect.orElseSucceed(() => null));
+            if (sourcePlanDir === null) {
               continue;
             }
             const hasIssues = yield* fs
-              .exists(path.join(planDir, "issues"))
+              .exists(path.join(sourcePlanDir, "issues"))
               .pipe(Effect.orElseSucceed(() => false));
             if (!hasIssues) {
               continue;
             }
-            syncedDirs.add(planDir);
+            const ownPlanDir = path.join(runDir(env.stateDir, one.run), "plan");
             const checkpoints = yield* readCheckpoints(runDir(env.stateDir, one.run)).pipe(
               Effect.orElseSucceed(() => []),
             );
@@ -4764,7 +4766,12 @@ export const frontDoorHandlers = (
                 /^\d+/.test(l.operation) ? Result.succeed(l.operation) : Result.failVoid,
               ),
             ]);
-            yield* syncPlanDirTickets(planDir, spec, started).pipe(Effect.ignore);
+            yield* syncPlanDirTickets(
+              ownPlanDir,
+              spec,
+              started,
+              sourcePlanDir !== ownPlanDir ? sourcePlanDir : undefined,
+            ).pipe(Effect.ignore);
           }
         }).pipe(Effect.provideContext(hosted), Effect.provideContext(platform));
       const collaboration = Context.get(
@@ -6836,7 +6843,7 @@ export const frontDoorHandlers = (
               } else if (callerTask !== null) {
                 task = callerTask;
               }
-              if (project === undefined && callerProject !== "") {
+              if (project === undefined) {
                 project = callerProject;
               }
             } else if (project === undefined && task !== undefined) {
@@ -6942,7 +6949,7 @@ export const frontDoorHandlers = (
               } else if (callerTask !== null) {
                 task = callerTask;
               }
-              if (project === undefined && callerProject !== "") {
+              if (project === undefined) {
                 project = callerProject;
               }
             } else if (project === undefined && task !== undefined) {

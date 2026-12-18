@@ -4489,8 +4489,7 @@ human-only grants (`merge_default`, `release`, `stage`) restricted to human appr
 (or MCP `decision`) atomically records a durable Task Decision in the same SQLite transaction and
 links its id on the Thread message. Passing `--spec-file` / `--spec-expected` / `--spec-rationale`
 (or MCP `spec_revision`) validates and persists the new Task Spec revision, embeds the `compareSpecs`
-diff summary in the delivered reply, and re-syncs unread upcoming tickets on any live Run of that
-Task without mutating already-started tickets. Answering a `thread:*` Collie Decision via
+diff summary in the delivered reply, and re-syncs unread upcoming tickets into each live Implement Run's own `plan/` directory without mutating already-started tickets or the Task's frozen `plans/<revision>` folder. Answering a `thread:*` Collie Decision via
 `collie run answer` settles its linked Thread the same way.
 
 `collie notify` appends a non-blocking notification to an existing Thread or Task Room and enqueues

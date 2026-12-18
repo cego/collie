@@ -32,6 +32,7 @@ import {
   MAX_THREAD_TURNS,
   THREAD_WAIT,
   ThreadConflict,
+  ThreadCrossProject,
   ThreadGrantLocked,
   ThreadInvalidInput,
   ThreadMessageKind,
@@ -60,7 +61,6 @@ import type {
   TaskRoomInput,
   TaskRoomResult,
   ThreadActor,
-  ThreadCrossProject,
   ThreadEvent,
   ThreadMessage,
   ThreadRecord,
@@ -1260,10 +1260,75 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     LIMIT 1
                   `;
                   if (prior[0] !== undefined) {
+                    const priorDecisionRows =
+                      prior[0].decision !== null && existing.task !== null
+                        ? yield* sql<{ readonly record: string }>`
+                            SELECT record
+                            FROM collie_task_posts
+                            WHERE task = ${existing.task} AND id = ${prior[0].decision}
+                            LIMIT 1
+                          `
+                        : [];
+                    const priorDecisionPost =
+                      priorDecisionRows[0] === undefined
+                        ? null
+                        : Option.getOrNull(decodeTaskPost(priorDecisionRows[0].record));
+                    const sameDecision =
+                      decisionDraft === null
+                        ? priorDecisionPost === null
+                        : priorDecisionPost !== null &&
+                          priorDecisionPost.text === decisionDraft.text &&
+                          Arr.join(priorDecisionPost.about, "\0") ===
+                            Arr.join(decisionDraft.about, "\0");
+                    let sameSpec = false;
+                    let sameBody = false;
+                    let priorDiff: SpecDiffSummary | null = null;
+                    if (specDraft === null) {
+                      sameSpec = prior[0].spec_revision === null;
+                      sameBody = prior[0].body === answer;
+                    } else if (prior[0].spec_revision !== null && existing.task !== null) {
+                      const priorSpecRows = yield* sql<{ readonly record: string }>`
+                        SELECT record
+                        FROM collie_task_specs
+                        WHERE task = ${existing.task} AND revision = ${prior[0].spec_revision}
+                        LIMIT 1
+                      `;
+                      const priorSpec =
+                        priorSpecRows[0] === undefined
+                          ? null
+                          : Option.getOrNull(decodeTaskSpec(priorSpecRows[0].record));
+                      if (
+                        priorSpec !== null &&
+                        priorSpec.text === specDraft.text &&
+                        priorSpec.rationale === specDraft.rationale
+                      ) {
+                        const prevRev = prior[0].spec_revision - 1;
+                        const prevSpecRows =
+                          prevRev > 0
+                            ? yield* sql<{ readonly record: string }>`
+                                SELECT record
+                                FROM collie_task_specs
+                                WHERE task = ${existing.task} AND revision = ${prevRev}
+                                LIMIT 1
+                              `
+                            : [];
+                        const prevSpec =
+                          prevSpecRows[0] === undefined
+                            ? null
+                            : Option.getOrNull(decodeTaskSpec(prevSpecRows[0].record));
+                        priorDiff = summarizeSpecDiff(
+                          compareSpecs(prevSpec ?? emptySpecRevision(existing.task), priorSpec),
+                        );
+                        sameSpec = true;
+                        sameBody = prior[0].body === `${answer}\n\n${priorDiff.summary}`;
+                      }
+                    }
                     const sameArgs =
                       prior[0].kind === "reply" &&
                       sameActor(prior[0], ctx.actor) &&
-                      (prior[0].body === answer || Str.startsWith(`${answer}\n\n`)(prior[0].body));
+                      sameBody &&
+                      sameDecision &&
+                      sameSpec;
                     if (!sameArgs) {
                       return {
                         _tag: "conflict" as const,
@@ -1272,16 +1337,15 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     }
                     const noSpec: TaskSpec | null = null;
                     const noComparison: SpecComparison | null = null;
-                    const noDiff: SpecDiffSummary | null = null;
                     return {
                       _tag: "ok" as const,
                       duplicate: true,
                       previousWaitingRun: existing.waitingRun,
                       previousWaitingAgent: existing.waitingAgent,
-                      recordedDecision: prior[0].decision,
+                      recordedDecision: priorDecisionPost?.id ?? null,
                       recordedSpec: noSpec,
                       specComparison: noComparison,
-                      specDiff: noDiff,
+                      specDiff: priorDiff,
                       recordedSpecRevision: prior[0].spec_revision,
                       thread: existing,
                       message: toThreadMessage(prior[0]),
@@ -2180,6 +2244,16 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   if (existing === null) {
                     return { _tag: "not_found" as const, thread: suppliedThread };
                   }
+                  const callerProject = Str.trim(input.project ?? "");
+                  if (input.project !== undefined && existing.project !== callerProject) {
+                    return {
+                      _tag: "cross_project" as const,
+                      fromProject: callerProject || "unsorted",
+                      targetProject: existing.project || "unsorted",
+                      target: to,
+                      reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot notify Thread "${suppliedThread}" in Project "${existing.project || "unsorted"}".`,
+                    };
+                  }
                   const prior = yield* sql<RawMessageRow>`
                     SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
                            to_target, body, request, decision, spec_revision, at
@@ -2249,6 +2323,14 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
 
             if (recorded._tag === "not_found") {
               return yield* new ThreadNotFound({ thread: recorded.thread });
+            }
+            if (recorded._tag === "cross_project") {
+              return yield* new ThreadCrossProject({
+                fromProject: recorded.fromProject,
+                targetProject: recorded.targetProject,
+                target: recorded.target,
+                reason: recorded.reason,
+              });
             }
             if (recorded._tag === "conflict") {
               return yield* new ThreadConflict({

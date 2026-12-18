@@ -1209,15 +1209,24 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
         yield* core.report(builder.agent, "idle");
         yield* core.report(advisor.agent, "idle");
 
-        const planDir = path.join(world.state, "runs", builder.runId, "plan");
-        const issuesDir = path.join(planDir, "issues");
-        yield* fs.makeDirectory(issuesDir, { recursive: true });
+        const nonImplPlanDir = path.join(world.state, "runs", builder.runId, "plan");
+        const nonImplIssuesDir = path.join(nonImplPlanDir, "issues");
+        yield* fs.makeDirectory(nonImplIssuesDir, { recursive: true });
+        const draftTicketContent = "# 01: Draft plan ticket\n\nMUST STAY UNTOUCHED\n";
+        yield* fs.writeFileString(
+          path.join(nonImplIssuesDir, "01-draft-plan.md"),
+          draftTicketContent,
+        );
+
         const specV1 = Arr.join(
           [
             "# Slice 3 Plan",
             "",
             "## Objective",
             "Ship widgets.",
+            "",
+            "## Done when",
+            "Widgets ship cleanly.",
             "",
             "## Tickets",
             "",
@@ -1238,23 +1247,6 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
           ],
           "\n",
         );
-        const ticket01Original = "# 01: Core widget\n\nORIGINAL STARTED CONTENT\n";
-        yield* fs.writeFileString(path.join(planDir, "SPEC.md"), specV1);
-        yield* fs.writeFileString(path.join(issuesDir, "01-core-widget.md"), ticket01Original);
-        yield* fs.writeFileString(
-          path.join(issuesDir, "02-widget-api.md"),
-          "# 02: Widget API\n\nOld API\n",
-        );
-        yield* fs.writeFileString(
-          path.join(issuesDir, "03-legacy-xml.md"),
-          "# 03: Legacy XML\n\nOld XML\n",
-        );
-        yield* writeCheckpoint(path.join(world.state, "runs", builder.runId), {
-          ticket: "01-core-widget.md",
-          status: "started",
-          claims: [],
-          at: "2026-12-18T17:00:00.000Z",
-        }).pipe(Effect.provide(recordsAt(world.state)));
 
         const door = yield* frontDoor(socketOf(world.state));
         yield* door.declare({ frontDoor: "cli-tty" });
@@ -1283,6 +1275,45 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
           request: "s3-seed-spec",
         });
         expect(seeded.specRevision).toBe(1);
+
+        const [handed] = yield* door.act({
+          actions: [
+            {
+              kind: "task_start",
+              task,
+              revision: 1,
+              workspace: world.project,
+            },
+          ],
+          request: "s3-hand-over-1",
+        });
+        expect(handed?.state).toBe("applied");
+        const implRunId = yield* until(
+          () =>
+            Effect.map(door.boardFresh(), (msg) =>
+              msg._tag === "Snapshot"
+                ? (Option.getOrUndefined(Arr.findFirst(msg.tasks, (t) => t.id === task))?.handOver
+                    ?.started ?? undefined)
+                : undefined,
+            ),
+          (id) => id !== undefined,
+        );
+        expect(implRunId).toBeString();
+        const frozenPlanDir = path.join(world.state, "task-chats", task, "plans", "1");
+        const frozenSpecBefore = yield* fs.readFileString(path.join(frozenPlanDir, "SPEC.md"));
+        const frozenTicket01Before = yield* fs.readFileString(
+          path.join(frozenPlanDir, "issues", "01-core-widget.md"),
+        );
+        const frozenTicket02Before = yield* fs.readFileString(
+          path.join(frozenPlanDir, "issues", "02-widget-api.md"),
+        );
+
+        yield* writeCheckpoint(path.join(world.state, "runs", implRunId!), {
+          ticket: "01-core-widget.md",
+          status: "started",
+          claims: [],
+          at: "2026-12-18T17:00:00.000Z",
+        }).pipe(Effect.provide(recordsAt(world.state)));
 
         const asked = yield* collie(
           world,
@@ -1371,14 +1402,38 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
         expect(deliveredReplyText).toContain("04");
         expect(deliveredReplyText).toContain("03");
 
-        expect(yield* fs.readFileString(path.join(issuesDir, "01-core-widget.md"))).toBe(
-          ticket01Original,
+        expect(yield* fs.readFileString(path.join(frozenPlanDir, "SPEC.md"))).toBe(
+          frozenSpecBefore,
         );
-        expect(yield* fs.readFileString(path.join(issuesDir, "02-widget-api.md"))).toContain(
+        expect(
+          yield* fs.readFileString(path.join(frozenPlanDir, "issues", "01-core-widget.md")),
+        ).toBe(frozenTicket01Before);
+        expect(
+          yield* fs.readFileString(path.join(frozenPlanDir, "issues", "02-widget-api.md")),
+        ).toBe(frozenTicket02Before);
+        expect(yield* fs.exists(path.join(frozenPlanDir, "issues", "03-legacy-xml.md"))).toBe(true);
+        expect(yield* fs.exists(path.join(frozenPlanDir, "issues", "04-csv-export.md"))).toBe(
+          false,
+        );
+
+        const implPlanDir = path.join(world.state, "runs", implRunId!, "plan");
+        const implIssuesDir = path.join(implPlanDir, "issues");
+        expect(yield* fs.readFileString(path.join(implPlanDir, "SPEC.md"))).toContain(
+          "Ship widgets with CSV.",
+        );
+        expect(yield* fs.readFileString(path.join(implIssuesDir, "01-core-widget.md"))).toBe(
+          frozenTicket01Before,
+        );
+        expect(yield* fs.readFileString(path.join(implIssuesDir, "02-widget-api.md"))).toContain(
           "cursor pagination",
         );
-        expect(yield* fs.exists(path.join(issuesDir, "03-legacy-xml.md"))).toBe(false);
-        expect(yield* fs.exists(path.join(issuesDir, "04-csv-export.md"))).toBe(true);
+        expect(yield* fs.exists(path.join(implIssuesDir, "03-legacy-xml.md"))).toBe(false);
+        expect(yield* fs.exists(path.join(implIssuesDir, "04-csv-export.md"))).toBe(true);
+
+        expect(yield* fs.readFileString(path.join(nonImplIssuesDir, "01-draft-plan.md"))).toBe(
+          draftTicketContent,
+        );
+        expect(yield* fs.exists(path.join(nonImplIssuesDir, "04-csv-export.md"))).toBe(false);
 
         const cliNotified = yield* collie(world, [
           "notify",
@@ -1396,6 +1451,15 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
         expect(notifyData.status).toBe("notified");
         expect(notifyData.queued).toBe(true);
 
+        const sleepingProject =
+          (yield* act(world, { kind: "project_create", name: "Sleeping PM Project" }, "s3-proj-pm"))
+            ?.project ?? "";
+        const sleepingTask =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Sleeping PM Task", project: sleepingProject },
+            "s3-task-pm",
+          ))?.task ?? "";
         const mcpNotified = yield* collie(world, [
           "tools",
           "call",
@@ -1404,7 +1468,7 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
           stringifyJson({
             to: "pm",
             message: "MCP FYI while PM sleeps",
-            task,
+            task: sleepingTask,
             request_id: "s3-notify-mcp-pm",
           }),
         ]);
@@ -1418,7 +1482,7 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
           (lines) => Arr.some(lines, (line) => Str.includes("CLI warm FYI")(line)),
         );
 
-        const pmSent = yield* sendsTo(core, `collie-manager-${project}`);
+        const pmSent = yield* sendsTo(core, `collie-manager-${sleepingProject}`);
         expect(pmSent).toHaveLength(0);
 
         const room1 = yield* door.taskRoom({ task, lastSeq: 0 });
@@ -1442,6 +1506,31 @@ test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync
         expect(room2.entries).toHaveLength(1);
         expect(room2.entries[0]!._tag).toBe("ThreadMessage");
         expect(room2.entries[0]!.seq).toBeGreaterThan(room1.lastSeq);
+
+        const otherProject =
+          (yield* act(world, { kind: "project_create", name: "Other Project" }, "s3-proj-other"))
+            ?.project ?? "";
+        const otherTask =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Other Task", project: otherProject },
+            "s3-task-other",
+          ))?.task ?? "";
+        const outsider = yield* startLiveAgentInTask(world, core, "outsider", otherTask);
+        const crossProjNotify = yield* collie(
+          world,
+          [
+            "notify",
+            "task",
+            "Attempted cross-project notify",
+            "--thread",
+            askData.thread,
+            "--request-id",
+            "s3-notify-cross-proj",
+          ],
+          { COLLIE_RUN: outsider.runId, COLLIE_AGENT: outsider.agent },
+        );
+        expect(crossProjNotify.envelope.ok).toBe(false);
       }),
-    ["attended.workflow.ts"],
+    ["attended.workflow.ts", "hand-over.workflow.ts"],
   ));

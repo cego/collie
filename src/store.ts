@@ -56,6 +56,10 @@ import { entryKeyOf, ledgerOf, UsageEntry } from "./usage-ledger-model";
 import { ShipGrant, ShippingGo } from "./shipping";
 import { PROOF_SQL } from "./verify-model";
 
+const decodeTaskPostKind = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ kind: Schema.String })),
+);
+
 const Run = Schema.Struct({
   run: Schema.String,
   request: Schema.String,
@@ -2055,6 +2059,105 @@ export const migrations = (imports: {
       CREATE INDEX IF NOT EXISTS collie_task_room_events_task_seq
       ON collie_task_room_events (task, seq)
     `;
+    const existing = yield* sql<{ readonly n: number }>`
+      SELECT 1 AS n FROM collie_task_room_events LIMIT 1
+    `;
+    if (existing.length > 0) {
+      return;
+    }
+    const postRows = yield* sql<{
+      readonly task: string;
+      readonly seq: number;
+      readonly id: string;
+      readonly at: string;
+      readonly record: string;
+    }>`SELECT task, seq, id, at, record FROM collie_task_posts`;
+    const specRows = yield* sql<{
+      readonly task: string;
+      readonly revision: number;
+      readonly at: string;
+    }>`SELECT task, revision, at FROM collie_task_specs`;
+    const messageRows = yield* sql<{
+      readonly task: string;
+      readonly thread: string;
+      readonly seq: number;
+      readonly at: string;
+    }>`
+      SELECT t.task, m.thread, m.seq, m.at
+      FROM collie_thread_messages m
+      INNER JOIN collie_threads t ON t.id = m.thread
+      WHERE t.task IS NOT NULL
+    `;
+    interface BackfillEvent {
+      readonly task: string;
+      readonly kind: string;
+      readonly refId: string;
+      readonly refSeq: number;
+      readonly at: string;
+    }
+    const events: Array<BackfillEvent> = [];
+    for (const row of postRows) {
+      const parsed = decodeTaskPostKind(row.record);
+      if (Option.isNone(parsed)) {
+        continue;
+      }
+      if (parsed.value.kind === "decision") {
+        events.push({
+          task: row.task,
+          kind: "decision",
+          refId: row.id,
+          refSeq: row.seq,
+          at: row.at,
+        });
+      } else if (parsed.value.kind === "run_started" || parsed.value.kind === "run_ended") {
+        events.push({
+          task: row.task,
+          kind: "run_milestone",
+          refId: row.id,
+          refSeq: row.seq,
+          at: row.at,
+        });
+      }
+    }
+    for (const row of specRows) {
+      events.push({
+        task: row.task,
+        kind: "spec_revision",
+        refId: String(row.revision),
+        refSeq: row.revision,
+        at: row.at,
+      });
+    }
+    for (const row of messageRows) {
+      events.push({
+        task: row.task,
+        kind: "thread_message",
+        refId: row.thread,
+        refSeq: row.seq,
+        at: row.at,
+      });
+    }
+    const ordered = Arr.sort(
+      events,
+      Order.combineAll<BackfillEvent>([
+        Order.mapInput(Order.String, (ev) => ev.at),
+        Order.mapInput(Order.Number, (ev) => ev.refSeq),
+        Order.mapInput(Order.String, (ev) => ev.refId),
+      ]),
+    );
+    if (ordered.length > 0) {
+      yield* sql.withTransaction(
+        Effect.forEach(
+          ordered,
+          (ev) =>
+            sql`
+              INSERT INTO collie_task_room_events (task, kind, ref_id, ref_seq, at)
+              VALUES (${ev.task}, ${ev.kind}, ${ev.refId}, ${ev.refSeq}, ${ev.at})
+            `,
+          { discard: true },
+        ),
+      );
+    }
   }),
 });
 

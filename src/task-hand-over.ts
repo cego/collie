@@ -159,16 +159,34 @@ const atomicWriteFile = Effect.fn("TaskHandOver.atomicWriteFile")(function* (
   yield* fs.rename(tmp, targetPath).pipe(Effect.tapError(() => fs.remove(tmp).pipe(Effect.ignore)));
 });
 
-// WARNING: mutates only unread upcoming ticket files in place; already-started tickets are never touched.
+// WARNING: mutates only unread upcoming ticket files in a Run's own plan dir; frozen Task revision folders and already-started tickets are never touched.
 export const syncPlanDirTickets = Effect.fn("TaskHandOver.syncPlanDirTickets")(function* (
   planDir: string,
   spec: { readonly text: string; readonly tickets: ReadonlyArray<Ticket> },
   startedTickets: ReadonlySet<string>,
+  seedFrom?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const issuesDir = path.join(planDir, "issues");
   const startedNums = new Set(Arr.map([...startedTickets], ticketNumber));
+  const ownIssuesExists = yield* fs.exists(issuesDir).pipe(Effect.orElseSucceed(() => false));
+  if (!ownIssuesExists && seedFrom !== undefined && seedFrom !== planDir) {
+    const seedIssuesDir = path.join(seedFrom, "issues");
+    const seededFiles = Arr.filter(
+      yield* fs.readDirectory(seedIssuesDir).pipe(Effect.orElseSucceed(() => [])),
+      (name) => Str.endsWith(".md")(name),
+    );
+    yield* fs.makeDirectory(issuesDir, { recursive: true });
+    for (const name of seededFiles) {
+      if (startedNums.has(ticketNumber(name))) {
+        const content = yield* fs
+          .readFileString(path.join(seedIssuesDir, name))
+          .pipe(Effect.orElseSucceed(() => ""));
+        yield* atomicWriteFile(path.join(issuesDir, name), content);
+      }
+    }
+  }
   const existing = Arr.filter(
     yield* fs.readDirectory(issuesDir).pipe(Effect.orElseSucceed(() => [])),
     (name) => Str.endsWith(".md")(name),
