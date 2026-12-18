@@ -28,6 +28,7 @@ import { readEnv } from "../src/env";
 import { findRun } from "../src/runs";
 import { connect, connectPeer, frontDoor, peerChannel, socketOf, ownerOf } from "../src/host";
 import { TaskView, sectionOf } from "../src/board-model";
+import type { BoardMessage } from "../src/board-model";
 import { applyItem, EMPTY_FLOCK, flockCards } from "../desktop/src/shared/flock";
 import { toolNamed } from "../src/tools";
 import { certOf, certificateFor, keyOf, peersOf, relayOf } from "../src/peers";
@@ -227,12 +228,25 @@ export const register = (share: number) => {
               Arr.findFirst(before.tasks, (one) => one.runs.includes(runId)),
             );
             expect(card.landed).toBe(false);
+            const machine = {
+              installation: before.installation,
+              profile: "local",
+              name: "first",
+            };
             const visible = yield* door.board().pipe(
+              Stream.scan(
+                () => ({ flock: EMPTY_FLOCK, message: Option.none<BoardMessage>() }),
+                ({ flock }, message) => ({
+                  flock: applyItem(flock, { machine, message }),
+                  message: Option.some(message),
+                }),
+              ),
               Stream.filter(
-                (message) =>
-                  message._tag === "Upsert" &&
-                  message.task.runs.includes(runId) &&
-                  message.task.landed,
+                ({ message }) =>
+                  Option.isSome(message) &&
+                  message.value._tag === "Upsert" &&
+                  message.value.task.runs.includes(runId) &&
+                  message.value.task.landed,
               ),
               Stream.runHead,
               Effect.timeout("20 seconds"),
@@ -262,22 +276,19 @@ export const register = (share: number) => {
               },
             });
             const changed = yield* Fiber.join(visible).pipe(Effect.orDie);
-            if (Option.isNone(changed) || changed.value._tag !== "Upsert") {
+            if (
+              Option.isNone(changed) ||
+              Option.isNone(changed.value.message) ||
+              changed.value.message.value._tag !== "Upsert"
+            ) {
               return yield* Effect.die("handoff never became visible");
             }
-            expect(sectionOf(changed.value.task)).toBe("finished");
-            const machine = {
-              installation: before.installation,
-              profile: "local",
-              name: "first",
-            };
-            const flock = applyItem(applyItem(EMPTY_FLOCK, { machine, message: before }), {
-              machine,
-              message: changed.value,
-            });
+            expect(sectionOf(changed.value.message.value.task)).toBe("finished");
             expect(
               Option.getOrUndefined(
-                Arr.findFirst(flockCards(flock).tasks, (one) => one.runs.includes(runId)),
+                Arr.findFirst(flockCards(changed.value.flock).tasks, (one) =>
+                  one.runs.includes(runId),
+                ),
               )?.landed,
             ).toBe(true);
             const printed = yield* first.cli(["board"]);
