@@ -7657,6 +7657,39 @@ fn a_put_off_suggestions_stale_issue_is_not_counted_ticked_or_moved() {
     );
 }
 
+#[test]
+fn invalid_stale_indices_in_a_suggestion_draw_without_panicking_or_underflowing() {
+    for (stale, title, n) in [
+        (
+            json!([-1, -4]),
+            "3 issues look finished. Move them to Done in Linear?",
+            3,
+        ),
+        (
+            json!([3, 99]),
+            "3 issues look finished. Move them to Done in Linear?",
+            3,
+        ),
+        (
+            json!([0, 3, 4, 5]),
+            "2 issues look finished. Move them to Done in Linear?",
+            2,
+        ),
+    ] {
+        let harness = Harness::new();
+        let mut suggestion = suggested();
+        suggestion["stale"] = stale.clone();
+        let runtime = done_backlog_of(&harness, true, finished_read(Some(suggestion), None));
+        assert_eq!(named(&runtime, "done-title"), title, "{stale}");
+        assert_eq!(
+            named(&runtime, "done-move"),
+            format!("Move {n} to Done"),
+            "{stale}"
+        );
+        assert_eq!(done_issues(&runtime).len(), 3, "{stale}");
+    }
+}
+
 fn moved_at(at: &str) -> Value {
     json!({"at": at, "state": "Done", "issues": [
         {"id": "lin-1", "ref": "PAY-1", "canMoveBack": true},

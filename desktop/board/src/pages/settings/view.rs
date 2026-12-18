@@ -1037,6 +1037,20 @@ fn section_view(app: &App, page: &Settings, shown: &Shown, k: &Kit, layer: &mut 
         lead_of(shown.group).map(String::from)
     };
     let group = shown.group;
+    let retry_catalogues = (group == "Agents"
+        && !page.reading_catalogues
+        && (page.catalogue_problem.is_some()
+            || super::profiles(app)
+                .iter()
+                .any(|profile| page.catalogue_trouble(profile))))
+    .then(|| {
+        Button::new("Retry catalogues")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(super::retry_catalogues)
+            .build(k)
+            .key("settings-catalogues-retry")
+    });
     let mut out = col()
         .key(format!("settings-{}", shown.group))
         .role("group")
@@ -1061,7 +1075,8 @@ fn section_view(app: &App, page: &Settings, shown: &Shown, k: &Kit, layer: &mut 
                         .color(k.c.text_faint),
                 ),
         )
-        .children(lead.map(|l| muted(k, l)));
+        .children(lead.map(|l| muted(k, l)))
+        .children(retry_catalogues);
     if shown.subs.is_empty() {
         return out.child(panel(
             k,

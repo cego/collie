@@ -2104,7 +2104,7 @@ fn review_row(app: &App, read: &TaskChangesSuccess, one: &TaskReview, k: &Kit) -
         (None, None) => format!("{} findings, {} open", one.findings, one.open),
     };
     let at = match &one.revision {
-        Some(head) => format!("at {}", &head[..head.len().min(8)]),
+        Some(head) => format!("at {}", head.chars().take(8).collect::<String>()),
         None => "revision not recorded".to_string(),
     };
     let about = match &one.change {

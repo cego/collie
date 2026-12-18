@@ -1346,6 +1346,22 @@ fn a_reviews_finding_opens_the_reader_at_its_recorded_head_on_the_old_side_and_b
 }
 
 #[test]
+fn a_review_revision_with_a_multibyte_character_at_byte_eight_truncates_by_character() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    let mut changes = refunds_changes();
+    changes["reviews"][2]["revision"] = json!("abcdé€xyz");
+    harness.fake.answer("taskChanges", Ok(changes));
+    settle(&harness, &mut runtime);
+    let said = name(&runtime, "review-r-review-review-claude");
+    assert!(said.contains("at abcdé€xy"), "{said}");
+}
+
+#[test]
 fn the_overviews_rows_say_from_their_left() {
     let harness = Harness::new();
     let (task, _) = refunds();

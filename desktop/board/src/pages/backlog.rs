@@ -589,11 +589,11 @@ fn said_bound(groups: &[(&str, Vec<&str>)]) -> String {
 }
 
 fn left_out(suggestion: &BacklogSuggestion, unticked: &BTreeSet<usize>) -> BTreeSet<usize> {
-    let stale = suggestion
-        .stale
-        .iter()
-        .flatten()
-        .map(|&index| index as usize);
+    let stale = suggestion.stale.iter().flatten().filter_map(|&index| {
+        usize::try_from(index)
+            .ok()
+            .filter(|&index| index < suggestion.issues.len())
+    });
     unticked.iter().copied().chain(stale).collect()
 }
 
@@ -663,7 +663,7 @@ fn done_row(
 ) -> El {
     let stale: BTreeSet<usize> = left_out(suggestion, &BTreeSet::new());
     let left = left_out(suggestion, &state.unticked);
-    let n = suggestion.issues.len() - stale.len();
+    let n = suggestion.issues.len().saturating_sub(stale.len());
     let put_off = suggestion.put_off == Some(true);
     if put_off && !state.shown {
         let said = format!(

@@ -399,14 +399,15 @@ impl App {
         let Some(machine) = self.manager_host() else {
             return;
         };
+        let profile = machine.profile.clone();
         let settings = &self.pages.settings;
-        if !settings.reading_catalogues
-            && !settings.catalogues.iter().any(|r| {
-                r.profile == machine.profile && (r.problem.is_none() || !r.catalogues.is_empty())
-            })
+        if settings.reading_catalogues
+            || settings.catalogue_problem.is_some()
+            || settings.catalogues_attempted(&profile)
         {
-            super::settings::refresh_catalogues(self);
+            return;
         }
+        super::settings::refresh_catalogues(self);
     }
 
     fn pick_manager(&mut self, field: Pick, value: String) {
@@ -1600,6 +1601,8 @@ fn header(app: &App, k: &Kit, face: &ProjectManager, layer: &mut Vec<El>) -> El 
     };
     let set = manager.choice(face);
     let mut selects = agents::manager_selects(&app.pages.settings.catalogues, machine, &set);
+    let catalogue_trouble = !app.pages.settings.reading_catalogues
+        && app.pages.settings.catalogue_trouble(&machine.profile);
     let saving = manager.saving();
     if saving || (!manager.choice_ready() && !selects.harness.reading) {
         selects.harness.disabled = true;
@@ -1663,6 +1666,14 @@ fn header(app: &App, k: &Kit, face: &ProjectManager, layer: &mut Vec<El>) -> El 
             (!manager.reading && matches!(manager.read, Some(Err(_))))
                 .then(|| button(k, "manager-retry", "Retry reading Manager", Manager::read)),
         )
+        .children(catalogue_trouble.then(|| {
+            button(
+                k,
+                "manager-catalogues-retry",
+                "Retry catalogues",
+                super::settings::retry_catalogues,
+            )
+        }))
 }
 
 fn agent(app: &App, k: &Kit, face: &ProjectManager, read: &ManagerSuccess, now: f64) -> El {

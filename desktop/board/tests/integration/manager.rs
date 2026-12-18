@@ -874,6 +874,71 @@ fn the_header_only_offers_models_and_efforts_reported_on_the_projects_machine() 
     assert!(!said(&runtime, "across the Flock"));
 }
 
+fn relayout(runtime: &mut Runtime<App>) {
+    for (width, height) in [
+        (1300.0, 880.0),
+        (1280.0, 860.0),
+        (1240.0, 840.0),
+        (1280.0, 860.0),
+    ] {
+        runtime.viewport = (width, height);
+        redraw(runtime);
+    }
+}
+
+#[test]
+fn repeated_layout_after_catalogue_trouble_asks_at_most_once_until_retry_or_reconnect() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at, _) = opened(&harness, face(json!({})), report(json!({})));
+    assert_eq!(harness.fake.asked_of("catalogues").len(), 1);
+    assert!(harness.fake.answer(
+        "catalogues",
+        Err(collie_desktop_board::calls::CallError(
+            "catalogues failed".into()
+        )),
+    ));
+    settle(&harness, &mut runtime);
+    relayout(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("catalogues").len(),
+        1,
+        "a failed catalogue read must not storm on layout"
+    );
+    assert!(shows(&runtime, "manager-catalogues-retry"));
+    tap(&mut runtime, "manager-catalogues-retry", &mut at);
+    assert_eq!(harness.fake.asked_of("catalogues").len(), 2);
+    assert!(harness.fake.answer(
+        "catalogues",
+        Ok(json!([{ "profile": "p-vm", "name": "vm", "problem": null, "catalogues": [] }])),
+    ));
+    settle(&harness, &mut runtime);
+    relayout(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("catalogues").len(),
+        2,
+        "an empty catalogue must not storm on layout"
+    );
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "_tag": "Lost", "machine": { "profile": "p-vm", "name": "vm" },
+            "state": "unreachable", "reason": "gone", "at": 1.0
+        }))
+        .unwrap(),
+    );
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "_tag": "Merged", "machine": { "profile": "p-vm", "name": "vm" }
+        }))
+        .unwrap(),
+    );
+    relayout(&mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("catalogues").len(),
+        3,
+        "a Machine that reconnects is asked again"
+    );
+}
+
 fn with_catalogues(harness: &Harness<App>) -> (Runtime<App>, f64) {
     let (mut runtime, at, _) = opened(harness, face(json!({})), report(json!({})));
     assert!(harness.fake.answer("act", Ok(json!("Opened."))));
