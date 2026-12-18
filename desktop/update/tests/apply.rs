@@ -99,18 +99,19 @@ fn nothing_staged_leaves_the_installed_bundle_alone() {
     assert_eq!(launched(install.path()), "0.130.0");
 }
 
+struct RestoreMode<'a>(&'a Path, u32);
+
+impl Drop for RestoreMode<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(self.1));
+    }
+}
+
 #[test]
 fn nothing_staged_on_a_readonly_install_returns_nothing_without_locking() {
-    struct RestoreMode<'a>(&'a Path);
-    impl Drop for RestoreMode<'_> {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
-        }
-    }
-
     let install = installed();
     fs::set_permissions(install.path(), fs::Permissions::from_mode(0o555)).unwrap();
-    let _restore = RestoreMode(install.path());
+    let _restore = RestoreMode(install.path(), 0o755);
 
     assert_eq!(
         apply_staged(install.path(), BUNDLE, &key()),
@@ -365,13 +366,6 @@ fn a_launcher_moved_by_another_update_restarts_beside_the_installed_core() {
 
 #[test]
 fn an_unreadable_staged_archive_is_refused_and_cleaned_up_instead_of_relaunching() {
-    struct RestoreFileMode<'a>(&'a Path);
-    impl Drop for RestoreFileMode<'_> {
-        fn drop(&mut self) {
-            let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o644));
-        }
-    }
-
     let install = installed();
     stage(
         install.path(),
@@ -380,7 +374,7 @@ fn an_unreadable_staged_archive_is_refused_and_cleaned_up_instead_of_relaunching
     );
     let archive = install.path().join(".update").join(format!("{BUNDLE}.tar"));
     fs::set_permissions(&archive, fs::Permissions::from_mode(0o000)).unwrap();
-    let _restore = RestoreFileMode(&archive);
+    let _restore = RestoreMode(&archive, 0o644);
 
     let outcome = apply_staged(install.path(), BUNDLE, &key());
     assert!(
