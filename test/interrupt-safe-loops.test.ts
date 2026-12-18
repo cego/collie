@@ -29,6 +29,7 @@ import { forgeHttpLayer, forgeHttpTest } from "../src/forge/http";
 import { Herdr } from "../src/herdr";
 import type { ManagerTerminal } from "../src/herdr";
 import { socketOf } from "../src/host";
+import { managerTerminal } from "../src/manager";
 import { managerTurns, wakeManagerDetailed } from "../src/manager-wake";
 import { appendMetric } from "../src/metrics";
 import { ModuleRevisions } from "../src/module-revisions";
@@ -61,7 +62,9 @@ import { everyOnGit } from "../src/syncers/git";
 import { everyOnModules } from "../src/syncers/modules";
 import { Tasks } from "../src/task";
 import type { TasksApi } from "../src/task";
+import { sendsTo } from "./manager.test-utils";
 import { fastForward, runEffect } from "./support/effect";
+import { serveFakeHc } from "./support/fake-hc";
 import { Rig } from "./support/recorder";
 
 // WARNING: only unreachable service methods are stubbed; these tests never invoke them.
@@ -751,6 +754,89 @@ test("wakeManagerDetailed / managerTurns propagates interrupts without warning w
         }
         expect(wakes).toBe(1);
         expect(warnings).toEqual([]);
+      }
+    }),
+  ));
+
+test("wakeManagerDetailed rotation handover propagates interrupts without delivering a prompt while non-interrupt failures still fall back", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+      const realFs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* realFs.makeDirectory(env.stateDir, { recursive: true });
+      yield* realFs.makeDirectory(env.userDir, { recursive: true });
+      const hcScope = yield* Scope.make();
+      const core = yield* serveFakeHc(
+        path.join(env.stateDir, "hc.sock"),
+        path.join(env.stateDir, "hc.log"),
+        hcScope,
+      );
+      const wakeEnv = { ...env, raw: { ...env.raw, HC_SOCKET: core.socketPath } };
+      const hostDb = `${env.stateDir}/host.db`;
+
+      const projectRecord = (id: string) =>
+        ({
+          id,
+          name: "Payments",
+          created_at: "2026-01-01T00:00:00.000Z",
+        }) satisfies ProjectRecord;
+
+      const runCase = (projectId: string, onHostDb: () => Effect.Effect<boolean, never, never>) => {
+        const projects = Layer.succeed(Projects, {
+          ...unused<ProjectsApi>(),
+          get: (id) => Effect.succeed(id === projectId ? projectRecord(projectId) : null),
+        });
+        const wrappedFs = FileSystem.makeNoop({
+          ...realFs,
+          exists: (file) => (file === hostDb ? onHostDb() : realFs.exists(file)),
+        });
+        return { projects, wrappedFs };
+      };
+
+      try {
+        {
+          const { warnings, layer } = captureWarnings();
+          const projectId = "project-handover-fail";
+          let checks = 0;
+          const { projects, wrappedFs } = runCase(projectId, () => {
+            checks++;
+            return Effect.die("handover db stat failed");
+          });
+          const outcome = yield* wakeManagerDetailed(wakeEnv, projectId, "tell", "hello").pipe(
+            Effect.provide(Layer.merge(layer, projects)),
+            Effect.provideService(FileSystem.FileSystem, wrappedFs),
+          );
+          expect(outcome).toBe("woke");
+          expect(checks).toBe(1);
+          const sent = yield* sendsTo(core, managerTerminal(projectId));
+          expect(sent.length).toBe(1);
+          expect(sent[0]).toContain("It could not be read now; ask collie_handover.");
+          expect(warnings).toEqual([]);
+        }
+
+        {
+          const { warnings, layer } = captureWarnings();
+          const projectId = "project-handover-int";
+          let checks = 0;
+          const { projects, wrappedFs } = runCase(projectId, () => {
+            checks++;
+            return Effect.interrupt;
+          });
+          const exit = yield* wakeManagerDetailed(wakeEnv, projectId, "tell", "hello").pipe(
+            Effect.provide(Layer.merge(layer, projects)),
+            Effect.provideService(FileSystem.FileSystem, wrappedFs),
+            Effect.exit,
+          );
+          expect(Exit.hasInterrupts(exit)).toBe(true);
+          expect(checks).toBe(1);
+          const sent = yield* sendsTo(core, managerTerminal(projectId));
+          expect(sent).toEqual([]);
+          expect(warnings).toEqual([]);
+        }
+      } finally {
+        yield* Scope.close(hcScope, Exit.void);
       }
     }),
   ));
