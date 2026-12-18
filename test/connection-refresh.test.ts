@@ -146,6 +146,29 @@ test("SlackGrantRecord precedence is deterministic and persists atomically with 
         `SLACK_USER_TOKEN=${reSignedIn.accessToken}`,
       );
       expect(yield* readSlackGrantRecord(env)).toEqual(reSignedIn);
+
+      const sameTimeOtherSession = makeGrant({
+        sessionId: "sess-c",
+        signedInAt: 3000,
+        generation: 1,
+        updatedAt: 3000,
+      });
+      expect(compareSlackGrantRecords(sameTimeOtherSession, reSignedIn)).toBe(1);
+      expect(compareSlackGrantRecords(reSignedIn, sameTimeOtherSession)).toBe(-1);
+
+      const finalSignOut = makeSignedOut(4000);
+      expect(yield* writeSlackGrantRecord(env, finalSignOut)).toEqual({
+        applied: true,
+        record: finalSignOut,
+      });
+      const fake = fakeSlack();
+      expect(
+        yield* probeSlack(
+          env,
+          (token) => slackApi(token, fake.client),
+          (params) => slackOAuth(params, fake.client),
+        ),
+      ).toMatchObject({ state: "absent" });
     }),
   ));
 
@@ -485,5 +508,29 @@ test("host background refresher renews GitLab OAuth2 logins within 30 minutes of
       }
       expect(patRefreshCalls).toBe(0);
       yield* Fiber.interrupt(patFiber);
+
+      let expiredRefreshCalls = 0;
+      const expiredRounds = yield* Queue.unbounded<void>();
+      const expiredRun: Runner<never> = (cmd, args) =>
+        Effect.gen(function* () {
+          if (cmd === "glab" && args[0] === "config" && args[2] === "oauth2_expiry_date") {
+            yield* Queue.offer(expiredRounds, undefined);
+            return { code: 0, stdout: "18 Dec 26 07:30 UTC\n" };
+          }
+          if (cmd === "glab" && args[0] === "config" && args[2] === "token") {
+            return { code: 0, stdout: "gl-expired-oauth-token\n" };
+          }
+          if (cmd === "glab" && args[0] === "auth" && args[1] === "status") {
+            expiredRefreshCalls += 1;
+            return { code: 0, stdout: "Logged in\n" };
+          }
+          return { code: 1, stdout: "" };
+        });
+
+      const expiredFiber = yield* Effect.forkScoped(connectionRefresh(env, { run: expiredRun }));
+      yield* Queue.take(expiredRounds);
+      yield* Effect.yieldNow;
+      expect(expiredRefreshCalls).toBe(1);
+      yield* Fiber.interrupt(expiredFiber);
     }).pipe(Effect.provide(TestClock.layer())),
   ));
