@@ -12,7 +12,6 @@ import { Store } from "../src/store";
 import { usageOf } from "../src/usage-ledger-model";
 import type { Source } from "../src/usage-ledger-model";
 import { sweep, usageLedgerSweeper } from "../src/cleanup";
-import type { Archived } from "../src/card-rows";
 import { RunRecords } from "../src/run-records";
 import { COMPACTION_PORTS, writeEvent } from "../src/compactors";
 import { opencodeUsage } from "../src/harness";
@@ -403,7 +402,6 @@ test("readUsage merges preserved totals with post-prune raw usage events after a
         yield* RunRecords.use((records) => records.usageEvents?.("r1") ?? Effect.succeed([])),
       ).toEqual([]);
 
-      // Steered follow-up turn records new raw events on the same Run after pruning.
       yield* appendUsage(`${root}/evidence/r1`, {
         what: "request",
         key: "post-prune-1",
@@ -424,8 +422,6 @@ test("readUsage merges preserved totals with post-prune raw usage events after a
       });
 
       const merged = usageOf(yield* readUsage(`${root}/evidence/r1`));
-      // codex.jsonl (3 reqs, 750 in, 3600 cacheRead, 150 cacheCreation, 600 out, 170 reasoning)
-      // + post-prune-1 (1 req, 100 in, 400 cacheRead, 50 cacheCreation, 200 out, 30 reasoning)
       expect(merged.totals).toEqual({
         requests: 4,
         input: 850,

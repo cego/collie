@@ -686,7 +686,6 @@ test("reviving a Run between sweeper discovery and execution skips deleting clus
       expect(clusterJudged.remove[0]!.bytes).toBeGreaterThan(0);
       expect(usageJudged.remove[0]!.bytes).toBeGreaterThan(0);
 
-      // Revive the Run between candidate discovery and execution.
       yield* cardRows.revive(["task-r-revived"]);
 
       const clusterOutcome = yield* clusterSweeper.remove(clusterJudged.remove[0]!);

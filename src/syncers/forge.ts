@@ -11,10 +11,9 @@ export const everyOnForge = <E, R>(
     Effect.andThen(
       opts.waitFirst === true ? Effect.sleep(spaced) : Effect.void,
       round.pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.logWarning("a forge round failed", cause),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) => Effect.logWarning("a forge round failed", cause),
         ),
         Effect.repeat(Schedule.spaced(spaced)),
       ),
