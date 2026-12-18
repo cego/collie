@@ -249,6 +249,65 @@ test("flowKey invalidates when offerOwner facts change", () =>
     }),
   ));
 
+test("flowKey invalidates when waitOf changes for an offerOwner outside runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dir, env } = yield* scratch();
+      const parent = yield* madeRun(dir, {
+        id: "r-settled",
+        task: "task-1",
+        workflow: "implement",
+        state: "succeeded",
+        created: "2026-09-14T09:00:00Z",
+        finished: "2026-09-14T10:00:00Z",
+      });
+      yield* fs.makeDirectory(`${parent.dir}/plan/issues`, { recursive: true });
+      yield* fs.writeFileString(`${parent.dir}/plan/issues/01-one.md`, "# 1\n");
+      const repoChild: RunFacts = yield* madeRun(dir, {
+        id: "r-settled.repo",
+        parent: parent.id,
+        task: "task-1",
+        repo: "org/repo",
+        workflow: "implement",
+        state: "succeeded",
+        created: "2026-09-14T09:10:00Z",
+        finished: "2026-09-14T09:50:00Z",
+      });
+      yield* appendStepLine(repoChild.dir, {
+        at: "2026-09-14T09:15:00Z",
+        kind: "enter",
+        key: "build",
+        step: stepMeta,
+        place: null,
+      });
+
+      const cards: KeptCards = { revision: () => 1, kept: new Map() };
+      const flows = new Map<string, Flow>();
+      const offers = () => Effect.succeed([makeOffer(repoChild.id)]);
+
+      yield* board(env, [parent, repoChild], { cards, flows, offers });
+      const lane1 = Option.getOrThrow(
+        Arr.findFirst(flows.get("task-1")!.lanes, (lane) => lane.run === repoChild.id),
+      );
+      const node1 = Option.getOrThrow(Arr.findFirst(lane1.nodes, (node) => node.id === "build"));
+      expect(node1.wait).toBeNull();
+
+      const repoChildWaiting: RunFacts = {
+        ...repoChild,
+        usage: { account: "Claude", resetsAt: null },
+      };
+      cards.kept.clear();
+      flows.clear();
+      yield* board(env, [parent, repoChildWaiting], { cards, flows, offers });
+      const lane2 = Option.getOrThrow(
+        Arr.findFirst(flows.get("task-1")!.lanes, (lane) => lane.run === repoChild.id),
+      );
+      const node2 = Option.getOrThrow(Arr.findFirst(lane2.nodes, (node) => node.id === "build"));
+      expect(node2.wait).toBe("usage");
+    }),
+  ));
+
 test("active-flow cache hits re-apply timedFlow so due notices update as now advances", () =>
   runEffect(
     Effect.gen(function* () {

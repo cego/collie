@@ -107,6 +107,116 @@ test("installedAt refuses to cache a scan when node_modules mutates mid-scan", (
     }).pipe(Effect.provide(TestClock.layer())),
   ));
 
+test("installedAt refuses to cache a scan when a @scope directory mutates mid-scan", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearVerifyCache();
+      const realFs = yield* FileSystem.FileSystem;
+      const root = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-verify-scope-toctou-" });
+      const acmeDir = `${root}/node_modules/@acme`;
+      const betaDir = `${root}/node_modules/@beta`;
+      yield* realFs.makeDirectory(`${acmeDir}/pkg-a`, { recursive: true });
+      yield* realFs.makeDirectory(`${betaDir}/pkg-b`, { recursive: true });
+
+      const acmeDone = yield* Deferred.make<void>();
+      const betaPaused = yield* Deferred.make<void>();
+      const resumeBeta = yield* Deferred.make<void>();
+      let pausedBeta = false;
+
+      const gatedFs: FileSystem.FileSystem = {
+        ...realFs,
+        readDirectory: (target, options) => {
+          if (target === acmeDir) {
+            return realFs
+              .readDirectory(target, options)
+              .pipe(Effect.tap(() => Deferred.succeed(acmeDone, undefined)));
+          }
+          if (target === betaDir && !pausedBeta) {
+            pausedBeta = true;
+            return Effect.gen(function* () {
+              const snapshot = yield* realFs.readDirectory(target, options);
+              yield* Deferred.succeed(betaPaused, undefined);
+              yield* Deferred.await(resumeBeta);
+              return snapshot;
+            });
+          }
+          return realFs.readDirectory(target, options);
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(installedAt(root));
+        yield* Deferred.await(acmeDone);
+        yield* Deferred.await(betaPaused);
+        yield* Effect.sleep("25 millis");
+
+        yield* realFs.makeDirectory(`${acmeDir}/pkg-new`, { recursive: true });
+        yield* Deferred.succeed(resumeBeta, undefined);
+
+        const midScan = yield* Fiber.join(fiber);
+        expect(midScan).not.toContain("@acme/pkg-new:");
+        expect(verifyCacheSizes().installed).toBe(0);
+
+        const fresh = yield* installedAt(root);
+        expect(fresh).toContain("@acme/pkg-new:");
+        expect(verifyCacheSizes().installed).toBe(1);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, gatedFs));
+    }),
+  ));
+
+test("installedAt refuses to cache a scan when a symlink target mutates mid-scan", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearVerifyCache();
+      const realFs = yield* FileSystem.FileSystem;
+      const base = yield* realFs.makeTempDirectoryScoped({
+        prefix: "collie-verify-symlink-toctou-",
+      });
+      const root = `${base}/repo`;
+      const targetPkg = `${base}/target-pkg`;
+      const betaDir = `${root}/node_modules/@beta`;
+      yield* realFs.makeDirectory(`${betaDir}/pkg-b`, { recursive: true });
+      yield* realFs.makeDirectory(targetPkg, { recursive: true });
+      yield* realFs.writeFileString(`${targetPkg}/package.json`, '{"version":"1.0.0"}\n');
+      yield* realFs.symlink(targetPkg, `${root}/node_modules/a-linked`);
+
+      const betaPaused = yield* Deferred.make<void>();
+      const resumeBeta = yield* Deferred.make<void>();
+      let pausedBeta = false;
+
+      const gatedFs: FileSystem.FileSystem = {
+        ...realFs,
+        readDirectory: (target, options) => {
+          if (target === betaDir && !pausedBeta) {
+            pausedBeta = true;
+            return Effect.gen(function* () {
+              const snapshot = yield* realFs.readDirectory(target, options);
+              yield* Deferred.succeed(betaPaused, undefined);
+              yield* Deferred.await(resumeBeta);
+              return snapshot;
+            });
+          }
+          return realFs.readDirectory(target, options);
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(installedAt(root));
+        yield* Deferred.await(betaPaused);
+
+        yield* realFs.writeFileString(`${targetPkg}/added.js`, "export const x = 1;\n");
+        yield* Deferred.succeed(resumeBeta, undefined);
+
+        const midScan = yield* Fiber.join(fiber);
+        expect(verifyCacheSizes().installed).toBe(0);
+
+        const fresh = yield* installedAt(root);
+        expect(fresh).not.toBe(midScan);
+        expect(verifyCacheSizes().installed).toBe(1);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, gatedFs));
+    }).pipe(Effect.provide(TestClock.layer())),
+  ));
+
 test("verification caches are bounded and clearVerifyCache clears digests", () =>
   runEffect(
     Effect.gen(function* () {

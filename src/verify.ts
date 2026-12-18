@@ -572,9 +572,11 @@ const identityLine = (name: string, at: string) =>
     Effect.tryPromise(() => lstat(at)),
     (info) => {
       const base = `${name}:${info.ino}:${info.ctimeMs}`;
+      const linkStamp = `${info.ino}:${info.size}:${info.ctimeMs}:${info.mtimeMs}`;
       if (!info.isSymbolicLink()) {
         return Effect.succeed({
           line: base,
+          stamp: linkStamp,
           scope: pipe(name, Str.startsWith("@")) && info.isDirectory(),
           symlink: false,
         });
@@ -582,11 +584,13 @@ const identityLine = (name: string, at: string) =>
       return Effect.tryPromise(() => stat(at)).pipe(
         Effect.map((target) => ({
           line: `${base}->${target.ino}:${target.ctimeMs}`,
+          stamp: `${linkStamp}->${target.ino}:${target.size}:${target.ctimeMs}:${target.mtimeMs}`,
           scope: pipe(name, Str.startsWith("@")) && target.isDirectory(),
           symlink: true,
         })),
         Effect.orElseSucceed(() => ({
           line: `${base}->dangling`,
+          stamp: `${linkStamp}->dangling`,
           scope: false,
           symlink: true,
         })),
@@ -607,8 +611,10 @@ const scanInstalledAt = (root: string) =>
     );
     if (names === null) {
       const scopeDirs: ReadonlyArray<string> = [];
+      const scopeStamps: ReadonlyArray<string> = [];
       const symlinkPaths: ReadonlyArray<string> = [];
-      return { value: `${root}:absent`, scopeDirs, symlinkPaths, mutated: false };
+      const symlinkStamps: ReadonlyArray<string> = [];
+      return { value: `${root}:absent`, scopeDirs, scopeStamps, symlinkPaths, symlinkStamps };
     }
     const visible = Arr.filter(
       Arr.sort(names, Order.String),
@@ -619,13 +625,12 @@ const scanInstalledAt = (root: string) =>
       (name) =>
         Effect.gen(function* () {
           const entryPath = path.join(modules, name);
-          const { line, scope, symlink } = yield* identityLine(name, entryPath);
-          const entrySymlinks = symlink ? [entryPath] : [];
+          const { line, stamp, scope, symlink } = yield* identityLine(name, entryPath);
+          const entrySymlinks = symlink ? [{ path: entryPath, stamp }] : [];
           if (!scope) {
-            const scopeDir: string | null = null;
-            return { lines: [line], scopeDir, symlinks: entrySymlinks, mutated: false };
+            const scopeEntry: { readonly dir: string; readonly stamp: string } | null = null;
+            return { lines: [line], scope: scopeEntry, symlinks: entrySymlinks };
           }
-          const scopeBefore = yield* entryStamp(entryPath);
           const innerNames = Arr.sort(yield* fs.readDirectory(entryPath), Order.String);
           const innerEntries = yield* Effect.forEach(
             innerNames,
@@ -633,33 +638,36 @@ const scanInstalledAt = (root: string) =>
               const innerPath = path.join(entryPath, inner);
               return Effect.map(identityLine(`${name}/${inner}`, innerPath), (one) => ({
                 line: one.line,
-                symlink: one.symlink ? innerPath : null,
+                symlink: one.symlink ? { path: innerPath, stamp: one.stamp } : null,
               }));
             },
             { concurrency: INSTALLED_CONCURRENCY },
           );
-          const scopeAfter = yield* entryStamp(entryPath);
           const innerSymlinks = Arr.filter(
             Arr.map(innerEntries, (one) => one.symlink),
-            (at): at is string => at !== null,
+            (one): one is { readonly path: string; readonly stamp: string } => one !== null,
           );
           return {
             lines: [line, ...Arr.map(innerEntries, (one) => one.line)],
-            scopeDir: name,
+            scope: { dir: name, stamp },
             symlinks: [...entrySymlinks, ...innerSymlinks],
-            mutated: scopeBefore !== scopeAfter,
           };
         }),
       { concurrency: INSTALLED_CONCURRENCY },
     );
     const lines = [root, ...Arr.flatMap(entries, (entry) => entry.lines)];
-    const scopeDirs = Arr.filter(
-      Arr.map(entries, (entry) => entry.scopeDir),
-      (dir): dir is string => dir !== null,
+    const scopes = Arr.filter(
+      Arr.map(entries, (entry) => entry.scope),
+      (one): one is { readonly dir: string; readonly stamp: string } => one !== null,
     );
-    const symlinkPaths = Arr.flatMap(entries, (entry) => entry.symlinks);
-    const mutated = Arr.some(entries, (entry) => entry.mutated);
-    return { value: Arr.join(lines, "\n"), scopeDirs, symlinkPaths, mutated };
+    const symlinks = Arr.flatMap(entries, (entry) => entry.symlinks);
+    return {
+      value: Arr.join(lines, "\n"),
+      scopeDirs: Arr.map(scopes, (one) => one.dir),
+      scopeStamps: Arr.map(scopes, (one) => one.stamp),
+      symlinkPaths: Arr.map(symlinks, (one) => one.path),
+      symlinkStamps: Arr.map(symlinks, (one) => one.stamp),
+    };
   });
 
 // WARNING: a file rewritten in place inside a package goes unseen: only entry identity is read.
@@ -669,8 +677,12 @@ export const installedAt = Effect.fn("Verify.installedAt")(function* (root: stri
     Effect.gen(function* () {
       const beforeBase = yield* installedStamp(root, [], []);
       const scanned = yield* scanInstalledAt(root);
-      const afterBase = yield* installedStamp(root, [], []);
-      if (scanned.mutated || beforeBase !== afterBase) {
+      const expectedStamp = Arr.join(
+        [beforeBase, ...scanned.scopeStamps, ...scanned.symlinkStamps],
+        "|",
+      );
+      const afterStamp = yield* installedStamp(root, scanned.scopeDirs, scanned.symlinkPaths);
+      if (afterStamp !== expectedStamp) {
         return {
           stamp: "",
           scopeDirs: [],
@@ -679,9 +691,8 @@ export const installedAt = Effect.fn("Verify.installedAt")(function* (root: stri
           cache: false,
         };
       }
-      const stamp = yield* installedStamp(root, scanned.scopeDirs, scanned.symlinkPaths);
       return {
-        stamp,
+        stamp: afterStamp,
         scopeDirs: scanned.scopeDirs,
         symlinkPaths: scanned.symlinkPaths,
         value: scanned.value,

@@ -2867,7 +2867,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                   settledNow,
                   opts.flows === undefined,
                   fan?.waves ?? [],
-                  Arr.map(runs, waitOf),
+                  Arr.map(flowRuns, waitOf),
                   offer,
                   mr,
                   merging.id,
