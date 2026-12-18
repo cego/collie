@@ -242,8 +242,9 @@ export const publishBoard = <R>(options: {
             waiting,
           );
         }
-        const head = current === null ? null : yield* options.head;
-        const box: Outbox = { pending: [], bytes: 0, behind: current === null, wake: null };
+        const stale = current === null || (outboxes.size === 0 && current.from !== latest);
+        const head = stale ? null : yield* options.head;
+        const box: Outbox = { pending: [], bytes: 0, behind: stale, wake: null };
         outboxes.add(box);
         const last = head === null ? [] : [snapshotOf(head)];
         const next = Effect.gen(function* () {

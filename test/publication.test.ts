@@ -217,6 +217,31 @@ test("a new subscriber gets the last publication while the next one is still bei
     }),
   ));
 
+test("a reader subscribing after a quiet update gets the latest board, not the prior subscriber's snapshot", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { boards, subscribe } = yield* published(1 << 20);
+      yield* Queue.offer(boards, [task({ id: "a", name: "One" })]);
+      const first = yield* Stream.runHead(subscribe);
+      expect(first._tag === "Some" && decoded(first.value.wire)).toMatchObject({
+        _tag: "Snapshot",
+        tasks: [{ id: "a", name: "One" }],
+      });
+
+      yield* Queue.offer(boards, [task({ id: "a", name: "Two" })]);
+      while ((yield* Queue.size(boards)) > 0) {
+        yield* Effect.yieldNow;
+      }
+      yield* Effect.forEach(Array.from({ length: 100 }), () => Effect.yieldNow, { discard: true });
+
+      const second = yield* Stream.runHead(subscribe);
+      expect(second._tag === "Some" && decoded(second.value.wire)).toMatchObject({
+        _tag: "Snapshot",
+        tasks: [{ id: "a", name: "Two" }],
+      });
+    }),
+  ));
+
 test("a reader waiting for its first board does not hold back the build it waits for", () =>
   runEffect(
     Effect.gen(function* () {
