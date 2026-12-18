@@ -16,7 +16,8 @@ use rune::edit::TextEdit;
 use rune::{Drag, El, Phase, Picked, PointerEvent, Tx, col, icon, row, text};
 use rune_kit::diff::FileStatus as Drawn;
 use rune_kit::diff::{
-    Annotation, DiffMode, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side, parse,
+    Annotation, DiffMode, DiffState, DiffView, FileDiff, Hunk, LineKind, LineRange, LineRef, Side,
+    parse,
 };
 use rune_kit::{Button, ButtonVariant, Checkbox, Kit, SegmentedControl, TextInput};
 use std::cell::RefCell;
@@ -324,6 +325,7 @@ pub struct DiffTab {
     /// A change's patches, read whole with it, by path.
     pub patches: HashMap<String, String>,
     parsed: HashMap<String, Vec<FileDiff>>,
+    unread: HashSet<String>,
     files_version: u64,
     tree_memo: RefCell<Option<(u64, String, Rc<Vec<TreeNode>>)>>,
     /// Why the forge shows a file's diff no further, by path.
@@ -425,6 +427,7 @@ impl DiffTab {
             source: None,
             patches: HashMap::new(),
             parsed: HashMap::new(),
+            unread: HashSet::new(),
             files_version: 0,
             tree_memo: RefCell::new(None),
             omitted: HashMap::new(),
@@ -632,22 +635,30 @@ impl DiffTab {
         })
     }
 
-    /// Closes each file not chosen open, and each whose patch is not read yet.
+    /// Closes each file not chosen open; an unread file is only its header either way.
     fn apply_choices(&mut self, read: &HashSet<String>) {
         for file in &self.files {
-            let open = file_open(file, &self.choices);
-            let collapse = if read.contains(&file.path) {
-                !open
-            } else if !open {
-                true
-            } else {
+            if !read.contains(&file.path) {
                 continue;
-            };
+            }
             if let Some(index) = self.state.file_index(&file.path) {
-                self.state.set_collapsed(index, collapse);
+                self.state
+                    .set_collapsed(index, !file_open(file, &self.choices));
             }
         }
     }
+}
+
+fn empty_hunk() -> Hunk {
+    static HUNK: std::sync::OnceLock<Hunk> = std::sync::OnceLock::new();
+    HUNK.get_or_init(|| {
+        parse("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -0,0 +0,0 @@\n")
+            .into_iter()
+            .next()
+            .and_then(|mut file| file.hunks.pop())
+            .expect("an empty hunk")
+    })
+    .clone()
 }
 
 /// A file not read yet: its name and how it changed, with no lines.
@@ -664,6 +675,7 @@ fn unread(file: &File) -> FileDiff {
         FileStatus::Deleted => Drawn::Deleted,
         FileStatus::Modified => Drawn::Modified,
     };
+    drawn.hunks.push(empty_hunk());
     drawn
 }
 
@@ -787,23 +799,15 @@ impl App {
     /// Files the human opened in the Diff itself whose patches are not read yet.
     pub fn read_opened_files(&mut self) {
         let Some(tab) = &mut self.diff else { return };
-        let mut opened = Vec::new();
         for file in &tab.files {
+            if tab.unread.contains(&file.path) {
+                continue;
+            }
             let Some(at) = tab.state.file_index(&file.path) else {
                 continue;
             };
-            let read = !tab.state.files()[at].hunks.is_empty();
-            let parsed = tab.parsed.contains_key(&file.path);
-            let open = (read || parsed) && !tab.state.collapsed(at);
-            if open || read {
-                tab.choices.insert(file.path.clone(), open);
-            }
-            if open && !read {
-                opened.push(file.path.clone());
-            }
-        }
-        for path in opened {
-            self.want_file(&path);
+            tab.choices
+                .insert(file.path.clone(), !tab.state.collapsed(at));
         }
     }
 
@@ -838,6 +842,7 @@ impl App {
         };
         let mut drawn = Vec::new();
         let mut read = HashSet::new();
+        tab.unread.clear();
         for file in &tab.files {
             let parsed = if let Some(cached) = tab.parsed.get(&file.path) {
                 cached.clone()
@@ -862,6 +867,7 @@ impl App {
                 parsed
             };
             if parsed.is_empty() {
+                tab.unread.insert(file.path.clone());
                 drawn.push(unread(file));
             } else {
                 read.insert(file.path.clone());
@@ -2229,10 +2235,7 @@ pub fn view(app: &App, k: &Kit) -> El {
                         .key(key),
                 );
         }
-        let unread = tab
-            .state
-            .file_index(&path)
-            .is_some_and(|at| tab.state.files()[at].hunks.is_empty())
+        let unread = tab.unread.contains(&path)
             && tab
                 .files
                 .iter()
