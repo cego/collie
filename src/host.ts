@@ -490,6 +490,7 @@ import {
   currentPid,
   ensureLockDir,
   holderLives,
+  holdsLock,
   hostLockOf,
   lockHolder,
   releaseOwnLock,
@@ -7281,6 +7282,19 @@ const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
       ),
       Effect.andThen(Effect.logWarning(`still stopping after ${Duration.format(grace)}; exiting`)),
       Effect.andThen(Effect.sleep(flush)),
+      // WARNING: Socket gone before lock release, or a successor's ask reaches this exiting host.
+      Effect.andThen(
+        holdsLock(lock).pipe(
+          Effect.flatMap((held) =>
+            held
+              ? FileSystem.FileSystem.pipe(
+                  Effect.flatMap((fs) => fs.remove(socketOf(dir), { force: true })),
+                  Effect.ignore,
+                )
+              : Effect.void,
+          ),
+        ),
+      ),
       // WARNING: Released here, rather than left for the next host to judge stale.
       Effect.andThen(releaseOwnLock(lock)),
       Effect.catch((failed) =>
@@ -8254,7 +8268,7 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   hostEnv: Readonly<Record<string, string>>,
   build: string,
 ) {
-  const first = yield* ask(dir).pipe(Effect.result);
+  const first = yield* answeringOwner(dir).pipe(Effect.result);
   if (first._tag === "Success") {
     return first.success;
   }
@@ -8305,7 +8319,7 @@ const awaitStarter = Effect.fn("Host.awaitStarter")(function* (
   // WARNING: A released marker is none, to be claimed again; only the deadline is a timeout.
   const answered =
     left > 0
-      ? yield* ask(dir).pipe(
+      ? yield* answeringOwner(dir).pipe(
           retryingOnHost("100 millis", { while: () => held }),
           Effect.option,
           Effect.timeoutOption(Duration.millis(left)),
@@ -8325,7 +8339,7 @@ const startRunning = Effect.fn("Host.startRunning")(function* (
   hostEnv: Readonly<Record<string, string>>,
   build: string,
 ) {
-  const answered = yield* ask(dir).pipe(Effect.result);
+  const answered = yield* answeringOwner(dir).pipe(Effect.result);
   if (answered._tag === "Success") {
     return answered.success;
   }
@@ -8354,7 +8368,7 @@ const startRunning = Effect.fn("Host.startRunning")(function* (
         host.isRunning.pipe(Effect.orElseSucceed(() => true)),
         liveOwner(dir),
       ]).pipe(Effect.map(([running, owner]) => running || owner !== null));
-      return yield* ask(dir).pipe(retryingOnHost("20 millis", { while: () => coming }));
+      return yield* answeringOwner(dir).pipe(retryingOnHost("20 millis", { while: () => coming }));
     }),
   );
   return yield* started.pipe(
