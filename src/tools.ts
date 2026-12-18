@@ -54,6 +54,7 @@ import {
   catalogueReadings,
   connectionReadings,
   hostRunProposals,
+  hostProjectAbout,
   hostProjectBacklog,
   hostTasks,
   hostTaskChanges,
@@ -117,10 +118,13 @@ import {
   DO_KINDS,
   herdLines,
   isToolName,
+  projectDescriptionExcerpt,
+  projectListingLine,
   refused,
   refusedActions,
   RUN_SCOPED_KINDS,
   searchesArtefacts,
+  suggestedProjectsSection,
   suggestionLines,
   SETTLE_KINDS,
   SubmitInput,
@@ -556,6 +560,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
         }),
       );
     },
+    collie_projects: () => answer(projectsFacts(env)),
     collie_report: (input) => answer(reportFacts(env, input.since ?? null)),
     collie_news: () => answer(newsFacts(env)),
     collie_definitions: (input) => answer(definitionFacts(env, input)),
@@ -959,6 +964,33 @@ const runAnswer = Effect.fn("Tools.runAnswer")(function* (
     ],
     "\n",
   );
+});
+
+const projectsFacts = Effect.fn("Tools.projectsFacts")(function* (env: PluginEnv) {
+  const read = yield* boardSnapshot(env);
+  if (!read.ok) {
+    return `- (Projects could not be read: ${read.error.message})`;
+  }
+  const machine = env.machine ?? machineName();
+  const active = Arr.filter(read.value.projects ?? [], (project) => !project.archived);
+  const projectLines =
+    active.length === 0
+      ? ["- (no unarchived Projects)"]
+      : yield* Effect.forEach(
+          active,
+          (project) =>
+            hostProjectAbout(env, project.id).pipe(
+              Effect.map((about) => projectDescriptionExcerpt(about.description?.text)),
+              Effect.orElseSucceed(() => null),
+              Effect.map((excerpt) => projectListingLine(machine, project, excerpt)),
+            ),
+          { concurrency: "unbounded" },
+        );
+  const header = `## ${machine}\n\n${Arr.join(projectLines, "\n")}`;
+  const suggested = suggestedProjectsSection(
+    Arr.map(read.value.suggestions ?? [], (suggestion) => ({ machine, suggestion })),
+  );
+  return suggested === null ? header : `${header}\n\n${suggested}`;
 });
 
 const boardFacts = Effect.fn("Tools.boardFacts")(function* (env: PluginEnv, after?: string) {

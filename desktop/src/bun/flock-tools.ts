@@ -58,8 +58,11 @@ import {
   decodeLoose,
   describeTool,
   herdLines,
+  projectDescriptionExcerpt,
+  projectListingLine,
   refusedActions,
   searchesArtefacts,
+  suggestedProjectsSection,
   suggestionLines,
   TAKES,
 } from "../../../src/toolkit";
@@ -221,19 +224,6 @@ const MoveScheduleTool = Tool.make("collie_move_schedule", {
   .annotate(Tool.Title, "Move a Schedule")
   .annotate(Tool.Readonly, false);
 
-const ProjectsTool = Tool.make("collie_projects", {
-  description:
-    "Every unarchived Project on every reachable Machine, named <machine>:<id>, with its name, " +
-    "repository, Linear link, Task count and an excerpt of its description, followed by Suggested " +
-    "Projects with their Task counts. A Machine that cannot be read says why.",
-  parameters: Tool.EmptyParams,
-  success: Schema.String,
-  failureMode: "return",
-  needsApproval: false,
-})
-  .annotate(Tool.Title, "The Flock's Projects")
-  .annotate(Tool.Readonly, true);
-
 const SchedulesTool = Tool.make("collie_schedules", {
   description:
     "Each Machine's Schedules, named <machine>:<name>, with their Workflow, checkout, cron, time zone, next occurrence, paused state and last outcome. A Machine that cannot be read says why; its list is never reported as empty.",
@@ -327,6 +317,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_task_changes,
   CollieTools.tools.collie_guidance,
   CollieTools.tools.collie_project,
+  CollieTools.tools.collie_projects,
   CollieTools.tools.collie_change_diff,
   CollieTools.tools.collie_report,
   CollieTools.tools.collie_definitions,
@@ -340,7 +331,6 @@ export const FlockTools = Toolkit.make(
   MachineRuleTool,
   StandingDirectionTool,
   MoveScheduleTool,
-  ProjectsTool,
   SchedulesTool,
   ChatHarnessTool,
   InSyncTool,
@@ -1126,26 +1116,6 @@ const onEveryMachine = (
     ),
   );
 
-const DESCRIPTION_EXCERPT = 200;
-
-const descriptionExcerpt = (text: string | undefined) => {
-  if (text === undefined) {
-    return null;
-  }
-  const flat = Arr.join(
-    Arr.filter(Str.split(Str.trim(text), /\s+/), (part) => part !== ""),
-    " ",
-  );
-  if (flat === "") {
-    return null;
-  }
-  return flat.length > DESCRIPTION_EXCERPT
-    ? `${pipe(flat, Str.slice(0, DESCRIPTION_EXCERPT))}…`
-    : flat;
-};
-
-const countOf = (count: number, noun: string) => `${count} ${count === 1 ? noun : `${noun}s`}`;
-
 const projects = Effect.fn("FlockTools.projects")(function* (flock: FlockChat) {
   const known = yield* boards(flock);
   if (known.length === 0) {
@@ -1169,66 +1139,26 @@ const projects = Effect.fn("FlockTools.projects")(function* (flock: FlockChat) {
             : answered(machine, machine.door.projectAbout({ project: project.id })).pipe(
                 Effect.map(
                   Result.match({
-                    onSuccess: (about) => descriptionExcerpt(about.description?.text),
+                    onSuccess: (about) => projectDescriptionExcerpt(about.description?.text),
                     onFailure: () => null,
                   }),
                 ),
               )
-          ).pipe(
-            Effect.map((excerpt) => {
-              const details = Arr.filter(
-                [
-                  project.repository === undefined ? undefined : `repository ${project.repository}`,
-                  project.linear === undefined
-                    ? undefined
-                    : `Linear "${project.linear.name}" (${project.linear.url})`,
-                  countOf(project.tasks, "Task"),
-                ],
-                isString,
-              );
-              return `- ${machine.name}:${project.id}: "${project.name}" (${Arr.join(details, ", ")})${
-                excerpt === null ? "" : ` — ${excerpt}`
-              }`;
-            }),
-          ),
+          ).pipe(Effect.map((excerpt) => projectListingLine(machine.name, project, excerpt))),
         { concurrency: "unbounded" },
       ).pipe(Effect.map((lines) => `## ${machine.name}\n\n${Arr.join(lines, "\n")}`));
     },
     { concurrency: "unbounded" },
   );
-  const suggestions = Arr.flatMap(known, ({ machine, board }) =>
-    Arr.map(board?.suggestions ?? [], (suggestion) => ({
-      machine: machine.name,
-      suggestion,
-    })),
+  const suggested = suggestedProjectsSection(
+    Arr.flatMap(known, ({ machine, board }) =>
+      Arr.map(board?.suggestions ?? [], (suggestion) => ({
+        machine: machine.name,
+        suggestion,
+      })),
+    ),
   );
-  const suggested =
-    suggestions.length === 0
-      ? []
-      : [
-          Arr.join(
-            [
-              `## Suggested Projects · ${suggestions.length}`,
-              ...Arr.map(suggestions, ({ machine, suggestion }) => {
-                const details = Arr.filter(
-                  [
-                    suggestion.repository === undefined
-                      ? undefined
-                      : `repository ${suggestion.repository}`,
-                    suggestion.linear === undefined
-                      ? undefined
-                      : `Linear "${suggestion.linear.name}" (${suggestion.linear.url})`,
-                    countOf(suggestion.tasks.length, "Task"),
-                  ],
-                  isString,
-                );
-                return `- ${suggestion.key} on ${machine}: "${suggestion.name}" (${Arr.join(details, ", ")})`;
-              }),
-            ],
-            "\n",
-          ),
-        ];
-  return Arr.join([...sections, ...suggested], "\n\n");
+  return Arr.join(suggested === null ? sections : [...sections, suggested], "\n\n");
 });
 
 const schedules = Effect.fn("FlockTools.schedules")(function* (flock: FlockChat) {
