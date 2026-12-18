@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   findingKey,
   formatFindings,
+  identified,
   isBlocking,
   parseFixOutput,
   parseReviewOutput,
@@ -329,6 +330,89 @@ test("fixed process findings stay in the complete review instead of returning in
   expect(rendered).not.toContain("Fixed since last review");
   expect(leaksIn(rendered)).toEqual([]);
   expect(renderReview(synthesis)).toContain("Record failing-first evidence");
+});
+
+test("public review rendering strips Run ids to F1/F2 labels while internal review keeps Run-scoped ids", () => {
+  const synthesis = synth(
+    stringifyJson({
+      verdict: "findings",
+      summary: "Two issues found.",
+      public_summary: "Two issues found.",
+      findings: [
+        {
+          id: "run-0036fe24-F1",
+          status: "open",
+          severity: "major",
+          file: "src/a.ts",
+          line: 10,
+          title: "Guard null response",
+          detail: "Check for null before reading body.",
+        },
+        {
+          id: "run-0036fe24.review-F2",
+          status: "open",
+          severity: "minor",
+          file: "src/b.ts",
+          title: "Trim unused import",
+        },
+      ],
+    }),
+  );
+
+  const rendered = renderPublicReview(synthesis);
+  expect(rendered).toContain("- F1: open — `src/a.ts:10` — Guard null response");
+  expect(rendered).toContain("- F2: open — `src/b.ts` — Trim unused import");
+  expect(rendered).not.toContain("run-0036fe24");
+  expect(leaksIn(rendered)).toEqual([]);
+
+  const internal = renderReview(synthesis);
+  expect(internal).toContain("- run-0036fe24-F1: open — `src/a.ts:10` — Guard null response");
+  expect(internal).toContain("- run-0036fe24.review-F2: open — `src/b.ts` — Trim unused import");
+});
+
+test("colliding legacy ledger ids receive deterministic distinct non-Run-id public labels", () => {
+  const first = {
+    id: "run-aaaaaaaa-F1",
+    status: "open" as const,
+    severity: "major",
+    file: "src/a.ts",
+    title: "First issue",
+  };
+  const second = {
+    id: "run-bbbbbbbb-F1",
+    status: "open" as const,
+    severity: "major",
+    file: "src/b.ts",
+    title: "Second issue",
+  };
+  const forward = renderPublicReview(
+    synth(stringifyJson({ verdict: "findings", summary: "Two.", findings: [first, second] })),
+  );
+  const reversed = renderPublicReview(
+    synth(stringifyJson({ verdict: "findings", summary: "Two.", findings: [second, first] })),
+  );
+  expect(leaksIn(forward)).toEqual([]);
+  expect(leaksIn(reversed)).toEqual([]);
+  expect(forward).not.toContain("run-aaaaaaaa");
+  expect(forward).not.toContain("run-bbbbbbbb");
+  const forwardFirst = /- ([^\s:]+): open — `src\/a\.ts` — First issue/.exec(forward)?.[1];
+  const forwardSecond = /- ([^\s:]+): open — `src\/b\.ts` — Second issue/.exec(forward)?.[1];
+  const reversedFirst = /- ([^\s:]+): open — `src\/a\.ts` — First issue/.exec(reversed)?.[1];
+  const reversedSecond = /- ([^\s:]+): open — `src\/b\.ts` — Second issue/.exec(reversed)?.[1];
+  expect(forwardFirst).toBeDefined();
+  expect(forwardSecond).toBeDefined();
+  expect(forwardFirst).not.toBe(forwardSecond);
+  expect(forwardFirst).toBe(reversedFirst);
+  expect(forwardSecond).toBe(reversedSecond);
+});
+
+test("identified reserves numeric F<n> suffixes across earlier Runs in the ledger", () => {
+  const minted = identified("/tmp/runs/run-bbbbbbbb", [
+    { id: "run-aaaaaaaa-F1", severity: "major", title: "Earlier finding" },
+    { severity: "major", title: "New finding" },
+  ]);
+  expect(minted[0]?.id).toBe("run-aaaaaaaa-F1");
+  expect(minted[1]?.id).toBe("run-bbbbbbbb-F2");
 });
 
 test("findings format as a readable list for the fix prompt", () => {

@@ -220,7 +220,7 @@ import {
   shell as runShell,
 } from "./mr";
 import { redact } from "./redact";
-import { leaksIn, marker, ownRepository, refusal } from "./public-text";
+import { isOwnRepository, leaksIn, marker, refusal } from "./public-text";
 import { releasesOf } from "./releases";
 import { reportOf } from "./report";
 import type { Recorded } from "./report";
@@ -256,6 +256,7 @@ import {
   mrRefsIn,
   mrWords,
   parseMrTarget,
+  parseMrUrl,
   readMrRef,
   readMrUrl,
   RecordedSolution,
@@ -986,6 +987,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly note: string;
   }
   export const AnswerSchema: Schema.Codec<Answer, unknown, never, never>;
+  export const PublicAnswerSchema: Schema.Codec<Answer, unknown, never, never>;
 
   /** The replies a round's answers earn, and the comments handed to the next round. */
   export interface SettledAnswers {
@@ -1062,6 +1064,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "Refused"; readonly why: string };
   export const TakeoverSchema: Schema.Codec<Takeover, unknown, never, never>;
 
+  export type PostRefusal = "public_text" | "superseded" | "permanent" | "transient";
+
   /** What became of a note: whether it landed, and the sentence a human reads either way. */
   export interface Posted {
     readonly ok: boolean;
@@ -1069,7 +1073,17 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly signature?: string;
     readonly superseded?: string;
     readonly publicTextRefused?: boolean;
+    readonly refusal?: PostRefusal;
   }
+
+  export type ReplyResult =
+    | "posted"
+    | "already"
+    | {
+        readonly ok: false;
+        readonly message: string;
+        readonly publicTextRefused: true;
+      };
 
   /** A pipeline job's state; \`missing\` is a pipeline without it. */
   export type JobState =
@@ -1204,6 +1218,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** What the host lends a workflow. Hold and stop are read fresh on every replay. */
   export interface HostApi {
+    readonly isOwnRepository: (asked: {
+      readonly target: string;
+      readonly cwd: string;
+    }) => Effect.Effect<boolean>;
     readonly findings: (runId: string) => Effect.Effect<ReadonlyArray<{ readonly id?: string; readonly judgement?: string; readonly status?: string; readonly disposition?: { readonly status: "open" | "dismissed" | "taken"; readonly run?: string } }>>;
     readonly reviewFix: (runId: string, target: string) => Effect.Effect<{ readonly owned: boolean; readonly head: string; readonly reviewed: string; readonly lineage: ReadonlyArray<string>; readonly following: boolean }>;
     readonly reviewScope: (runId: string, source: string, outcome: string, risks: string) => Effect.Effect<ReviewScope | null>;
@@ -1337,7 +1355,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly runId: string;
       readonly cwd: string;
       readonly channel: string;
-    }) => Effect.Effect<{ readonly posted: boolean; readonly link?: string; readonly why?: string }>;
+    }) => Effect.Effect<{
+      readonly posted: boolean;
+      readonly link?: string;
+      readonly why?: string;
+      readonly publicTextRefused?: boolean;
+    }>;
     /** Whether a merge request can be opened from here, and what it would carry. */
     readonly mr: (options: {
       readonly cwd: string;
@@ -1609,7 +1632,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly comment: string;
       readonly body: string;
       readonly kind?: "fixed" | "disputed";
-    }) => Effect.Effect<"posted" | "already", WorkflowError>;
+    }) => Effect.Effect<ReplyResult, WorkflowError>;
     /** The recorded merge request's head, which of \`commits\` it carries, and its open external comments. Take it inside an Activity. */
     readonly reviewHead: (options: {
       readonly runId: string;
@@ -2692,6 +2715,18 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function renderReview(synthesis: SynthesisReport): string;
   export function renderPublicReview(synthesis: SynthesisReport): string;
   export function formatFindings(findings: ReadonlyArray<Finding>): string;
+  export function formatPublicFindings(
+    findings: ReadonlyArray<Finding>,
+    allFindings?: ReadonlyArray<Pick<Finding, "id">>,
+  ): string;
+  export function findingSequenceNumber(id: string | undefined): number | null;
+  export function publicFindingLabels(
+    findings: ReadonlyArray<Pick<Finding, "id">>,
+  ): ReadonlyMap<string, string>;
+  export function publicFindingLabel(
+    id: string | undefined,
+    findings?: ReadonlyArray<Pick<Finding, "id">>,
+  ): string | undefined;
 
   /** The prose a human reads, and the findings a card counts, where both are looked for. */
   export const REVIEW_FILE: string;
@@ -2810,6 +2845,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export const CheckSchema: Schema.Codec<Check, unknown, never, never>;
   export const ReviewOutputSchema: Schema.Codec<ReviewReport, unknown, never, never>;
   export function ReassessmentSchema(ids: ReadonlyArray<string>): Schema.Codec<{
+    readonly findings: ReadonlyArray<{
+      readonly id: string;
+      readonly status: "open" | "fixed" | "disputed" | "obsolete";
+      readonly reason: string;
+    }>;
+  }, unknown, never, never>;
+  export function PublicReassessmentSchema(ids: ReadonlyArray<string>): Schema.Codec<{
     readonly findings: ReadonlyArray<{
       readonly id: string;
       readonly status: "open" | "fixed" | "disputed" | "obsolete";
@@ -5193,17 +5235,28 @@ export const hostLayer: (options: {
             Effect.map((env) => ({ herdr: new Herdr(env), env })),
             Effect.orDie,
           );
+      const projectForTarget = (target: string, cwd: string) =>
+        Effect.flatMap(loadDefaults(options.userDir ?? dir), (defaults) => {
+          const project = parseMrTarget(target)?.project ?? parseMrUrl(target)?.project ?? null;
+          return project !== null
+            ? Effect.succeed(project)
+            : Effect.map(forgeHere(cwd, runShell, defaults.gitlabHost), (here) =>
+                here.ok ? here.project : null,
+              );
+        });
+      const isOwnProject = <E, R>(project: Effect.Effect<string | null, E, R>) =>
+        Effect.gen(function* () {
+          const { env } = yield* placing;
+          const bound = yield* project;
+          return isOwnRepository(bound, releasesOf(env.raw));
+        });
       const publicRefusal = <E, R>(text: string, project: Effect.Effect<string | null, E, R>) =>
         Effect.gen(function* () {
           const leaks = leaksIn(text);
           if (leaks.length === 0) {
             return null;
           }
-          const { env } = yield* placing;
-          const bound = yield* project;
-          return bound === COLLIE_REPOSITORY || bound === ownRepository(releasesOf(env.raw))
-            ? null
-            : refusal(leaks);
+          return (yield* isOwnProject(project)) ? null : refusal(leaks);
         });
       const waitingForAgents = (runId: string, cwd: string) =>
         Effect.gen(function* () {
@@ -5882,6 +5935,10 @@ export const hostLayer: (options: {
           })),
         );
       const host = Host.of({
+        isOwnRepository: (asked) =>
+          under(isOwnProject(projectForTarget(asked.target, asked.cwd))).pipe(
+            Effect.orElseSucceed(() => false),
+          ),
         findings: (runId) =>
           under(findingsWithStatus(runDir(dir, runId)).pipe(Effect.provideContext(bun))),
         reviewFix: (runId, target) =>
@@ -6640,7 +6697,7 @@ export const hostLayer: (options: {
               const title = redact(details.title);
               const refused = yield* publicRefusal(title, Effect.succeed(ref.project));
               if (refused !== null) {
-                return { posted: false, why: refused };
+                return { posted: false, why: refused, publicTextRefused: true };
               }
               const { env } = yield* placing;
               const slack = options.slack ?? slackApi;
@@ -7062,14 +7119,26 @@ export const hostLayer: (options: {
             Effect.gen(function* () {
               const ref = mrRefOf(yield* mergeRequestOf(asked.runId));
               if (ref === null) {
-                return { ok: false, message: "this Run has no merge request" };
+                return {
+                  ok: false,
+                  message: "this Run has no merge request",
+                  refusal: "permanent" as const,
+                };
               }
               const body = redact(asked.body);
               const refused = yield* publicRefusal(body, Effect.succeed(ref.project));
               if (refused !== null) {
-                return { ok: false, message: refused, publicTextRefused: true };
+                return {
+                  ok: false,
+                  message: refused,
+                  publicTextRefused: true,
+                  refusal: "public_text" as const,
+                };
               }
-              return yield* forgeOf(ref).post(ref, body, asked.cwd, runShell);
+              const posted = yield* forgeOf(ref).post(ref, body, asked.cwd, runShell);
+              return posted.ok
+                ? posted
+                : { ...posted, refusal: posted.refusal ?? ("transient" as const) };
             }),
           ).pipe(Effect.orDie),
         claim: <E, R>(asked: {
@@ -8059,7 +8128,11 @@ export const hostLayer: (options: {
             const said = redact(asked.body);
             const refused = yield* publicRefusal(said, Effect.succeed(ref.project));
             if (refused !== null) {
-              return yield* new WorkflowError({ reason: refused });
+              return {
+                ok: false as const,
+                message: refused,
+                publicTextRefused: true as const,
+              };
             }
             const body = `${said}\n\n${signature}`;
             const replied = yield* under(
@@ -8425,18 +8498,15 @@ export const hostLayer: (options: {
                   Effect.gen(function* () {
                     const refused = yield* publicRefusal(
                       body,
-                      Effect.suspend(() => {
-                        const project = parseMrTarget(asked.target)?.project ?? null;
-                        return project !== null
-                          ? Effect.succeed(project)
-                          : Effect.map(
-                              forgeHere(asked.cwd, runShell, defaults.gitlabHost),
-                              (here) => (here.ok ? here.project : null),
-                            );
-                      }),
+                      projectForTarget(asked.target, asked.cwd),
                     );
                     if (refused !== null) {
-                      return { ok: false, message: refused };
+                      return {
+                        ok: false,
+                        message: refused,
+                        publicTextRefused: true,
+                        refusal: "public_text" as const,
+                      };
                     }
                     const posted = yield* postNote(
                       {
@@ -8478,6 +8548,7 @@ export const hostLayer: (options: {
               Effect.orElseSucceed(() => ({
                 ok: false,
                 message: `there is no ${asked.file} to post`,
+                refusal: "permanent" as const,
               })),
             ),
           ),

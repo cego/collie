@@ -861,9 +861,16 @@ Every host operation that sends **Public text** (`CONTEXT.md`) checks it first: 
 `host.note`, `host.reply`, `host.fileIssue`, `host.commentIssue` and
 `host.shareForApproval`, whose text is the merge request's title. Text that names Collie, a
 Run or its id, a `collie` command, a plan ticket or Collie's own paths and vocabulary is
-refused, naming each phrase and why; it is never rewritten. Each refuses in its usual way:
-a message, a `why`, or a `WorkflowError`. A target in the repository the installation's
-releases come from takes any text. The phrases are data in `src/public-text.ts`.
+refused, naming each phrase and why; it is never rewritten. `host.post`, `host.note`,
+`host.reply`, and `host.shareForApproval` return `publicTextRefused: true` alongside the
+refusal message when Public text rejects the payload (`host.reply` returns a structured
+refusal rather than throwing a `WorkflowError`), while `host.fileIssue` and `host.commentIssue`
+refuse with a `WorkflowError`. `host.post` also distinguishes `superseded` (the merge request
+head moved) and `permanent` (assigned to the operator, closed, merged, or not a merge request)
+refusals from `transient` Forge failures via `refusal` (and `superseded` with the new head) so
+a Workflow can update its Choices without guessing from free-text errors. A target in the
+repository the installation's releases come from takes any text. The phrases are data in
+`src/public-text.ts`.
 
 `mrForgeFacts(target)` is pure: for an `mr:` target it gives the forge's name and noun and
 the `diff`, `view` and `checkout` command lines a prompt hands a reviewer, written by that

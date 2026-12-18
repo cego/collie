@@ -22,14 +22,27 @@ repository's own conventions support.
 - **Hidden marker only.** A public post has no visible attribution. Collie finds its own
   earlier post after a crash by an HTML comment, `<!-- collie:<run> … -->`, which does not
   show on the rendered page. This replaces the reply footer and the visible review
-  signature from cego/collie#368.
+  signature from cego/collie#368. The Public text checker exempts only exact, well-formed
+  Collie HTML comment markers (Run attribution, review round signatures, and external issue
+  markers) when scanning text; arbitrary HTML comments are still scanned for leaks.
+- **Run-free public finding labels.** Internal ledger records, `review.md`, finding
+  selection, and CLI finding arguments keep Run-scoped identifiers (`<runId>-F<n>`). Public
+  review notes — both initial and follow-up/delta notes — render Run-free public labels
+  (`F1`, `F2`, ...), reserving numeric suffixes across the ledger so follow-up Runs do not
+  collide, while reply reassessment matches either form.
 - **The host publishes, after one check.** All public text leaves through the host. It
   runs one deterministic check first, and refuses with the reason rather than rewriting.
   That covers review notes, replies, issue filing and comments, and the MR. The agent's
   `{{mr.create}}` and `{{mr.comment}}` become a `collie` command. The host checks the
   title, the description and the commit messages it is about to push, then pushes and
   opens or comments. A refused agent rewords locally and runs it again. Prompts state the
-  same contract, so a refusal is rare rather than routine.
+  same contract, so a refusal is rare rather than routine. When the host refuses public text
+  during a Workflow posting step, the Workflow automatically hands the refusal and offending
+  text back to an agent to reword and retries posting up to two bounded attempts before
+  surfacing anything to the human. If bounded rewording is exhausted — or when posting fails
+  because the merge request head moved or for a permanent Forge reason — the Workflow
+  escalates clearly and removes any dead retry Choice rather than looping the human on the
+  same refusal.
 - Collie's own repository, the board and a Run's records keep full detail. Slack run
   notifications go to the human's own channel and are out of scope. The MR link shared for
   approval is public text.

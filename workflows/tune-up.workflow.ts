@@ -52,6 +52,7 @@ import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import markdown from "./tune-up.md" with { type: "text" };
 import { REVIEWER, ROUNDS, rally, reviewPass, reviewRound } from "./reviewing.ts";
 import { Tree, deliver, gate, mergeRequest } from "./delivering.ts";
+import { PUBLIC_REWORD_TEMPLATE, withPublicReword } from "./public-reword.ts";
 
 const content = contentOf(markdown);
 const text = Schema.String;
@@ -382,6 +383,16 @@ const Opened = Schema.Struct({
 
 const Snapshot = Schema.Struct({ head_sha: text, fingerprint: text });
 
+const Noted = Schema.Struct({
+  ok: Schema.Boolean,
+  message: text,
+  publicTextRefused: Schema.optionalKey(Schema.Boolean),
+});
+
+const RewordedNote = Schema.Struct({
+  body: Schema.String.check(Schema.isNonEmpty()),
+});
+
 const TUNER = "tune";
 const ANSWER = /^\s*(yes|no)\b[\s\p{P}]*(.*)$/isu;
 const LABEL = /^(?:prepare for release|keep improving)\b[\s\p{P}]*/iu;
@@ -472,6 +483,13 @@ const externalReport = step({
   title: "External report",
   description: "What only another repository could change, each put to the human.",
   kind: "question",
+});
+const rewordNote = step({
+  id: "reword-note",
+  title: "Reword public note",
+  kind: "agent",
+  role: "tuner",
+  description: "Reword the CI-fix benchmark note after a public-text refusal.",
 });
 
 type Judged = Extract<Measurement["result"], { readonly _tag: "Judged" }>;
@@ -790,7 +808,7 @@ const bodyOf = (got: {
           "### Tests and review",
           "",
           got.evidence,
-          `- Review: ${said("behavior_preserved")}, ${said("measurement_valid")}. ${got.review.summary}`,
+          `- Review: ${said("behavior_preserved")}, ${said("measurement_valid")}. ${got.review.public_summary ?? got.review.summary}`,
           "",
           "### Opportunities left",
           "",
@@ -2306,21 +2324,52 @@ export default defineWorkflow({
             latest = yield* pass === "ci" ? reviewRound(again) : again;
             const body = yield* writeBody;
             if (pass === "ci") {
-              yield* Activity.make({
-                name: `${fix}.noted`,
-                success: Schema.Void,
-                error: WorkflowError,
-                execute: Effect.gen(function* () {
-                  const posted = yield* host.note({
-                    runId,
-                    cwd,
-                    body: `Reran the benchmarks after fixing CI:\n\n${body}`,
-                  });
-                  if (!posted.ok) {
-                    return yield* new WorkflowError({ reason: posted.message });
-                  }
-                }),
+              const noted = yield* withPublicReword({
+                initial: `Reran the benchmarks after fixing CI:\n\n${body}`,
+                render: (note) => note,
+                publish: (rendered, rewordAttempt) =>
+                  Activity.make({
+                    name:
+                      rewordAttempt === 0 ? `${fix}.noted` : `${fix}.noted-reword-${rewordAttempt}`,
+                    success: Noted,
+                    execute: host.note({
+                      runId,
+                      cwd,
+                      body: rendered,
+                    }),
+                  }),
+                reword: ({ attempt: rewordAttempt, maxAttempts, rendered, refusal }) =>
+                  rewordNote(
+                    agentWork({
+                      operation: `${fix}-note-reword-${rewordAttempt}`,
+                      agent: TUNER,
+                      role: "tuner",
+                      instructions: PUBLIC_REWORD_TEMPLATE,
+                      input: {
+                        attempt: String(rewordAttempt),
+                        max_attempts: String(maxAttempts),
+                        refusal,
+                        offending: rendered,
+                        guidance: Arr.join(
+                          [
+                            "Return `body` with this benchmark follow-up note rewritten for the target repository's own readers.",
+                            "Preserve the measured numbers, commands, and technical findings while removing all Collie references, Run ids, and internal process jargon.",
+                          ],
+                          "\n",
+                        ),
+                      },
+                      output: RewordedNote,
+                    }).pipe(Effect.map((rewritten) => rewritten.body)),
+                    { round: rewordAttempt },
+                  ),
               });
+              if (!noted.result.ok) {
+                return yield* new WorkflowError({
+                  reason: noted.exhausted
+                    ? `CI-fix note was refused after ${noted.attempts} automatic reword attempts: ${noted.result.message}`
+                    : noted.result.message,
+                });
+              }
             }
             return latest;
           }),
@@ -2369,10 +2418,7 @@ export default defineWorkflow({
         yield* Activity.make({
           name: "not-ready",
           success: Schema.Void,
-          execute: Effect.andThen(
-            host.record(runId, why),
-            Effect.asVoid(host.note({ runId, cwd, body: redact(why) })),
-          ),
+          execute: host.record(runId, why),
         });
         yield* handOn(why);
         return yield* new WorkflowError({ reason: `Outcome unproved on ${gaps.head}: ${why}` });

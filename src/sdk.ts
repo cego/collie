@@ -148,6 +148,7 @@ export { PrerequisiteStandingSchema, type PrerequisiteStanding } from "./prerequ
 /** Where a merge request's review stands for a Release Run (`HostApi.awaitReview`). */
 export {
   AnswerSchema,
+  PublicAnswerSchema,
   ReviewHeadSchema,
   CONFLICTS,
   conflictsWithTarget,
@@ -199,6 +200,7 @@ export {
   MrOutputSchema,
   PlanOutputSchema,
   ReviewOutputSchema,
+  PublicReassessmentSchema,
   PublicSynthesisSchema,
   ReassessmentSchema,
   SynthesisSchema,
@@ -215,9 +217,13 @@ export {
   blockingKeys,
   conflictingDispositions,
   findingKey,
+  findingSequenceNumber,
   sameFinding,
   formatFindings,
+  formatPublicFindings,
   isBlocking,
+  publicFindingLabel,
+  publicFindingLabels,
   remainingDisputes,
   renderPublicReview,
   renderReview,
@@ -777,6 +783,10 @@ const SingleClaim = Schema.NullOr(Schema.Struct({ slug: Schema.String })).pipe(
 export const ClaimedSchema = Schema.Union([Holding, SingleClaim]);
 
 export interface HostApi {
+  readonly isOwnRepository: (asked: {
+    readonly target: string;
+    readonly cwd: string;
+  }) => Effect.Effect<boolean>;
   readonly findings: (runId: string) => Effect.Effect<
     ReadonlyArray<{
       readonly id?: string;
@@ -1002,7 +1012,12 @@ export interface HostApi {
     readonly runId: string;
     readonly cwd: string;
     readonly channel: string;
-  }) => Effect.Effect<{ readonly posted: boolean; readonly link?: string; readonly why?: string }>;
+  }) => Effect.Effect<{
+    readonly posted: boolean;
+    readonly link?: string;
+    readonly why?: string;
+    readonly publicTextRefused?: boolean;
+  }>;
   /**
    * Whether a merge request can be opened from this checkout, and what it would carry —
    * the configured assignee, the repository's own template, the issues this branch
@@ -1397,7 +1412,7 @@ export interface HostApi {
     readonly comment: string;
     readonly body: string;
     readonly kind?: "fixed" | "disputed";
-  }) => Effect.Effect<"posted" | "already", WorkflowError>;
+  }) => Effect.Effect<ReplyResult, WorkflowError>;
   /**
    * The recorded merge request's head as the forge reports it, which of `commits` that head
    * carries (fetched from origin), and the ids of its external comments still unanswered.
@@ -1697,6 +1712,9 @@ export interface MrReady {
   readonly autoMerge?: boolean;
 }
 
+/** Why a posting operation refused to post without changing state or input. */
+export type PostRefusal = "public_text" | "superseded" | "permanent" | "transient";
+
 /** What became of a note: whether it landed, and the sentence a human reads either way. */
 export interface Posted {
   readonly ok: boolean;
@@ -1706,7 +1724,19 @@ export interface Posted {
   readonly superseded?: string;
   /** The publication guard refused the text before asking the forge. */
   readonly publicTextRefused?: boolean;
+  /** Factual category of a refusal so workflows can decide whether to rewrite, re-review, stop, or retry. */
+  readonly refusal?: PostRefusal;
 }
+
+/** What became of a reply to a merge request comment. */
+export type ReplyResult =
+  | "posted"
+  | "already"
+  | {
+      readonly ok: false;
+      readonly message: string;
+      readonly publicTextRefused: true;
+    };
 
 // oxlint-disable-next-line effecttsgo/lazy-effect -- Host serves the published HostApi.usage() method unchanged.
 export class Host extends Context.Service<Host, HostApi>()("collie/Host") {}

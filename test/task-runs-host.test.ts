@@ -615,7 +615,7 @@ test("a file written after an archived Run's discovery finished reaches the open
               () => Effect.succeed(artefacts.discovery("run-kept").idle),
               (done) => done,
             ).pipe(Effect.timeout("4 seconds"));
-            yield* watching(4);
+            yield* watching(6);
             yield* door.taskRuns({ task });
             yield* shows(["evidence:audit.md", "plan:SPEC.md"]);
             yield* idle;

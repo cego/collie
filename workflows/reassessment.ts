@@ -3,10 +3,14 @@ import * as Str from "effect/String";
 import {
   Host,
   Run,
+  PublicReassessmentSchema,
   ReassessmentSchema,
   WorkflowError,
   agentWork,
   formatFindings,
+  publicFindingLabel,
+  publicFindingLabels,
+  targetKind,
   template,
   leaveReview,
 } from "collie";
@@ -23,7 +27,12 @@ const REASSESS = template(markdown, {
   replies: Schema.String,
 });
 
-export const repliesTo = (finding: Finding, replies: ReadonlyArray<Reply>, run: string) => {
+export const repliesTo = (
+  finding: Finding,
+  replies: ReadonlyArray<Reply>,
+  run: string,
+  ledger?: ReadonlyArray<Finding>,
+) => {
   const threads = new Set(
     Arr.flatMap(replies, (one) =>
       one.run === run && finding.note && Str.includes(finding.note)(one.body) && one.thread !== null
@@ -31,13 +40,25 @@ export const repliesTo = (finding: Finding, replies: ReadonlyArray<Reply>, run: 
         : [],
     ),
   );
+  const publicLabel =
+    finding.id === undefined
+      ? undefined
+      : ledger !== undefined
+        ? (publicFindingLabels([...ledger, finding]).get(finding.id) ??
+          publicFindingLabel(finding.id))
+        : publicFindingLabel(finding.id);
+  const cited =
+    finding.id === undefined
+      ? []
+      : Arr.dedupe([finding.id, ...(publicLabel === undefined ? [] : [publicLabel])]);
   return Arr.filter(
     replies,
     (one) =>
       one.run !== run &&
       ((one.thread !== null && threads.has(one.thread)) ||
-        (finding.id !== undefined &&
-          new RegExp(`(^|[^\\w-])${RegExp.escape(finding.id)}(?![\\w-])`).test(one.body))),
+        Arr.some(cited, (label) =>
+          new RegExp(`(^|[^\\w-])${RegExp.escape(label)}(?![\\w-])`).test(one.body),
+        )),
   );
 };
 
@@ -63,6 +84,15 @@ export const reassess = (ask: {
     const host = yield* Host;
     const run = yield* Run;
     const { dir, cwd } = yield* host.place(run.id);
+    const ownRepo =
+      targetKind(ask.target) === "mr"
+        ? yield* Activity.make({
+            name: `reassess-${ask.at}.own-repo`,
+            success: Schema.Boolean,
+            execute: host.isOwnRepository({ target: ask.target, cwd }),
+          })
+        : false;
+    const ids = Arr.map(ask.findings, (one) => one.id!);
     const judged = yield* agentWork({
       operation: `reassess-${ask.at}`,
       role: "reviewer",
@@ -72,7 +102,10 @@ export const reassess = (ask: {
         findings: formatFindings(ask.findings),
         replies: formatReplies(ask.replies),
       },
-      output: ReassessmentSchema(Arr.map(ask.findings, (one) => one.id!)),
+      output:
+        targetKind(ask.target) === "mr" && !ownRepo
+          ? PublicReassessmentSchema(ids)
+          : ReassessmentSchema(ids),
     });
     const findings = Arr.map(ask.ledger, (one) => {
       const found = Arr.findFirst(judged.findings, (next) => next.id === one.id);

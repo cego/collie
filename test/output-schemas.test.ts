@@ -6,6 +6,7 @@ import {
   FixOutputSchema,
   MrOutputSchema,
   PlanOutputSchema,
+  PublicReassessmentSchema,
   PublicSynthesisSchema,
   ReviewOutputSchema,
   ReassessmentSchema,
@@ -21,6 +22,8 @@ import type { Parsed } from "../src/output";
 import { YamlValueJsonSchema } from "../src/yaml";
 import { jsonSchemaFor } from "../src/sdk";
 import { stringifyJson } from "../src/json";
+import { AnswerSchema, PublicAnswerSchema } from "../src/review-wait";
+import { Answered, PublicAnswered } from "../workflows/release.workflow";
 
 type Readable = Schema.Codec<unknown, unknown, never, never>;
 
@@ -43,6 +46,74 @@ test("a reassessment accepts only one status per supplied id and no other output
     { findings: [{ ...first, severity: "minor" }, second] },
   ]) {
     expect(decode(output)._tag).toBe("Failure");
+  }
+});
+
+test("PublicReassessmentSchema rejects Collie leaks in reason while allowing Run-scoped ids and clean text", () => {
+  const ids = ["run-0036fe24-F1", "run-0036fe24-F2"];
+  const decodePublic = Schema.decodeUnknownResult(PublicReassessmentSchema(ids));
+  const decodeInternal = Schema.decodeUnknownResult(ReassessmentSchema(ids));
+  const clean = {
+    findings: [
+      { id: "run-0036fe24-F1", status: "fixed", reason: "The null guard now rejects empty input." },
+      {
+        id: "run-0036fe24-F2",
+        status: "disputed",
+        reason: "The caller already closes the handle.",
+      },
+    ],
+  };
+  expect(decodePublic(clean)._tag).toBe("Success");
+
+  for (const reason of [
+    "Confirmed in run-0036fe24 after pushing.",
+    "Collie's review-step requires a test here.",
+    "Run collie verify before merging.",
+  ]) {
+    const leaking = {
+      findings: [{ id: "run-0036fe24-F1", status: "open", reason }, clean.findings[1]!],
+    };
+    const refused = decodePublic(leaking);
+    expect(refused._tag).toBe("Failure");
+    if (refused._tag === "Failure") {
+      expect(refused.failure.message).toContain("this text names Collie or its process");
+    }
+    expect(decodeInternal(leaking)._tag).toBe("Success");
+  }
+});
+
+test("PublicAnswerSchema and PublicAnswered reject Collie leaks in note while allowing clean repository-audience text", () => {
+  const cleanAnswer = {
+    id: "47",
+    answer: "fixed" as const,
+    commit: "deadbeef",
+    note: "Renamed the helper to match the module's naming convention.",
+  };
+  expect(Schema.decodeResult(PublicAnswerSchema)(cleanAnswer)._tag).toBe("Success");
+  expect(
+    Schema.decodeResult(PublicAnswered)({ verdict: "clean", answers: [cleanAnswer] })._tag,
+  ).toBe("Success");
+
+  for (const note of [
+    "Fixed in run-0036fe24 as requested.",
+    "Verified with collie verify on the branch.",
+    "Collie's review-step rule keeps this name.",
+  ]) {
+    const leakingAnswer = { ...cleanAnswer, note };
+    const refusedAnswer = Schema.decodeResult(PublicAnswerSchema)(leakingAnswer);
+    expect(refusedAnswer._tag).toBe("Failure");
+    if (refusedAnswer._tag === "Failure") {
+      expect(refusedAnswer.failure.message).toContain("this text names Collie or its process");
+    }
+    const refusedBatch = Schema.decodeResult(PublicAnswered)({
+      verdict: "clean",
+      answers: [leakingAnswer],
+    });
+    expect(refusedBatch._tag).toBe("Failure");
+    expect(Schema.decodeResult(AnswerSchema)(leakingAnswer)._tag).toBe("Success");
+    expect(Schema.decodeResult(Answered)({ verdict: "clean", answers: [leakingAnswer] })._tag).toBe(
+      "Success",
+    );
   }
 });
 
@@ -176,6 +247,53 @@ test("a merge request's synthesis is refused for wording its note would be refus
   };
   expect(Schema.decodeUnknownResult(PublicSynthesisSchema)(reworded)._tag).toBe("Success");
   expect(Schema.decodeUnknownResult(SynthesisSchema)(output)._tag).toBe("Success");
+});
+
+test("PublicSynthesisSchema accepts Run-scoped ledger finding ids on Round 2+ while rejecting Run ids in prose fields", () => {
+  const clean = {
+    verdict: "findings",
+    summary: "Round 2 summary mentioning run-0036fe24 internally.",
+    public_summary: "One finding remains open.",
+    findings: [
+      {
+        id: "run-0036fe24-F1",
+        status: "open",
+        severity: "major",
+        file: "src/a.ts",
+        title: "Guard null response",
+        detail: "The response body can be null on 204.",
+        rebuttal: "The caller still dereferences body.id.",
+        reason: "Observed on empty payload.",
+      },
+    ],
+  };
+  expect(Schema.decodeUnknownResult(PublicSynthesisSchema)(clean)._tag).toBe("Success");
+
+  for (const leaking of [
+    { ...clean, public_summary: "See run-0036fe24 for context." },
+    {
+      ...clean,
+      findings: [{ ...clean.findings[0]!, title: "Fix regression from run-0036fe24" }],
+    },
+    {
+      ...clean,
+      findings: [{ ...clean.findings[0]!, detail: "Caught in run-0036fe24." }],
+    },
+    {
+      ...clean,
+      findings: [{ ...clean.findings[0]!, rebuttal: "Still reproduces in run-0036fe24." }],
+    },
+    {
+      ...clean,
+      findings: [{ ...clean.findings[0]!, reason: "Re-checked by run-0036fe24." }],
+    },
+  ]) {
+    const result = Schema.decodeUnknownResult(PublicSynthesisSchema)(leaking);
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") {
+      expect(result.failure.message).toContain('"run-0036fe24" is a Run id');
+    }
+  }
 });
 
 test("public summary and internal classification reject malformed values", () => {

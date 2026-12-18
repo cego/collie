@@ -1555,6 +1555,49 @@ scenario("a plan the fan-out cannot run starts nothing, and the menu comes back"
 );
 
 scenario(
+  "plan prompt: Implement now refusal includes concrete explanation on follow-up Choice",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runId = "run-0036fe41";
+        yield* rig.queueOutputs([SPEC, TICKETS]);
+        yield* repositories(runId, THREE_REPOS);
+        yield* parked({
+          entry: shipped("plan"),
+          runId,
+          input: GOAL,
+          decision: "next-1",
+        });
+        yield* fs.remove(`${rig.projectDir}/web/.git`, { recursive: true });
+
+        const rows = yield* answeredThen({
+          entry: shipped("plan"),
+          runId,
+          input: GOAL,
+          decision: "next-1",
+          value: "Implement now",
+          until: "next-2",
+        });
+
+        const first = Option.getOrUndefined(
+          Arr.findFirst(rows, (row) => row.decision === "next-1"),
+        );
+        const second = Option.getOrUndefined(
+          Arr.findFirst(rows, (row) => row.decision === "next-2"),
+        );
+        expect(first?.prompt).toBe("What next?");
+        expect(second?.prompt).not.toBe("What next?");
+        expect(second?.prompt).toContain(
+          "Implement now cannot run here: These repositories are named by a ticket but not checked out",
+        );
+        expect(second?.prompt).toContain("What next?");
+        expect(started).toEqual([]);
+      }),
+    ),
+);
+
+scenario(
   "tickets nobody can build go back to the planner once, and a plan still unbuildable fails",
   () =>
     runEffect(
@@ -2960,6 +3003,558 @@ for (const name of ["gitlab", "github"] as const) {
         expect(model.notes ?? {}).toEqual({});
         yield* answered({ ...review, decision: "post-1", value: "Don't post" });
         yield* bin.restore();
+      }),
+    ),
+  );
+}
+
+{
+  const target = mrTarget(PROJECT.gitlab, "30");
+  const reviewForge = (over?: {
+    readonly author?: string;
+    readonly assignees?: ReadonlyArray<string>;
+    readonly sourceBranch?: string;
+  }) =>
+    Effect.gen(function* () {
+      const bin = yield* FakeBin.make(`${rig.root}/bin`);
+      const forge = yield* forgeOnPath(bin, "gitlab", {
+        installed: true,
+        loggedIn: [FORGE_HOST.gitlab],
+        login: "tester",
+        mrs: [
+          {
+            project: PROJECT.gitlab,
+            iid: "30",
+            state: "open",
+            author: "ann",
+            head: REVIEW_HEAD,
+            ...over,
+          },
+        ],
+      });
+      return { bin, forge };
+    });
+  const reachHostPost: HostOverride = Layer.effect(Host)(
+    Effect.map(Host, (host) =>
+      Host.of({
+        ...host,
+        isOwnRepository: () => Effect.succeed(true),
+      }),
+    ),
+  );
+
+  scenario(
+    "review public text: manual Post automatically rewords a public-text refusal within 2 attempts without prompting again",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge } = yield* reviewForge();
+          const runId = "run-0036fe32";
+          const leakingInitial = {
+            ...SYNTHESIS,
+            public_summary: "This Run found a missing check; run collie verify.",
+            findings: [
+              {
+                severity: "major",
+                title: "Missing null check in run-0036fe32",
+                file: "src/a.ts",
+                detail: "Run collie verify before merging.",
+              },
+            ],
+          };
+          const stillLeaking = {
+            ...leakingInitial,
+            public_summary: "Still mentions collie verify in the note.",
+            findings: [
+              {
+                ...leakingInitial.findings[0],
+                id: `${runId}-F1`,
+              },
+            ],
+          };
+          const cleanRewrite = {
+            ...SYNTHESIS,
+            public_summary: "One null-check issue needs attention before merging.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                severity: "major",
+                title: "Guard against null input in the error handler",
+                file: "src/a.ts",
+                detail: "Add a null check before dereferencing the response body.",
+              },
+            ],
+          };
+          yield* rig.queueOutputs([leakingInitial, stillLeaking, cleanRewrite]);
+          const status = yield* driven(
+            { entry: shipped("review"), runId, input: { target }, host: reachHostPost },
+            (run) =>
+              Effect.gen(function* () {
+                yield* until(
+                  () => run.asked,
+                  (rows) => Arr.some(rows, (row) => row.decision === "post-1"),
+                );
+                yield* run.answer("post-1", "Post");
+                return yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+
+          expect(status.status).toBe("complete");
+          expect(outcomeText(status)).toContain("posted the review to");
+          const notes = Rec.values((yield* forge.model()).notes ?? {}).flat();
+          expect(notes).toHaveLength(1);
+          expect(notes[0]).toContain("Guard against null input in the error handler");
+          expect(notes[0]).not.toContain("collie verify");
+          expect(notes[0]).not.toContain("This Run");
+          expect(yield* wasAsked(runId, "post-reword-1-1-1")).toBe(true);
+          expect(yield* wasAsked(runId, "post-reword-1-1-2")).toBe(true);
+          const rewordPrompt = yield* asked(runId, "post-reword-1-1-1");
+          expect(rewordPrompt).toContain('"collie verify"');
+          expect(rewordPrompt).toContain("Missing null check in run-0036fe32");
+        }),
+      ),
+  );
+
+  scenario(
+    "review public text: Follow-through automatically rewords a public-text refusal within 2 attempts without prompting the human",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge } = yield* reviewForge();
+          const runId = "run-0036fe37";
+          const followHost: HostOverride = Layer.effect(Host)(
+            Effect.map(Host, (host) =>
+              Host.of({
+                ...host,
+                isOwnRepository: () => Effect.succeed(true),
+                config: (key) =>
+                  key === "review.follow_through" ? Effect.succeed("true") : host.config(key),
+                pinHead: () => Effect.succeed({ cwd: rig.projectDir }),
+              }),
+            ),
+          );
+          const leakingInitial = {
+            ...SYNTHESIS,
+            public_summary: "This Run found an issue; run collie verify.",
+            findings: [
+              {
+                severity: "major",
+                title: "Missing guard in run-0036fe37",
+                file: "src/a.ts",
+                detail: "Run collie verify to reproduce.",
+              },
+            ],
+          };
+          const cleanRewrite = {
+            ...SYNTHESIS,
+            public_summary: "One missing guard needs attention.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                severity: "major",
+                title: "Guard empty payloads before parsing",
+                file: "src/a.ts",
+                detail: "Return early when the payload is empty.",
+              },
+            ],
+          };
+          yield* rig.queueOutputs([leakingInitial, cleanRewrite]);
+          const { askedRows, status } = yield* driven(
+            { entry: shipped("review"), runId, input: { target }, host: followHost },
+            (run) =>
+              Effect.gen(function* () {
+                yield* until(
+                  () =>
+                    Effect.all([
+                      Effect.map(forge.model(), (m) => Rec.values(m.notes ?? {}).flat().length > 0),
+                      Effect.map(run.asked, (rows) => rows.length > 0),
+                      Effect.map(
+                        run.status,
+                        (s) => s.status === "failed" || s.status === "complete",
+                      ),
+                    ]),
+                  ([hasNote, hasAsked, done]) => hasNote || hasAsked || done,
+                );
+                return { askedRows: yield* run.asked, status: yield* run.status };
+              }),
+          );
+          yield* bin.restore();
+
+          expect(status.status).not.toBe("failed");
+          expect(askedRows).toEqual([]);
+          const notes = Rec.values((yield* forge.model()).notes ?? {}).flat();
+          expect(notes).toHaveLength(1);
+          expect(notes[0]).toContain("Guard empty payloads before parsing");
+          expect(notes[0]).not.toContain("collie verify");
+          expect(notes[0]).not.toContain("This Run");
+          expect(yield* wasAsked(runId, "follow-reword-1-1")).toBe(true);
+          const rewordPrompt = yield* asked(runId, "follow-reword-1-1");
+          expect(rewordPrompt).toContain('"collie verify"');
+          expect(rewordPrompt).toContain("Missing guard in run-0036fe37");
+        }),
+      ),
+  );
+
+  scenario(
+    "review public text: exhausted 2-attempt auto-reword reports refusal and removes Post from Choices",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge } = yield* reviewForge();
+          const runId = "run-0036fe33";
+          const leaking = {
+            ...SYNTHESIS,
+            public_summary: "This Run found an issue; run collie verify.",
+            findings: [
+              {
+                severity: "major",
+                title: "Check collie verify output",
+                file: "src/a.ts",
+              },
+            ],
+          };
+          const leakingRewrite = {
+            ...leaking,
+            findings: [
+              {
+                ...leaking.findings[0],
+                id: `${runId}-F1`,
+              },
+            ],
+          };
+          yield* rig.queueOutputs([leaking, leakingRewrite, leakingRewrite]);
+          const rows = yield* driven(
+            { entry: shipped("review"), runId, input: { target }, host: reachHostPost },
+            (run) =>
+              Effect.gen(function* () {
+                yield* until(
+                  () => run.asked,
+                  (asked) => Arr.some(asked, (row) => row.decision === "post-1"),
+                );
+                yield* run.answer("post-1", "Post");
+                return yield* until(
+                  () => run.asked,
+                  (asked) => Arr.some(asked, (row) => row.decision === "post-2"),
+                );
+              }),
+          );
+          yield* bin.restore();
+
+          expect(yield* wasAsked(runId, "post-reword-1-1-1")).toBe(true);
+          expect(yield* wasAsked(runId, "post-reword-1-1-2")).toBe(true);
+          expect(yield* wasAsked(runId, "post-reword-1-1-3")).toBe(false);
+          expect(optionsOf(rows, "post-2")).not.toContain("Post");
+          expect(optionsOf(rows, "post-2")).toContain("Don't post");
+          const prompt =
+            Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "post-2"))
+              ?.prompt ?? "";
+          expect(prompt).toContain("collie verify");
+          expect(Rec.values((yield* forge.model()).notes ?? {}).flat()).toEqual([]);
+          expect(yield* findingsIn(runDir(dir, runId))).toMatchObject([
+            {
+              id: `${runId}-F1`,
+              status: "open",
+              severity: "major",
+              head: REVIEW_HEAD,
+              title: "Check collie verify output",
+            },
+          ]);
+        }),
+      ),
+  );
+
+  scenario(
+    "review public text: reword rejects ledger changes and preserves original finding metadata",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge } = yield* reviewForge();
+          const runId = "run-0036fe38";
+          const leakingInitial = {
+            ...SYNTHESIS,
+            public_summary: "This Run found an issue; run collie verify.",
+            findings: [
+              {
+                severity: "major",
+                title: "Missing null check in run-0036fe38",
+                file: "src/a.ts",
+                detail: "Run collie verify before merging.",
+              },
+            ],
+          };
+          const loweredSeverity = {
+            ...SYNTHESIS,
+            public_summary: "One minor issue to check.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                status: "open",
+                severity: "minor",
+                title: "Guard against null input",
+                file: "src/a.ts",
+                detail: "Add a null check before dereferencing.",
+              },
+            ],
+          };
+          const validRewrite = {
+            ...SYNTHESIS,
+            public_summary: "One null-check issue needs attention before merging.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                status: "open",
+                severity: "major",
+                title: "Guard against null input in the error handler",
+                file: "src/a.ts",
+                detail: "Add a null check before dereferencing the response body.",
+              },
+            ],
+          };
+          yield* rig.queueOutputs([leakingInitial, loweredSeverity, validRewrite]);
+          const status = yield* driven(
+            { entry: shipped("review"), runId, input: { target }, host: reachHostPost },
+            (run) =>
+              Effect.gen(function* () {
+                yield* until(
+                  () => run.asked,
+                  (rows) => Arr.some(rows, (row) => row.decision === "post-1"),
+                );
+                yield* run.answer("post-1", "Post");
+                return yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+
+          expect(status.status).toBe("complete");
+          expect(yield* wasAsked(runId, "post-reword-1-1-1")).toBe(true);
+          expect(yield* wasAsked(runId, "post-reword-1-1-2")).toBe(true);
+          const secondPrompt = yield* asked(runId, "post-reword-1-1-2");
+          expect(secondPrompt).toContain("Previous rewrite rejected");
+          expect(secondPrompt).toContain("severity");
+          const notes = Rec.values((yield* forge.model()).notes ?? {}).flat();
+          expect(notes).toHaveLength(1);
+          expect(notes[0]).toContain("Guard against null input in the error handler");
+          expect(yield* findingsIn(runDir(dir, runId))).toMatchObject([
+            {
+              id: `${runId}-F1`,
+              status: "open",
+              severity: "major",
+              head: REVIEW_HEAD,
+              title: "Guard against null input in the error handler",
+            },
+          ]);
+        }),
+      ),
+  );
+
+  scenario(
+    "review public text: reword step enforces PublicSynthesisSchema on non-Collie merge requests",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge } = yield* reviewForge();
+          const runId = "run-0036fe39";
+          let checks = 0;
+          const nonCollieOnReword: HostOverride = Layer.effect(Host)(
+            Effect.map(Host, (host) =>
+              Host.of({
+                ...host,
+                isOwnRepository: () =>
+                  Effect.sync(() => {
+                    checks += 1;
+                    return checks === 1;
+                  }),
+              }),
+            ),
+          );
+          const leakingInitial = {
+            ...SYNTHESIS,
+            public_summary: "This Run found an issue; run collie verify.",
+            findings: [
+              {
+                severity: "major",
+                title: "Missing null check in run-0036fe39",
+                file: "src/a.ts",
+                detail: "Run collie verify before merging.",
+              },
+            ],
+          };
+          const stillLeaking = {
+            ...SYNTHESIS,
+            public_summary: "Still mentions collie verify in the note.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                status: "open",
+                severity: "major",
+                title: "Missing null check in run-0036fe39",
+                file: "src/a.ts",
+                detail: "Run collie verify before merging.",
+              },
+            ],
+          };
+          const cleanRewrite = {
+            ...SYNTHESIS,
+            public_summary: "One null-check issue needs attention before merging.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                status: "open",
+                severity: "major",
+                title: "Guard against null input in the error handler",
+                file: "src/a.ts",
+                detail: "Add a null check before dereferencing the response body.",
+              },
+            ],
+          };
+          yield* rig.queueOutputs([leakingInitial, stillLeaking, cleanRewrite]);
+          const status = yield* driven(
+            { entry: shipped("review"), runId, input: { target }, host: nonCollieOnReword },
+            (run) =>
+              Effect.gen(function* () {
+                yield* until(
+                  () => run.asked,
+                  (rows) => Arr.some(rows, (row) => row.decision === "post-1"),
+                );
+                yield* run.answer("post-1", "Post");
+                return yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+
+          expect(status.status).toBe("complete");
+          expect(yield* wasAsked(runId, "post-reword-1-1-1")).toBe(true);
+          expect(yield* wasAsked(runId, "post-reword-1-1-2")).toBe(false);
+          const notes = Rec.values((yield* forge.model()).notes ?? {}).flat();
+          expect(notes).toHaveLength(1);
+          expect(notes[0]).toContain("Guard against null input in the error handler");
+        }),
+      ),
+  );
+
+  scenario("review post refusals: superseded head removes Post and recommends Review again", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge } = yield* reviewForge();
+        const runId = "run-0036fe34";
+        yield* rig.queueOutputs([SYNTHESIS]);
+        const rows = yield* driven({ entry: shipped("review"), runId, input: { target } }, (run) =>
+          Effect.gen(function* () {
+            yield* until(
+              () => run.asked,
+              (asked) => Arr.some(asked, (row) => row.decision === "post-1"),
+            );
+            const before = yield* forge.model();
+            yield* forge.set({
+              ...before,
+              mrs: Arr.map(before.mrs, (one) => ({
+                ...one,
+                head: "abcdef1234567890abcdef1234567890abcdef12",
+              })),
+            });
+            yield* run.answer("post-1", "Post");
+            return yield* until(
+              () => run.asked,
+              (asked) => Arr.some(asked, (row) => row.decision === "post-2"),
+            );
+          }),
+        );
+        yield* bin.restore();
+
+        expect(optionsOf(rows, "post-2")).not.toContain("Post");
+        expect(optionsOf(rows, "post-2")).toContain("Review again");
+        expect(optionsOf(rows, "post-2")).toContain("Don't post");
+        expect(recommendedOf(rows, "post-2").recommended).toBe("Review again");
+        const prompt =
+          Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "post-2"))?.prompt ??
+          "";
+        expect(prompt).toContain(`is no longer open at ${REVIEW_HEAD}`);
+      }),
+    ),
+  );
+
+  scenario(
+    "review post refusals: permanent refusal removes Post while keeping valid alternatives",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          yield* reviewedBranch();
+          yield* exec(["git", "remote", "set-url", "upstream", `https://${PROJECT.gitlab}.git`], {
+            cwd: rig.projectDir,
+          });
+          const { bin } = yield* reviewForge({
+            author: "tester",
+            assignees: ["tester"],
+            sourceBranch: "feature",
+          });
+          const runId = "run-0036fe35";
+          yield* rig.queueOutputs([SYNTHESIS]);
+          const rows = yield* driven(
+            { entry: shipped("review"), runId, input: { target } },
+            (run) =>
+              Effect.gen(function* () {
+                yield* until(
+                  () => run.asked,
+                  (asked) => Arr.some(asked, (row) => row.decision === "post-1"),
+                );
+                yield* run.answer("post-1", "Post");
+                return yield* until(
+                  () => run.asked,
+                  (asked) => Arr.some(asked, (row) => row.decision === "post-2"),
+                );
+              }),
+          );
+          yield* bin.restore();
+
+          expect(optionsOf(rows, "post-2")).not.toContain("Post");
+          expect(optionsOf(rows, "post-2")).toContain("Don't post");
+          expect(optionsOf(rows, "post-2")).toContain("Fix findings");
+          expect(optionsOf(rows, "post-2")).toContain("Fix findings in a full implement run");
+          const prompt =
+            Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "post-2"))
+              ?.prompt ?? "";
+          expect(prompt).toContain("assigned to you");
+        }),
+      ),
+  );
+
+  scenario("review post refusals: transient Forge error keeps Post retryable", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge } = yield* reviewForge();
+        const runId = "run-0036fe36";
+        yield* rig.queueOutputs([SYNTHESIS]);
+        const { rows, status } = yield* driven(
+          { entry: shipped("review"), runId, input: { target } },
+          (run) =>
+            Effect.gen(function* () {
+              yield* until(
+                () => run.asked,
+                (asked) => Arr.some(asked, (row) => row.decision === "post-1"),
+              );
+              const before = yield* forge.model();
+              yield* forge.set({ ...before, loggedIn: [] });
+              yield* run.answer("post-1", "Post");
+              const nextRows = yield* until(
+                () => run.asked,
+                (asked) => Arr.some(asked, (row) => row.decision === "post-2"),
+              );
+              yield* forge.set(before);
+              yield* run.answer("post-2", "Post");
+              return { rows: nextRows, status: yield* ended(run.status) };
+            }),
+        );
+        yield* bin.restore();
+
+        expect(optionsOf(rows, "post-2")).toContain("Post");
+        expect(optionsOf(rows, "post-2")).toContain("Don't post");
+        const prompt =
+          Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "post-2"))?.prompt ??
+          "";
+        expect(prompt).not.toBe("What next?");
+        expect(status.status).toBe("complete");
+        expect(outcomeText(status)).toContain("posted the review to");
       }),
     ),
   );
@@ -15692,6 +16287,150 @@ for (const name of ["gitlab", "github"] as const) {
       ),
   );
 
+  if (name === "gitlab") {
+    const releaseReachHostReply = () =>
+      Layer.effect(Host)(
+        Effect.map(Host, (host) =>
+          Host.of({
+            ...host,
+            isOwnRepository: () => Effect.succeed(true),
+          }),
+        ),
+      ).pipe(Layer.provide(releaseHost()));
+
+    scenario(
+      "release public text: host.reply refusal automatically rewords within 2 attempts without crashing",
+      () =>
+        runEffect(
+          Effect.gen(function* () {
+            const comment = {
+              id: 42,
+              author: "carol",
+              at: "2026-10-20T11:02:00Z",
+              body: "use a map here",
+            };
+            const { bin, forge, changed } = yield* releasable(name, {
+              ...UNAPPROVED[name],
+              comments: [comment],
+            });
+            const runId = "run-0036fe44";
+            yield* checkedBy(runId, "unit");
+            yield* rig.queueOutputs([
+              PACKAGED,
+              {
+                verdict: "clean",
+                answers: [
+                  {
+                    id: "42",
+                    answer: "disputed",
+                    note: `Collie review-step kept the array in ${runId}`,
+                  },
+                ],
+              },
+              { body: "Still mentions collie verify here" },
+              { body: "Not changed: a map costs more here" },
+            ]);
+            const status = yield* driven(
+              {
+                entry: shipped("release"),
+                runId,
+                input: { mr: target },
+                host: releaseReachHostReply(),
+              },
+              (run) =>
+                Effect.gen(function* () {
+                  yield* until(
+                    () => forge.model(),
+                    (model) => repliesOf(model).length === 1,
+                  );
+                  yield* until(
+                    () => awaitingOn(runId),
+                    (on) => pipe(on, Str.includes("approval")),
+                  );
+                  yield* changed(approvedBy(name, "dave"));
+                  yield* goAsked(run.asked, "go-1");
+                  yield* run.answer("go-1", "Finish");
+                  return yield* ended(run.status);
+                }),
+            );
+            const model = yield* forge.model();
+            yield* bin.restore();
+
+            expect(status.status).toBe("complete");
+            expect(outcomeText(status)).toBe(`${mr} was left open`);
+            const replies = repliesOf(model);
+            expect(replies).toHaveLength(1);
+            expect(replies[0]!.body).toContain("Not changed: a map costs more here");
+            expect(replies[0]!.body).not.toContain("review-step");
+            expect(replies[0]!.body).not.toContain("collie verify");
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-1")).toBe(true);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-2")).toBe(true);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-3")).toBe(false);
+            const rewordPrompt = yield* asked(runId, "answer-1-reply-42-reword-1");
+            expect(rewordPrompt).toContain('"review-step"');
+            expect(rewordPrompt).toContain(`Collie review-step kept the array in ${runId}`);
+          }),
+        ),
+    );
+
+    scenario(
+      "release public text: host.reply refusal fails cleanly with refusal reason after 2 failed automatic rewords",
+      () =>
+        runEffect(
+          Effect.gen(function* () {
+            const comment = {
+              id: 42,
+              author: "carol",
+              at: "2026-10-20T11:02:00Z",
+              body: "use a map here",
+            };
+            const { bin, forge } = yield* releasable(name, {
+              ...UNAPPROVED[name],
+              comments: [comment],
+            });
+            const runId = "run-0036fe45";
+            yield* checkedBy(runId, "unit");
+            yield* rig.queueOutputs([
+              PACKAGED,
+              {
+                verdict: "clean",
+                answers: [
+                  {
+                    id: "42",
+                    answer: "disputed",
+                    note: `Collie review-step kept the array in ${runId}`,
+                  },
+                ],
+              },
+              { body: "Still mentions collie verify here" },
+              { body: `Still mentions ${runId} here` },
+            ]);
+            const status = yield* driven(
+              {
+                entry: shipped("release"),
+                runId,
+                input: { mr: target },
+                host: releaseReachHostReply(),
+              },
+              (run) => ended(run.status),
+            );
+            const model = yield* forge.model();
+            yield* bin.restore();
+
+            expect(status.status).toBe("failed");
+            expect(status.status === "failed" ? status.reason : "").toContain(
+              "after 2 automatic reword attempts",
+            );
+            expect(status.status === "failed" ? status.reason : "").toContain(`"${runId}"`);
+            expect(repliesOf(model)).toEqual([]);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-1")).toBe(true);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-2")).toBe(true);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-3")).toBe(false);
+          }),
+        ),
+    );
+  }
+
   scenario(
     `release on ${name}: the host's reply is signed with the Run and its Machine, and a second reply to the comment is already`,
     () =>
@@ -15857,7 +16596,7 @@ for (const name of ["gitlab", "github"] as const) {
         Effect.gen(function* () {
           const { bin, forge } = yield* releasable(name);
           const fs = yield* FileSystem.FileSystem;
-          const runId = `r-leak-review-${name}`;
+          const runId = name === "gitlab" ? "run-0036fe24" : "run-0036fe25";
           const file = `${rig.root}/review-${name}.md`;
           yield* fs.writeFileString(file, leakingReview);
           const posted = yield* session(
@@ -15868,6 +16607,8 @@ for (const name of ["gitlab", "github"] as const) {
           const model = yield* forge.model();
           yield* bin.restore();
           expect(posted.ok).toBe(false);
+          expect(posted.publicTextRefused).toBe(true);
+          expect(posted.refusal).toBe("public_text");
           for (const phrase of ["this Run", "collie verify", "review-step", "Tautologies"]) {
             expect(posted.message).toContain(`"${phrase}"`);
           }
@@ -15881,7 +16622,7 @@ for (const name of ["gitlab", "github"] as const) {
       Effect.gen(function* () {
         const comment = { id: 47, author: "bob", at: "2026-10-20T11:00:00Z", body: "rename it" };
         const { bin, forge } = yield* releasable(name, { comments: [comment] });
-        const runId = `r-leak-reply-${name}`;
+        const runId = name === "gitlab" ? "run-0036fe26" : "run-0036fe27";
         const fs = yield* FileSystem.FileSystem;
         yield* fs.makeDirectory(runDir(dir, runId), { recursive: true });
         yield* putFact(
@@ -15899,15 +16640,13 @@ for (const name of ["gitlab", "github"] as const) {
                 cwd: rig.projectDir,
                 body: "This Run left it unsettled.",
               }),
-              yield* host
-                .reply({
-                  runId,
-                  cwd: rig.projectDir,
-                  comment: "47",
-                  body: "Not changed: the review-step rule keeps it.",
-                  kind: "disputed",
-                })
-                .pipe(Effect.flip),
+              yield* host.reply({
+                runId,
+                cwd: rig.projectDir,
+                comment: "47",
+                body: "Not changed: the review-step rule keeps it.",
+                kind: "disputed",
+              }),
             ] as const;
           }),
         );
@@ -15917,8 +16656,13 @@ for (const name of ["gitlab", "github"] as const) {
           ok: false,
           message: expect.stringContaining('"This Run"'),
           publicTextRefused: true,
+          refusal: "public_text",
         });
-        expect(replied.reason).toContain('"review-step"');
+        expect(replied).toEqual({
+          ok: false,
+          message: expect.stringContaining('"review-step"'),
+          publicTextRefused: true,
+        });
         expect(model.notes ?? {}).toEqual({});
         expect(repliesOf(model)).toEqual([]);
       }),
@@ -15934,7 +16678,7 @@ for (const name of ["gitlab", "github"] as const) {
           yield* changed({ title: "Fix what run-67a6e669 found" });
           slack = fakeSlack();
           yield* signedInToSlack(hostOf().env, "U456").pipe(Effect.orDie);
-          const runId = `r-leak-share-${name}`;
+          const runId = name === "gitlab" ? "run-0036fe28" : "run-0036fe29";
           const fs = yield* FileSystem.FileSystem;
           yield* fs.makeDirectory(runDir(dir, runId), { recursive: true });
           yield* putFact(
@@ -15949,8 +16693,94 @@ for (const name of ["gitlab", "github"] as const) {
             ),
           );
           yield* bin.restore();
-          expect(shared).toEqual({ posted: false, why: expect.stringContaining('"run-67a6e669"') });
+          expect(shared).toEqual({
+            posted: false,
+            why: expect.stringContaining('"run-67a6e669"'),
+            publicTextRefused: true,
+          });
           expect(slack.calls).toEqual([]);
+        }),
+      ),
+  );
+
+  scenario(
+    `public text on ${name}: host.post classifies superseded, permanent, and transient refusals`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, changed } = yield* releasable(name);
+          const fs = yield* FileSystem.FileSystem;
+          const runId = name === "gitlab" ? "run-0036fe2a" : "run-0036fe2b";
+          const file = `${rig.root}/review-clean-${name}.md`;
+          yield* fs.writeFileString(file, "Looks good overall; one minor naming suggestion.");
+
+          yield* changed({ head: "moved-head-sha" });
+          const superseded = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(superseded.ok).toBe(false);
+          expect(superseded.refusal).toBe("superseded");
+          expect(superseded.superseded).toBe("moved-head-sha");
+
+          yield* changed({ head: REVIEW_HEAD, state: "closed" });
+          const closed = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(closed.ok).toBe(false);
+          expect(closed.refusal).toBe("permanent");
+
+          yield* changed({ state: "merged" });
+          const merged = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(merged.ok).toBe(false);
+          expect(merged.refusal).toBe("permanent");
+
+          yield* changed({ state: "open", assignees: ["tester"] });
+          const assigned = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(assigned.ok).toBe(false);
+          expect(assigned.refusal).toBe("permanent");
+
+          const notMr = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({
+                runId,
+                target: "branch:main",
+                cwd: rig.projectDir,
+                file,
+                head: REVIEW_HEAD,
+                round: 1,
+              }),
+            ),
+          );
+          expect(notMr.ok).toBe(false);
+          expect(notMr.refusal).toBe("permanent");
+
+          yield* changed({ assignees: [] });
+          const currentModel = yield* forge.model();
+          yield* forge.set({
+            ...currentModel,
+            httpFault: { status: 503, message: "service unavailable" },
+          });
+          const transient = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(transient.ok).toBe(false);
+          expect(transient.refusal).toBe("transient");
+
+          yield* bin.restore();
         }),
       ),
   );
@@ -22884,6 +23714,8 @@ scenario("a tune-up reports a refused CI-fix note instead of silently completing
         openedFailing(forge),
         ciFixedTo(forge, 2),
         { ...TUNE_REVIEWED, summary: "Collie checked it." },
+        { body: "Collie still checked it." },
+        { body: "Collie checked it again." },
       ]);
       yield* leftToCi(runId, ["nuxi"]);
       const result = yield* tunedUp(runId, { samples: 4, cycles: 1 });
@@ -22893,6 +23725,78 @@ scenario("a tune-up reports a refused CI-fix note instead of silently completing
       expect(yield* ciNotes(forge)).toEqual([]);
     }),
   ),
+);
+
+scenario(
+  "tune-up public text: ci-fix note automatically rewords a public-text refusal within 2 attempts",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe46";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedFailing(forge),
+          ciFixedTo(forge, 2),
+          { ...TUNE_REVIEWED, summary: `Collie checked it in ${runId}.` },
+          { body: "Reran the benchmarks after fixing CI; run collie verify." },
+          { body: "Reran the benchmarks after fixing CI: bench.count improved to 2." },
+        ]);
+        yield* leftToCi(runId, ["nuxi"]);
+        const result = yield* tunedUp(runId, { samples: 2, cycles: 1 });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(CI_MR);
+        const notes = yield* ciNotes(forge);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain(
+          "Reran the benchmarks after fixing CI: bench.count improved to 2.",
+        );
+        expect(notes[0]).not.toContain("Collie");
+        expect(notes[0]).not.toContain(runId);
+        expect(notes[0]).not.toContain("collie verify");
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-1")).toBe(true);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-2")).toBe(true);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-3")).toBe(false);
+        const prompt = yield* asked(runId, "ci-fix-1-note-reword-1");
+        expect(prompt).toContain('"Collie"');
+        expect(prompt).toContain(`Collie checked it in ${runId}.`);
+      }),
+    ),
+);
+
+scenario(
+  "tune-up public text: ci-fix note reports refusal cleanly after 2 failed automatic rewords",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe47";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedFailing(forge),
+          ciFixedTo(forge, 2),
+          { ...TUNE_REVIEWED, summary: `Collie checked it in ${runId}.` },
+          { body: "Still mentions collie verify." },
+          { body: `Still mentions ${runId}.` },
+        ]);
+        yield* leftToCi(runId, ["nuxi"]);
+        const result = yield* tunedUp(runId, { samples: 2, cycles: 1 });
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Failure");
+        expect(reasonOf(result)).toContain("after 2 automatic reword attempts");
+        expect(reasonOf(result)).toContain(`"${runId}"`);
+        expect(yield* ciNotes(forge)).toEqual([]);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-1")).toBe(true);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-2")).toBe(true);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-3")).toBe(false);
+      }),
+    ),
 );
 
 const openedOn = (
@@ -23125,6 +24029,8 @@ scenario(
           cleanedUp(),
           TUNE_REVIEWED,
           minor("the Run needs an approval"),
+          { findings: [{ severity: "minor", title: "the Run still needs an approval" }] },
+          { findings: [{ severity: "minor", title: "the Run still awaits approval" }] },
           minor("an approval is still needed"),
         ]);
         const status = yield* driven({ entry: shipped("tune-up"), runId, input: TUNED }, (run) =>
@@ -23372,6 +24278,88 @@ scenario(
 );
 
 scenario(
+  "delivering public text: mr-unsettled-note automatically rewords a public-text refusal within 2 attempts without parking",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe42";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedOn(forge, onGitlab([MR_31]), {
+            ...OPENED_CI,
+            verdict: "findings",
+            findings: [{ severity: "minor", title: `Collie left this unsettled in ${runId}` }],
+          }),
+          {
+            findings: [{ severity: "minor", title: "Still mentions collie verify before merge" }],
+          },
+          {
+            findings: [{ severity: "minor", title: "An approval is still needed before merge" }],
+          },
+        ]);
+        const result = yield* tunedUp(runId, { samples: 4, cycles: 1 });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(CI_MR);
+        const notes = yield* ciNotes(forge);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain("An approval is still needed before merge");
+        expect(notes[0]).not.toContain("Collie");
+        expect(notes[0]).not.toContain(runId);
+        expect(notes[0]).not.toContain("collie verify");
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-1")).toBe(true);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-2")).toBe(true);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-3")).toBe(false);
+        const prompt = yield* asked(runId, "mr-unsettled-reword-1");
+        expect(prompt).toContain('"Collie"');
+        expect(prompt).toContain(`Collie left this unsettled in ${runId}`);
+      }),
+    ),
+);
+
+scenario(
+  "delivering public text: mr-unsettled-note parks with refusal reason after 2 failed automatic rewords",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe43";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedOn(forge, onGitlab([MR_31]), {
+            ...OPENED_CI,
+            verdict: "findings",
+            findings: [{ severity: "minor", title: `Collie left this unsettled in ${runId}` }],
+          }),
+          {
+            findings: [{ severity: "minor", title: "Still mentions collie verify before merge" }],
+          },
+          {
+            findings: [{ severity: "minor", title: `Still mentions ${runId} before merge` }],
+          },
+        ]);
+        const why = yield* driven({ entry: shipped("tune-up"), runId, input: TUNED }, (run) =>
+          tunedUntilParked(run, runId),
+        );
+        yield* bin.restore();
+
+        expect(why).toContain("after 2 automatic reword attempts");
+        expect(why).toContain(`"${runId}"`);
+        expect(yield* parkedCause(runId)).toBe("step-failed");
+        expect(yield* ciNotes(forge)).toEqual([]);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-1")).toBe(true);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-2")).toBe(true);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-3")).toBe(false);
+      }),
+    ),
+);
+
+scenario(
   "a tune-up whose origin cannot be read once it is reviewed parks, and a resume once it can goes on to its merge request",
   () =>
     runEffect(
@@ -23431,9 +24419,72 @@ scenario(
         ]);
         expect(reasonOf(result)).toContain(`${CI_MR} is not ready`);
         expect(reasonOf(result)).toContain("bench.count no-change, not a gain");
-        expect(Arr.join(yield* ciNotes(forge), "\n")).toContain("not ready");
+        expect(yield* runLog(runId)).toContain(`${CI_MR} is not ready`);
+        expect(Arr.join(yield* ciNotes(forge), "\n")).not.toContain("not ready");
         expect((yield* forge.model()).merges ?? []).toEqual([]);
         yield* bin.restore();
+      }),
+    ),
+);
+
+scenario(
+  "tune-up public text: prefers public_summary over internal summary in its merge request body",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe30";
+        const { bin } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          {
+            ...TUNE_REVIEWED,
+            summary: "This Run confirmed the optimization in run-0036fe30.",
+            public_summary: "Benchmarks confirm lower latency without behavior regressions.",
+          },
+          OPENED,
+        ]);
+        const result = yield* tunedUp(runId, TUNED);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(OPENED.mr_url);
+        const body = yield* FileSystem.FileSystem.pipe(
+          Effect.flatMap((fs) =>
+            fs.readFileString(`${runDir(dir, runId)}/handoffs/tune-up-merge-request.md`),
+          ),
+        );
+        expect(body).toContain("Benchmarks confirm lower latency without behavior regressions.");
+        expect(body).not.toContain("This Run confirmed");
+        expect(body).not.toContain("run-0036fe30");
+      }),
+    ),
+);
+
+scenario(
+  "delivering public text: records refused best-effort note attempts on the Run record instead of dropping them silently",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe31";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedOn(
+            forge,
+            ciOn("OPENED_AT", { name: "Collie-job", state: "failed", retried: "passed" }, "passed"),
+          ),
+        ]);
+        yield* leftToCi(runId, ["Collie"]);
+        const result = yield* tunedUp(runId, TUNED);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(CI_MR);
+        const log = yield* runLog(runId);
+        expect(log).toContain("note not posted:");
+        expect(log).toContain('"Collie" names Collie');
+        expect(yield* ciNotes(forge)).toEqual([]);
       }),
     ),
 );

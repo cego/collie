@@ -43,6 +43,18 @@ test.each([
   ["Its log is in /home/mk/.local/state/herdr/plugins/cego.collie/runs/x.", "/herdr/plugins/"],
   ["The checks live in .collie/verify.json.", ".collie/"],
   ["Posted by Collie's Run r1 on vm-mk.", "Posted by Collie"],
+  ["Run collie project list to check it.", "collie project"],
+  ["Inspect routes with collie routing.", "collie routing"],
+  ["Trigger it using collie act post.", "collie act"],
+  ["Fetch logs with collie artefacts list.", "collie artefacts"],
+  ["<!-- Reviewed by Collie in run-0036fe24 -->", "Collie"],
+  ["<!-- Reviewed by Collie in run-0036fe24 -->", "run-0036fe24"],
+  ["<!-- collie:run-0036fe24 extra Collie note -->", "run-0036fe24"],
+  ["<!-- collie:run-0036fe24 round 1 at deadbeef by mk; collie verify -->", "collie verify"],
+  ["<!-- collie:Collie -->", "Collie"],
+  ["<!-- collie:run-0036fe24.Collie -->", "Collie"],
+  ["<!-- collie:external-Collie -->", "Collie"],
+  ["<!-- collie-op:Collie -->", "Collie"],
 ])("%p is refused for %p", (sentence, phrase) => {
   expect(phrases(sentence)).toContain(phrase);
   expect(refusal(leaksIn(sentence))).toContain(`"${phrase}"`);
@@ -72,6 +84,12 @@ test.each([
   "Run the tests again once the fix lands.",
   "The run took four minutes.",
   "The collie is a herding dog.",
+  "<!-- collie:run-0036fe24 -->",
+  "<!-- collie:run-0036fe24.release -->",
+  "Review at deadbeef\n\nLooks good.\n\n<!-- collie:run-0036fe24 round 1 at deadbeef by mk -->",
+  "Follow-up task.\n\n<!-- collie:external-1a2b3c4d -->",
+  "Tracked issue.\n\n<!-- collie-finding: stale-lock-run-0036fe24 -->",
+  "Reply body.\n\n<!-- collie-op:run-0036fe24 -->",
 ])("%p passes", (sentence) => {
   expect(leaksIn(sentence)).toEqual([]);
 });

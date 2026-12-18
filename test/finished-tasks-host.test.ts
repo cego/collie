@@ -360,6 +360,20 @@ for (const [by, nextState] of [
                 ),
               );
           yield* until(boardIds, (ids) => ids.includes(task));
+          yield* core.report(launched.agent, "idle");
+          yield* until(
+            () =>
+              door
+                .boardFresh()
+                .pipe(
+                  Effect.map(
+                    (snap) =>
+                      snap._tag === "Snapshot" &&
+                      Arr.some(snap.tasks, (one) => one.id === task && one.state === "done"),
+                  ),
+                ),
+            (settled) => settled,
+          );
 
           if (by === "hand") {
             const [done] = yield* door.act({

@@ -648,6 +648,7 @@ test("implement started to prove performance is refused at the front door, namin
         "reviewing.ts",
         "review.md",
         "delivering.ts",
+        "public-reword.ts",
         "slicing.ts",
         "connections.ts",
         "measuring.ts",
