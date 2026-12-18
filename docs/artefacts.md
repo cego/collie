@@ -53,7 +53,7 @@ resources including those with retained exports, and artefacts whose preview can
 A group's **Mark all seen** acknowledges the unseen artefacts its Machine returns
 for those Runs and the submitted filters. It uses the Task-name matches from that search,
 even if a Task is renamed before you press the button. The action includes later pages.
-Desktop stops automatic pagination after 100 pages per Run, and reports when a Machine
+Desktop stops automatic pagination after 100 pages per search, and reports when a Machine
 could not be searched, a host repeats a page, or a host keeps sending more pages. In the
 **Unseen** view, what was just seen leaves the list and its preview stays open. If you
 mark it unseen elsewhere, it reappears when the host returns it in a search page,
