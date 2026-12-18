@@ -52,14 +52,18 @@ interface UsageModule {
   };
 }
 
-const loadedOn = (session?: string) =>
+const loadedOn = (session?: string, reportIdle?: boolean) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-reporter-" });
     const files = { sessionFile: `${dir}/agent.session`, tty: `${dir}/tty` };
     yield* fs.writeFileString(
       `${dir}/tui.js`,
-      opencodeReporter(session === undefined ? files : { ...files, session }),
+      opencodeReporter({
+        ...files,
+        ...(session === undefined ? {} : { session }),
+        ...(reportIdle === undefined ? {} : { reportIdle }),
+      }),
     );
     yield* fs.writeFileString(files.tty, "");
     const plugin = yield* Effect.promise(() => {
@@ -138,6 +142,35 @@ test("a reporter on a resumed session reports it idle once loaded, and keeps to 
       expect(yield* read(sessionFile)).toBe("ses_resumed");
       expect(yield* read(tty)).toBe(
         "\u001b]7501;state=idle:app=opencode\u001b\\\u001b]7501;state=working:app=opencode\u001b\\\u001b]7501;state=error:app=opencode\u001b\\",
+      );
+    }),
+  ));
+
+test("a reporter on a pre-created session with reportIdle false binds own without premature idle", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { sessionFile, tty, event, read } = yield* loadedOn("ses_precreated", false);
+      expect(yield* read(sessionFile)).toBe("ses_precreated");
+      expect(yield* read(tty)).toBe("");
+      yield* event("session.created", { sessionID: "ses_other" });
+      yield* event("session.created", { sessionID: "ses_child", parentID: "ses_precreated" });
+      yield* event("session.execution.started", { sessionID: "ses_other" });
+      yield* event("session.execution.started", { sessionID: "ses_child" });
+      yield* event("session.execution.succeeded", { sessionID: "ses_child" });
+      expect(yield* read(tty)).toBe("");
+      yield* event("session.execution.started", { sessionID: "ses_precreated" });
+      yield* event("session.execution.succeeded", { sessionID: "ses_precreated" });
+      yield* event("session.execution.failed", { sessionID: "ses_precreated" });
+      expect(yield* read(sessionFile)).toBe("ses_precreated");
+      expect(yield* read(tty)).toBe(
+        Arr.join(
+          [
+            "\u001b]7501;state=working:app=opencode\u001b\\",
+            "\u001b]7501;state=idle:app=opencode\u001b\\",
+            "\u001b]7501;state=error:app=opencode\u001b\\",
+          ],
+          "",
+        ),
       );
     }),
   ));

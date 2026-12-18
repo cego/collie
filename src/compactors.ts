@@ -1948,6 +1948,7 @@ const opencodeLaunch = Effect.fn("Compactors.opencodeLaunch")(function* (ctx: La
     endpoint: base,
     pid: served.pid,
     command: OPENCODE_SERVER_MATCH,
+    session,
   };
 });
 

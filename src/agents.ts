@@ -3088,10 +3088,26 @@ const makeAgents: (
             ),
           ),
         );
+        const opencodeSession =
+          adapter.id === "opencode"
+            ? (controls.session ?? (session?.resumed === true ? session.id : null))
+            : null;
+        if (opencodeSession !== null) {
+          const pluginDir = `${dirFor(ask.runId)}/${stemOf(ask)}.opencode-plugin`;
+          yield* write(
+            `${pluginDir}/tui.js`,
+            opencodeReporter({
+              sessionFile: sessionFileOf(ask),
+              tty: "/dev/tty",
+              session: opencodeSession,
+              reportIdle: prompt === null,
+            }),
+          );
+        }
         const settingsArgs =
           adapter.id === "claude"
             ? yield* claudeSettings(
-                controls,
+                controls.args,
                 withoutCollieInstructions(profile.claude ?? {}, ask.cwd, host.env.collieDir),
                 autoModeBlock(
                   yield* autoModeFacts(
@@ -3112,7 +3128,7 @@ const makeAgents: (
                 yield* quietFor(ask, agent, personaBody, profile),
                 ask.claudeSubagents,
               )
-            : controls;
+            : controls.args;
         const args = [
           ...startArgs(
             adapter,
@@ -3190,6 +3206,7 @@ const makeAgents: (
         return {
           incarnation: rooted(found.entry.incarnation, yield* rootOf(host.herdr, terminal)),
           resumed: session?.resumed === true,
+          session: opencodeSession,
         };
       }),
     );
@@ -3440,7 +3457,16 @@ const makeAgents: (
                 { agents: listing.success, listedAt },
                 atLaunch ? pointer : null,
                 session,
-              ).pipe(Effect.flatMap((opened) => recorded(opened?.incarnation, chosen))),
+              ).pipe(
+                Effect.flatMap((opened) =>
+                  recorded(
+                    opened?.incarnation,
+                    opened?.session != null
+                      ? { kind: adapter.kind, value: opened.session }
+                      : chosen,
+                  ),
+                ),
+              ),
             );
         if (atLaunch) {
           if (!replayed) {
@@ -3452,6 +3478,9 @@ const makeAgents: (
             ask.runId,
             `${agent}: launched for ${ask.operation}, given its prompt at launch`,
           );
+          if (launched.agentSession !== undefined) {
+            return launched;
+          }
           return yield* withSession(
             launched,
             openedSession(launched),
@@ -4392,14 +4421,15 @@ const makeAgents: (
       if (atLaunch) {
         turnBegun.add(agent);
       }
+      const openedSession = opened?.session ?? session?.id ?? null;
       let now = latest;
       for (const one of own) {
         const updated: Launched =
-          one === latest && had === null && session !== null
+          one === latest && had === null && openedSession !== null
             ? {
                 ...one,
                 terminalId: incarnation.terminalId,
-                agentSession: { kind: adapter.kind, value: session.id },
+                agentSession: { kind: adapter.kind, value: openedSession },
               }
             : { ...one, terminalId: incarnation.terminalId };
         yield* recordLaunch(updated);
