@@ -5,6 +5,7 @@
 
 use ghostty_sys::*;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
@@ -128,7 +129,7 @@ pub enum Unit {
     Line,
 }
 
-/// What the terminal's callbacks write into; boxed so its address is stable.
+/// What the terminal's callbacks write into; heap-allocated behind a raw pointer so its address is stable.
 struct Shared {
     state: GhosttyRenderState,
     size: GhosttySizeReportSize,
@@ -136,6 +137,8 @@ struct Shared {
     /// Replies the terminal writes back to the program, such as a cursor position report.
     replies: Vec<u8>,
 }
+
+const REPLY_CAP: usize = 64 * 1024;
 
 fn ok(r: GhosttyResult, what: &str) {
     assert!(r == GHOSTTY_SUCCESS, "{what} failed: {r}");
@@ -160,13 +163,17 @@ fn read_text(mut read: impl FnMut(&mut [u8], &mut usize) -> GhosttyResult) -> Op
 }
 
 unsafe extern "C" fn on_render_hold(t: GhosttyTerminal, userdata: *mut c_void, held: bool) {
-    let shared = unsafe { &mut *(userdata as *mut Shared) };
+    if userdata.is_null() {
+        return;
+    }
+    let shared = userdata.cast::<Shared>();
     if held {
+        let state = unsafe { (*shared).state };
         // The finished frame the program wants on screen, taken before it redraws.
-        unsafe { ghostty_render_state_update(shared.state, t) };
-        shared.held_since = Some(Instant::now());
+        unsafe { ghostty_render_state_update(state, t) };
+        unsafe { (*shared).held_since = Some(Instant::now()) };
     } else {
-        shared.held_since = None;
+        unsafe { (*shared).held_since = None };
     }
 }
 
@@ -175,11 +182,14 @@ unsafe extern "C" fn on_size(
     userdata: *mut c_void,
     out: *mut GhosttySizeReportSize,
 ) -> bool {
-    let shared = unsafe { &*(userdata as *const Shared) };
-    if shared.size.cell_width == 0 || shared.size.cell_height == 0 {
+    if userdata.is_null() || out.is_null() {
         return false;
     }
-    unsafe { *out = shared.size };
+    let size = unsafe { (*userdata.cast::<Shared>()).size };
+    if size.cell_width == 0 || size.cell_height == 0 {
+        return false;
+    }
+    unsafe { *out = size };
     true
 }
 
@@ -189,11 +199,15 @@ unsafe extern "C" fn on_write_pty(
     data: *const u8,
     len: usize,
 ) {
-    let shared = unsafe { &mut *(userdata as *mut Shared) };
-    if !data.is_null() && len > 0 {
-        shared
-            .replies
-            .extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
+    if userdata.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+    let replies = unsafe { &mut (*userdata.cast::<Shared>()).replies };
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    let room = REPLY_CAP.saturating_sub(replies.len());
+    let take = bytes.len().min(room);
+    if take > 0 && replies.try_reserve(take).is_ok() {
+        replies.extend_from_slice(&bytes[..take]);
     }
 }
 
@@ -210,7 +224,7 @@ const SCROLLBACK_MAX_BYTES: usize = 10_000_000;
 
 pub struct Vt {
     term: GhosttyTerminal,
-    shared: Box<Shared>,
+    shared: NonNull<Shared>,
     rows_it: GhosttyRenderStateRowIterator,
     cells: GhosttyRenderStateRowCells,
     keys: GhosttyKeyEncoder,
@@ -284,7 +298,7 @@ impl Vt {
                 "mouse_event_new",
             );
 
-            let mut shared = Box::new(Shared {
+            let shared = Box::into_raw(Box::new(Shared {
                 state,
                 size: GhosttySizeReportSize {
                     rows: rows.max(1),
@@ -294,8 +308,8 @@ impl Vt {
                 },
                 held_since: None,
                 replies: Vec::new(),
-            });
-            let userdata = &mut *shared as *mut Shared as *const c_void;
+            }));
+            let userdata = shared.cast::<c_void>() as *const c_void;
             ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, userdata);
             let hold: GhosttyTerminalRenderHoldFn = Some(on_render_hold);
             ghostty_terminal_set(
@@ -375,7 +389,7 @@ impl Vt {
 
             Vt {
                 term,
-                shared,
+                shared: NonNull::new_unchecked(shared),
                 rows_it,
                 cells,
                 keys,
@@ -413,7 +427,7 @@ impl Vt {
 
     /// What the terminal wants to say back to the program since the last call.
     pub fn take_replies(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.shared.replies)
+        unsafe { std::mem::take(&mut (*self.shared.as_ptr()).replies) }
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
@@ -422,13 +436,15 @@ impl Vt {
         }
         self.cols = cols;
         self.rows = rows;
-        self.shared.size = GhosttySizeReportSize {
-            rows,
-            columns: cols,
-            cell_width: cell_w.max(1),
-            cell_height: cell_h.max(1),
-        };
-        unsafe { ghostty_terminal_resize(self.term, cols, rows, cell_w.max(1), cell_h.max(1)) };
+        unsafe {
+            (*self.shared.as_ptr()).size = GhosttySizeReportSize {
+                rows,
+                columns: cols,
+                cell_width: cell_w.max(1),
+                cell_height: cell_h.max(1),
+            };
+            ghostty_terminal_resize(self.term, cols, rows, cell_w.max(1), cell_h.max(1));
+        }
     }
 
     /// Whether the program has DEC private mode `mode` set.
@@ -511,7 +527,8 @@ impl Vt {
     /// Updates the render state, holding a synchronized frame until it is done, and reads it.
     pub fn frame(&mut self) -> Frame {
         unsafe {
-            if let Some(since) = self.shared.held_since
+            let shared = self.shared.as_ptr();
+            if let Some(since) = (*shared).held_since
                 && since.elapsed() > MAX_HOLD
             {
                 let config = GhosttyTerminalModeConfig {
@@ -523,10 +540,10 @@ impl Vt {
                     GHOSTTY_TERMINAL_OPT_MODE,
                     &config as *const _ as *const c_void,
                 );
-                self.shared.held_since = None;
+                (*shared).held_since = None;
             }
-            let state = self.shared.state;
-            if self.shared.held_since.is_none() {
+            let state = (*shared).state;
+            if (*shared).held_since.is_none() {
                 ghostty_render_state_update(state, self.term);
             }
             let mut colors = GhosttyRenderStateColors {
@@ -1085,14 +1102,25 @@ impl Vt {
 impl Drop for Vt {
     fn drop(&mut self) {
         unsafe {
+            ghostty_terminal_set(
+                self.term,
+                GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
+                std::ptr::null(),
+            );
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SIZE, std::ptr::null());
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_WRITE_PTY, std::ptr::null());
+            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_USERDATA, std::ptr::null());
+            ghostty_terminal_free(self.term);
+            let shared = self.shared.as_ptr();
+            let state = (*shared).state;
+            ghostty_render_state_row_cells_free(self.cells);
+            ghostty_render_state_row_iterator_free(self.rows_it);
+            ghostty_render_state_free(state);
             ghostty_mouse_event_free(self.mouse_event);
             ghostty_mouse_encoder_free(self.mouse);
             ghostty_key_event_free(self.key_event);
             ghostty_key_encoder_free(self.keys);
-            ghostty_render_state_row_cells_free(self.cells);
-            ghostty_render_state_row_iterator_free(self.rows_it);
-            ghostty_render_state_free(self.shared.state);
-            ghostty_terminal_free(self.term);
+            drop(Box::from_raw(shared));
         }
     }
 }
@@ -1126,6 +1154,55 @@ mod tests {
                 }
             });
             assert_eq!(text, None);
+        }
+    }
+
+    #[test]
+    fn callbacks_ignore_null_userdata_and_output_pointers() {
+        unsafe {
+            on_render_hold(std::ptr::null_mut(), std::ptr::null_mut(), true);
+            on_render_hold(std::ptr::null_mut(), std::ptr::null_mut(), false);
+
+            let mut out = GhosttySizeReportSize {
+                rows: 9,
+                columns: 9,
+                cell_width: 9,
+                cell_height: 9,
+            };
+            assert!(!on_size(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut out
+            ));
+            assert_eq!(out.rows, 9);
+
+            let mut shared = Shared {
+                state: std::ptr::null_mut(),
+                size: GhosttySizeReportSize {
+                    rows: 24,
+                    columns: 80,
+                    cell_width: 8,
+                    cell_height: 16,
+                },
+                held_since: None,
+                replies: Vec::new(),
+            };
+            let userdata = (&mut shared as *mut Shared).cast::<c_void>();
+            assert!(!on_size(
+                std::ptr::null_mut(),
+                userdata,
+                std::ptr::null_mut()
+            ));
+
+            on_write_pty(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                b"\x1b[1;1R".as_ptr(),
+                6,
+            );
+            on_write_pty(std::ptr::null_mut(), userdata, std::ptr::null(), 6);
+            on_write_pty(std::ptr::null_mut(), userdata, std::ptr::null(), 0);
+            assert!(shared.replies.is_empty());
         }
     }
 }
