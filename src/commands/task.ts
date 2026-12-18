@@ -110,10 +110,6 @@ const create = Command.make(
       ),
       Flag.optional,
     ),
-    workspace: Flag.String("workspace").pipe(
-      Flag.withDescription("The checkout or directory the Task is for, or projects-root"),
-      Flag.optional,
-    ),
     fit: Flag.Boolean("fit").pipe(
       Flag.withDescription(
         "File into --project only when the target repository matches it; refuse otherwise",
@@ -128,63 +124,72 @@ const create = Command.make(
     ),
     requestId: requestIdFlag,
   },
-  ({ instruction, label, project, workspace, fit, onto, requestId }) =>
-    mutating(
-      {
-        operation: "create_task",
-        run: null,
-        args: {
-          instruction,
-          label: label._tag === "Some" ? label.value : "",
-          project: project._tag === "Some" ? project.value : "",
-          workspace: workspace._tag === "Some" ? workspace.value : "",
-          fit,
-          onto: onto._tag === "Some" ? onto.value : "",
-        },
-      },
-      requestId,
-      (env, id) =>
-        Effect.gen(function* () {
-          // WARNING: an absent key, not a present undefined: the action's JSON refuses undefined where a string is optional.
-          const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "create_task" }>> = {
-            kind: "create_task",
+  ({ instruction, label, project, fit, onto, requestId }) =>
+    Effect.gen(function* () {
+      const named = yield* plannedIn(
+        yield* currentEnv,
+        Option.getOrUndefined((yield* root).workspace),
+      );
+      return yield* mutating(
+        {
+          operation: "create_task",
+          run: null,
+          args: {
             instruction,
-          };
-          if (label._tag === "Some") {
-            action.label = label.value;
-          }
-          if (project._tag === "Some") {
-            action.project = parseProjectInput(project.value);
-          }
-          if (workspace._tag === "Some") {
-            action.workspace = workspace.value;
-          }
-          if (fit) {
-            action.fit = true;
-          }
-          if (onto._tag === "Some") {
-            action.onto = onto.value;
-          }
-          const [done] = yield* actAsked(env, {
-            door: yield* cliDoor(env),
-            actions: [action],
-            request: id,
-          });
-          if (done === undefined || done.state !== "applied" || done.task === undefined) {
-            return err(
-              "operation_failed",
-              done?.note || "The host did not queue a Task.",
-              done?.mismatch === undefined ? undefined : { mismatch: done.mismatch },
-            );
-          }
-          return {
-            ok: true as const,
-            data: { task: done.task },
-            human: `Queued ${done.task}: ${instruction}`,
-          };
-        }),
-    ),
-).pipe(Command.withDescription("Queue a Task from one instruction, before any Run exists"));
+            label: label._tag === "Some" ? label.value : "",
+            project: project._tag === "Some" ? project.value : "",
+            workspace: named ?? "",
+            fit,
+            onto: onto._tag === "Some" ? onto.value : "",
+          },
+        },
+        requestId,
+        (env, id) =>
+          Effect.gen(function* () {
+            // WARNING: an absent key, not a present undefined: the action's JSON refuses undefined where a string is optional.
+            const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "create_task" }>> = {
+              kind: "create_task",
+              instruction,
+            };
+            if (label._tag === "Some") {
+              action.label = label.value;
+            }
+            if (project._tag === "Some") {
+              action.project = parseProjectInput(project.value);
+            }
+            if (named !== undefined) {
+              action.workspace = named;
+            }
+            if (fit) {
+              action.fit = true;
+            }
+            if (onto._tag === "Some") {
+              action.onto = onto.value;
+            }
+            const [done] = yield* actAsked(env, {
+              door: yield* cliDoor(env),
+              actions: [action],
+              request: id,
+            });
+            if (done === undefined || done.state !== "applied" || done.task === undefined) {
+              const note = done?.note || "The host did not queue a Task.";
+              return done?.mismatch === undefined
+                ? unsettled(note)
+                : err("operation_failed", note, { mismatch: done.mismatch });
+            }
+            return {
+              ok: true as const,
+              data: { task: done.task },
+              human: `Queued ${done.task}: ${instruction}`,
+            };
+          }),
+      );
+    }),
+).pipe(
+  Command.withDescription(
+    "Queue a Task from one instruction, before any Run exists; --workspace sets the checkout or directory it is for, or projects-root",
+  ),
+);
 
 const intake = Command.make(
   "intake",

@@ -4621,7 +4621,7 @@ export const projectTarget = (env: PluginEnv, given: string | ProjectRef) =>
       return {
         status: "unavailable" as const,
         ref,
-        reason: `Project ${ref.id} on ${ref.installation} could not be reached`,
+        reason: `pending: Project ${ref.id} on ${ref.installation} could not be reached`,
       };
     }
     if (found === null) {

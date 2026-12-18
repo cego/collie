@@ -621,3 +621,120 @@ test("CLI collie task create and collie run start file Tasks into a peer Project
       [],
     ),
   ));
+
+test("CLI collie task create --workspace --fit sets the Task checkout and refuses a repository mismatch", () =>
+  proves(
+    "collie-cli-workspace-fit-",
+    (world) =>
+      Effect.gen(function* () {
+        const svcDir = `${world.home}/svc`;
+        const otherDir = `${world.home}/other`;
+        yield* initCheckout(svcDir, "https://github.com/cego/svc.git");
+        yield* initCheckout(otherDir, "https://github.com/cego/other.git");
+
+        const door = yield* hostOf(world);
+        const svcProject = yield* projectOf(door, "Service", "https://github.com/cego/svc.git");
+
+        const created = yield* collie(world, [
+          "task",
+          "create",
+          "--instruction",
+          "CLI matching checkout task",
+          "--project",
+          svcProject,
+          "--workspace",
+          svcDir,
+          "--fit",
+        ]);
+        expect(created.envelope.ok).toBe(true);
+        const createdId = (yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ task: Schema.String }),
+        )(created.envelope.data).pipe(Effect.orDie)).task;
+        const listed = yield* collie(world, ["task", "list"]);
+        const listedTasks = (yield* Schema.decodeUnknownEffect(
+          Schema.Struct({
+            tasks: Schema.Array(Schema.Struct({ id: Schema.String, cwd: Schema.String })),
+          }),
+        )(listed.envelope.data).pipe(Effect.orDie)).tasks;
+        expect(
+          Option.getOrThrow(Arr.findFirst(listedTasks, (one) => one.id === createdId)).cwd,
+        ).toBe(svcDir);
+
+        const countBefore = (yield* boardOf(door)).tasks.length;
+        const mismatched = yield* collie(world, [
+          "task",
+          "create",
+          "--instruction",
+          "CLI mismatching repo task",
+          "--project",
+          svcProject,
+          "--workspace",
+          otherDir,
+          "--fit",
+        ]);
+        expect(mismatched.envelope.ok).toBe(false);
+        expect(mismatched.envelope.error?.details?.mismatch).toEqual({
+          target: "github.com/cego/other",
+          project: "github.com/cego/svc",
+        });
+        expect((yield* boardOf(door)).tasks.length).toBe(countBefore);
+      }),
+    [],
+  ));
+
+test("CLI collie task create leaves an unreachable-peer refusal unsettled so retrying the same --request-id files the Task", () =>
+  runEffect(
+    twoMachines(
+      "collie-cli-peer-retry-",
+      (machineB, machineA) =>
+        Effect.gen(function* () {
+          yield* machineB.lists([machineA]);
+          expect((yield* machineB.cli(["--machine", "second", "board"])).envelope.ok).toBe(true);
+          const doorB = yield* frontDoor(socketOf(machineB.world.state));
+          const doorA = yield* frontDoor(socketOf(machineA.world.state));
+
+          const projectA = yield* projectOf(doorA, "Payments");
+          const instA = yield* installationOf(doorA, projectA);
+          const qualified = `${instA}:${projectA}`;
+
+          const port = yield* listenerPort(machineB, machineA);
+          yield* stopHost(machineA.world.state);
+          yield* until(
+            () => listening(port),
+            (open) => !open,
+          );
+
+          const args = [
+            "task",
+            "create",
+            "--instruction",
+            "CLI retry while peer down",
+            "--project",
+            qualified,
+            "--request-id",
+            "cli-peer-retry-1",
+          ];
+          const down = yield* collie(machineB.world, args);
+          expect(down.envelope.ok).toBe(false);
+          expect(down.envelope.error?.code).toBe("pending");
+          expect((yield* boardOf(doorB)).tasks.length).toBe(0);
+
+          yield* machineA.cli(["machine", "list"]);
+          yield* until(
+            () => listening(port),
+            (open) => open,
+          );
+
+          const retried = yield* collie(machineB.world, args);
+          expect(retried.envelope.ok).toBe(true);
+          const retriedId = (yield* Schema.decodeUnknownEffect(
+            Schema.Struct({ task: Schema.String }),
+          )(retried.envelope.data).pipe(Effect.orDie)).task;
+          expect((yield* cardOf(doorB, retriedId))?.projectId).toEqual({
+            installation: instA,
+            id: projectA,
+          });
+        }),
+      [],
+    ),
+  ));
