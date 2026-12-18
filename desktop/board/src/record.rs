@@ -2297,7 +2297,7 @@ impl App {
         }
     }
 
-    /// Drops a child read that failed or ended, so the still-chosen Change reads it again.
+    /// Drops a child read that failed or ended; the next read or selection opens it again.
     fn child_read_ended(&mut self, read: u64) {
         if !self.child.as_ref().is_some_and(|child| child.read == read) {
             return;
@@ -2305,6 +2305,5 @@ impl App {
         if let Some(stop) = self.child.take().and_then(|child| child.stop) {
             stop();
         }
-        self.follow_child();
     }
 }

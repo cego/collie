@@ -172,7 +172,7 @@ fn closing_the_record_stops_the_changes_read() {
 }
 
 #[test]
-fn a_failed_or_ended_child_read_is_reopened_for_the_same_change() {
+fn a_failed_or_ended_child_read_is_dropped_until_the_next_read_or_selection() {
     let harness = Harness::new();
     let mut app = opened(&harness);
     app.select(at_change("c-rust", Some("review")));
@@ -189,7 +189,13 @@ fn a_failed_or_ended_child_read_is_reopened_for_the_same_change() {
         .fake
         .push_to("runDetail", "r-rust", Err(CallError("link lost".into())));
     harness.settle(&mut app);
-    assert_eq!(asked(&harness), 2, "a failed child read was not reopened");
+    assert_eq!(asked(&harness), 1, "a failed child read reopened inline");
+    assert_eq!(reading(&harness), [RUN]);
+    harness
+        .fake
+        .push_to("runDetail", RUN, Ok(detail(RUN, parent_flow())));
+    harness.settle(&mut app);
+    assert_eq!(asked(&harness), 2, "the parent flow read did not reopen it");
     assert_eq!(reading(&harness), [RUN, "r-rust"]);
     harness
         .fake
@@ -202,7 +208,10 @@ fn a_failed_or_ended_child_read_is_reopened_for_the_same_change() {
     );
     harness.fake.end_to("runDetail", "r-rust");
     harness.settle(&mut app);
-    assert_eq!(asked(&harness), 3, "an ended child read was not reopened");
+    assert_eq!(asked(&harness), 2, "an ended child read reopened inline");
+    assert_eq!(reading(&harness), [RUN]);
+    app.select(at_change("c-rust", Some("review")));
+    assert_eq!(asked(&harness), 3, "re-selection did not reopen it");
     assert_eq!(reading(&harness), [RUN, "r-rust"]);
     let shown = app.child_detail().unwrap();
     assert!(
