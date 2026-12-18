@@ -23,6 +23,7 @@ import {
   leaveReview,
   mrForgeFacts,
   parseMrTarget,
+  redBeforeGreenGap,
   remainingDisputes,
   renderRecordedChecks,
   repoArgs,
@@ -34,7 +35,8 @@ import {
   targetKind,
 } from "collie";
 import type { Finding, Integration, Seat, SynthesisReport } from "collie";
-import { Effect, FileSystem, Option, Result, Schema } from "effect";
+import { Effect, FileSystem, Option, Result, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Activity from "effect/workflow/Activity";
 import type { WorkflowEngine, WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import markdown from "./review.md" with { type: "text" };
@@ -515,11 +517,72 @@ const isResolved = (finding: Finding) =>
 
 export const ROUNDS = 4;
 
-type Needs = Run | Agents | Host | WorkflowEngine | WorkflowInstance | FileSystem.FileSystem;
+type Needs =
+  | Run
+  | Agents
+  | Host
+  | WorkflowEngine
+  | WorkflowInstance
+  | FileSystem.FileSystem
+  | ChildProcessSpawner.ChildProcessSpawner;
+
+const gitOut = (cwd: string, args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const handle = yield* spawner.spawn(
+      ChildProcess.make("git", [...args], { cwd, extendEnv: true }),
+    );
+    const read = (stream: typeof handle.stdout) => Stream.mkString(Stream.decodeText(stream));
+    const [out, , code] = yield* Effect.all(
+      [read(handle.stdout), read(handle.stderr), handle.exitCode],
+      { concurrency: "unbounded" },
+    );
+    return code === 0 ? out : null;
+  }).pipe(
+    Effect.scoped,
+    Effect.orElseSucceed(() => null),
+  );
+
+const changedPathsIn = (cwd: string, base: string | null) =>
+  Effect.gen(function* () {
+    const committed =
+      base === null || base === ""
+        ? []
+        : Arr.filter(
+            Str.split(
+              Str.trim(
+                (yield* gitOut(cwd, [
+                  "diff",
+                  "--name-only",
+                  "--no-renames",
+                  "--diff-filter=AM",
+                  base,
+                  "HEAD",
+                ])) ?? "",
+              ),
+              "\n",
+            ),
+            Str.isNonEmpty,
+          );
+    const status = (yield* gitOut(cwd, ["status", "--porcelain=v1", "-uall"])) ?? "";
+    const working = Arr.flatMap(Str.split(status, "\n"), (line) => {
+      if (line.length < 4) {
+        return [];
+      }
+      const xy = Str.slice(0, 2)(line);
+      if (xy === "??" || Str.includes("A")(xy) || Str.includes("M")(xy)) {
+        const path = Str.trim(Str.slice(3)(line));
+        return path === "" ? [] : [path];
+      }
+      return [];
+    });
+    return Arr.dedupe([...committed, ...working]);
+  });
 
 type CheckedBeforeReview = (ask: {
   readonly name: string;
   readonly cwd: string;
+  readonly base?: string;
   readonly fix: (
     operation: string,
     findings: string,
@@ -544,14 +607,12 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
         name: `${ask.name}.${attempt}`,
         success: Schema.Array(Schema.Struct({ severity: text, title: text, detail: text })),
         execute: Effect.gen(function* () {
-          const marked = Arr.filter(
-            yield* host.approved(runId),
-            (spec) => spec.before_review === true,
-          );
+          const approved = yield* host.approved(runId);
+          const marked = Arr.filter(approved, (spec) => spec.before_review === true);
           const ran = yield* Effect.forEach(marked, (spec) =>
             host.verify({ runId, name: spec.name, cwd: ask.cwd }),
           );
-          return Arr.map(
+          const findings = Arr.map(
             Arr.filter(ran, (one) => one.result !== "pass"),
             (one) => ({
               severity: "blocker",
@@ -559,6 +620,25 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
               detail: `It was ${one.result} (exit ${one.exit}); read its output with \`collie run read ${runId} verification:${one.id}\`.`,
             }),
           );
+          const evidence = yield* host.evidence(runId, ask.cwd);
+          const changedPaths = yield* changedPathsIn(
+            ask.cwd,
+            ask.base && ask.base !== "" ? ask.base : (evidence.mergeBase ?? null),
+          );
+          const rbg = redBeforeGreenGap({
+            changedPaths,
+            verifications: evidence.verifications,
+            final: evidence.final,
+            approved,
+          });
+          if (rbg !== null) {
+            findings.push({
+              severity: "blocker",
+              title: "new or modified bun tests lack red-before-green verification",
+              detail: rbg,
+            });
+          }
+          return findings;
         }).pipe(Effect.orDie),
       });
       if (failed.length === 0) {
@@ -630,6 +710,7 @@ export const rally = (ask: {
           const unopened = yield* checkedBeforeReview({
             name: `${prefix}before-review-${at}`,
             cwd: ask.cwd,
+            base: merged.base,
             fix: (operation, findings, open) => ask.fix({ operation, at, proves, findings, open }),
           });
           if (unopened !== null) {

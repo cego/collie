@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { ownTests } from "../src/own-tests";
+import { isGenuineBunTestFailure } from "../src/bun-tests";
+import { ownTests, redBeforeGreenGap } from "../src/own-tests";
+import type { Verification } from "../src/verify-model";
 
 const CHANGE = {
   paths: ["test/new-thing.test.ts", "test/ci-job.test.ts", "test/support/baseline.ts"],
@@ -43,4 +45,113 @@ test("a test whose name only holds a string shorter than 16 characters, or that 
       CHANGE,
     ),
   ).toEqual([]);
+});
+
+const FINAL = { head_sha: "final-sha", fingerprint: "tree-final" };
+const EARLIER = { head_sha: "earlier-sha", fingerprint: "tree-earlier" };
+
+const record = (over: Partial<Verification> = {}): Verification => ({
+  id: "v1",
+  run: "r1",
+  name: "bun test",
+  executable: "/usr/bin/bun",
+  asked: "bun",
+  argv: ["test", "test/new-thing.test.ts"],
+  cwd: "/repo",
+  start: FINAL,
+  end: FINAL,
+  exit: 0,
+  seconds: 0.2,
+  tail: { stdout: "", stderr: "1 pass\n0 fail\nRan 1 test across 1 file." },
+  expect: "pass",
+  result: "pass",
+  at: "2026-12-18T15:00:00Z",
+  by: "agent",
+  ...over,
+});
+
+const GENUINE_FAIL_STDERR = `test/new-thing.test.ts:
+(fail) new thing works [1.00ms]
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file.`;
+
+const ENOENT_STDERR = `error: ENOENT: No such file or directory: test/new-thing.test.ts
+ 0 pass
+ 0 fail
+Ran 0 tests across 0 files.`;
+
+test("isGenuineBunTestFailure accepts real test failures and rejects ENOENT or zero-test errors", () => {
+  expect(isGenuineBunTestFailure(GENUINE_FAIL_STDERR)).toBe(true);
+  expect(isGenuineBunTestFailure(ENOENT_STDERR)).toBe(false);
+  expect(isGenuineBunTestFailure("error: File not found: test/missing.test.ts")).toBe(false);
+  expect(isGenuineBunTestFailure("No tests found")).toBe(false);
+});
+
+test("redBeforeGreenGap blocks when bun test files change without a prior genuine failing verification", () => {
+  const greenOnly = redBeforeGreenGap({
+    changedPaths: ["test/new-thing.test.ts", "src/new-thing.ts"],
+    verifications: [record()],
+    final: FINAL,
+  });
+  expect(greenOnly).not.toBeNull();
+  expect(greenOnly).toContain("test/new-thing.test.ts");
+
+  const enoentOnly = redBeforeGreenGap({
+    changedPaths: ["test/new-thing.test.ts"],
+    verifications: [
+      record({
+        id: "v-enoent",
+        start: EARLIER,
+        end: EARLIER,
+        exit: 1,
+        expect: "fail",
+        result: "pass",
+        at: "2026-12-18T14:59:00Z",
+        tail: { stdout: "", stderr: ENOENT_STDERR },
+      }),
+      record({ id: "v-green", at: "2026-12-18T15:00:00Z" }),
+    ],
+    final: FINAL,
+  });
+  expect(enoentOnly).not.toBeNull();
+  expect(enoentOnly).toContain("ENOENT");
+});
+
+test("redBeforeGreenGap passes when a genuine earlier-tree bun test failure precedes the green pass", () => {
+  const passed = redBeforeGreenGap({
+    changedPaths: ["test/new-thing.test.ts"],
+    verifications: [
+      record({
+        id: "v-red",
+        start: EARLIER,
+        end: EARLIER,
+        exit: 1,
+        expect: "fail",
+        result: "pass",
+        at: "2026-12-18T14:59:00Z",
+        tail: { stdout: "", stderr: GENUINE_FAIL_STDERR },
+      }),
+      record({ id: "v-green", at: "2026-12-18T15:00:00Z" }),
+    ],
+    final: FINAL,
+  });
+  expect(passed).toBeNull();
+});
+
+test("redBeforeGreenGap leaves non-parseable runners reviewer-checked", () => {
+  const pytestRun = redBeforeGreenGap({
+    changedPaths: ["test/new-thing.test.ts", "tests/test_auth.py"],
+    verifications: [
+      record({
+        name: "pytest tests/test_auth.py",
+        executable: "/usr/bin/pytest",
+        asked: "pytest",
+        argv: ["tests/test_auth.py"],
+        tail: { stdout: "1 passed", stderr: "" },
+      }),
+    ],
+    final: FINAL,
+  });
+  expect(pytestRun).toBeNull();
 });

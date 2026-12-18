@@ -704,6 +704,7 @@ test("a clean tree is its commit's tree, and a tree too large is no tree", () =>
       );
       const huge = yield* fingerprint(repo);
       expect(huge.fingerprint).toBe(TOO_LARGE);
+      expect(huge.unmeasured).toContain("huge.bin");
       expect(sameTree(huge, huge)).toBe(false);
     }),
   ));
@@ -1412,5 +1413,75 @@ test("installedAt and environmentOf cache safely, deduplicate concurrent calls, 
       expect(afterInstalled).toContain("@acme/two:");
       expect(afterInstalled).not.toBe(beforeInstalled);
       expect(yield* environmentOf(executable, repo)).not.toBe(e1);
+    }),
+  ));
+
+test("a command producing only benign non-source side effects recovers to pass via one bounded isolated re-verification", () =>
+  inRepository(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const runDir = yield* fs.makeTempDirectoryScoped({ prefix: "hw-verify-benign-" });
+      const checkouts = yield* fs.makeTempDirectoryScoped({ prefix: "hw-verify-checkouts-" });
+
+      const lockfile = yield* collect(runDir, {
+        run: "r1",
+        name: "lock-touch",
+        executable: "sh",
+        argv: ["-c", "[ -f bun.lock ] || echo normalized > bun.lock"],
+        cwd: repo,
+        by: "agent",
+        checkouts,
+      });
+      expect(lockfile.result).toBe("pass");
+      expect(lockfile.isolated).toBeDefined();
+
+      const cache = yield* collect(runDir, {
+        run: "r1",
+        name: "cache-warm",
+        executable: "sh",
+        argv: ["-c", "mkdir -p .cache && [ -f .cache/warm.json ] || echo '{}' > .cache/warm.json"],
+        cwd: repo,
+        by: "agent",
+        checkouts,
+      });
+      expect(cache.result).toBe("pass");
+      expect(cache.isolated).toBeDefined();
+
+      const alwaysMutates = yield* collect(runDir, {
+        run: "r1",
+        name: "always-writes-cache",
+        executable: "sh",
+        argv: ["-c", "mkdir -p .cache && date +%s%N >> .cache/churn.tmp"],
+        cwd: repo,
+        by: "agent",
+        checkouts,
+      });
+      expect(alwaysMutates.result).toBe("unstable");
+      expect(alwaysMutates.isolated).toBeDefined();
+    }),
+  ));
+
+test("a command that mutates a source file is rejected as unstable without isolated fallback", () =>
+  inRepository(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const runDir = yield* fs.makeTempDirectoryScoped({ prefix: "hw-verify-source-" });
+      const checkouts = yield* fs.makeTempDirectoryScoped({ prefix: "hw-verify-checkouts-" });
+
+      const mutated = yield* collect(runDir, {
+        run: "r1",
+        name: "mutates-source",
+        executable: "sh",
+        argv: ["-c", "echo mutated > tracked.txt; echo lock > bun.lock"],
+        cwd: repo,
+        by: "agent",
+        checkouts,
+      });
+      expect(mutated.result).toBe("unstable");
+      expect(mutated.isolated).toBeUndefined();
+      expect(mutated.moved).toEqual([
+        { path: "bun.lock", change: "added", class: "lockfile" },
+        { path: "tracked.txt", change: "modified", class: "tracked" },
+      ]);
     }),
   ));

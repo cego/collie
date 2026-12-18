@@ -5777,6 +5777,7 @@ export const frontDoorHandlers = (
                                 log,
                                 step: step?.step,
                                 place: step?.place,
+                                checkouts: baseTreesDir(env.stateDir, runId),
                                 ...(isolation !== undefined && {
                                   isolated: {
                                     ...isolation,

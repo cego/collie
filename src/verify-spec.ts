@@ -151,22 +151,72 @@ export function renderApproved(approved: ReadonlyArray<VerifySpec>) {
 }
 
 const PACKAGE_MANAGERS = new Set(["bun", "npm", "pnpm", "yarn", "deno"]);
+const TARGET_TOOLS = new Set(["make", "just"]);
 
-export function checkNameOf(executable: string, argv: ReadonlyArray<string>) {
+const cleanPath = (word: string) => {
+  const trimmed = pipe_(word, Str.startsWith("./")) ? pipe_(word, Str.slice(2)) : word;
+  return pipe_(trimmed, Str.startsWith("/"))
+    ? (Str.split(trimmed, "/").at(-1) ?? trimmed)
+    : trimmed;
+};
+
+export function checkNameOf(executable: string, argv: ReadonlyArray<string>): string {
   const tool = Str.split(executable, "/").at(-1) ?? executable;
   const passed = argv.indexOf("--");
-  // WARNING: a flag's value is a plain word too, so the script is the last word before --.
+  // WARNING: a flag's value is a plain word too, so the script or target is the last word before --.
   const words = Arr.filter(
     passed === -1 ? argv : argv.slice(0, passed),
     (word) => !pipe_(word, Str.startsWith("-")),
   );
   const [first] = words;
-  if (!PACKAGE_MANAGERS.has(tool) || first === undefined) {
+  if (first === undefined) {
     return tool;
   }
-  const script = words.at(-1);
-  if (first === "run" && words.length > 1 && script !== undefined) {
-    return script;
+  if (PACKAGE_MANAGERS.has(tool)) {
+    const script = words.at(-1);
+    if (first === "run" && words.length > 1 && script !== undefined) {
+      return cleanPath(script);
+    }
+    return /^[\w:-]+$/.test(first) ? `${tool} ${first}` : `${tool} ${cleanPath(first)}`;
   }
-  return /^[\w:-]+$/.test(first) ? `${tool} ${first}` : tool;
+  if (tool === "cargo") {
+    const sub = Arr.findFirst(words, (word) => !pipe_(word, Str.startsWith("+")));
+    return sub._tag === "Some" ? `${tool} ${sub.value}` : tool;
+  }
+  if (tool === "go") {
+    return `${tool} ${first}`;
+  }
+  if (tool === "pytest") {
+    return `${tool} ${cleanPath(first)}`;
+  }
+  if (TARGET_TOOLS.has(tool)) {
+    const target = Arr.filter(words, (word) => !pipe_(word, Str.includes("="))).at(-1);
+    return target === undefined ? tool : `${tool} ${target}`;
+  }
+  if (tool === "mise") {
+    if ((first === "exec" || first === "x") && passed !== -1 && argv.length > passed + 1) {
+      return checkNameOf(argv[passed + 1]!, argv.slice(passed + 2));
+    }
+    const task = first === "run" && words.length > 1 ? words.at(-1) : first;
+    return task === undefined ? tool : `${tool} ${task}`;
+  }
+  if (tool === "composer") {
+    const script =
+      (first === "run" || first === "run-script") && words.length > 1 ? words.at(-1) : first;
+    return script === undefined ? tool : `${tool} ${script}`;
+  }
+  if (tool === "php") {
+    if (first === "artisan" || pipe_(first, Str.endsWith("/artisan"))) {
+      return words[1] === undefined ? `${tool} artisan` : `${tool} artisan ${words[1]}`;
+    }
+    return `${tool} ${cleanPath(first)}`;
+  }
+  if (tool === "uv") {
+    if (first === "run" && words.length > 1) {
+      const cmd = cleanPath(words[1]!);
+      return words[2] === undefined ? `${tool} ${cmd}` : `${tool} ${cmd} ${cleanPath(words[2])}`;
+    }
+    return `${tool} ${first}`;
+  }
+  return tool;
 }

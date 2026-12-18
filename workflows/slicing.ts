@@ -30,6 +30,7 @@ import {
   evidenceRoots,
   findingsIn,
   identified,
+  isBunTestFile,
   isOutcome,
   isSingleRepo,
   isBlocking,
@@ -37,6 +38,7 @@ import {
   orderedTicketsOf,
   owedLocally,
   planReposOf,
+  redBeforeGreenGap,
   renderApproved,
   renderEvidence,
   reviewGapsOf,
@@ -1405,7 +1407,7 @@ export const slicePath = (ask: {
         : "";
     });
 
-    const checked = (name: string, since: string) =>
+    const checked = (name: string, since: string, base?: string) =>
       Activity.make({
         name,
         success: Checked,
@@ -1448,6 +1450,33 @@ export const slicePath = (ask: {
                     )}`
               }. Read its output with \`collie run read ${runId} verification:${ran.id}\`.`,
             });
+          }
+          if (base !== undefined && base !== "" && base !== head) {
+            const sliceDiff = yield* git(cwd, [
+              "diff",
+              "--name-only",
+              "--no-renames",
+              "--diff-filter=AM",
+              base,
+              "HEAD",
+            ]);
+            const sliceChanged =
+              sliceDiff === null || sliceDiff === "" ? [] : Str.split(sliceDiff, "\n");
+            const evidence = yield* host.evidence(runId, cwd);
+            const rbg = redBeforeGreenGap({
+              changedPaths: sliceChanged,
+              verifications: evidence.verifications,
+              final: evidence.final,
+              approved: checks,
+            });
+            if (rbg !== null) {
+              const testFiles = Arr.filter(sliceChanged, isBunTestFile);
+              failures.push({
+                key: "red-before-green",
+                files: testFiles.length === 0 ? null : testFiles,
+                said: rbg,
+              });
+            }
           }
           // WARNING: a diff that cannot be read counts as no change; the park it may cause is resumed with a fresh budget.
           const changed =
@@ -1719,7 +1748,7 @@ export const slicePath = (ask: {
             rounds = [];
           }
           handed = ruled?.again ?? [];
-          const now = yield* checked(`${stem}.round-${n}.checks`, since);
+          const now = yield* checked(`${stem}.round-${n}.checks`, since, base);
           let failures = [...now.failures, ...(ruled?.failures ?? [])];
           // WARNING: review only a head whose Checks pass (D3).
           if (failures.length === 0) {

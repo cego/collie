@@ -149,13 +149,24 @@ export const treeOf: (cwd: string) => Effect.Effect<
   // WARNING: git status names paths from the repository root, not from cwd.
   const root = place?.root ?? cwd;
   let bytes = 0;
+  const sized: Array<{ readonly path: string; readonly size: number }> = [];
   for (const relative of unstagedPaths(entries)) {
-    bytes += yield* fs.stat(path.join(root, relative)).pipe(
+    const size = yield* fs.stat(path.join(root, relative)).pipe(
       Effect.map((info) => Number(info.size)),
       Effect.orElseSucceed(() => 0),
     );
+    bytes += size;
+    if (size > 0) {
+      sized.push({ path: relative, size });
+    }
     if (bytes > FINGERPRINT_MAX_BYTES) {
-      return { head_sha, fingerprint: TOO_LARGE, branch, dirty };
+      return {
+        head_sha,
+        fingerprint: TOO_LARGE,
+        unmeasured: tooLargeWhy(bytes, sized),
+        branch,
+        dirty,
+      };
     }
   }
   const { tree, unmeasured } = place === null ? { tree: "" } : yield* workingTree(cwd, place.index);
@@ -166,7 +177,15 @@ export const treeOf: (cwd: string) => Effect.Effect<
   for (const sub of changedSubmodules(entries)) {
     const inner = yield* treeOf(path.join(root, sub));
     if (inner.fingerprint === TOO_LARGE) {
-      return { head_sha, fingerprint: TOO_LARGE, branch, dirty };
+      return inner.unmeasured === undefined
+        ? { head_sha, fingerprint: TOO_LARGE, branch, dirty }
+        : {
+            head_sha,
+            fingerprint: TOO_LARGE,
+            unmeasured: `${sub}: ${inner.unmeasured}`,
+            branch,
+            dirty,
+          };
     }
     if (inner.fingerprint === UNMEASURED || inner.fingerprint === "") {
       return inner.unmeasured === undefined
@@ -177,6 +196,21 @@ export const treeOf: (cwd: string) => Effect.Effect<
   }
   return { head_sha, fingerprint: Arr.join(parts, " "), branch, dirty };
 });
+
+const formatMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+const tooLargeWhy = (
+  bytes: number,
+  sized: ReadonlyArray<{ readonly path: string; readonly size: number }>,
+) => {
+  const top = [...sized].sort((a, b) => b.size - a.size).slice(0, 5);
+  const listed = Arr.join(
+    Arr.map(top, (one) => `${one.path} (${formatMb(one.size)})`),
+    ", ",
+  );
+  const rest = sized.length - top.length;
+  return `worktree exceeds ${formatMb(FINGERPRINT_MAX_BYTES)} fingerprint cap (${formatMb(bytes)}): ${listed}${rest > 0 ? ` and ${rest} more` : ""}`;
+};
 
 const changedSubmodules = (entries: string) => {
   const found: Array<string> = [];
@@ -401,6 +435,53 @@ export const movedBetween = Effect.fn("Verify.movedBetween")(
   },
   Effect.orElseSucceed(() => nothingMoved),
 );
+
+const BENIGN_CACHE_DIRS: ReadonlySet<string> = new Set([
+  ".cache",
+  ".pytest_cache",
+  "__pycache__",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".turbo",
+  ".next",
+  ".nuxt",
+  ".parcel-cache",
+  ".vite",
+  ".vitest",
+  ".nyc_output",
+  ".phpunit.cache",
+  ".tmp",
+  "tmp",
+  "coverage",
+]);
+
+const BENIGN_CACHE_FILES: ReadonlySet<string> = new Set([
+  ".eslintcache",
+  ".stylelintcache",
+  ".phpunit.result.cache",
+  ".DS_Store",
+]);
+
+const BENIGN_CACHE_SUFFIXES = [".tsbuildinfo", ".pyc", ".pyo", ".tmp", ".log"] as const;
+
+export const isBenignSideEffect = (moved: MovedPath): boolean => {
+  if (moved.class === "lockfile") {
+    return true;
+  }
+  if (moved.class !== "untracked") {
+    return false;
+  }
+  const segments = Str.split(moved.path, "/");
+  const base = segments.at(-1) ?? moved.path;
+  return (
+    Arr.some(segments.slice(0, -1), (segment) => BENIGN_CACHE_DIRS.has(segment)) ||
+    BENIGN_CACHE_FILES.has(base) ||
+    Arr.some(BENIGN_CACHE_SUFFIXES, (suffix) => pipe(base, Str.endsWith(suffix)))
+  );
+};
+
+export const onlyBenignSideEffects = (moved: ReadonlyArray<MovedPath> | undefined): boolean =>
+  moved !== undefined && moved.length > 0 && Arr.every(moved, isBenignSideEffect);
 
 const TOOLCHAIN_VARIABLES = ["PATH", "NODE_ENV", "NODE_OPTIONS"] as const;
 const TOOLCHAIN_RUNTIMES = ["node", "bun"] as const;
@@ -827,6 +908,7 @@ export interface Collected {
   readonly test?: FailedTest;
   readonly own?: boolean;
   readonly isolated?: Isolation & { readonly checkouts: string };
+  readonly checkouts?: string;
 }
 
 export interface Isolation {
@@ -1192,7 +1274,7 @@ export const collect = Effect.fn("Verify.collect")(function* (
   );
 });
 
-const collectPrepared = (
+const runPreparedOnce = (
   runDir: string,
   what: Collected,
   prepared: Prepared,
@@ -1228,6 +1310,48 @@ const collectPrepared = (
         Effect.flatMap(close, (joined) => settleCheck(read, exit, joined)),
       ),
     );
+  });
+
+const collectPrepared = (
+  runDir: string,
+  what: Collected,
+  prepared: Prepared,
+  // WARNING: requests not sharing a run never share an isolated checkout.
+  request: string,
+  echo?: Echo,
+  close: Effect.Effect<ReadonlyArray<Asker>> = Effect.succeed([]),
+) =>
+  Effect.gen(function* () {
+    const settled = yield* runPreparedOnce(runDir, what, prepared, request, echo, close);
+    if (
+      what.isolated !== undefined ||
+      what.checkouts === undefined ||
+      settled.result !== "unstable" ||
+      !onlyBenignSideEffects(settled.moved)
+    ) {
+      return settled;
+    }
+    const retryPrepared = yield* prepare(what);
+    if (
+      retryPrepared.start.fingerprint === "" ||
+      retryPrepared.start.fingerprint === TOO_LARGE ||
+      retryPrepared.start.fingerprint === UNMEASURED ||
+      Str.includes(" ")(retryPrepared.start.fingerprint)
+    ) {
+      return settled;
+    }
+    if (echo?.said !== undefined) {
+      yield* echo.said(
+        `"${what.name}" moved only non-source files; re-verifying once in an isolated checkout`,
+      );
+    }
+    return yield* runPreparedOnce(
+      runDir,
+      { ...what, isolated: { checkouts: what.checkouts } },
+      retryPrepared,
+      `${request}:isolated-fallback`,
+      echo,
+    ).pipe(Effect.catchTag("VerifyRefused", () => Effect.succeed(settled)));
   });
 
 const unprepared = Effect.fn("Verify.unprepared")(function* (
@@ -1351,6 +1475,7 @@ export const runApproved = Effect.fn("Verify.runApproved")(function* (
     expect,
     pass,
     log,
+    ...(run.checkouts !== undefined && { checkouts: run.checkouts }),
     ...(isolated !== undefined && { isolated }),
   });
 });
