@@ -848,7 +848,7 @@ export type Rally =
       readonly outstanding: Array<Finding>;
     };
 
-// WARNING: the same blocking set twice (or oscillating A -> B -> A, or non-shrinking same-file churn) is no progress.
+// WARNING: the same blocking set twice is no progress, since a third attempt would raise it again.
 export function settleRound(round: {
   readonly live: ReadonlyArray<Finding>;
   readonly disputed: ReadonlyArray<Finding>;

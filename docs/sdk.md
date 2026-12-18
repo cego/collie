@@ -366,9 +366,9 @@ const verdict =
   instructions for non-JSON steps). The tool is offered when an agent is launched, so an
   agent a later step reuses is told the way it was launched with, whatever the setting is by
   then. Pi reaches the tool through its Collie extension (or `collie tools call collie_submit`),
-  so all built-in harnesses default to `tool`; a harness whose adapter declares `mcpTools: false`
-  (or an unknown harness) falls back to `file`. An Output that decodes is never proof of the
-  work: the gate still reads the Run's journal ([proving it](#proving-it-rather-than-saying-so)).
+  so all built-in harnesses default to `tool`; an unknown harness falls back to `file`. An Output
+  that decodes is never proof of the work: the gate still reads the Run's journal
+  ([proving it](#proving-it-rather-than-saying-so)).
 - **One unusable Output buys one repair**, sent back to the agent that wrote it, with the
   schema's own issues. A rewrite the schema still refuses is judged once the agent's turn
   has ended, so a file caught half rewritten is not the answer; one still unusable then parks

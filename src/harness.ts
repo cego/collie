@@ -122,7 +122,6 @@ export interface HarnessAdapter extends HarnessModels {
   env?: Readonly<Record<string, string>>;
   codeModeArgs?(env: Readonly<Record<string, string | undefined>>): ReadonlyArray<string>;
   trust?(home: string, backupDir: string): Trust;
-  mcpTools?: boolean;
   mcp(launch: McpLaunch): {
     readonly args: Array<string>;
     readonly env: Readonly<Record<string, string>>;
@@ -259,10 +258,7 @@ export const HARNESSES: Harnesses = {
 
 export const harnessBinary = (harness: string) => HARNESSES[harness]?.kind ?? harness;
 
-export const supportsMcpTools = (harness: string) => {
-  const adapter = HARNESSES[harness];
-  return adapter !== undefined && adapter.mcpTools !== false;
-};
+export const supportsMcpTools = (harness: string) => HARNESSES[harness] !== undefined;
 
 export const OPENCODE_PLUGIN_PACKAGE = stringifyJson({
   name: "collie-opencode-plugin",
