@@ -1082,6 +1082,67 @@ fn keyboard_navigation_skips_change_swimlanes_hidden_by_the_status_filter() {
 }
 
 #[test]
+fn keys_leave_a_change_hidden_by_the_status_filter() {
+    let harness = Harness::new();
+    let mut runtime = flow_scene(
+        &harness,
+        RUN,
+        parallel_flow(),
+        parallel_runs(),
+        changes_empty(),
+        (1600.0, 1000.0),
+    );
+    let hidden = Target::Change {
+        step: spot(RUN, "changes"),
+        entry: "c-rust".into(),
+        micro: Some("review".into()),
+    };
+    assert_eq!(runtime.state.flow_target(), Some(hidden.clone()));
+    press(&mut runtime, "flow-filter-active");
+    runtime.frame(1.0);
+    assert!(node_at(&runtime, "flow-change-c-rust").is_none());
+    assert!(node_at(&runtime, "flow-change-c-cons").is_some());
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(hidden),
+        "filtering leaves the hidden Change selected until a key moves it"
+    );
+    let in_graph = |runtime: &Runtime<App>| {
+        focused(runtime).is_some_and(|key| {
+            key == "flow-graph"
+                || key.starts_with(&format!("flow-{RUN}-"))
+                || key.starts_with("flow-change-")
+        })
+    };
+    for _ in 0..30 {
+        if in_graph(&runtime) {
+            break;
+        }
+        key(&mut runtime, Key::Tab);
+    }
+    assert!(
+        in_graph(&runtime),
+        "the keyboard reached the graph: {:?}",
+        focused(&runtime)
+    );
+    key(&mut runtime, Key::Text("j".into()));
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Change {
+            step: spot(RUN, "changes"),
+            entry: "c-cons".into(),
+            micro: None,
+        }),
+        "j moves from a hidden Change to the next visible row"
+    );
+    key(&mut runtime, Key::Escape);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Step(spot(RUN, "changes")))
+    );
+}
+
+#[test]
 fn going_back_from_a_historical_run_clears_the_return_to_current() {
     let harness = Harness::new();
     let mut runtime = flow_scene(

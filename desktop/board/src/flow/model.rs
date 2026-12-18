@@ -593,24 +593,42 @@ pub fn pressed(graph: &Graph, at: Option<&Target>, key: &Key, typing: bool) -> O
                 .chain(changes.map(|c| change_target(phase, c, None)))
         })
         .collect();
-    let Some(at) = at else {
-        let navigates = matches!(
-            key,
-            Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter
-        ) || matches!(key, Key::Text(t) if t == "j" || t == "k");
+    let navigates = matches!(
+        key,
+        Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter
+    ) || matches!(key, Key::Text(t) if t == "j" || t == "k");
+    let Some(given) = at else {
         return navigates
             .then(|| rows.first().cloned().map(Press::Go))
             .flatten();
     };
-    let (phase, change) = found(graph, at)?;
-    let row = match (at, change) {
+    let (phase, change, hidden_parent) = match found(graph, given) {
+        Some((phase, change)) => (phase, change, false),
+        None => {
+            let parent = match given {
+                Target::Change { step, .. } => Target::Step(step.clone()),
+                Target::Step(_) => {
+                    return navigates
+                        .then(|| rows.first().cloned().map(Press::Go))
+                        .flatten();
+                }
+            };
+            let Some((phase, _)) = found(graph, &parent) else {
+                return navigates
+                    .then(|| rows.first().cloned().map(Press::Go))
+                    .flatten();
+            };
+            (phase, None, true)
+        }
+    };
+    let row = match (given, change) {
         (Target::Change { .. }, Some(change)) => change_target(phase, change, None),
         _ => Target::Step(phase.spot.clone()),
     };
     let i = rows.iter().position(|r| *r == row)?;
-    let micro = match at {
-        Target::Change { micro, .. } => micro.as_deref(),
-        Target::Step(_) => None,
+    let micro = match given {
+        Target::Change { micro, .. } if !hidden_parent => micro.as_deref(),
+        _ => None,
     };
     let along = |by: isize| {
         let change = change?;
@@ -637,5 +655,8 @@ pub fn pressed(graph: &Graph, at: Option<&Target>, key: &Key, typing: bool) -> O
         },
         _ => None,
     };
+    if hidden_parent && to.is_none() && (navigates || *key == Key::Escape) {
+        return Some(Press::Go(Target::Step(phase.spot.clone())));
+    }
     to.map(Press::Go)
 }

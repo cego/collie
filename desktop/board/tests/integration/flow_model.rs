@@ -897,6 +897,39 @@ fn keys_move_across_steps_and_lanes_and_along_a_lanes_micro_steps() {
 }
 
 #[test]
+fn keys_from_a_filter_hidden_change_fall_back_to_its_parent_step_or_visible_rows() {
+    let done = filtered(&graph(&waves(), RUN), Filter::Done);
+    let hidden = at_change("c-rust", Some("review"));
+    let parent = Target::Step(spot("changes"));
+    assert_eq!(
+        pressed(&done, Some(&hidden), &text("j"), false),
+        Some(Press::Go(at_change("c-sec", None)))
+    );
+    assert_eq!(
+        pressed(&done, Some(&hidden), &Key::Up, false),
+        Some(Press::Go(Target::Step(spot("plan-in"))))
+    );
+    for key in [Key::Left, Key::Right, Key::Enter, Key::Escape] {
+        assert_eq!(
+            pressed(&done, Some(&hidden), &key, false),
+            Some(Press::Go(parent.clone())),
+            "{key:?} did not land on the hidden Change's parent Step"
+        );
+    }
+    let stale = Target::Step(Spot {
+        run: RUN.into(),
+        node: "gone".into(),
+    });
+    for key in [text("j"), text("k"), Key::Down, Key::Left] {
+        assert_eq!(
+            pressed(&done, Some(&stale), &key, false),
+            Some(Press::Go(Target::Step(spot("plan-in")))),
+            "{key:?} did not fall back to the first visible row"
+        );
+    }
+}
+
+#[test]
 fn with_no_selection_only_navigation_keys_start_at_the_first_row() {
     let g = graph(&waves(), RUN);
     let first = Target::Step(spot("plan-in"));
