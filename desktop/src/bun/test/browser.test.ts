@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Effect, FileSystem } from "effect";
+import { Context, Effect } from "effect";
+import type { FileSystem } from "effect";
 import { appWindow, appWindowFor } from "../browser";
 
 const URL_ = "https://claude.ai/artifact/1";
@@ -80,11 +81,8 @@ test("spaces around an entry's equals sign are allowed", () => {
   ]);
 });
 
-test("appWindowFor short-circuits to null before probing the browser for disallowed URLs", () => {
-  const fs = FileSystem.layerNoop({
-    readFileString: () =>
-      Effect.die("appWindowFor must not read desktop entries for disallowed URLs"),
-  });
+test("appWindowFor short-circuits to null before acquiring FileSystem for disallowed URLs", () => {
+  const noFs = Context.makeUnsafe<FileSystem.FileSystem>(new Map());
   for (const url of [
     "file:///etc/passwd",
     "javascript:alert(1)",
@@ -94,6 +92,9 @@ test("appWindowFor short-circuits to null before probing the browser for disallo
     "http:/etc/passwd",
     "",
   ]) {
-    expect(Effect.runSync(appWindowFor(url).pipe(Effect.provide(fs)))).toBeNull();
+    expect(Effect.runSync(appWindowFor(url).pipe(Effect.provide(noFs)))).toBeNull();
   }
+  expect(() =>
+    Effect.runSync(appWindowFor("https://example.test/").pipe(Effect.provide(noFs))),
+  ).toThrow("Service not found");
 });
