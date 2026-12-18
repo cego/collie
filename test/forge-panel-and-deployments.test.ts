@@ -584,6 +584,66 @@ describe("GitHub bounded newest-first deployment pagination", () => {
       }).pipe(Effect.provide(http)),
     );
   });
+
+  test("deployed and liveTier still see newer custom-named production_environment:true and unlisted deployments when a tier-named environment exists", () => {
+    const http = forgeHttpTest(okRun("gh-token\n"), (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse({
+          environments: [{ name: "production" }],
+        });
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const env = url.searchParams.get("environment");
+        const page = Number(url.searchParams.get("page") ?? "1");
+        if (page > 1) {
+          return jsonResponse([]);
+        }
+        if (env === "production") {
+          return jsonResponse([
+            {
+              id: 10,
+              sha: OTHER_SHA,
+              environment: "production",
+              production_environment: true,
+            },
+          ]);
+        }
+        return jsonResponse([
+          {
+            id: 20,
+            sha: TARGET_SHA,
+            environment: "customer-live",
+            production_environment: true,
+          },
+          {
+            id: 10,
+            sha: OTHER_SHA,
+            environment: "production",
+            production_environment: true,
+          },
+        ]);
+      }
+      if (pipe(url.pathname, Str.endsWith("/statuses"))) {
+        return jsonResponse([{ state: "success" }]);
+      }
+      if (pipe(url.pathname, Str.includes("/compare/"))) {
+        return jsonResponse({ status: "behind" });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        expect(
+          yield* FORGES.github.deployed(githubRef(), "production", "/w", okRun("gh-token\n")),
+        ).toEqual({ ok: true, sha: TARGET_SHA });
+        expect(
+          yield* FORGES.github.liveTier(githubRef(), TARGET_SHA, "/w", okRun("gh-token\n")),
+        ).toBe("production");
+      }).pipe(Effect.provide(http)),
+    );
+  });
 });
 
 describe("GitLab bounded newest-first deployment pagination", () => {
@@ -749,6 +809,137 @@ describe("GitLab bounded newest-first deployment pagination", () => {
           sha: TARGET_SHA,
         });
       }).pipe(Effect.provide(http)),
+    );
+  });
+
+  test("deployed picks the newest successful deployment across multiple tier environments both directly and behind >1,000 previews", () => {
+    const directHttp = forgeHttpTest(glabRun, (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse([
+          { name: "prod-a", tier: "production", external_url: null },
+          { name: "prod-b", tier: "production", external_url: null },
+        ]);
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const env = url.searchParams.get("environment");
+        const page = Number(url.searchParams.get("page") ?? "1");
+        if (page > 1) {
+          return jsonResponse([]);
+        }
+        if (env === "prod-a") {
+          return jsonResponse([
+            {
+              id: 10,
+              created_at: "2026-12-18T08:00:00Z",
+              sha: OTHER_SHA,
+              status: "success",
+              environment: { name: "prod-a" },
+            },
+          ]);
+        }
+        if (env === "prod-b") {
+          return jsonResponse([
+            {
+              id: 20,
+              created_at: "2026-12-18T09:00:00Z",
+              sha: TARGET_SHA,
+              status: "success",
+              environment: { name: "prod-b" },
+            },
+          ]);
+        }
+        return jsonResponse([
+          {
+            id: 20,
+            created_at: "2026-12-18T09:00:00Z",
+            sha: TARGET_SHA,
+            status: "success",
+            environment: { name: "prod-b" },
+          },
+          {
+            id: 10,
+            created_at: "2026-12-18T08:00:00Z",
+            sha: OTHER_SHA,
+            status: "success",
+            environment: { name: "prod-a" },
+          },
+        ]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const behindPreviewsHttp = forgeHttpTest(glabRun, (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse([
+          { name: "preview", tier: "development", external_url: null },
+          { name: "prod-a", tier: "production", external_url: null },
+          { name: "prod-b", tier: "production", external_url: null },
+        ]);
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const env = url.searchParams.get("environment");
+        const page = Number(url.searchParams.get("page") ?? "1");
+        if (env === "prod-a") {
+          return jsonResponse(
+            page === 1
+              ? [
+                  {
+                    id: 10,
+                    created_at: "2026-12-18T08:00:00Z",
+                    sha: OTHER_SHA,
+                    status: "success",
+                    environment: { name: "prod-a" },
+                  },
+                ]
+              : [],
+          );
+        }
+        if (env === "prod-b") {
+          return jsonResponse(
+            page === 1
+              ? [
+                  {
+                    id: 20,
+                    created_at: "2026-12-18T09:00:00Z",
+                    sha: TARGET_SHA,
+                    status: "success",
+                    environment: { name: "prod-b" },
+                  },
+                ]
+              : [],
+          );
+        }
+        if (page <= 12) {
+          return jsonResponse(
+            Array.from({ length: 100 }, (_, idx) => ({
+              id: 1000 + (page - 1) * 100 + idx,
+              created_at: "2026-12-18T10:00:00Z",
+              sha: UNDEPLOYED_SHA,
+              status: "success",
+              environment: { name: "preview" },
+            })),
+          );
+        }
+        return jsonResponse([]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        expect(
+          yield* FORGES.gitlab
+            .deployed(gitlabRef(), "production", "/w", glabRun)
+            .pipe(Effect.provide(directHttp)),
+        ).toEqual({ ok: true, sha: TARGET_SHA });
+        expect(
+          yield* FORGES.gitlab
+            .deployed(gitlabRef(), "production", "/w", glabRun)
+            .pipe(Effect.provide(behindPreviewsHttp)),
+        ).toEqual({ ok: true, sha: TARGET_SHA });
+      }),
     );
   });
 });

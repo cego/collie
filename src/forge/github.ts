@@ -1871,7 +1871,7 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
       return null;
     }
     const repo = `repos/${mrPath(ref)}`;
-    const { names, complete } = yield* listEnvironments(repo, cwd);
+    const { names } = yield* listEnvironments(repo, cwd);
     const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
     const checked = new Set<string>();
     for (const tier of ["production", "staging"] as const) {
@@ -1893,43 +1893,41 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
         }
       }
     }
-    if (!complete || names.size === 0 || Arr.some([...names], (name) => !checked.has(name))) {
-      for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
-        const listed = yield* rest(
-          Deployments,
+    for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
+      const listed = yield* rest(
+        Deployments,
+        cwd,
+        `${repo}/deployments?per_page=${PAGE}&page=${page}`,
+      );
+      if (!listed.ok) {
+        return null;
+      }
+      for (const deployment of listed.value) {
+        const tier = tierOf(deployment.environment, deployment.production_environment === true);
+        if (
+          tier === null ||
+          checked.has(deployment.environment) ||
+          live.has(deployment.environment)
+        ) {
+          continue;
+        }
+        const statuses = yield* rest(
+          Statuses,
           cwd,
-          `${repo}/deployments?per_page=${PAGE}&page=${page}`,
+          `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
         );
-        if (!listed.ok) {
-          return null;
-        }
-        for (const deployment of listed.value) {
-          const tier = tierOf(deployment.environment, deployment.production_environment === true);
+        if (statuses.ok && statuses.value[0]?.state === "success") {
+          live.set(deployment.environment, { sha: deployment.sha, tier });
           if (
-            tier === null ||
-            checked.has(deployment.environment) ||
-            live.has(deployment.environment)
+            tier === "production" &&
+            (yield* carriesCommit(repo, mergedSha, deployment.sha, cwd))
           ) {
-            continue;
-          }
-          const statuses = yield* rest(
-            Statuses,
-            cwd,
-            `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
-          );
-          if (statuses.ok && statuses.value[0]?.state === "success") {
-            live.set(deployment.environment, { sha: deployment.sha, tier });
-            if (
-              tier === "production" &&
-              (yield* carriesCommit(repo, mergedSha, deployment.sha, cwd))
-            ) {
-              return "production";
-            }
+            return "production";
           }
         }
-        if (listed.value.length < PAGE) {
-          break;
-        }
+      }
+      if (listed.value.length < PAGE) {
+        break;
       }
     }
     for (const one of live.values()) {
@@ -1947,21 +1945,7 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
       return { ok: false, reason: "no repository to read deployments of" };
     }
     const repo = `repos/${mrPath(ref)}`;
-    const { names } = yield* listEnvironments(repo, cwd);
-    const matching = Arr.filter([...names], (name) => tierOf(name, false) === tier);
-    if (matching.length > 0) {
-      let newest: typeof Deployment.Type | null = null;
-      for (const name of matching) {
-        const found = yield* latestSuccessfulFor(repo, name, cwd, true);
-        if (!found.ok) {
-          return found;
-        }
-        if (found.deployment !== null && (newest === null || found.deployment.id > newest.id)) {
-          newest = found.deployment;
-        }
-      }
-      return { ok: true, sha: newest?.sha ?? null };
-    }
+    let exhausted = false;
     for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
       const listed = yield* rest(
         Deployments,
@@ -1988,10 +1972,26 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
         }
       }
       if (listed.value.length < PAGE) {
+        exhausted = true;
         break;
       }
     }
-    return { ok: true, sha: null };
+    if (exhausted) {
+      return { ok: true, sha: null };
+    }
+    const { names } = yield* listEnvironments(repo, cwd);
+    const matching = Arr.filter([...names], (name) => tierOf(name, false) === tier);
+    let newest: typeof Deployment.Type | null = null;
+    for (const name of matching) {
+      const found = yield* latestSuccessfulFor(repo, name, cwd, true);
+      if (!found.ok) {
+        return found;
+      }
+      if (found.deployment !== null && (newest === null || found.deployment.id > newest.id)) {
+        newest = found.deployment;
+      }
+    }
+    return { ok: true, sha: newest?.sha ?? null };
   });
   return returned;
 }
