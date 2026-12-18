@@ -46,7 +46,7 @@ test("rows_read jitter from build-coalescing differences passes while O(History)
       at(10_000, { rows_read: 8016, derivations: 164, cards_derived: 31 }),
     ),
   ).toEqual([]);
-  const failures = judged(at(1000, { rows_read: 6990 }), at(10_000, { rows_read: 6990 + 9_000 }));
+  const failures = judged(at(1000, { rows_read: 6990 }), at(10_000, { rows_read: 6990 + 9000 }));
   expect(failures[0]).toStartWith("rows_read grows with History");
 });
 
