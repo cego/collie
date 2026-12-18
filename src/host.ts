@@ -6745,7 +6745,7 @@ export const frontDoorHandlers = (
           ownerAsked({ runId, project }).pipe(
             Effect.flatMap((owner) =>
               Effect.gen(function* () {
-                if (input.path !== undefined) {
+                if (input.path !== undefined && (yield* Path.Path).isAbsolute(input.path)) {
                   yield* checkPathBoundary(
                     input.path,
                     {
