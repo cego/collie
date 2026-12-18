@@ -208,6 +208,38 @@ const Rollup = Schema.Array(
   }),
 );
 
+const PanelRollupCommits = Schema.Struct({
+  nodes: Schema.Array(
+    Schema.Struct({
+      commit: Schema.Struct({
+        statusCheckRollup: Schema.NullOr(
+          Schema.Struct({
+            contexts: Schema.Struct({
+              nodes: Rollup,
+              pageInfo: Schema.Struct({
+                hasNextPage: Schema.Boolean,
+                endCursor: optionalText,
+              }),
+            }),
+          }),
+        ),
+      }),
+    }),
+  ),
+});
+
+const PanelRollupData = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          commits: PanelRollupCommits,
+        }),
+      ),
+    }),
+  ),
+});
+
 const PanelData = Schema.Struct({
   repository: Schema.NullOr(
     Schema.Struct({
@@ -268,6 +300,7 @@ const PanelData = Schema.Struct({
                       comments: Schema.optionalKey(
                         Schema.NullOr(
                           Schema.Struct({
+                            totalCount: Schema.optionalKey(Schema.Finite),
                             nodes: Schema.optionalKey(
                               Schema.Array(
                                 Schema.Struct({
@@ -290,41 +323,34 @@ const PanelData = Schema.Struct({
           autoMergeRequest: Schema.optionalKey(Schema.NullOr(Schema.Struct({}))),
           mergeable: optionalText,
           mergeStateStatus: optionalText,
-          commits: Schema.Struct({
-            nodes: Schema.Array(
-              Schema.Struct({
-                commit: Schema.Struct({
-                  statusCheckRollup: Schema.NullOr(
-                    Schema.Struct({
-                      contexts: Schema.Struct({
-                        nodes: Rollup,
-                        pageInfo: Schema.Struct({
-                          hasNextPage: Schema.Boolean,
-                          endCursor: optionalText,
-                        }),
-                      }),
-                    }),
-                  ),
-                }),
-              }),
-            ),
-          }),
+          commits: PanelRollupCommits,
         }),
       ),
     }),
   ),
 });
 
-const PANEL = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+const PANEL = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      title state isDraft author { login } assignees(first: 100) { nodes { login } }
+      title state isDraft author { login } assignees(first: 20) { nodes { login } }
       headRefName isCrossRepository baseRefName headRefOid mergeCommit { oid } mergedAt mergedBy { login }
-      reviewDecision comments(last: 100) { totalCount nodes { databaseId body } }
-      reviews(last: 100) { totalCount nodes { databaseId body } }
-      reviewThreads(last: 100) { nodes { isResolved comments(last: 100) { nodes { databaseId body } } } }
+      reviewDecision comments(last: 50) { totalCount nodes { databaseId body } }
+      reviews(last: 50) { totalCount nodes { databaseId body } }
+      reviewThreads(last: 50) { nodes { isResolved comments(last: 10) { totalCount nodes { databaseId body } } } }
       updatedAt url autoMergeRequest { enabledAt }
       mergeable mergeStateStatus
+      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
+        nodes { __typename ... on CheckRun { name detailsUrl status conclusion } ... on StatusContext { context targetUrl state } }
+        pageInfo { hasNextPage endCursor }
+      } } } } }
+    }
+  }
+}`;
+
+const PANEL_ROLLUP = `query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: $after) {
         nodes { __typename ... on CheckRun { name detailsUrl status conclusion } ... on StatusContext { context targetUrl state } }
         pageInfo { hasNextPage endCursor }
@@ -339,11 +365,6 @@ const APPROVALS = new Map([
   ["REVIEW_REQUIRED", "review required"],
 ]);
 
-const panelPage = (ref: MrRef, cwd: string, after: string | null) => {
-  const [owner, name = ""] = Str.split(mrPath(ref), "/");
-  return graphqlAs(PanelData, LOGIN, cwd, PANEL, { owner, name, number: Number(ref.iid), after });
-};
-
 type PanelPull = NonNullable<NonNullable<typeof PanelData.Type.repository>["pullRequest"]>;
 type PanelContexts = NonNullable<
   PanelPull["commits"]["nodes"][number]["commit"]["statusCheckRollup"]
@@ -357,25 +378,43 @@ const panelOf: (
   cwd,
 ) =>
   Effect.gen(function* () {
+    const [owner, name = ""] = Str.split(mrPath(ref), "/");
+    const number = Number(ref.iid);
+    const first: Answered<typeof PanelData.Type> = yield* graphqlAs(PanelData, LOGIN, cwd, PANEL, {
+      owner,
+      name,
+      number,
+    });
+    if (!first.ok) {
+      return first;
+    }
+    const pull: PanelPull | null | undefined = first.value.repository?.pullRequest;
+    if (pull === undefined || pull === null) {
+      return { ok: false, reason: "GitHub has no such pull request" };
+    }
     const rollup: Array<(typeof Rollup.Type)[number]> = [];
-    let after: string | null = null;
-    for (;;) {
-      const page: Answered<typeof PanelData.Type> = yield* panelPage(ref, cwd, after);
+    let contexts: PanelContexts | undefined =
+      pull.commits.nodes[0]?.commit.statusCheckRollup?.contexts;
+    rollup.push(...(contexts?.nodes ?? []));
+    while (contexts?.pageInfo.hasNextPage === true && contexts.pageInfo.endCursor) {
+      const page: Answered<typeof PanelRollupData.Type> = yield* graphqlAs(
+        PanelRollupData,
+        LOGIN,
+        cwd,
+        PANEL_ROLLUP,
+        { owner, name, number, after: contexts.pageInfo.endCursor },
+      );
       if (!page.ok) {
         return page;
       }
-      const pull: PanelPull | null | undefined = page.value.repository?.pullRequest;
-      if (pull === undefined || pull === null) {
+      const nextPull = page.value.repository?.pullRequest;
+      if (nextPull === undefined || nextPull === null) {
         return { ok: false, reason: "GitHub has no such pull request" };
       }
-      const contexts: PanelContexts | undefined =
-        pull.commits.nodes[0]?.commit.statusCheckRollup?.contexts;
+      contexts = nextPull.commits.nodes[0]?.commit.statusCheckRollup?.contexts;
       rollup.push(...(contexts?.nodes ?? []));
-      if (contexts?.pageInfo.hasNextPage !== true || !contexts.pageInfo.endCursor) {
-        return { ok: true, value: { pull, rollup } };
-      }
-      after = contexts.pageInfo.endCursor;
     }
+    return { ok: true, value: { pull, rollup } };
   });
 
 function details(ref: MrRef, cwd: string) {
@@ -418,7 +457,7 @@ function details(ref: MrRef, cwd: string) {
           Arr.reduce(
             pull.reviewThreads?.nodes ?? [],
             0,
-            (sum, one) => sum + (one.comments?.nodes?.length ?? 0),
+            (sum, one) => sum + (one.comments?.totalCount ?? one.comments?.nodes?.length ?? 0),
           ) +
           Arr.filter(pull.reviews?.nodes ?? [], (one) => (one.body ?? "") !== "").length,
         ...((pull.comments?.nodes !== undefined ||
@@ -1716,6 +1755,8 @@ const Deployment = Schema.Struct({
   environment: Schema.String,
   production_environment: optionalFlag,
 });
+const Deployments = Schema.Array(Deployment);
+const DEPLOYMENT_MAX_PAGES = 10;
 const Statuses = Schema.Array(
   Schema.Struct({ state: Schema.String, log_url: optionalText, environment_url: optionalText }),
 );
@@ -1736,58 +1777,60 @@ function tierOf(environment: string, production: boolean) {
   return null;
 }
 
+const carriesCommit = (repo: string, mergedSha: string, sha: string, cwd: string) =>
+  Effect.gen(function* () {
+    if (sha === mergedSha) {
+      return true;
+    }
+    const compared = yield* rest(Compare, cwd, `${repo}/compare/${mergedSha}...${sha}`);
+    return (
+      compared.ok && (compared.value.status === "identical" || compared.value.status === "ahead")
+    );
+  });
+
 function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
   return Effect.gen(function* () {
     if (mergedSha === "" || ref.project === null) {
       return null;
     }
     const repo = `repos/${mrPath(ref)}`;
-    const listed = yield* pagesAs(Deployment, LOGIN, cwd, `${repo}/deployments`);
-    if (!listed.ok) {
-      return null;
-    }
-    return yield* liveAmong(repo, listed.value, mergedSha, cwd);
-  });
-}
-
-function liveAmong(
-  repo: string,
-  deployments: ReadonlyArray<typeof Deployment.Type>,
-  mergedSha: string,
-  cwd: string,
-) {
-  return Effect.gen(function* () {
     const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
-    for (const deployment of deployments) {
-      const tier = tierOf(deployment.environment, deployment.production_environment === true);
-      if (tier === null || live.has(deployment.environment)) {
-        continue;
-      }
-      const statuses = yield* rest(
-        Statuses,
+    for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
+      const listed = yield* rest(
+        Deployments,
         cwd,
-        `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
+        `${repo}/deployments?per_page=${PAGE}&page=${page}`,
       );
-      if (statuses.ok && statuses.value[0]?.state === "success") {
-        live.set(deployment.environment, { sha: deployment.sha, tier });
+      if (!listed.ok) {
+        return null;
+      }
+      for (const deployment of listed.value) {
+        const tier = tierOf(deployment.environment, deployment.production_environment === true);
+        if (tier === null || live.has(deployment.environment)) {
+          continue;
+        }
+        const statuses = yield* rest(
+          Statuses,
+          cwd,
+          `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
+        );
+        if (statuses.ok && statuses.value[0]?.state === "success") {
+          live.set(deployment.environment, { sha: deployment.sha, tier });
+          if (
+            tier === "production" &&
+            (yield* carriesCommit(repo, mergedSha, deployment.sha, cwd))
+          ) {
+            return "production";
+          }
+        }
+      }
+      if (listed.value.length < PAGE) {
+        break;
       }
     }
-    const carries = (sha: string) =>
-      Effect.gen(function* () {
-        if (sha === mergedSha) {
-          return true;
-        }
-        const compared = yield* rest(Compare, cwd, `${repo}/compare/${mergedSha}...${sha}`);
-        return (
-          compared.ok &&
-          (compared.value.status === "identical" || compared.value.status === "ahead")
-        );
-      });
-    for (const tier of ["production", "staging"] as const) {
-      for (const one of live.values()) {
-        if (one.tier === tier && (yield* carries(one.sha))) {
-          return tier;
-        }
+    for (const one of live.values()) {
+      if (one.tier === "staging" && (yield* carriesCommit(repo, mergedSha, one.sha, cwd))) {
+        return "staging";
       }
     }
     return null;
@@ -1800,24 +1843,33 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
       return { ok: false, reason: "no repository to read deployments of" };
     }
     const repo = `repos/${mrPath(ref)}`;
-    const pages = yield* pagesAs(Deployment, LOGIN, cwd, `${repo}/deployments`);
-    if (!pages.ok) {
-      return pages;
-    }
-    for (const deployment of pages.value) {
-      if (tierOf(deployment.environment, deployment.production_environment === true) !== tier) {
-        continue;
-      }
-      const latest = yield* rest(
-        Statuses,
+    for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
+      const listed = yield* rest(
+        Deployments,
         cwd,
-        `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
+        `${repo}/deployments?per_page=${PAGE}&page=${page}`,
       );
-      if (!latest.ok) {
-        return latest;
+      if (!listed.ok) {
+        return listed;
       }
-      if (latest.value[0]?.state === "success") {
-        return { ok: true, sha: deployment.sha };
+      for (const deployment of listed.value) {
+        if (tierOf(deployment.environment, deployment.production_environment === true) !== tier) {
+          continue;
+        }
+        const latest = yield* rest(
+          Statuses,
+          cwd,
+          `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
+        );
+        if (!latest.ok) {
+          return latest;
+        }
+        if (latest.value[0]?.state === "success") {
+          return { ok: true, sha: deployment.sha };
+        }
+      }
+      if (listed.value.length < PAGE) {
+        break;
       }
     }
     return { ok: true, sha: null };
@@ -1858,19 +1910,50 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
       return "none";
     }
     const named = Arr.some([...names], (name) => tierOf(name, false) === "production");
-    const listed = yield* pagesAs(Deployment, LOGIN, cwd, `${repo}/deployments`);
-    if (!listed.ok) {
-      return named ? "listed" : "unread";
+    let sawProduction = false;
+    const live = new Set<string>();
+    for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
+      const listed = yield* rest(
+        Deployments,
+        cwd,
+        `${repo}/deployments?per_page=${PAGE}&page=${page}`,
+      );
+      if (!listed.ok) {
+        return named || sawProduction ? "listed" : "unread";
+      }
+      for (const deployment of listed.value) {
+        if (names.size > 0 && !names.has(deployment.environment)) {
+          continue;
+        }
+        if (names.size > 0 && deployment.production_environment === true) {
+          sawProduction = true;
+        }
+        const tier = tierOf(deployment.environment, deployment.production_environment === true);
+        if (tier !== "production" || live.has(deployment.environment)) {
+          continue;
+        }
+        const statuses = yield* rest(
+          Statuses,
+          cwd,
+          `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
+        );
+        if (statuses.ok && statuses.value[0]?.state === "success") {
+          live.add(deployment.environment);
+          if (yield* carriesCommit(repo, mergedSha, deployment.sha, cwd)) {
+            return "carries";
+          }
+        }
+      }
+      if (
+        listed.value.length < PAGE ||
+        (names.size > 0 && Arr.every([...names], (env) => live.has(env)))
+      ) {
+        break;
+      }
     }
-    const current =
-      names.size > 0 ? Arr.filter(listed.value, (one) => names.has(one.environment)) : listed.value;
-    const production =
-      named || (names.size > 0 && Arr.some(current, (one) => one.production_environment === true));
+    const production = named || sawProduction;
     if (complete && !production) {
       return "none";
-    }
-    if ((yield* liveAmong(repo, current, mergedSha, cwd)) === "production") {
-      return "carries";
     }
     return production ? "listed" : "unread";
   });
@@ -1962,49 +2045,60 @@ function stagingEnvironments<R>(
     }
     const environments: Array<StagingEnvironment> = [];
     for (const name of names) {
-      const all = yield* pagesAs(
-        Deployment,
-        LOGIN,
-        cwd,
-        `${repo}/deployments?environment=${encodeURIComponent(name)}`,
-      );
-      if (!all.ok) {
-        return unread(all.reason);
-      }
       let live: string | null = null;
       let hasCommit = false;
       let url: string | undefined;
-      for (const deployment of all.value) {
-        const candidate = deployment.sha === commit;
-        if (live !== null && (!candidate || hasCommit)) {
-          continue;
-        }
-        const latest = yield* rest(
-          Statuses,
+      for (
+        let page = 1;
+        page <= DEPLOYMENT_MAX_PAGES && (live === null || (commit !== null && !hasCommit));
+        page++
+      ) {
+        const listed = yield* rest(
+          Deployments,
           cwd,
-          `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
+          `${repo}/deployments?environment=${encodeURIComponent(name)}&per_page=${PAGE}&page=${page}`,
         );
-        if (!latest.ok) {
-          return unread(latest.reason);
+        if (!listed.ok) {
+          return unread(listed.reason);
         }
-        if (live === null && latest.value[0]?.state === "success") {
-          live = deployment.sha;
-          url = latest.value[0].environment_url || undefined;
-        }
-        const link =
-          /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(
-            latest.value[0]?.log_url ?? "",
+        for (const deployment of listed.value) {
+          if (live !== null && (commit === null || hasCommit)) {
+            break;
+          }
+          const candidate = deployment.sha === commit;
+          if (live !== null && (!candidate || hasCommit)) {
+            continue;
+          }
+          const latest = yield* rest(
+            Statuses,
+            cwd,
+            `${repo}/deployments/${deployment.id}/statuses?per_page=1`,
           );
-        if (
-          candidate &&
-          (jobs === undefined ||
-            (link !== null &&
-              Option.getOrUndefined(
-                Option.map(Option.fromNullishOr(link[1]), (present) => Str.toLowerCase(present)),
-              ) === Str.toLowerCase(mrPath(ref)) &&
-              selected.has(Number(link[2]))))
-        ) {
-          hasCommit = true;
+          if (!latest.ok) {
+            return unread(latest.reason);
+          }
+          if (live === null && latest.value[0]?.state === "success") {
+            live = deployment.sha;
+            url = latest.value[0].environment_url || undefined;
+          }
+          const link =
+            /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/.exec(
+              latest.value[0]?.log_url ?? "",
+            );
+          if (
+            candidate &&
+            (jobs === undefined ||
+              (link !== null &&
+                Option.getOrUndefined(
+                  Option.map(Option.fromNullishOr(link[1]), (present) => Str.toLowerCase(present)),
+                ) === Str.toLowerCase(mrPath(ref)) &&
+                selected.has(Number(link[2]))))
+          ) {
+            hasCommit = true;
+          }
+        }
+        if (listed.value.length < PAGE) {
+          break;
         }
       }
       environments.push(url ? { name, live, hasCommit, url } : { name, live, hasCommit });

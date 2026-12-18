@@ -406,6 +406,7 @@ const Environments = Schema.Array(
 const Deployments = Schema.Array(
   Schema.Struct({ sha: Schema.String, environment: Schema.Struct({ name: Schema.String }) }),
 );
+const DEPLOYMENT_MAX_PAGES = 10;
 const MergeBase = Schema.Struct({ id: optionalText });
 
 export function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
@@ -556,7 +557,7 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
     if (names.size === 0) {
       return { ok: true, sha: null };
     }
-    for (let page = 1; ; page++) {
+    for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
       const newest = yield* rest(
         Deployments,
         `deployments?status=success&order_by=created_at&sort=desc&per_page=100&page=${page}`,
@@ -574,6 +575,7 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
         return { ok: true, sha: null };
       }
     }
+    return { ok: true, sha: null };
   });
   return returned;
 }
@@ -633,7 +635,11 @@ function stagingEnvironments<R>(
     for (const name of names) {
       let live: string | null = null;
       let hasCommit = false;
-      for (let page = 1; live === null || (commit !== null && !hasCommit); page++) {
+      for (
+        let page = 1;
+        page <= DEPLOYMENT_MAX_PAGES && (live === null || (commit !== null && !hasCommit));
+        page++
+      ) {
         const newest = yield* api.rest(
           Schema.Array(EnvironmentDeployment),
           `deployments?environment=${encodeURIComponent(name)}&order_by=created_at&sort=desc&per_page=100&page=${page}`,
@@ -642,6 +648,9 @@ function stagingEnvironments<R>(
           return unread(newest.reason);
         }
         for (const one of newest.value) {
+          if (live !== null && (commit === null || hasCommit)) {
+            break;
+          }
           if (live === null && one.status === "success") {
             live = one.sha;
           }

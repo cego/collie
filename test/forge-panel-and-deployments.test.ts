@@ -1,0 +1,634 @@
+import * as Str from "effect/String";
+import { pipe } from "effect/Function";
+import { describe, expect, test } from "bun:test";
+import { Effect, Option, Schema } from "effect";
+import { FORGES } from "../src/forge/forge";
+import { forgeHttpTest } from "../src/forge/http";
+import { isString } from "../src/schema";
+import { runEffect } from "./support/effect";
+import { PROJECT } from "./support/forge";
+
+const TARGET_SHA = "1111111111111111111111111111111111111111";
+const OTHER_SHA = "2222222222222222222222222222222222222222";
+const UNDEPLOYED_SHA = "3333333333333333333333333333333333333333";
+
+const githubRef = () => ({ project: PROJECT.github, iid: "42" });
+const gitlabRef = () => ({ project: PROJECT.gitlab, iid: "42" });
+
+const okRun = (stdout: string) => () => Effect.succeed({ code: 0, stdout, stderr: "" });
+
+const decodeGraphqlBody = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      query: Schema.optionalKey(Schema.String),
+      variables: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+    }),
+  ),
+);
+
+const jsonResponse = (body: Schema.Json, status = 200) =>
+  Promise.resolve(Response.json(body, { status }));
+
+function graphqlNodeCount(query: string) {
+  const stack: Array<number> = [1];
+  let total = 0;
+  let pendingLimit: number | null = null;
+  const token = /\b(?:first|last)\s*:\s*(\d+)|[{}]/g;
+  let match: RegExpExecArray | null;
+  while ((match = token.exec(query)) !== null) {
+    if (match[1] !== undefined) {
+      pendingLimit = Number(match[1]);
+    } else if (match[0] === "{") {
+      const parent = stack.at(-1) ?? 1;
+      if (pendingLimit !== null) {
+        const nodes = parent * pendingLimit;
+        total += nodes;
+        stack.push(nodes);
+        pendingLimit = null;
+      } else {
+        stack.push(parent);
+      }
+    } else if (match[0] === "}") {
+      if (stack.length > 1) {
+        stack.pop();
+      }
+      pendingLimit = null;
+    }
+  }
+  return total;
+}
+
+const samplePull = (
+  rollupNodes: ReadonlyArray<Schema.Json>,
+  hasNextPage = false,
+  endCursor: string | null = null,
+) => ({
+  title: "Harden forge polling",
+  state: "OPEN",
+  isDraft: false,
+  author: { login: "alice" },
+  assignees: { nodes: [{ login: "bob" }] },
+  headRefName: "feat/forge-hardening",
+  isCrossRepository: false,
+  baseRefName: "main",
+  headRefOid: TARGET_SHA,
+  mergeCommit: null,
+  mergedAt: null,
+  mergedBy: null,
+  reviewDecision: "REVIEW_REQUIRED",
+  comments: {
+    totalCount: 1,
+    nodes: [{ databaseId: 101, body: "General comment" }],
+  },
+  reviews: {
+    totalCount: 1,
+    nodes: [{ databaseId: 201, body: "Please check pagination" }],
+  },
+  reviewThreads: {
+    nodes: [
+      {
+        isResolved: false,
+        comments: {
+          totalCount: 2,
+          nodes: [
+            { databaseId: 301, body: "Unresolved thread root" },
+            { databaseId: 302, body: "Follow-up reply" },
+          ],
+        },
+      },
+      {
+        isResolved: true,
+        comments: {
+          totalCount: 1,
+          nodes: [{ databaseId: 303, body: "Resolved thread root" }],
+        },
+      },
+    ],
+  },
+  updatedAt: "2026-12-18T08:00:00Z",
+  url: `https://${PROJECT.github}/pull/42`,
+  autoMergeRequest: null,
+  mergeable: "MERGEABLE",
+  mergeStateStatus: "CLEAN",
+  commits: {
+    nodes: [
+      {
+        commit: {
+          statusCheckRollup: {
+            contexts: {
+              nodes: rollupNodes,
+              pageInfo: { hasNextPage, endCursor },
+            },
+          },
+        },
+      },
+    ],
+  },
+});
+
+describe("GitHub PANEL GraphQL quota and rollup pagination", () => {
+  test("PANEL poll avoids the 10,000-node nested reviewThreads/comments multiplier while preserving PR details and threads", () => {
+    const queries: Array<string> = [];
+    const http = forgeHttpTest(okRun("gh-token\n"), (_input, init) => {
+      const parsed = Option.getOrUndefined(
+        decodeGraphqlBody(isString(init?.body) ? init.body : "{}"),
+      );
+      queries.push(parsed?.query ?? "");
+      return jsonResponse({
+        data: {
+          repository: {
+            pullRequest: samplePull([
+              {
+                __typename: "CheckRun",
+                name: "test",
+                detailsUrl: "https://github.com/owner/repo/actions/runs/1",
+                status: "COMPLETED",
+                conclusion: "SUCCESS",
+              },
+            ]),
+          },
+        },
+      });
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        const panel = yield* FORGES.github.details(githubRef(), "/w", okRun("gh-token\n"));
+        expect(panel._tag).toBe("Details");
+        if (panel._tag === "Details") {
+          expect(panel.title).toBe("Harden forge polling");
+          expect(panel.author).toBe("alice");
+          expect(panel.assignees).toEqual(["bob"]);
+          expect(panel.unresolved).toBe(true);
+          expect(panel.notes).toBe(5);
+          expect(panel.checks).toEqual({
+            state: "passed",
+            url: "https://github.com/owner/repo/actions/runs/1",
+          });
+          expect(panel.comments).toEqual([
+            { id: "101", body: "General comment" },
+            { id: "301", body: "Unresolved thread root" },
+            { id: "302", body: "Follow-up reply" },
+            { id: "303", body: "Resolved thread root" },
+            { id: "201", body: "Please check pagination" },
+          ]);
+        }
+
+        expect(queries).toHaveLength(1);
+        const query = queries[0] ?? "";
+        expect(graphqlNodeCount(query)).toBeLessThan(1000);
+        expect(query).not.toMatch(/reviewThreads\s*\(\s*(?:first|last)\s*:\s*100\s*\)/);
+      }).pipe(Effect.provide(http)),
+    );
+  });
+
+  test("statusCheckRollup pagination fetches page 2+ with a lightweight rollup-only query", () => {
+    const calls: Array<{
+      readonly query: string;
+      readonly variables: Record<string, Schema.Json>;
+    }> = [];
+    const http = forgeHttpTest(okRun("gh-token\n"), (_input, init) => {
+      const parsed = Option.getOrUndefined(
+        decodeGraphqlBody(isString(init?.body) ? init.body : "{}"),
+      );
+      const query = parsed?.query ?? "";
+      const variables = parsed?.variables ?? {};
+      calls.push({ query, variables });
+
+      const after = variables.after ?? null;
+      if (after === null) {
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: samplePull(
+                [
+                  {
+                    __typename: "CheckRun",
+                    name: "build",
+                    detailsUrl: "https://github.com/owner/repo/actions/runs/1",
+                    status: "COMPLETED",
+                    conclusion: "SUCCESS",
+                  },
+                ],
+                true,
+                "cursor-1",
+              ),
+            },
+          },
+        });
+      }
+      if (after === "cursor-1") {
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: {
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          contexts: {
+                            nodes: [
+                              {
+                                __typename: "CheckRun",
+                                name: "lint",
+                                detailsUrl: "https://github.com/owner/repo/actions/runs/2",
+                                status: "COMPLETED",
+                                conclusion: "SUCCESS",
+                              },
+                            ],
+                            pageInfo: { hasNextPage: true, endCursor: "cursor-2" },
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        });
+      }
+      return jsonResponse({
+        data: {
+          repository: {
+            pullRequest: {
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      statusCheckRollup: {
+                        contexts: {
+                          nodes: [
+                            {
+                              __typename: "CheckRun",
+                              name: "unit-tests",
+                              detailsUrl: "https://github.com/owner/repo/actions/runs/3",
+                              status: "COMPLETED",
+                              conclusion: "FAILURE",
+                            },
+                          ],
+                          pageInfo: { hasNextPage: false, endCursor: null },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        const panel = yield* FORGES.github.details(githubRef(), "/w", okRun("gh-token\n"));
+        expect(panel._tag).toBe("Details");
+        if (panel._tag === "Details") {
+          expect(panel.title).toBe("Harden forge polling");
+          expect(panel.checks).toEqual({
+            state: "failed",
+            name: "unit-tests",
+            url: "https://github.com/owner/repo/actions/runs/3",
+          });
+        }
+
+        expect(calls).toHaveLength(3);
+        expect(calls[1]?.variables.after).toBe("cursor-1");
+        expect(calls[2]?.variables.after).toBe("cursor-2");
+        for (const followUp of [calls[1], calls[2]]) {
+          const q = followUp?.query ?? "";
+          expect(q).toContain("statusCheckRollup");
+          expect(q).toContain("contexts");
+          expect(q).not.toContain("reviewThreads");
+          expect(q).not.toContain("reviews(");
+          expect(q).not.toContain("comments(");
+          expect(q).not.toContain("assignees");
+          expect(q).not.toContain("title");
+          expect(graphqlNodeCount(q)).toBeLessThanOrEqual(110);
+        }
+      }).pipe(Effect.provide(http)),
+    );
+  });
+});
+
+describe("GitHub bounded newest-first deployment pagination", () => {
+  test("stagingEnvironments stops fetching pages as soon as all required environments match", () => {
+    const pagesFetched = new Map<string, Array<number>>();
+    const totalPages = 15;
+    const perPage = 100;
+
+    const http = forgeHttpTest(okRun("gh-token\n"), (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse({
+          environments: [{ name: "staging-a" }, { name: "staging-b" }],
+        });
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const env = url.searchParams.get("environment") ?? "";
+        const page = Number(url.searchParams.get("page") ?? "1");
+        const seen = pagesFetched.get(env) ?? [];
+        seen.push(page);
+        pagesFetched.set(env, seen);
+        if (page > totalPages) {
+          return jsonResponse([]);
+        }
+        return jsonResponse(
+          Array.from({ length: perPage }, (_, idx) => ({
+            id: (page - 1) * perPage + idx + 1,
+            sha: page === 1 && idx === 0 ? TARGET_SHA : OTHER_SHA,
+            environment: env,
+            production_environment: false,
+          })),
+        );
+      }
+      if (pipe(url.pathname, Str.endsWith("/statuses"))) {
+        return jsonResponse([
+          {
+            state: "success",
+            environment_url: "https://staging.example.com",
+            log_url: "",
+          },
+        ]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        const read = yield* FORGES.github.stagingEnvironments(
+          githubRef(),
+          TARGET_SHA,
+          "/w",
+          okRun("gh-token\n"),
+        );
+        expect(read).toEqual({
+          ok: true,
+          environments: [
+            {
+              name: "staging-a",
+              live: TARGET_SHA,
+              hasCommit: true,
+              url: "https://staging.example.com",
+            },
+            {
+              name: "staging-b",
+              live: TARGET_SHA,
+              hasCommit: true,
+              url: "https://staging.example.com",
+            },
+          ],
+        });
+        expect(pagesFetched.get("staging-a")).toEqual([1]);
+        expect(pagesFetched.get("staging-b")).toEqual([1]);
+      }).pipe(Effect.provide(http)),
+    );
+  });
+
+  test("stagingEnvironments halts at the 10-page cap when an environment has no matching deployment across >10 pages", () => {
+    const pagesFetched: Array<number> = [];
+    const totalPages = 15;
+    const perPage = 100;
+
+    const http = forgeHttpTest(okRun("gh-token\n"), (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse({
+          environments: [{ name: "staging-a" }],
+        });
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const page = Number(url.searchParams.get("page") ?? "1");
+        pagesFetched.push(page);
+        if (page > totalPages) {
+          return jsonResponse([]);
+        }
+        return jsonResponse(
+          Array.from({ length: perPage }, (_, idx) => ({
+            id: (page - 1) * perPage + idx + 1,
+            sha: OTHER_SHA,
+            environment: "staging-a",
+            production_environment: false,
+          })),
+        );
+      }
+      if (pipe(url.pathname, Str.endsWith("/statuses"))) {
+        return jsonResponse([
+          {
+            state: "success",
+            environment_url: "https://staging.example.com",
+            log_url: "",
+          },
+        ]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        const read = yield* FORGES.github.stagingEnvironments(
+          githubRef(),
+          UNDEPLOYED_SHA,
+          "/w",
+          okRun("gh-token\n"),
+        );
+        expect(read).toEqual({
+          ok: true,
+          environments: [
+            {
+              name: "staging-a",
+              live: OTHER_SHA,
+              hasCommit: false,
+              url: "https://staging.example.com",
+            },
+          ],
+        });
+        expect(pagesFetched).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      }).pipe(Effect.provide(http)),
+    );
+  });
+
+  test("deployed stops on page 1 when a matching successful deployment is found and caps at 10 pages when none match", () => {
+    const pagesWhenFound: Array<number> = [];
+    const foundHttp = forgeHttpTest(okRun("gh-token\n"), (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const page = Number(url.searchParams.get("page") ?? "1");
+        pagesWhenFound.push(page);
+        if (page > 15) {
+          return jsonResponse([]);
+        }
+        return jsonResponse(
+          Array.from({ length: 100 }, (_, idx) => ({
+            id: (page - 1) * 100 + idx + 1,
+            sha: page === 1 && idx === 0 ? TARGET_SHA : OTHER_SHA,
+            environment: "production",
+            production_environment: true,
+          })),
+        );
+      }
+      if (pipe(url.pathname, Str.endsWith("/statuses"))) {
+        return jsonResponse([{ state: "success" }]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const pagesWhenMissing: Array<number> = [];
+    const missingHttp = forgeHttpTest(okRun("gh-token\n"), (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const page = Number(url.searchParams.get("page") ?? "1");
+        pagesWhenMissing.push(page);
+        if (page > 15) {
+          return jsonResponse([]);
+        }
+        return jsonResponse(
+          Array.from({ length: 100 }, (_, idx) => ({
+            id: (page - 1) * 100 + idx + 1,
+            sha: OTHER_SHA,
+            environment: "preview",
+            production_environment: false,
+          })),
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        const found = yield* FORGES.github
+          .deployed(githubRef(), "production", "/w", okRun("gh-token\n"))
+          .pipe(Effect.provide(foundHttp));
+        expect(found).toEqual({ ok: true, sha: TARGET_SHA });
+        expect(pagesWhenFound).toEqual([1]);
+
+        const missing = yield* FORGES.github
+          .deployed(githubRef(), "production", "/w", okRun("gh-token\n"))
+          .pipe(Effect.provide(missingHttp));
+        expect(missing).toEqual({ ok: true, sha: null });
+        expect(pagesWhenMissing).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      }),
+    );
+  });
+});
+
+describe("GitLab bounded newest-first deployment pagination", () => {
+  const glabRun = okRun("glab-token\n");
+
+  test("stagingEnvironments stops early once required environments match", () => {
+    const pagesFetched = new Map<string, Array<number>>();
+    const totalPages = 15;
+    const perPage = 100;
+
+    const http = forgeHttpTest(glabRun, (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse([
+          { name: "staging-a", tier: "staging", external_url: "https://a.example.com" },
+          { name: "staging-b", tier: "staging", external_url: "https://b.example.com" },
+        ]);
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const env = url.searchParams.get("environment") ?? "";
+        const page = Number(url.searchParams.get("page") ?? "1");
+        const seen = pagesFetched.get(env) ?? [];
+        seen.push(page);
+        pagesFetched.set(env, seen);
+        if (page > totalPages) {
+          return jsonResponse([]);
+        }
+        return jsonResponse(
+          Array.from({ length: perPage }, (_, idx) => ({
+            sha: page === 1 && idx === 0 ? TARGET_SHA : OTHER_SHA,
+            status: "success",
+          })),
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        const read = yield* FORGES.gitlab.stagingEnvironments(
+          gitlabRef(),
+          TARGET_SHA,
+          "/w",
+          glabRun,
+        );
+        expect(read).toEqual({
+          ok: true,
+          environments: [
+            {
+              name: "staging-a",
+              live: TARGET_SHA,
+              hasCommit: true,
+              url: "https://a.example.com",
+            },
+            {
+              name: "staging-b",
+              live: TARGET_SHA,
+              hasCommit: true,
+              url: "https://b.example.com",
+            },
+          ],
+        });
+        expect(pagesFetched.get("staging-a")).toEqual([1]);
+        expect(pagesFetched.get("staging-b")).toEqual([1]);
+      }).pipe(Effect.provide(http)),
+    );
+  });
+
+  test("stagingEnvironments halts at the 10-page cap when an undeployed commit faces >10 pages of historical deployments", () => {
+    const pagesFetched: Array<number> = [];
+    const totalPages = 15;
+    const perPage = 100;
+
+    const http = forgeHttpTest(glabRun, (input) => {
+      const url = new URL(input);
+      if (pipe(url.pathname, Str.endsWith("/environments"))) {
+        return jsonResponse([
+          { name: "staging-a", tier: "staging", external_url: "https://a.example.com" },
+        ]);
+      }
+      if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+        const page = Number(url.searchParams.get("page") ?? "1");
+        pagesFetched.push(page);
+        if (page > totalPages) {
+          return jsonResponse([]);
+        }
+        return jsonResponse(
+          Array.from({ length: perPage }, () => ({
+            sha: OTHER_SHA,
+            status: "success",
+          })),
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+
+    return runEffect(
+      Effect.gen(function* () {
+        const read = yield* FORGES.gitlab.stagingEnvironments(
+          gitlabRef(),
+          UNDEPLOYED_SHA,
+          "/w",
+          glabRun,
+        );
+        expect(read).toEqual({
+          ok: true,
+          environments: [
+            {
+              name: "staging-a",
+              live: OTHER_SHA,
+              hasCommit: false,
+              url: "https://a.example.com",
+            },
+          ],
+        });
+        expect(pagesFetched).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      }).pipe(Effect.provide(http)),
+    );
+  });
+});
