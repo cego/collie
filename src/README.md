@@ -72,6 +72,8 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `outcome.ts`            | What a Run must prove to close, per kind, and what is still missing                                                                   |
 | `metrics.ts`            | What a Run produced and when: evidence, slices, rework, context — never pane activity                                                 |
 | `report.ts`             | Where Runs end across every Run: per workflow, and each that failed, finished or stopped                                              |
+| `report-model.ts`       | Browser-safe Effect Schemas for `Report`, `Measures`, `WorkflowTally`, and `RecoveryAction` carried over `FrontDoorRpcs`              |
+| `outcome-summaries.ts`  | Materialized settled Run outcome summaries in `host.db`, lazy backfill, dirty refresh, and windowed report aggregation                |
 | `outcomes.ts`           | The report's measures: rounds, dispositions, steering, verifications, parks, context — each with its Runs                             |
 | `issue-privacy.ts`      | The bounded checkout walk and directory aliases inspected before publishing issue text                                                |
 | `cards.ts`              | One slice of work as a human wants it handed over, with its readiness and significance                                                |

@@ -70,6 +70,14 @@ export const BLOB_JOURNALS: ReadonlySet<string> = new Set([
 export const VERIFICATIONS_JOURNAL = "evidence/steering/verifications.jsonl";
 export const CARDS_JOURNAL = "steering/cards.jsonl";
 export const METRICS_JOURNAL = "evidence/metrics.jsonl";
+const OUTCOME_SUMMARY_JOURNALS: ReadonlySet<string> = new Set([
+  "operations.jsonl",
+  DISPOSITION_JOURNAL,
+  VERIFICATIONS_JOURNAL,
+  "steps.jsonl",
+  METRICS_JOURNAL,
+]);
+const STOP_CONTROL = "stop";
 
 export interface VerificationLatestRow {
   readonly run: string;
@@ -610,6 +618,25 @@ export const markWorked = (run: string) =>
     `;
   });
 
+export const markOutcomeSummaryDirty = (run: string) =>
+  run === ""
+    ? Effect.void
+    : Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE collie_run_outcome_summaries SET dirty = 1 WHERE run = ${run} AND dirty = 0`;
+      });
+
+export const markOutcomeSummariesDirty = (runs: ReadonlyArray<string>) => {
+  const unique = Arr.dedupe(Arr.filter(runs, (run) => run !== ""));
+  if (unique.length === 0) {
+    return Effect.void;
+  }
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE collie_run_outcome_summaries SET dirty = 1 WHERE run IN ${sql.in(unique)} AND dirty = 0`;
+  });
+};
+
 // WARNING: maps an incrementally extended journal array to the prior prefix array so Journal can decode only newly appended lines.
 export const linePrefixOf = new WeakMap<ReadonlyArray<string>, ReadonlyArray<string>>();
 
@@ -757,7 +784,15 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
             INSERT INTO collie_run_facts (run, name, data) VALUES (${run}, ${name}, ${value})
             ON CONFLICT (run, name) DO UPDATE SET data = excluded.data
           `
-      ).pipe(Effect.andThen(syncFactMrs(run, name, value)), Effect.andThen(worked(run, name)));
+      ).pipe(
+        Effect.andThen(syncFactMrs(run, name, value)),
+        Effect.andThen(worked(run, name)),
+        Effect.andThen(
+          name === MERGE_REQUEST || name === "terminal.json"
+            ? markOutcomeSummaryDirty(run).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+            : Effect.void,
+        ),
+      );
     const readJournalRows = (run: string, journal: string, afterSeq?: number) => {
       const since = afterSeq === undefined ? sql`1` : sql`l.seq > ${afterSeq}`;
       if (BLOB_JOURNALS.has(journal)) {
@@ -1211,6 +1246,11 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               }
               yield* worked(run, journal);
               yield* stepEntered ? revived(run) : touched(run);
+              if (OUTCOME_SUMMARY_JOURNALS.has(journal)) {
+                yield* markOutcomeSummaryDirty(run).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                );
+              }
               if (journal === STEPS && stepLeaves > 0) {
                 stepSampleWrites += 1;
                 stepLeavesSinceTrim += stepLeaves;
@@ -1447,9 +1487,14 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           Effect.tap((rows) =>
             rows.length === 0
               ? Effect.void
-              : control === RUNNING_CHECK && data !== null
-                ? revived(moves)
-                : touched(moves),
+              : Effect.andThen(
+                  control === RUNNING_CHECK && data !== null ? revived(moves) : touched(moves),
+                  control === STOP_CONTROL
+                    ? markOutcomeSummaryDirty(run).pipe(
+                        Effect.provideService(SqlClient.SqlClient, sql),
+                      )
+                    : Effect.void,
+                ),
           ),
           sql.withTransaction,
           Effect.flatMap((rows) =>

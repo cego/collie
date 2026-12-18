@@ -58,6 +58,7 @@ import {
   launchesOfAgents,
   readLaunches,
   recordLaunch,
+  reviewerRoundIn,
   sameSession,
   StartedWith,
   withRelaunchLock,
@@ -3382,6 +3383,11 @@ const makeAgents: (
             }
             if (ask.outputSubmit !== undefined) {
               landed.outputSubmit = ask.outputSubmit;
+            }
+            if (ask.role === "reviewer") {
+              const found = reviewerRoundIn(ask.prompt);
+              landed.round = found?.round ?? null;
+              landed.of = found?.of ?? null;
             }
             landed.at = yield* Clock.currentTimeMillis;
             fellBack(landed, ask.from, ask.why);

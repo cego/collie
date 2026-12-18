@@ -1063,3 +1063,138 @@ test("collie_release_claims lookups use indexed plans without table scans", () =
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));
+
+test("collie_run_outcome_summaries is a normal ROWID table with indexed report queries, revive dirtying, and atomic retirement", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const layer = storeLayer().pipe(
+        Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+        Layer.provide(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* Store;
+        const [ddl] = yield* sql<{ readonly sql: string }>`
+          SELECT sql FROM sqlite_master
+          WHERE type = 'table' AND name = 'collie_run_outcome_summaries'
+        `;
+        expect(ddl).toBeDefined();
+        expect(Str.toUpperCase(ddl!.sql)).not.toContain("WITHOUT ROWID");
+        expect(
+          yield* sql<{ readonly rowid: number }>`
+            SELECT rowid FROM collie_run_outcome_summaries LIMIT 1
+          `,
+        ).toEqual([]);
+
+        yield* sql`ANALYZE`;
+
+        const windowedJoin = yield* explain(
+          sql,
+          `SELECT r.run, r.admitted, s.run AS summary_run, s.dirty
+           FROM collie_runs r
+           LEFT JOIN collie_run_outcome_summaries s ON s.run = r.run
+           WHERE r.admitted >= ?
+           ORDER BY r.admitted, r.run`,
+          ["2026-12-10T00:00:00.000Z"],
+        );
+        assertIndexed("OutcomeSummaries.windowedJoin", windowedJoin, {
+          requireSubstrings: ["collie_runs_admitted"],
+        });
+
+        const unboundedJoin = yield* explain(
+          sql,
+          `SELECT r.run, r.admitted, s.run AS summary_run, s.dirty
+           FROM collie_runs r
+           LEFT JOIN collie_run_outcome_summaries s ON s.run = r.run
+           ORDER BY r.admitted, r.run`,
+        );
+        assertIndexed("OutcomeSummaries.unboundedJoin", unboundedJoin, {
+          requireSubstrings: ["collie_runs_admitted"],
+        });
+
+        const summaryWindow = yield* explain(
+          sql,
+          `SELECT run FROM collie_run_outcome_summaries WHERE admitted >= ? ORDER BY admitted, run`,
+          ["2026-12-10T00:00:00.000Z"],
+        );
+        assertIndexed("OutcomeSummaries.summaryWindow", summaryWindow, {
+          requireSubstrings: ["collie_run_outcome_summaries_admitted"],
+        });
+
+        const perRun = yield* explain(
+          sql,
+          `SELECT run, dirty FROM collie_run_outcome_summaries WHERE run = ?`,
+          ["run-1"],
+        );
+        assertIndexed("OutcomeSummaries.byRun", perRun);
+
+        const admitted = yield* store.admit({
+          run: "run-summary-1",
+          request: "req-summary-1",
+          workflow: "implement",
+          project: "/p",
+          input: {},
+          generation: "gen-1",
+          execution: "exec-summary-1",
+          task: "task-summary-1",
+          parent: null,
+          provenance: {},
+          options: {},
+        });
+        yield* store.accepted(admitted.row.run);
+        yield* sql`
+          INSERT INTO collie_run_outcome_summaries (
+            run, admitted, workflow, parent, project, status, status_text, mr,
+            stopped, answered, open, rework,
+            verifications_pass, verifications_fail, verifications_unstable,
+            rounds_reached, rounds_cap, disposition,
+            steering_steer, steering_followup, steering_deliver, steering_correction,
+            steering_human, steering_chat, steering_agent, steering_host,
+            verifications_total, verifications_agent, verifications_collie,
+            verifications_repeated, verifications_executable_only,
+            peak_context_tokens, peak_context_agent,
+            records_readable, detail_json, dirty, updated_at
+          ) VALUES (
+            ${admitted.row.run}, ${admitted.row.admitted}, 'implement', NULL, '/p', 'complete', 'done', NULL,
+            0, 0, 0, 0,
+            0, 0, 0,
+            NULL, NULL, NULL,
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+            0, 0, 0,
+            0, 0,
+            NULL, NULL,
+            1, '{"closes":[],"questions":[],"parks":{"byCause":[],"byReason":[],"collectExpiries":0},"recoveries":[]}',
+            0, ${admitted.row.admitted}
+          )
+        `;
+
+        yield* store.revive([admitted.row.run]);
+        const [revived] = yield* sql<{ readonly dirty: number }>`
+          SELECT dirty FROM collie_run_outcome_summaries WHERE run = ${admitted.row.run}
+        `;
+        expect(revived?.dirty).toBe(1);
+
+        const retired = yield* store.retire([admitted.row.run], () => Effect.void);
+        expect(retired).toEqual([admitted.row.run]);
+        const remaining = yield* sql<{ readonly run: string }>`
+          SELECT run FROM collie_run_outcome_summaries WHERE run = ${admitted.row.run}
+        `;
+        expect(remaining).toEqual([]);
+
+        const dirtyOne = yield* explain(
+          sql,
+          `UPDATE collie_run_outcome_summaries SET dirty = 1 WHERE run = ? AND dirty = 0`,
+          ["run-1"],
+        );
+        assertIndexed("OutcomeSummaries.markDirtyOne", dirtyOne);
+
+        const dirtyMany = yield* explain(
+          sql,
+          `UPDATE collie_run_outcome_summaries SET dirty = 1 WHERE run IN (?, ?) AND dirty = 0`,
+          ["run-1", "run-2"],
+        );
+        assertIndexed("OutcomeSummaries.markDirtyMany", dirtyMany);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));

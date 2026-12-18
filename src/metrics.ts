@@ -7,9 +7,9 @@ import { appendRunJournal, readRunJournal, runJournal } from "./journal";
 import { epochMs } from "./time";
 import { ParkCause } from "./park-cause";
 import { ProducerReport } from "./narrative-model";
+import { RecoveryAction } from "./report-model";
 
-export const RecoveryAction = Schema.Literals(["reminded", "rechecked", "resumed", "healed"]);
-export type RecoveryAction = typeof RecoveryAction.Type;
+export { RecoveryAction };
 export const RecoveryOutcome = Schema.Literals([
   "output-written",
   "still-absent",

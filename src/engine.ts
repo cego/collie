@@ -163,7 +163,6 @@ import {
   noteRound,
   noteSlice,
   noteVerification,
-  metricsOf,
   readMetrics,
   recoveriesIn,
 } from "./metrics";
@@ -222,10 +221,8 @@ import {
 import { redact } from "./redact";
 import { leaksIn, marker, ownRepository, refusal } from "./public-text";
 import { releasesOf } from "./releases";
-import { reportOf } from "./report";
-import type { Recorded } from "./report";
-import { outcomeRecordsOf } from "./outcomes";
-import type { OutcomeRecords } from "./outcomes";
+import type { Report } from "./report";
+import { materializeSettledSummary, readReport } from "./outcome-summaries";
 import {
   Park,
   ParkCause,
@@ -238,14 +235,7 @@ import {
   recoveryLine,
 } from "./park-cause";
 import { healOn, healRequest, healerFor, passedOver } from "./heal";
-import type {
-  Metrics,
-  Solution,
-  Answered,
-  Controlled,
-  ManagerLogEntry,
-  MrRef,
-} from "./board-model";
+import type { Solution, Answered, Controlled, ManagerLogEntry, MrRef } from "./board-model";
 import {
   forgeOfRef,
   mrId,
@@ -287,7 +277,7 @@ import {
 } from "./oversight";
 import type { Correcting, Watched } from "./oversight";
 import { evaluationDeps } from "./evaluator";
-import { budgetPath, herdOf, humanSubmits, machineHerd } from "./steering";
+import { Deliveries, budgetPath, herdOf, humanSubmits, machineHerd } from "./steering";
 import { hostDatabase, recordsLayer } from "./records";
 import type { Records } from "./records";
 import { ModuleRevisions, RevisionRows, onSyncedRevisions } from "./module-revisions";
@@ -432,7 +422,7 @@ import {
   readStepSteering,
   StepNote as SteeringNote,
 } from "./step-steering";
-import { launchesOf, launchesOfAgents, readLaunches } from "./launches";
+import { Launches, launchesOf, launchesOfAgents, readLaunches } from "./launches";
 import type { Launched } from "./launches";
 import { steerTarget } from "./steer-target";
 import { CurrentStep, appendStepLine, readStepLines } from "./steps";
@@ -3526,6 +3516,33 @@ const ended = (runId: string, status: typeof RunStatus.Type) =>
     const oversight = yield* Effect.serviceOption(Oversight);
     if (Option.isSome(oversight)) {
       yield* oversight.value.finish(runId);
+    }
+    if (status.status === "complete" || status.status === "failed") {
+      const host = yield* Effect.serviceOption(Host);
+      const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+      const store = yield* Effect.serviceOption(Store);
+      const records = yield* Effect.serviceOption(RunRecords);
+      const launches = yield* Effect.serviceOption(Launches);
+      const deliveries = yield* Effect.serviceOption(Deliveries);
+      const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+      if (
+        Option.isSome(host) &&
+        Option.isSome(sql) &&
+        Option.isSome(store) &&
+        Option.isSome(records) &&
+        Option.isSome(launches) &&
+        Option.isSome(deliveries) &&
+        Option.isSome(fs)
+      ) {
+        yield* materializeSettledSummary(host.value.dir, runId, status).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql.value),
+          Effect.provideService(Store, store.value),
+          Effect.provideService(RunRecords, records.value),
+          Effect.provideService(Launches, launches.value),
+          Effect.provideService(Deliveries, deliveries.value),
+          Effect.provideService(FileSystem.FileSystem, fs.value),
+        );
+      }
     }
     yield* told(runId, status);
   });
@@ -9806,8 +9823,6 @@ export type RunView = typeof RunView.Type;
 
 const encodeView = flow(Schema.encodeResult(Schema.fromJsonString(RunView)), Result.getOrThrow);
 
-const REPORT_PAGE = 500;
-
 const WAKE_INTERVAL = "250 millis";
 const WAKE_TRIES = 8;
 
@@ -9895,6 +9910,7 @@ export interface RegistryApi {
   readonly releaseStartInFlight: (request: string) => boolean;
   readonly check: (options: StartOptions) => Effect.Effect<void, HostRefused, HostServices>;
   readonly result: (runId: string) => Effect.Effect<unknown, WorkflowError>;
+  readonly report: (since: string | null) => Effect.Effect<Report, WorkflowError>;
   readonly status: (
     runId: string,
   ) => Effect.Effect<typeof RunStatus.Type, HostRefused, HostServices>;
@@ -10527,40 +10543,36 @@ const makeRegistry: (
       Effect.provideContext(bun),
     );
   });
-  const machineReport = Effect.fn("Host.report")(function* (since: string) {
+  const reportForWindow = Effect.fn("Registry.report")(function* (since: string | null) {
     yield* Deferred.await(generationsRegistered);
-    const from = epochMs(since);
-    if (!Number.isFinite(from)) {
-      return yield* new WorkflowError({ reason: `since is not a date: ${since}` });
+    if (engineSql === undefined) {
+      return yield* new WorkflowError({ reason: "report store is unavailable" });
     }
-    const rows: Array<RunRow> = [];
-    let after: { readonly admitted: string; readonly run: string } | null = null;
-    for (;;) {
-      const page: ReadonlyArray<RunRow> = yield* store.history(after, REPORT_PAGE);
-      const since = Arr.filter(page, (row) => epochMs(row.admitted) >= from);
-      rows.unshift(...Arr.reverse(since));
-      const last: RunRow | undefined = page.at(-1);
-      if (last === undefined || since.length < page.length || page.length < REPORT_PAGE) {
-        break;
-      }
-      after = { admitted: last.admitted, run: last.run };
-    }
-    const reportBatch = yield* batchFor(rows);
-    const views = yield* Effect.forEach(rows, (row) => viewOf(row, undefined, false, reportBatch));
-    const metrics = new Map<string, Metrics>();
-    const recorded = new Map<string, Recorded>();
-    for (const view of views) {
-      const lines = yield* readMetrics(evidenceDir(dir, view.runId)).pipe(
-        Effect.provideContext(bun),
-      );
-      const records = yield* outcomeRecordsOf(dir, view.runId).pipe(
-        Effect.orElseSucceed(() => null satisfies OutcomeRecords | null),
-        Effect.provideContext(bun),
-      );
-      metrics.set(view.runId, metricsOf(lines, view.created));
-      recorded.set(view.runId, { records, metrics: lines });
-    }
-    return reportOf(views, metrics, since, recorded);
+    const resolveStatus = (row: RunRow, finalAt: string | null) =>
+      Effect.gen(function* () {
+        const generation = live.get(row.generation);
+        if (generation === undefined) {
+          return finalAt !== null
+            ? ({ status: "ended", at: finalAt } as const)
+            : ({ status: "pending" } as const);
+        }
+        if (heldAtEntry.has(row.run)) {
+          return { status: "pending" } as const;
+        }
+        const { status } = yield* engineSays(generation, row.execution);
+        return status;
+      });
+    return yield* readReport({ stateDir: dir, since, resolveStatus }).pipe(
+      Effect.mapError(
+        (cause) => new WorkflowError({ reason: `since is not a date: ${cause.since}` }),
+      ),
+      Effect.provideService(SqlClient.SqlClient, engineSql),
+      Effect.provideService(Store, store),
+      Effect.provideContext(bun),
+    );
+  });
+  const machineReport = Effect.fn("Host.report")(function* (since: string) {
+    return yield* reportForWindow(since);
   });
   const lending: <A, E>(effect: Effect.Effect<A, E, HostServices>) => Effect.Effect<A, E> = <A, E>(
     effect: Effect.Effect<A, E, HostServices>,
@@ -14035,6 +14047,7 @@ const makeRegistry: (
 
     waiting: asked,
     view,
+    report: reportForWindow,
     retire: (runs, still) =>
       Effect.flatMap(Effect.context<MessageStorage.MessageStorage>(), (storage) =>
         store.retire(

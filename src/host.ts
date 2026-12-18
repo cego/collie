@@ -972,6 +972,7 @@ const HEALER_READS = new Set([
   "runDetail",
   "board",
   "boardFresh",
+  "report",
   "toasts",
   "progress",
   "runFile",
@@ -6830,6 +6831,10 @@ export const frontDoorHandlers = (
           ).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,
         boardFresh: () => published.fresh,
+        report: ({ since }) =>
+          registry
+            .report(since)
+            .pipe(Effect.mapError((cause) => new HostRefused({ reason: cause.reason }))),
         faces: () => faces.subscribe,
         capabilities: () => Effect.succeed(OFFERED),
         cardDetail: ({ task, held }) =>

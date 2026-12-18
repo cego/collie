@@ -8,7 +8,8 @@ import { evidenceDir, runDir } from "./engine";
 import { readAudit } from "./audit";
 import type { AuditLine } from "./audit";
 import { readDispositions, latest } from "./disposition";
-import { launchDir, readLaunches, stemOf } from "./launches";
+import { launchDir, readLaunches, reviewerRoundIn, stemOf } from "./launches";
+import type { Launched } from "./launches";
 import { deliveriesOf } from "./steering";
 import { readVerifications } from "./verify";
 import { recoveriesIn } from "./metrics";
@@ -51,26 +52,39 @@ export const resumesIn = (trail: ReadonlyArray<AuditLine>) =>
       : [],
   );
 
-const ITERATION = /Iteration (\d+) of at most (\d+)\./;
-
-export const outcomeRecordsOf = Effect.fn("Outcomes.records")(function* (
+export const roundsOfLaunches = Effect.fn("Outcomes.roundsOfLaunches")(function* (
   stateDir: string,
   runId: string,
+  launches: ReadonlyArray<Launched>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const rounds: Array<{ round: number; of: number }> = [];
-  for (const launch of yield* readLaunches(runId)) {
+  for (const launch of launches) {
     if (launch.role !== "reviewer") {
+      continue;
+    }
+    if (launch.round !== undefined) {
+      if (launch.round !== null && launch.of !== null && launch.of !== undefined) {
+        rounds.push({ round: launch.round, of: launch.of });
+      }
       continue;
     }
     const prompt = yield* fs
       .readFileString(`${launchDir(stateDir, runId)}/${stemOf(launch)}.prompt.md`)
       .pipe(Effect.orElseSucceed(() => ""));
-    const found = ITERATION.exec(prompt);
+    const found = reviewerRoundIn(prompt);
     if (found !== null) {
-      rounds.push({ round: Number(found[1]), of: Number(found[2]) });
+      rounds.push(found);
     }
   }
+  return rounds;
+});
+
+export const outcomeRecordsOf = Effect.fn("Outcomes.records")(function* (
+  stateDir: string,
+  runId: string,
+) {
+  const rounds = yield* roundsOfLaunches(stateDir, runId, yield* readLaunches(runId));
   const dir = runDir(stateDir, runId);
   const steering: Array<{ kind: SteeringKind; origin: string }> = [];
   const trail = yield* readAudit(dir).pipe(Effect.orElseSucceed(() => []));

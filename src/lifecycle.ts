@@ -13,14 +13,11 @@ import {
   pageToken,
   restarted,
 } from "./run-list";
-import type { Position, RunListAsked, RunSummary, RunsAsked } from "./run-list";
+import type { RunListAsked, RunsAsked } from "./run-list";
 import { redactedField, withNotice } from "./redact";
 import type { SettingValue } from "./settings";
-import { reportOf, resultText } from "./report";
-import type { Recorded } from "./report";
-import { metricsOf } from "./metrics";
+import { resultText } from "./report";
 import { descendantsOf, usageOf, withChildren } from "./usage-ledger-model";
-import type { OutcomeRecords } from "./outcomes";
 import {
   Duration,
   Effect,
@@ -81,7 +78,6 @@ import type {
   ActionResult,
   SteerOutcome,
   NewsReceipt,
-  Metrics,
 } from "./board-model";
 import type { Action, Escalate } from "./actions";
 import { HOLD, NEEDS_INPUT, REFUSED_INPUT, runDir, terminalStatus } from "./engine";
@@ -775,37 +771,6 @@ export const succeededRunDirs = <E, R>(
         : Effect.succeed([]),
     ),
     Effect.map(Arr.map((run) => runDir(env.stateDir, run))),
-  );
-
-const historySince = (env: PluginEnv, since: string | null) =>
-  asks(env, (client) =>
-    Effect.gen(function* () {
-      const read: Array<RunView> = [];
-      let after: Position | null = null;
-      for (;;) {
-        const page: typeof RunPageAnswer.Type = yield* client.runPage({
-          task: null,
-          all: true,
-          states: [],
-          limit: DEFAULT_LIMIT,
-          full: true,
-          after,
-          since: null,
-        });
-        read.push(...(page.views ?? []));
-        const last: RunSummary | undefined = page.runs.at(-1);
-        if (page.omitted === 0 || last === undefined || (since !== null && last.created < since)) {
-          return read;
-        }
-        after = { created: last.created, runId: last.runId };
-      }
-    }),
-  ).pipe(
-    Effect.map((answered) =>
-      answered.ok
-        ? { runs: answered.value, unreadable: null }
-        : { runs: [], unreadable: answered.error.message },
-    ),
   );
 
 // WARNING: A token from a host that has started again is refused as stale_cursor, never guessed across.
@@ -2572,32 +2537,15 @@ export const usageFor = Effect.fn("Usage.for")(function* (
   };
 });
 
-// WARNING: a Run whose metrics cannot be read fails the report; one with unreadable records is measured without them.
 export const reportFor = Effect.fn("Report.for")(function* (env: PluginEnv, since: string | null) {
-  const hosted = yield* historySince(env, since);
-  const metrics = new Map<string, Metrics>();
-  const recorded = new Map<string, Recorded>();
-  for (const view of hosted.runs) {
-    const asked = yield* asksRun(env, view.runId, (client) =>
-      Effect.all({
-        metrics: client.runMetrics({ runId: view.runId }),
-        records: client.runOutcomes({ runId: view.runId }).pipe(
-          Effect.orElseSucceed(() => {
-            const returned: OutcomeRecords | null = null;
-            return returned;
-          }),
-        ),
-      }),
-    );
-    if (!asked.ok) {
-      return asked;
-    }
-    metrics.set(view.runId, metricsOf(asked.value.metrics, view.created));
-    recorded.set(view.runId, asked.value);
+  const answered = yield* asks(env, (client) => client.report({ since }));
+  if (!answered.ok) {
+    return answered;
   }
+  const unreadable: string | null = null;
   return {
     ok: true as const,
-    report: reportOf(hosted.runs, metrics, since, recorded),
-    unreadable: hosted.unreadable,
+    report: answered.value,
+    unreadable,
   };
 });
