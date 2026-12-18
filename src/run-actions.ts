@@ -4836,6 +4836,44 @@ const verifiedStartTarget = Effect.fn("runActions.verifiedStartTarget")(function
   return repo !== null && Str.toLowerCase(repo) === Str.toLowerCase(project.repository);
 });
 
+const RUN_AGENT_CROSS_SCOPE_ALLOWED: ReadonlySet<Action["kind"]> = new Set([
+  "deliver",
+  "start",
+  "task_start",
+  "ask_human",
+  "create_task",
+  "none",
+]);
+
+export const runAgentAdmission = Effect.fn("runActions.runAgentAdmission")(function* (
+  env: PluginEnv,
+  action: Action,
+  actor: Asker,
+) {
+  if (!RUN_AGENT_ALLOWED_ACTIONS.has(action.kind)) {
+    return `a Run agent cannot carry out ${action.kind} on its own. Nothing was done.`;
+  }
+  if (RUN_AGENT_CROSS_SCOPE_ALLOWED.has(action.kind)) {
+    return null;
+  }
+  const ownRunId = actor.from?.run;
+  if ("run" in action && isString(action.run)) {
+    if (ownRunId === undefined || action.run !== ownRunId) {
+      return `a Run agent may only ${action.kind} its own Run (${ownRunId ?? "none"}), not ${action.run}. Nothing was done.`;
+    }
+  }
+  if ("task" in action && isString(action.task)) {
+    if (ownRunId === undefined) {
+      return `a Run agent without a Run cannot ${action.kind} on Task ${action.task}. Nothing was done.`;
+    }
+    const ownRun = yield* findRun(env, ownRunId);
+    if (ownRun === null || ownRun.task !== action.task) {
+      return `a Run agent of ${ownRunId} cannot ${action.kind} on Task ${action.task} (its own Task is ${ownRun?.task ?? "none"}). Nothing was done.`;
+    }
+  }
+  return null;
+});
+
 export const managerAdmission = Effect.fn("runActions.managerAdmission")(function* (
   env: PluginEnv,
   action: Action,
@@ -4848,8 +4886,11 @@ export const managerAdmission = Effect.fn("runActions.managerAdmission")(functio
   }
   const manager = actor.project;
   if (manager === undefined) {
-    if (actor.origin === "agent" && !RUN_AGENT_ALLOWED_ACTIONS.has(action.kind)) {
-      return `a Run agent cannot carry out ${action.kind} on its own. Nothing was done.`;
+    if (actor.origin === "agent") {
+      const refused = yield* runAgentAdmission(env, action, actor);
+      if (refused !== null) {
+        return refused;
+      }
     }
     const lock = yield* shipLock(env, action, startCwd);
     if (lock !== null) {
@@ -5113,6 +5154,10 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
     ...(ran === null ? [] : [ran]),
   ]);
   if (named.length === 0) {
+    const here = yield* hostInstallation(env.stateDir);
+    if (here === null || manager.installation !== here) {
+      return `Manager for ${manager.installation}:${manager.id} cannot act on installation ${here ?? "unknown"} without a Task in its Project. Nothing was done.`;
+    }
     return null;
   }
   const foundTasks = yield* readTasks(named);

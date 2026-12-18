@@ -155,6 +155,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
           task,
         })).runId;
 
+        const nonHumanCli = yield* doorAs(world, { frontDoor: "cli" });
         const runAgent = yield* doorAs(world, {
           frontDoor: "agent",
           from: { run: caller.runId, agent: caller.agent },
@@ -169,7 +170,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         yield* asking("marked");
         const markedAct = yield* actAs(
-          runAgent,
+          nonHumanCli,
           { kind: "answer", run, choiceId: "marked", answer: "Release" },
           "ra-1",
         );
@@ -177,7 +178,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
         expect(markedAct?.note).toContain("ships (merge)");
 
         const markedSay = yield* actAs(
-          runAgent,
+          nonHumanCli,
           { kind: "answer", run, choiceId: "marked", answer: "Shared" },
           "ra-2",
         );
@@ -186,7 +187,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         expect(
           (yield* actAs(
-            runAgent,
+            nonHumanCli,
             { kind: "answer", run, choiceId: "marked", answer: "Plain" },
             "ra-3",
           ))?.state,
@@ -194,7 +195,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         yield* asking("go");
         const goAct = yield* actAs(
-          runAgent,
+          nonHumanCli,
           { kind: "answer", run, choiceId: "go", answer: "Merge" },
           "ra-4",
         );
@@ -202,7 +203,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
         expect(goAct?.note).toContain("Go to merge");
 
         const goDoor = yield* refusal(
-          runAgent.answer({ runId: run, decision: "go", value: "Merge", request: "ra-5" }),
+          nonHumanCli.answer({ runId: run, decision: "go", value: "Merge", request: "ra-5" }),
         );
         expect(goDoor).toContain("Go to merge");
 
@@ -210,7 +211,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         yield* asking("say");
         const sayAct = yield* actAs(
-          runAgent,
+          nonHumanCli,
           { kind: "answer", run, choiceId: "say", answer: "Yes" },
           "ra-6",
         );
@@ -219,7 +220,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         yield* asking("words");
         const wordsAct = yield* actAs(
-          runAgent,
+          nonHumanCli,
           { kind: "answer", run, choiceId: "words", answer: "Ship now" },
           "ra-7",
         );
@@ -232,7 +233,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
         );
 
         const offerAct = yield* actAs(
-          runAgent,
+          nonHumanCli,
           { kind: "take_offer", run, offer: "ship-it" },
           "ra-8",
         );
@@ -240,7 +241,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
         expect(offerAct?.note).toContain("ship with no further Go");
 
         const offerDoor = yield* refusal(
-          runAgent.invoke({ runId: run, offer: "ship-it", input: {}, request: "ra-9" }),
+          nonHumanCli.invoke({ runId: run, offer: "ship-it", input: {}, request: "ra-9" }),
         );
         expect(offerDoor).toContain("ship with no further Go");
 
@@ -481,6 +482,17 @@ test("default-deny managerBound refuses direct mutating Host RPCs for Project Ma
           ),
         ).not.toBeNull();
         expect(yield* refusal(managerHost.sweep({ request: "rpc-sweep" }))).not.toBeNull();
+        const briefPath = `${world.project}/brief.md`;
+        yield* (yield* FileSystem.FileSystem).writeFileString(briefPath, "Brief.");
+        expect(
+          yield* refusal(
+            managerHost.artefactRegister({
+              project,
+              path: briefPath,
+              request: "rpc-artefact",
+            }),
+          ),
+        ).toContain("Host RPC door");
 
         const view = yield* managerHost.run({ runId: run });
         expect(view?.runId).toBe(run);
@@ -512,12 +524,18 @@ test("non-Manager Run agents are refused admin/manager/project/schedule/verifica
             "t-1",
           ))?.task ?? "";
         const own = yield* registerRunAgent(world, human, task, "s-own");
+        const otherTask =
+          (yield* actAs(
+            human,
+            { kind: "create_task", instruction: "Other task", project },
+            "t-other",
+          ))?.task ?? "";
         const otherRun = (yield* human.start({
           project: world.project,
           id: "attended",
           request: "s-other",
           input: { work: "other" },
-          task,
+          task: otherTask,
         })).runId;
 
         const runAgent = yield* hostAs(world, {
@@ -578,6 +596,48 @@ test("non-Manager Run agents are refused admin/manager/project/schedule/verifica
           request: "ra-grant-own",
         });
         expect(Arr.some(ownGrant, (spec) => spec.name === "own-check")).toBe(true);
+
+        const crossScopeDenied: ReadonlyArray<Action> = [
+          { kind: "hold", run: otherRun },
+          { kind: "stop", run: otherRun },
+          { kind: "answer", run: otherRun, choiceId: "go", answer: "yes" },
+          {
+            kind: "update_intent",
+            run: otherRun,
+            change: "set-goal",
+            patch: "hijacked",
+            base_version: 0,
+          },
+          { kind: "set_finding", run: otherRun, id: "f-1", status: "dismissed" },
+          { kind: "task_post", task: otherTask, text: "spoofed post" },
+          { kind: "task_edit_spec", task: otherTask, text: "hijacked spec", base_revision: 0 },
+          { kind: "task_adopt_plan", task: otherTask, run: otherRun },
+        ];
+        for (const [index, action] of crossScopeDenied.entries()) {
+          expect(yield* refusedThroughActOrPropose(runAgent, action, `ra-cross-${index}`)).toBe(
+            true,
+          );
+        }
+        expect(
+          yield* refusal(
+            runAgent.control({
+              runId: otherRun,
+              control: "hold",
+              set: true,
+              request: "ra-door-hold-cross",
+            }),
+          ),
+        ).not.toBeNull();
+
+        const ownPost = yield* actAs(
+          runAgent,
+          { kind: "task_post", task, text: "own task update" },
+          "ra-own-post",
+        );
+        expect(ownPost?.state).toBe("applied");
+
+        const ownHold = yield* actAs(runAgent, { kind: "hold", run: own.runId }, "ra-own-hold");
+        expect(ownHold?.state).toBe("applied");
       }),
     ["attended.workflow.ts"],
   ));
@@ -666,6 +726,13 @@ test("outsideAuthority fails closed on nonexistent or foreign Runs, mismatched i
           "oa-wrong-inst",
         );
         expect(wrongInst?.state).toBe("skipped");
+
+        const wrongInstReply = yield* actAs(
+          spoofedManager,
+          { kind: "manager_reply", to: "operator", words: "spoofed news" },
+          "oa-wrong-inst-reply",
+        );
+        expect(wrongInstReply?.state).toBe("skipped");
       }),
     ["attended.workflow.ts"],
   ));

@@ -1318,14 +1318,7 @@ const MANAGER_READS = new Set([
   "verifyFollow",
 ]);
 
-const MANAGER_ACTION_RPCS = new Set([
-  "act",
-  "propose",
-  "confirm",
-  "decline",
-  "steerAbout",
-  "artefactRegister",
-]);
+const MANAGER_ACTION_RPCS = new Set(["act", "propose", "confirm", "decline", "steerAbout"]);
 
 // WARNING: act, propose, confirm and steerAbout reach the same admission through carryOutAsked and carryOut.
 const managerBound =

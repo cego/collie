@@ -335,7 +335,11 @@ test("a Run's agent is refused archiving a Task or a Project, by act or by the e
         { kind: "task_restore" as const, task },
         { kind: "project_restore" as const, project },
       ]) {
-        expect((yield* acted(agent, action, `agent-${action.kind}`))?.state).toBe("applied");
+        expect(yield* acted(agent, action, `agent-${action.kind}`)).toMatchObject({
+          state: "skipped",
+          note: expect.stringContaining(`a Run agent cannot carry out ${action.kind}`),
+        });
+        expect((yield* acted(chat, action, `chat-${action.kind}`))?.state).toBe("applied");
       }
       expect(yield* projectArchived).toBe(false);
       yield* shownWhen(chat, task, finished);

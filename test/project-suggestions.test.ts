@@ -473,6 +473,7 @@ test("under ask me an agent's create from a suggestion and its dismissal are ref
       );
       const door = yield* host.door;
       const agent = yield* declared(host, { frontDoor: "agent", from: { agent: "build-1" } });
+      const script = yield* declared(host, { frontDoor: "cli" });
       const chat = yield* declared(host, {
         frontDoor: "chat",
         conversation: "flock@mk-pc",
@@ -483,12 +484,32 @@ test("under ask me an agent's create from a suggestion and its dismissal are ref
       const [alphaKey, betaKey] = ["repo:github.com/cego/alpha", "repo:github.com/cego/beta"];
       yield* suggestedNow(door, [alphaKey, betaKey]);
       const refused = [
-        yield* acted(agent, { kind: "project_create", suggestion: betaKey }, "agent-create"),
-        yield* acted(agent, { kind: "project_suggestion_dismiss", key: alphaKey }, "agent-dismiss"),
+        yield* acted(script, { kind: "project_create", suggestion: betaKey }, "script-create"),
+        yield* acted(
+          script,
+          { kind: "project_suggestion_dismiss", key: alphaKey },
+          "script-dismiss",
+        ),
       ];
       for (const one of refused) {
         expect(one).toMatchObject({ state: "failed", note: expect.stringContaining('"ask me"') });
       }
+      expect(
+        yield* acted(agent, { kind: "project_create", suggestion: betaKey }, "agent-refused-0"),
+      ).toMatchObject({
+        state: "skipped",
+        note: expect.stringContaining("a Run agent cannot carry out project_create"),
+      });
+      expect(
+        yield* acted(
+          agent,
+          { kind: "project_suggestion_dismiss", key: alphaKey },
+          "agent-refused-1",
+        ),
+      ).toMatchObject({
+        state: "skipped",
+        note: expect.stringContaining("a Run agent cannot carry out project_suggestion_dismiss"),
+      });
       yield* suggestedNow(door, [alphaKey, betaKey]);
 
       const dismissed = yield* acted(
@@ -672,6 +693,7 @@ test("after Undo, or once its Project names another repository, a key is suggest
       const door = yield* host.door;
       const desktop = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
       const agent = yield* declared(host, { frontDoor: "agent", from: { agent: "build-1" } });
+      const script = yield* declared(host, { frontDoor: "cli" });
       const [alphaKey, betaKey] = ["repo:github.com/cego/alpha", "repo:github.com/cego/beta"];
 
       const first = yield* unsorted(rig.projectDir);
@@ -708,21 +730,31 @@ test("after Undo, or once its Project names another repository, a key is suggest
       yield* suggestedNow(door, [alphaKey, betaKey]);
       expect((yield* projectsNow(door)).length).toBe(2);
 
+      expect(
+        yield* acted(
+          agent,
+          { kind: "project_create", suggestion: alphaKey },
+          "agent-create-blocked",
+        ),
+      ).toMatchObject({
+        state: "skipped",
+        note: expect.stringContaining("a Run agent cannot carry out project_create"),
+      });
       const taken = yield* acted(
-        agent,
+        script,
         { kind: "project_create", suggestion: alphaKey },
-        "agent-create",
+        "script-create",
       );
       expect(taken?.state).toBe("applied");
       expect(yield* viewOf(door, taken?.project ?? "")).toMatchObject({
         repository: "github.com/cego/alpha",
-        origin: { suggestion: alphaKey, by: "agent", auto: false, moved: [first] },
+        origin: { suggestion: alphaKey, by: "cli", auto: false, moved: [first] },
       });
       yield* suggestedNow(door, [betaKey]);
       const dismissed = yield* acted(
-        agent,
+        script,
         { kind: "project_suggestion_dismiss", key: betaKey },
-        "agent-dismiss",
+        "script-dismiss",
       );
       expect(dismissed?.state).toBe("applied");
       yield* suggestedNow(door, []);

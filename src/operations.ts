@@ -30,7 +30,7 @@ import { PLAN_DIR } from "./run-detail";
 import { tailed } from "./views";
 import { Herdr } from "./herdr";
 import type { AgentInfo } from "./herdr";
-import { carriedBefore, carryOutProposal, grantsFor } from "./run-actions";
+import { carriedBefore, carryOutProposal, grantsFor, runAgentAdmission } from "./run-actions";
 export { carryOutProposal, registerRunExecutors } from "./run-actions";
 import { mrIdIn, shell, whatItSaid } from "./mr";
 import type { Runner } from "./mr";
@@ -74,7 +74,7 @@ import { append, conversationPath, tail } from "./conversation";
 import type { NewTurn } from "./conversation";
 import { evaluate, validate } from "./evaluator";
 import type { CallLimits as EvaluatorLimits, EvaluatorDeps, Validated } from "./evaluator";
-import { ActionSchema, RUN_AGENT_ALLOWED_ACTIONS } from "./actions";
+import { ActionSchema } from "./actions";
 import { isString } from "./schema";
 import type { Action, Escalate } from "./actions";
 import { logPut } from "./manager-log";
@@ -789,15 +789,11 @@ export const request = Effect.fn("operations.request")(function* (
     );
   }
   if (actor.origin === "agent" && actor.project === undefined && !speaksForHuman(actor)) {
-    const disallowed = Arr.findFirst(
-      actions,
-      (action) => !RUN_AGENT_ALLOWED_ACTIONS.has(action.kind),
-    );
-    if (Option.isSome(disallowed)) {
-      return err(
-        "invalid_input",
-        `a Run agent cannot propose ${disallowed.value.kind}. Nothing was recorded.`,
-      );
+    for (const action of actions) {
+      const refused = yield* runAgentAdmission(env, action, actor);
+      if (refused !== null) {
+        return err("invalid_input", refused);
+      }
     }
   }
   if (Arr.some(actions, (action) => action.kind === "guidance")) {
