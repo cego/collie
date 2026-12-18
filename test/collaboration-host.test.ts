@@ -149,7 +149,7 @@ test("collie_ask, collie_reply, collie_escalate, collie_notify, and collie_threa
           properties: ["to", "message", "thread", "subject", "task", "project", "request_id"],
         },
         collie_threads: {
-          properties: ["thread", "task", "project", "run", "status", "lastSeq", "limit"],
+          properties: ["thread", "task", "project", "run", "status", "lastSeq", "cursors", "limit"],
         },
       };
       for (const name of [

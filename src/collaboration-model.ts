@@ -504,6 +504,12 @@ export const ThreadsInput = Schema.Struct({
       description: "Return only Threads and messages with seq > lastSeq (incremental delta read)",
     }),
   ),
+  cursors: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Int).annotate({
+      description:
+        "Per-host lastSeq cursors keyed by installation id for multi-host unfiltered incremental reads",
+    }),
+  ),
   limit: Schema.optionalKey(
     Schema.Int.annotate({
       description: `Maximum number of Threads to return (default ${DEFAULT_THREADS_LIMIT})`,
@@ -515,6 +521,7 @@ export type ThreadsInput = typeof ThreadsInput.Type;
 export const ThreadsResult = Schema.Struct({
   threads: Schema.Array(ThreadWithMessages),
   lastSeq: Schema.Int,
+  cursors: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int)),
 });
 export type ThreadsResult = typeof ThreadsResult.Type;
 

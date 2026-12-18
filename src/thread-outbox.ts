@@ -156,6 +156,7 @@ const defaultMaxBackoff = Config.Duration("COLLIE_THREAD_OUTBOX_MAX_BACKOFF").pi
 
 export interface ThreadOutboxOptions {
   readonly send: (entry: OutboxEntry) => Effect.Effect<OutboxSendOutcome>;
+  readonly onPermanentFailure?: (entry: OutboxEntry, reason: string) => Effect.Effect<void>;
   readonly linked?: Queue.Dequeue<{ readonly installation: string; readonly name: string }>;
   readonly baseBackoff?: Duration.Duration;
   readonly maxBackoff?: Duration.Duration;
@@ -318,6 +319,9 @@ export const threadOutboxLayer = (options: ThreadOutboxOptions) =>
             delivered += 1;
           } else if (outcome._tag === "permanent") {
             yield* markFailed(entry.seq, outcome.reason, now);
+            if (options.onPermanentFailure !== undefined) {
+              yield* options.onPermanentFailure(entry, outcome.reason).pipe(Effect.ignore);
+            }
           } else {
             const nextAttempts = entry.attempts + 1;
             const delayMs = Duration.toMillis(

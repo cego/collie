@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Effect, Result, Schema } from "effect";
@@ -326,6 +327,77 @@ test("cross-machine ask, reply, escalate, notify, human settlement wake, and inc
               expect(roomDelta.entries).toHaveLength(0);
             }),
           );
+
+          let localThreadId: string | undefined;
+          for (let i = 1; i <= 20; i += 1) {
+            const localNotified = yield* Effect.scoped(
+              asAgent(first, remote.runId, remote.agent).pipe(
+                Effect.flatMap((c) =>
+                  c.threadNotify({
+                    to: `run:${remote.runId}`,
+                    message: `Local seq bump ${i}`,
+                    task: remote.task,
+                    ...(localThreadId !== undefined && { thread: localThreadId }),
+                    request: `req-local-bump-${i}`,
+                  }),
+                ),
+              ),
+            );
+            localThreadId = localNotified.thread;
+          }
+
+          const mergedInitial = yield* Effect.scoped(
+            connect(first.world.state).pipe(Effect.flatMap((c) => c.threadList({ lastSeq: 0 }))),
+          );
+          expect(mergedInitial.cursors).toBeDefined();
+          const cursorEntries = Rec.toEntries(mergedInitial.cursors ?? {});
+          expect(cursorEntries.length).toBe(2);
+          const localInitialSeq = mergedInitial.lastSeq;
+          const peerInitialSeq =
+            Option.getOrUndefined(
+              Arr.findFirst(cursorEntries, ([, seq]) => seq < localInitialSeq),
+            )?.[1] ?? 0;
+          expect(peerInitialSeq).toBeGreaterThan(0);
+          expect(localInitialSeq).toBeGreaterThan(peerInitialSeq);
+
+          const singleScalarRejected = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ lastSeq: localInitialSeq })),
+            ),
+          ).pipe(Effect.result);
+          expect(Result.isFailure(singleScalarRejected)).toBe(true);
+
+          const peerAfterBump = yield* Effect.scoped(
+            asAgent(second, owner.runId, owner.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadNotify({
+                  to: `run:${owner.runId}`,
+                  message: "Peer message with lower seq than local",
+                  task: owner.task,
+                  thread: asked.thread,
+                  request: "req-peer-lower-seq-1",
+                }),
+              ),
+            ),
+          );
+          expect(peerAfterBump.seq).toBeLessThan(localInitialSeq);
+
+          const mergedDelta = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ cursors: mergedInitial.cursors })),
+            ),
+          );
+          expect(mergedDelta.threads).toHaveLength(1);
+          expect(mergedDelta.threads[0]?.thread.id).toBe(asked.thread);
+          expect(mergedDelta.threads[0]?.messages).toHaveLength(1);
+          expect(mergedDelta.threads[0]?.messages[0]?.body).toBe(
+            "Peer message with lower seq than local",
+          );
+
+          const mergedOrdered = yield* Effect.scoped(
+            connect(first.world.state).pipe(Effect.flatMap((c) => c.threadList({ lastSeq: 0 }))),
+          );
+          expect(mergedOrdered.threads[0]?.thread.id).toBe(asked.thread);
         }),
       ["attended.workflow.ts"],
     ),
@@ -462,6 +534,57 @@ test("outbound thread mutations persist in peer-link outbox during transient dis
           );
           expect(afterDupList.threads).toHaveLength(1);
           expect(afterDupList.threads[0]?.messages).toHaveLength(3);
+        }),
+      ["attended.workflow.ts"],
+    ),
+  ));
+
+test("queued ask permanently refused on replay clears waiting_on_thread and notifies the asker", () =>
+  runEffect(
+    twoMachines(
+      "collie-collab-outbox-refused-",
+      (first, second) =>
+        Effect.gen(function* () {
+          yield* pairSides(first, second);
+          const remote = yield* startLiveAgent(first, "remote-refused");
+
+          yield* stopHost(second.world.state);
+          const badTargetAsked = yield* Effect.scoped(
+            asAgent(first, remote.runId, remote.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadAsk({
+                  to: "run:run-does-not-exist",
+                  task: "task-unknown-offline",
+                  question: "Ask nonexistent target while peer offline",
+                  waitSeconds: 0,
+                  request: "req-offline-bad-target-1",
+                }),
+              ),
+            ),
+          );
+          expect(badTargetAsked.status).toBe("waiting");
+          const waitBeforeRevive = yield* hostRecords(
+            first.world.state,
+            waitingOnThreadOf(remote.runId, remote.agent),
+          );
+          expect(waitBeforeRevive).not.toBeNull();
+
+          const revived = yield* second.cli(["machine", "list"]);
+          expect(revived.envelope).toMatchObject({ ok: true });
+          yield* first.cli(["machine", "wake", second.name]);
+
+          yield* until(
+            () => hostRecords(first.world.state, waitingOnThreadOf(remote.runId, remote.agent)),
+            (wait) => wait === null,
+          );
+          yield* until(
+            () => sendsTo(first.core, remote.agent),
+            (sent) =>
+              Arr.some(
+                sent,
+                (msg) => Str.includes(badTargetAsked.thread)(msg) && Str.includes("refused")(msg),
+              ),
+          );
         }),
       ["attended.workflow.ts"],
     ),

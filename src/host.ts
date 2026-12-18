@@ -123,6 +123,7 @@ import {
   ReplyInput,
   THREAD_WAIT,
   ThreadCrossProject,
+  ThreadInvalidInput,
   ThreadTargetSettled,
   ThreadTargetUnavailable,
   decodeThreadWait,
@@ -4601,10 +4602,40 @@ export const frontDoorHandlers = (
         };
         return permanent;
       });
+      const handleOutboxPermanentFailure = (entry: OutboxEntry, reasonText: string) =>
+        entry.operation !== "ask" || entry.senderRun === null
+          ? Effect.void
+          : Effect.gen(function* () {
+              const existingWaits = yield* runRecords.controlsOf(THREAD_WAIT, entry.senderRun!);
+              const targetKey = entry.senderAgent ?? "";
+              for (const row of existingWaits) {
+                const decoded = decodeThreadWait(row.data);
+                if (
+                  (entry.thread !== null &&
+                    Option.isSome(decoded) &&
+                    decoded.value.thread === entry.thread) ||
+                  row.key === targetKey
+                ) {
+                  yield* runRecords.setControl(THREAD_WAIT, entry.senderRun!, null, row.key);
+                }
+              }
+              const threadLabel = entry.thread ?? entry.request;
+              const notice = `[Collie Thread ${threadLabel} refused by ${entry.peerName}] Queued collie_ask failed: ${reasonText} — wait cleared.`;
+              yield* registry
+                .steer({
+                  runId: entry.senderRun!,
+                  text: notice,
+                  request: `outbox-failed:${entry.request}`,
+                  ...(entry.senderAgent !== null && { agent: entry.senderAgent }),
+                  actor: { origin: "host" },
+                })
+                .pipe(Effect.ignore);
+            }).pipe(Effect.provideContext(hosted));
       const threadOutbox = Context.get(
         yield* Layer.buildWithScope(
           threadOutboxLayer({
             send: sendOutboxEntry,
+            onPermanentFailure: handleOutboxPermanentFailure,
             ...(outboxLinked !== undefined && { linked: outboxLinked }),
           }),
           layerScope,
@@ -8167,7 +8198,6 @@ export const frontDoorHandlers = (
                 return yield* new HostRefused({ reason: reason(remoteRes.failure) });
               }
             }
-            const local = yield* collaboration.threads(input);
             if (
               fromRemote ||
               input.thread !== undefined ||
@@ -8175,43 +8205,100 @@ export const frontDoorHandlers = (
               input.run !== undefined ||
               input.project !== undefined
             ) {
-              return local;
+              return yield* collaboration.threads(input);
             }
             const paired = yield* peersOf(dir);
             if (paired.length === 0) {
-              return local;
+              return yield* collaboration.threads(input);
             }
-            const byId = new Map(
-              Arr.map(local.threads, (entry) => [entry.thread.id, entry] as const),
+            if ((input.lastSeq ?? 0) > 0 && input.cursors === undefined) {
+              return yield* new ThreadInvalidInput({
+                reason:
+                  "Unfiltered incremental reads across paired Machines require per-host `cursors` (from result.cursors) or a scope filter (`thread`, `task`, `run`, or `project`).",
+              });
+            }
+            const { cursors: inputCursors, ...restInput } = input;
+            const localCursor = inputCursors?.[installation] ?? 0;
+            const local = yield* collaboration.threads({ ...restInput, lastSeq: localCursor });
+            const nextCursors = {
+              [installation]: Math.max(localCursor, local.lastSeq),
+            };
+            const byId = new Map<
+              string,
+              { readonly entry: (typeof local.threads)[number]; readonly host: string }
+            >(
+              Arr.map(
+                local.threads,
+                (entry) => [entry.thread.id, { entry, host: installation }] as const,
+              ),
             );
-            let maxSeq = local.lastSeq;
             for (const peer of paired) {
+              const peerCursor = inputCursors?.[peer.installation] ?? 0;
               const remoteRes = yield* Effect.scoped(
                 connectPeer(dir, peer.name, relayHeaderForActor(actor)).pipe(
-                  Effect.flatMap((remote) => remote.threadList(input)),
+                  Effect.flatMap((remote) =>
+                    remote.threadList({ ...restInput, lastSeq: peerCursor }),
+                  ),
                 ),
               ).pipe(Effect.result);
               if (Result.isSuccess(remoteRes)) {
-                maxSeq = Math.max(maxSeq, remoteRes.success.lastSeq);
+                nextCursors[peer.installation] = Math.max(peerCursor, remoteRes.success.lastSeq);
                 for (const entry of remoteRes.success.threads) {
                   const prev = byId.get(entry.thread.id);
-                  if (prev === undefined || entry.thread.lastSeq > prev.thread.lastSeq) {
-                    byId.set(entry.thread.id, entry);
+                  if (
+                    prev === undefined ||
+                    epochMs(entry.thread.updatedAt) > epochMs(prev.entry.thread.updatedAt)
+                  ) {
+                    byId.set(entry.thread.id, { entry, host: peer.installation });
                   }
                 }
+              } else {
+                nextCursors[peer.installation] = peerCursor;
               }
             }
-            const ascending = (input.lastSeq ?? 0) > 0;
-            const seqOrder = Order.mapInput(
-              Order.Number,
-              (entry: (typeof local.threads)[number]) => entry.thread.lastSeq,
+            const ascending = inputCursors !== undefined;
+            type MergedItem = {
+              readonly entry: (typeof local.threads)[number];
+              readonly host: string;
+            };
+            const timeOrder = Order.combine(
+              Order.mapInput(Order.Number, (item: MergedItem) =>
+                epochMs(item.entry.thread.updatedAt),
+              ),
+              Order.mapInput(Order.String, (item: MergedItem) => item.entry.thread.id),
             );
             const merged = Arr.sort(
               Arr.fromIterable(byId.values()),
-              ascending ? seqOrder : Order.flip(seqOrder),
+              ascending ? timeOrder : Order.flip(timeOrder),
             );
-            const limited = input.limit !== undefined ? Arr.take(merged, input.limit) : merged;
-            return { threads: limited, lastSeq: maxSeq };
+            const kept =
+              input.limit !== undefined && merged.length > input.limit
+                ? Arr.take(merged, input.limit)
+                : merged;
+            if (kept.length < merged.length) {
+              const bounded = {
+                [installation]: localCursor,
+              };
+              for (const peer of paired) {
+                bounded[peer.installation] = inputCursors?.[peer.installation] ?? 0;
+              }
+              for (const item of kept) {
+                const prev = bounded[item.host] ?? 0;
+                if (item.entry.thread.lastSeq > prev) {
+                  bounded[item.host] = item.entry.thread.lastSeq;
+                }
+              }
+              return {
+                threads: Arr.map(kept, (item) => item.entry),
+                lastSeq: bounded[installation] ?? localCursor,
+                cursors: bounded,
+              };
+            }
+            return {
+              threads: Arr.map(kept, (item) => item.entry),
+              lastSeq: nextCursors[installation] ?? local.lastSeq,
+              cursors: nextCursors,
+            };
           }),
         taskRoom: (input, { client }) =>
           Effect.gen(function* () {

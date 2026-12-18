@@ -132,6 +132,9 @@ test("ThreadOutbox replays pending peer entries immediately on peer reconnect an
   runEffect(
     Effect.gen(function* () {
       const delivered = yield* Ref.make<Array<string>>([]);
+      const failed = yield* Ref.make<Array<{ readonly request: string; readonly reason: string }>>(
+        [],
+      );
       const online = yield* Ref.make(false);
       const linkedQueue = yield* Queue.unbounded<{
         readonly installation: string;
@@ -142,6 +145,8 @@ test("ThreadOutbox replays pending peer entries immediately on peer reconnect an
         linked: linkedQueue,
         baseBackoff: Duration.seconds(30),
         maxBackoff: Duration.seconds(60),
+        onPermanentFailure: (entry, reason) =>
+          Ref.update(failed, (list) => [...list, { request: entry.request, reason }]),
         send: (entry) =>
           Effect.gen(function* () {
             if (entry.request === "req-permanent") {
@@ -204,6 +209,9 @@ test("ThreadOutbox replays pending peer entries immediately on peer reconnect an
         yield* settleFibers;
         expect(yield* outbox.pendingCount("inst-b")).toBe(0);
         expect(yield* Ref.get(delivered)).toEqual(["req-1", "req-2"]);
+        expect(yield* Ref.get(failed)).toEqual([
+          { request: "req-permanent", reason: "cross-project refused" },
+        ]);
 
         yield* outbox.rememberRoute("task", "task-b", "inst-b", "second");
         yield* outbox.rememberRoute("thread", "thr-1", "inst-b", "second");

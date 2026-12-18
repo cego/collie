@@ -19,6 +19,9 @@ const decodeReply = Schema.decodeUnknownResult(ReplyInput);
 const decodeEscalate = Schema.decodeUnknownResult(EscalateInput);
 const decodeNotify = Schema.decodeUnknownResult(NotifyInput);
 const decodeThreads = Schema.decodeUnknownResult(ThreadsInput);
+const decodeCursorsJson = Schema.decodeUnknownResult(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Int)),
+);
 
 export const ask = Command.make(
   "ask",
@@ -296,17 +299,34 @@ export const threads = Command.make(
       Flag.withDescription("Return only Threads and messages with seq > last-seq"),
       Flag.optional,
     ),
+    cursors: Flag.String("cursors").pipe(
+      Flag.withDescription(
+        "JSON object of per-host lastSeq cursors keyed by installation id for multi-host unfiltered reads",
+      ),
+      Flag.optional,
+    ),
     limit: Flag.Int("limit").pipe(
       Flag.withDescription("Maximum number of Threads to return"),
       Flag.optional,
     ),
   },
-  ({ thread, task, project, run, status, lastSeq, limit }) =>
+  ({ thread, task, project, run, status, lastSeq, cursors, limit }) =>
     answering((env) =>
       Effect.gen(function* () {
         const statuses = Option.isSome(status)
           ? Arr.filter(Arr.map(Str.split(status.value, ","), Str.trim), (s) => s !== "")
           : undefined;
+        let parsedCursors: Record<string, number> | undefined;
+        if (Option.isSome(cursors)) {
+          const decodedCursors = decodeCursorsJson(cursors.value);
+          if (Result.isFailure(decodedCursors)) {
+            return err(
+              "invalid_input",
+              `invalid --cursors JSON: ${decodedCursors.failure.message}`,
+            );
+          }
+          parsedCursors = decodedCursors.success;
+        }
         const candidate = {
           ...(Option.isSome(thread) && { thread: thread.value }),
           ...(Option.isSome(task) && { task: task.value }),
@@ -314,6 +334,7 @@ export const threads = Command.make(
           ...(Option.isSome(run) && { run: run.value }),
           ...(statuses !== undefined && statuses.length > 0 && { status: statuses }),
           ...(Option.isSome(lastSeq) && { lastSeq: lastSeq.value }),
+          ...(parsedCursors !== undefined && { cursors: parsedCursors }),
           ...(Option.isSome(limit) && { limit: limit.value }),
         };
         const decoded = decodeThreads(candidate);
