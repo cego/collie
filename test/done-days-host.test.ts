@@ -104,12 +104,17 @@ const judged = (task: string) =>
         archived,
         Arr.map((one) => one.task),
       ),
-      // WARNING: a build's rest is slept on the test clock, so one under way has to end before it is held.
-      hold: Effect.andThen(
-        Effect.sleep(REST_MS),
-        Effect.sync(() => {
-          ticking = false;
-        }),
+      // WARNING: a build's rest is slept on the test clock, so the startup fill and its rest have to end before it is held.
+      hold: until((cards) => {
+        const card = cards.get(task);
+        return card === undefined || card.confirmed !== false;
+      }).pipe(
+        Effect.andThen(Effect.sleep(REST_MS)),
+        Effect.andThen(
+          Effect.sync(() => {
+            ticking = false;
+          }),
+        ),
       ),
     };
   });
