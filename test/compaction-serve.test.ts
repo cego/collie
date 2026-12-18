@@ -59,7 +59,7 @@ afterEach(() =>
     Effect.gen(function* () {
       const recorded = (yield* fs.exists(pids())) ? yield* fs.readFileString(pids()) : "";
       for (const pid of Arr.filter(Str.split(recorded, "\n"), Boolean)) {
-        yield* Effect.ignore(Effect.sync(() => process.kill(Number(pid), "SIGKILL")));
+        yield* Effect.ignore(Effect.try(() => process.kill(Number(pid), "SIGKILL")));
       }
       yield* rig.close();
     }),
