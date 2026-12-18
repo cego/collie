@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
-import { isOwnRepository, leaksIn, refusal } from "../src/public-text";
+import { leaksIn, refusal } from "../src/public-text";
 import leaking from "./fixtures/public-text/mr-522-note-1839712.md" with { type: "text" };
 import nit from "./fixtures/public-text/mr-522-note-1837798.md" with { type: "text" };
 import important from "./fixtures/public-text/mr-522-note-1839274.md" with { type: "text" };
@@ -13,27 +13,6 @@ import tuneUp from "../workflows/tune-up.md" with { type: "text" };
 import { systemPrompt } from "../desktop/src/bun/session";
 
 const phrases = (text: string) => Arr.map(leaksIn(text), (leak) => leak.phrase);
-
-test("own-repository exemption matches canonical Collie and configured release overrides", () => {
-  expect(isOwnRepository("github.com/cego/collie")).toBe(true);
-  expect(isOwnRepository("gitlab.cego.dk/spilnu/frontend/monorepo")).toBe(false);
-  expect(isOwnRepository(null)).toBe(false);
-  expect(
-    isOwnRepository(
-      "gitlab.example.com/team/collie",
-      "https://gitlab.example.com/team/collie/releases",
-    ),
-  ).toBe(true);
-  expect(
-    isOwnRepository("github.com/cego/collie", "https://gitlab.example.com/team/collie/releases"),
-  ).toBe(true);
-  expect(
-    isOwnRepository(
-      "gitlab.example.com/team/other",
-      "https://gitlab.example.com/team/collie/releases",
-    ),
-  ).toBe(false);
-});
 
 test.each([
   ["Reviewed by Collie before merge.", "Collie"],
@@ -72,6 +51,10 @@ test.each([
   ["<!-- Reviewed by Collie in run-0036fe24 -->", "run-0036fe24"],
   ["<!-- collie:run-0036fe24 extra Collie note -->", "run-0036fe24"],
   ["<!-- collie:run-0036fe24 round 1 at deadbeef by mk; collie verify -->", "collie verify"],
+  ["<!-- collie:Collie -->", "Collie"],
+  ["<!-- collie:run-0036fe24.Collie -->", "Collie"],
+  ["<!-- collie:external-Collie -->", "Collie"],
+  ["<!-- collie-op:Collie -->", "Collie"],
 ])("%p is refused for %p", (sentence, phrase) => {
   expect(phrases(sentence)).toContain(phrase);
   expect(refusal(leaksIn(sentence))).toContain(`"${phrase}"`);

@@ -43,7 +43,7 @@ const SUBCOMMANDS = [
 
 // WARNING: exempt only exact well-formed Collie hidden HTML comment markers; arbitrary comments are still scanned.
 const COLLIE_MARKERS =
-  /<!-- (?:collie:[\w.-]+(?: round \d+ at [0-9a-f]+ by [\w.-]+)?|collie-finding: [a-z0-9-]+|collie-op:[\w.-]{1,64}) -->/g;
+  /<!-- (?:collie:(?:run-[0-9a-f]{8}(?:\.[a-z0-9][a-z0-9._-]*)?(?: round \d+ at [0-9a-f]+ by [\w.-]+)?|external-[0-9a-f]{8})|collie-finding: [a-z0-9-]+|collie-op:[a-z0-9._-]{1,64}) -->/g;
 
 const PHRASES: ReadonlyArray<{ readonly pattern: RegExp; readonly reason: string }> = [
   { pattern: /Posted by Collie/g, reason: "signs the post as Collie's" },
