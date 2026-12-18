@@ -20,6 +20,7 @@ import { append as appendNews, newsPath } from "./news";
 import { repositoryCheckout } from "./projects";
 import type { PeerView } from "./peers-model";
 import { machineHerd } from "./steering";
+import { catchNonInterrupt } from "./syncers/rounds";
 import { freshTaskLabel } from "./tasknames";
 
 export const FOLLOW_SETTING = "review.follow_through";
@@ -117,7 +118,7 @@ export const requestedOver: (
       }
     }).pipe(
       Effect.provideContext(hosted),
-      Effect.catchCause((cause) =>
+      catchNonInterrupt((cause) =>
         Effect.logWarning(`could not start a review of ${target}`, cause),
       ),
     ),
@@ -142,7 +143,7 @@ const askLive = (intake: Intake, peers: ReadonlyArray<IntakePeer>, claim: string
     (peer) =>
       intake.ask(peer.name, claim).pipe(
         Effect.map((answer) => ({ peer, answer: Option.some(answer) })),
-        Effect.catchCause((cause) =>
+        catchNonInterrupt((cause) =>
           Effect.as(Effect.logWarning(`could not ask ${peer.name} about review intake`, cause), {
             peer,
             answer: Option.none<IntakeAnswer>(),

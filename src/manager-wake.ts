@@ -35,6 +35,7 @@ import { grantOf, isArchived, readProject } from "./project";
 import type { ProjectRecord, WakePolicy } from "./project";
 import { COMPACT_AT_TOKENS } from "./settings";
 import { machineHerd } from "./steering";
+import { catchNonInterrupt } from "./syncers/rounds";
 import { epochMs, nowIso } from "./time";
 import { projectHandover } from "./tools";
 import { Usage } from "./usage";
@@ -410,7 +411,7 @@ export const wakeManagerDetailed = (
       }),
     )
     .pipe(
-      Effect.catchCause((cause) => {
+      catchNonInterrupt((cause) => {
         const failed: DetailedWakeOutcome = "held";
         return Effect.as(Effect.logWarning("a Manager's wake failed", cause), failed);
       }),
@@ -490,7 +491,7 @@ const rotate = Effect.fn("ManagerWake.rotate")(function* (
   });
   yield* remember(record.id, { rotated: { at, cause }, fallback, pending: undefined });
   const handover = yield* projectHandover(env, record.id).pipe(
-    Effect.catchCause(() => Effect.succeed("It could not be read now; ask collie_handover.")),
+    catchNonInterrupt(() => Effect.succeed("It could not be read now; ask collie_handover.")),
   );
   const moved = fallback === undefined ? "" : `: moved from ${fallback.from}, ${fallback.why}`;
   const intro = `You start a fresh session as ${record.name}'s Manager, rotated (${cause}${moved}). Your Project's handover:\n${handover}`;

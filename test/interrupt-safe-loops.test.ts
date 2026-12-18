@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import {
   ConfigProvider,
+  Context,
   Deferred,
   Effect,
   Exit,
@@ -10,6 +11,7 @@ import {
   Layer,
   Logger,
   Option,
+  Path,
   Queue,
   Schedule,
   Scope,
@@ -19,29 +21,54 @@ import { Artefacts } from "../src/artefacts";
 import type { BranchReader } from "../src/branches";
 import { Agents } from "../src/agents";
 import type { AgentsApi } from "../src/agents";
+import { ConnectionRows } from "../src/connection-rows";
+import type { ConnectionRowsApi } from "../src/connection-rows";
 import { Registry } from "../src/engine";
-import type { RegistryApi } from "../src/engine";
-import { forgeHttpLayer } from "../src/forge/http";
+import type { HostServices, RegistryApi } from "../src/engine";
+import { forgeHttpLayer, forgeHttpTest } from "../src/forge/http";
 import { Herdr } from "../src/herdr";
+import type { ManagerTerminal } from "../src/herdr";
 import { socketOf } from "../src/host";
+import { managerTurns, wakeManagerDetailed } from "../src/manager-wake";
+import { appendMetric } from "../src/metrics";
+import { ModuleRevisions } from "../src/module-revisions";
+import type { ModuleRevisionsApi } from "../src/module-revisions";
+import { newsPath } from "../src/news";
 import { healParks, recoverParks } from "../src/park-recovery";
 import { startPeers } from "../src/peers";
 import type { Link } from "../src/peers";
 import type { Peer } from "../src/peers-model";
+import { Projects } from "../src/project";
+import type { ProjectRecord, ProjectsApi } from "../src/project";
 import { reportsLayer } from "../src/reports";
+import { requestedOver, startRequested } from "../src/review-requests";
 import type { Intake } from "../src/review-requests";
+import type { RunFacts } from "../src/runs";
 import type { HostApi } from "../src/sdk";
-import { boardLookup, gitSync, keepTerminals, mergeWatch } from "../src/side-jobs";
+import {
+  autoReleaseOver,
+  boardLookup,
+  gitSync,
+  keepTerminals,
+  mergeWatch,
+  sideJobs,
+} from "../src/side-jobs";
 import { Store } from "../src/store";
-import type { StoreApi } from "../src/store";
+import type { ReleaseClaimRow, StoreApi } from "../src/store";
+import { machineHerd } from "../src/steering";
 import { everyOnForge } from "../src/syncers/forge";
 import { everyOnGit } from "../src/syncers/git";
 import { everyOnModules } from "../src/syncers/modules";
+import { Tasks } from "../src/task";
+import type { TasksApi } from "../src/task";
 import { fastForward, runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 
 // WARNING: only unreachable service methods are stubbed; these tests never invoke them.
 const unused = <T>() => new Proxy({}, {}) as T;
+
+// WARNING: only services actually read by the test path are present in this Context.
+const hostServicesOf = (ctx: Context.Context<never>) => ctx as Context.Context<HostServices>;
 
 const captureWarnings = () => {
   const warnings: Array<string> = [];
@@ -658,6 +685,759 @@ test("reports sweep loop propagates interrupts without warning while continuing 
         yield* Effect.sleep("50 millis");
         yield* Scope.close(reportScope, Exit.void);
         expect(sweeps).toBe(1);
+        expect(warnings).toEqual([]);
+      }
+    }),
+  ));
+
+test("wakeManagerDetailed / managerTurns propagates interrupts without warning while non-interrupt failures still return held", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const failingProjects = Layer.succeed(Projects, {
+          ...unused<ProjectsApi>(),
+          get: () => Effect.die("project store failed"),
+        });
+        const outcome = yield* wakeManagerDetailed(env, "project-fail", "turn").pipe(
+          Effect.provide(Layer.merge(layer, failingProjects)),
+        );
+        expect(outcome).toBe("held");
+        expect(warnings).toContain("a Manager's wake failed");
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const events = yield* Queue.unbounded<ReadonlyArray<ManagerTerminal>>();
+        let wakes = 0;
+        const interruptingProjects = Layer.succeed(Projects, {
+          ...unused<ProjectsApi>(),
+          get: () =>
+            Effect.suspend(() => {
+              wakes++;
+              return Effect.interrupt;
+            }),
+        });
+        class TurnsHerdr extends Herdr {
+          override managers() {
+            return Stream.fromQueue(events);
+          }
+        }
+        const fiber = yield* managerTurns(env, new TurnsHerdr(env)).pipe(
+          Effect.provide(Layer.merge(layer, interruptingProjects)),
+          Effect.forkChild,
+        );
+        const baseManager = {
+          project: "project-int",
+          terminal: "term-1",
+          session: "s-1",
+          pane: "p-1",
+          harness: "claude",
+          model: "sonnet",
+          effort: "medium",
+        };
+        yield* Queue.offer(events, [{ ...baseManager, status: "working" }]);
+        yield* Queue.offer(events, [{ ...baseManager, status: "idle" }]);
+        const maybeExit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("500 millis"));
+        if (Option.isNone(maybeExit)) {
+          yield* Fiber.interrupt(fiber);
+        }
+        expect(Option.isSome(maybeExit)).toBe(true);
+        if (Option.isSome(maybeExit)) {
+          expect(Exit.hasInterrupts(maybeExit.value)).toBe(true);
+        }
+        expect(wakes).toBe(1);
+        expect(warnings).toEqual([]);
+      }
+    }),
+  ));
+
+test("requestedOver.start propagates interrupts without warning while non-interrupt failures still log", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+      const hosted = hostServicesOf(Context.empty());
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const requested = requestedOver(
+          () => Effect.succeed(false),
+          {
+            ...unused<RegistryApi>(),
+            resolve: () => Effect.die("resolve boom"),
+          },
+          env,
+          hosted,
+        );
+        yield* requested
+          .start(env.cwd, "review", "https://gitlab.example.com/team/repo/-/merge_requests/1", "MR")
+          .pipe(Effect.provide(layer));
+        expect(warnings).toContain(
+          "could not start a review of https://gitlab.example.com/team/repo/-/merge_requests/1",
+        );
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const requested = requestedOver(
+          () => Effect.succeed(false),
+          {
+            ...unused<RegistryApi>(),
+            resolve: () => Effect.interrupt,
+          },
+          env,
+          hosted,
+        );
+        const exit = yield* requested
+          .start(env.cwd, "review", "https://gitlab.example.com/team/repo/-/merge_requests/1", "MR")
+          .pipe(Effect.provide(layer), Effect.exit);
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        expect(warnings).toEqual([]);
+      }
+    }),
+  ));
+
+test("startRequested / askLive propagates interrupts without warning while non-interrupt failures still log", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* fs.makeDirectory(env.userDir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(env.userDir, "config.json"),
+        '{"review":{"follow_through":true}}',
+      );
+      const peer = { installation: "inst-peer", name: "peer-box", state: "live" as const };
+      const baseOpts = {
+        env,
+        gitlabHost: "gitlab.example.com",
+        logins: new Map<string, string>(),
+        requested: { claimed: () => Effect.succeed(true), start: () => Effect.void },
+      };
+
+      {
+        const { warnings, layer } = captureWarnings();
+        yield* startRequested({
+          ...baseOpts,
+          intake: {
+            me: { installation: "inst-me", host: "zzz-me" },
+            peers: Effect.succeed([peer]),
+            ask: () => Effect.die("peer ask failed"),
+          },
+        }).pipe(Effect.provide(layer));
+        expect(warnings).toContain("could not ask peer-box about review intake");
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const exit = yield* startRequested({
+          ...baseOpts,
+          intake: {
+            me: { installation: "inst-me", host: "zzz-me" },
+            peers: Effect.succeed([peer]),
+            ask: () => Effect.interrupt,
+          },
+        }).pipe(Effect.provide(layer), Effect.exit);
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        expect(warnings).toEqual([]);
+      }
+    }).pipe(Effect.provide(forgeHttpLayer)),
+  ));
+
+test("healParks reporting loop propagates interrupts without warning while non-interrupt failures still repeat", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+      const path = yield* Path.Path;
+      const runId = "run-heal-report";
+      const metricsDir = path.join(env.stateDir, "evidence", runId);
+      yield* appendMetric(metricsDir, {
+        at: "2026-01-01T00:00:00.000Z",
+        kind: "recovery",
+        subject: "park-1",
+        action: "healed",
+        outcome: "recovered",
+        cause: "unknown",
+        heal: "heal-1",
+        build: "0.0.0-test",
+        value: 1,
+        note: "recovered",
+        finding: {
+          key: "sample-defect",
+          root_cause: "Sample root cause",
+          fix: "Sample fix",
+          regression: "Sample regression",
+          collie_defect: true,
+        },
+      });
+      type HealView = Effect.Success<Parameters<typeof healParks>[0]["views"]>[number];
+      const views = Effect.succeed<ReadonlyArray<HealView>>([
+        {
+          ...unused<HealView>(),
+          runId,
+          workflow: "implement",
+          project: env.cwd,
+          status: { status: "pending" },
+          parked: null,
+          controls: [],
+        },
+      ]);
+      const fastConfig = ConfigProvider.layerAdd(
+        ConfigProvider.fromUnknown({ COLLIE_RECOVERY_EVERY: "5 millis" }),
+      );
+
+      {
+        const { warnings, layer } = captureWarnings();
+        let calls = 0;
+        const second = yield* Deferred.make<void>();
+        const host = {
+          ...unused<HostApi>(),
+          issues: () =>
+            Effect.suspend(() => {
+              calls++;
+              if (calls === 1) {
+                return Effect.die("issue list exploded");
+              }
+              return Deferred.succeed(second, undefined).pipe(Effect.andThen(Effect.never));
+            }),
+        };
+        const fiber = yield* healParks({
+          env,
+          host,
+          herdr: new Herdr(env),
+          views,
+          start: () => Effect.succeed("heal-2"),
+          notify: () => Effect.void,
+        }).pipe(Effect.provide(Layer.merge(layer, fastConfig)), Effect.forkChild);
+        yield* Deferred.await(second);
+        yield* Fiber.interrupt(fiber);
+        expect(calls).toBe(2);
+        expect(warnings).toContain("heal report round failed");
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        let calls = 0;
+        const host = {
+          ...unused<HostApi>(),
+          issues: () =>
+            Effect.suspend(() => {
+              calls++;
+              return Effect.interrupt;
+            }),
+        };
+        const fiber = yield* healParks({
+          env,
+          host,
+          herdr: new Herdr(env),
+          views,
+          start: () => Effect.succeed("heal-2"),
+          notify: () => Effect.void,
+        }).pipe(Effect.provide(Layer.merge(layer, fastConfig)), Effect.forkChild);
+        const maybeExit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("500 millis"));
+        if (Option.isNone(maybeExit)) {
+          yield* Fiber.interrupt(fiber);
+        }
+        expect(Option.isSome(maybeExit)).toBe(true);
+        if (Option.isSome(maybeExit)) {
+          expect(Exit.hasInterrupts(maybeExit.value)).toBe(true);
+        }
+        expect(calls).toBe(1);
+        expect(warnings).toEqual([]);
+      }
+    }),
+  ));
+
+test("autoReleaseOver propagates interrupts on both outer and pending-claim recovery paths while non-interrupt failures still log", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+      const hosted = hostServicesOf(Context.empty());
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const autoRelease = autoReleaseOver(
+          unused<Pick<RegistryApi, "resolve" | "start" | "releaseStartInFlight">>(),
+          {
+            ...unused<StoreApi>(),
+            pendingReleaseClaims: Effect.die("claims query failed"),
+          },
+          env,
+          hosted,
+        );
+        yield* autoRelease([]).pipe(Effect.provide(layer));
+        expect(warnings).toContain("could not start automatic release");
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const autoRelease = autoReleaseOver(
+          unused<Pick<RegistryApi, "resolve" | "start" | "releaseStartInFlight">>(),
+          {
+            ...unused<StoreApi>(),
+            pendingReleaseClaims: Effect.interrupt,
+          },
+          env,
+          hosted,
+        );
+        const exit = yield* autoRelease([]).pipe(Effect.provide(layer), Effect.exit);
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        expect(warnings).toEqual([]);
+      }
+
+      const projectRecord = {
+        id: "project-auto",
+        name: "auto",
+        created_at: "2026-01-01T00:00:00.000Z",
+        release: "automatic" as const,
+      } satisfies ProjectRecord;
+      const claimRow: ReleaseClaimRow = {
+        request: "auto-release:task-1:gitlab.example.com/team/repo!1",
+        task: "task-1",
+        project: "project-auto",
+        mr: "gitlab.example.com/team/repo!1",
+        policy: "automatic",
+        run_id: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      };
+      const recoveryProjects = Layer.succeed(Projects, {
+        ...unused<ProjectsApi>(),
+        get: () => Effect.succeed(projectRecord),
+      });
+      const recoveryStore: StoreApi = {
+        ...unused<StoreApi>(),
+        pendingReleaseClaims: Effect.succeed([claimRow]),
+        requested: () => Effect.succeed(null),
+        inTask: () =>
+          Effect.succeed([
+            {
+              ...unused<Effect.Success<ReturnType<StoreApi["inTask"]>>[number]>(),
+              run: "run-1",
+              project: env.cwd,
+              workflow: "implement",
+              task: "task-1",
+            },
+          ]),
+      };
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const recoveryHosted = hostServicesOf(
+          yield* Effect.context<never>().pipe(Effect.provide(Layer.merge(layer, recoveryProjects))),
+        );
+        const autoRelease = autoReleaseOver(
+          {
+            releaseStartInFlight: () => false,
+            resolve: () => Effect.die("recovery resolve failed"),
+            start: () => Effect.die("unreachable"),
+          },
+          recoveryStore,
+          { ...env, pluginRoot: process.cwd() },
+          recoveryHosted,
+        );
+        yield* autoRelease([]).pipe(Effect.provide(Layer.merge(layer, recoveryProjects)));
+        expect(warnings).toContain("could not recover pending automatic release");
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const recoveryHosted = hostServicesOf(
+          yield* Effect.context<never>().pipe(Effect.provide(Layer.merge(layer, recoveryProjects))),
+        );
+        const autoRelease = autoReleaseOver(
+          {
+            releaseStartInFlight: () => false,
+            resolve: () => Effect.interrupt,
+            start: () => Effect.die("unreachable"),
+          },
+          recoveryStore,
+          { ...env, pluginRoot: process.cwd() },
+          recoveryHosted,
+        );
+        const exit = yield* autoRelease([]).pipe(
+          Effect.provide(Layer.merge(layer, recoveryProjects)),
+          Effect.exit,
+        );
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        expect(warnings).toEqual([]);
+      }
+    }),
+  ));
+
+test("mergeWatch judged callback propagates interrupts without warning while non-interrupt failures still log", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+      const mr = "gitlab.example.com/team/repo!1";
+      const watchRow = {
+        run: "run-watch",
+        name: "watch-1",
+        mr,
+        for: "merged" as const,
+        at: "2026-01-01T00:00:00.000Z",
+        woke: null,
+        observed: null,
+        cursor: { head: "", seen: [], pipeline: "" },
+      };
+      const offlineForge = forgeHttpTest(() =>
+        Effect.succeed({ code: 1, stdout: "", stderr: "no auth" }),
+      );
+      const fastConfig = ConfigProvider.layerAdd(
+        ConfigProvider.fromUnknown({ COLLIE_HOST_MERGES_EVERY: "5 millis" }),
+      );
+      const baseOpts = {
+        env,
+        board: Effect.succeed({ runs: [], views: [] }),
+        panels: new Map(),
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        requested: { claimed: () => Effect.succeed(true), start: () => Effect.void },
+        intake: unused<Intake>(),
+        asking: Effect.succeed(new Set(["run-watch"])),
+      };
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const judgedOnce = yield* Deferred.make<void>();
+        let calls = 0;
+        const fiber = yield* mergeWatch({
+          ...baseOpts,
+          watches: {
+            outstanding: Effect.succeed([watchRow]),
+            still: () =>
+              Effect.suspend(() => {
+                calls++;
+                return Deferred.succeed(judgedOnce, undefined).pipe(
+                  Effect.andThen(Effect.die("still check exploded")),
+                );
+              }),
+            observe: () => Effect.void,
+            wake: () => Effect.succeed(true),
+            unavailable: () => Effect.void,
+          },
+        }).pipe(Effect.provide(Layer.mergeAll(layer, fastConfig, offlineForge)), Effect.forkChild);
+        yield* Deferred.await(judgedOnce);
+        yield* Effect.sleep("25 millis");
+        yield* Fiber.interrupt(fiber);
+        expect(calls).toBeGreaterThanOrEqual(1);
+        expect(warnings).toContain("could not judge a Watch");
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        let calls = 0;
+        const interruptWatchRow = {
+          ...watchRow,
+          mr: "gitlab.example.com/team/repo!2",
+        };
+        const fiber = yield* mergeWatch({
+          ...baseOpts,
+          watches: {
+            outstanding: Effect.succeed([interruptWatchRow]),
+            still: () =>
+              Effect.suspend(() => {
+                calls++;
+                return Effect.interrupt;
+              }),
+            observe: () => Effect.void,
+            wake: () => Effect.succeed(true),
+            unavailable: () => Effect.void,
+          },
+        }).pipe(Effect.provide(Layer.mergeAll(layer, fastConfig, offlineForge)), Effect.forkChild);
+        const maybeExit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("500 millis"));
+        if (Option.isNone(maybeExit)) {
+          yield* Fiber.interrupt(fiber);
+        }
+        expect(Option.isSome(maybeExit)).toBe(true);
+        if (Option.isSome(maybeExit)) {
+          expect(Exit.hasInterrupts(maybeExit.value)).toBe(true);
+        }
+        expect(calls).toBe(1);
+        expect(warnings).toEqual([]);
+      }
+    }),
+  ));
+
+test("mergeWatch startRequested path propagates interrupts without warning while non-interrupt failures still log", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* fs.makeDirectory(env.userDir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(env.userDir, "config.json"),
+        '{"review":{"follow_through":true}}',
+      );
+      const fastConfig = ConfigProvider.layerAdd(
+        ConfigProvider.fromUnknown({ COLLIE_HOST_MERGES_EVERY: "5 millis" }),
+      );
+      const baseOpts = {
+        env,
+        board: Effect.succeed({ runs: [], views: [] }),
+        panels: new Map(),
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        watches: {
+          outstanding: Effect.succeed([]),
+          still: () => Effect.succeed(true),
+          observe: () => Effect.void,
+          wake: () => Effect.succeed(true),
+          unavailable: () => Effect.void,
+        },
+        requested: { claimed: () => Effect.succeed(true), start: () => Effect.void },
+        asking: Effect.succeed(new Set<string>()),
+      };
+
+      {
+        const { warnings, layer } = captureWarnings();
+        let attempts = 0;
+        const second = yield* Deferred.make<void>();
+        const fiber = yield* mergeWatch({
+          ...baseOpts,
+          intake: {
+            me: { installation: "inst-me", host: "me" },
+            peers: Effect.suspend(() => {
+              attempts++;
+              if (attempts === 1) {
+                return Effect.die("peers exploded");
+              }
+              return Deferred.succeed(second, undefined).pipe(Effect.andThen(Effect.never));
+            }),
+            ask: () => Effect.succeed({ claimed: false, host: "peer" }),
+          },
+        }).pipe(Effect.provide(Layer.merge(layer, fastConfig)), Effect.forkChild);
+        yield* Deferred.await(second);
+        yield* Fiber.interrupt(fiber);
+        expect(attempts).toBe(2);
+        expect(warnings).toContain("could not list review requests");
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        let attempts = 0;
+        const fiber = yield* mergeWatch({
+          ...baseOpts,
+          intake: {
+            me: { installation: "inst-me", host: "me" },
+            peers: Effect.suspend(() => {
+              attempts++;
+              return Effect.interrupt;
+            }),
+            ask: () => Effect.succeed({ claimed: false, host: "peer" }),
+          },
+        }).pipe(Effect.provide(Layer.merge(layer, fastConfig)), Effect.forkChild);
+        const maybeExit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("500 millis"));
+        if (Option.isNone(maybeExit)) {
+          yield* Fiber.interrupt(fiber);
+        }
+        expect(Option.isSome(maybeExit)).toBe(true);
+        if (Option.isSome(maybeExit)) {
+          expect(Exit.hasInterrupts(maybeExit.value)).toBe(true);
+        }
+        expect(attempts).toBe(1);
+        expect(warnings).toEqual([]);
+      }
+    }).pipe(Effect.provide(forgeHttpLayer)),
+  ));
+
+test("sideJobs board stream and news append propagate interrupts without warning while non-interrupt failures continue", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const env = rig.pluginEnv();
+      const realFs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* realFs.makeDirectory(env.userDir, { recursive: true });
+      yield* realFs.writeFileString(path.join(env.userDir, "config.json"), '{"proactive":true}');
+      class QuietHerdr extends Herdr {
+        override terminalsEnded() {
+          return Stream.never;
+        }
+        override managers() {
+          return Stream.never;
+        }
+        override terminalLive() {
+          return Effect.succeed(true);
+        }
+      }
+      const staticLayers = Layer.mergeAll(
+        forgeHttpLayer,
+        Layer.succeed(ConnectionRows, {
+          ...unused<ConnectionRowsApi>(),
+          wanted: Effect.succeed([]),
+          put: () => Effect.void,
+        }),
+        Layer.succeed(ModuleRevisions, {
+          ...unused<ModuleRevisionsApi>(),
+          all: Effect.succeed(new Map()),
+          put: () => Effect.void,
+        }),
+        Layer.succeed(Tasks, {
+          ...unused<TasksApi>(),
+          listLive: Effect.succeed([]),
+        }),
+        Layer.succeed(Projects, {
+          ...unused<ProjectsApi>(),
+          get: () => Effect.succeed(null),
+        }),
+        ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ COLLIE_HOST_MERGES_EVERY: "1 hour" })),
+      );
+      type ArtefactsService = Effect.Success<typeof Artefacts>;
+      const boardOf = (runs: ReadonlyArray<RunFacts>) => ({
+        ...boardLookup(runs),
+        runs,
+        views: [],
+      });
+      const emptyBoard = boardOf([]);
+      const makeSideJobs = (boards: Stream.Stream<ReturnType<typeof boardOf>>) =>
+        sideJobs({
+          env,
+          herdr: new QuietHerdr(env),
+          board: Effect.succeed(emptyBoard),
+          boards,
+          rows: Effect.succeed(emptyBoard),
+          panels: new Map(),
+          record: () => Effect.void,
+          stop: () => Effect.void,
+          watches: {
+            outstanding: Effect.succeed([]),
+            still: () => Effect.succeed(true),
+            observe: () => Effect.void,
+            wake: () => Effect.succeed(true),
+            unavailable: () => Effect.void,
+          },
+          requested: { claimed: () => Effect.succeed(true), start: () => Effect.void },
+          intake: unused<Intake>(),
+          asking: Effect.succeed(new Set<string>()),
+          sweepers: Effect.succeed([]),
+        });
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const second = yield* Deferred.make<void>();
+        let passes = 0;
+        const artefacts = Layer.succeed(Artefacts, {
+          ...unused<ArtefactsService>(),
+          pass: () =>
+            Effect.suspend(() => {
+              passes++;
+              if (passes === 1) {
+                return Effect.die("artefacts pass exploded");
+              }
+              return Deferred.succeed(second, undefined).pipe(Effect.asVoid);
+            }),
+        });
+        const fiber = yield* makeSideJobs(
+          Stream.concat(Stream.make(emptyBoard, emptyBoard), Stream.never),
+        ).pipe(Effect.provide(Layer.mergeAll(staticLayers, layer, artefacts)), Effect.forkChild);
+        yield* Deferred.await(second);
+        yield* Fiber.interrupt(fiber);
+        expect(passes).toBe(2);
+        expect(warnings).toContain("a side job's round failed");
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        let passes = 0;
+        const artefacts = Layer.succeed(Artefacts, {
+          ...unused<ArtefactsService>(),
+          pass: () =>
+            Effect.suspend(() => {
+              passes++;
+              return Effect.interrupt;
+            }),
+        });
+        const fiber = yield* makeSideJobs(
+          Stream.concat(Stream.make(emptyBoard), Stream.never),
+        ).pipe(Effect.provide(Layer.mergeAll(staticLayers, layer, artefacts)), Effect.forkChild);
+        const maybeExit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("500 millis"));
+        if (Option.isNone(maybeExit)) {
+          yield* Fiber.interrupt(fiber);
+        }
+        expect(Option.isSome(maybeExit)).toBe(true);
+        if (Option.isSome(maybeExit)) {
+          expect(Exit.hasInterrupts(maybeExit.value)).toBe(true);
+        }
+        expect(passes).toBe(1);
+        expect(warnings).toEqual([]);
+      }
+
+      {
+        const { warnings, layer } = captureWarnings();
+        const targetNews = yield* newsPath(env.stateDir, yield* machineHerd(env));
+        let writes = 0;
+        const interruptingFs = FileSystem.makeNoop({
+          ...realFs,
+          writeFileString: (file, data, options) => {
+            if (file === targetNews) {
+              writes++;
+              return Effect.interrupt;
+            }
+            return realFs.writeFileString(file, data, options);
+          },
+        });
+        const askingRun: RunFacts = {
+          ...unused<RunFacts>(),
+          id: "run-asking",
+          dir: path.join(env.stateDir, "runs", "run-asking"),
+          evidence: path.join(env.stateDir, "evidence", "run-asking"),
+          project: env.cwd,
+          cwd: env.cwd,
+          workflow: "implement",
+          state: "waiting",
+          settled: { inputs: {} },
+          task: null,
+          parent: null,
+          outcome: "feature",
+          created: "2026-01-01T00:00:00.000Z",
+          finished: null,
+          branch: null,
+          mr: null,
+          landing: null,
+          workspace: null,
+          worktree: null,
+          asking: [{ name: "q-1", prompt: "Proceed?", options: [{ id: "yes", title: "Yes" }] }],
+          answered: [],
+          held: false,
+        };
+        const boardWithEvent = boardOf([askingRun]);
+        const artefacts = Layer.succeed(Artefacts, {
+          ...unused<ArtefactsService>(),
+          pass: () => Effect.void,
+        });
+        const fiber = yield* makeSideJobs(
+          Stream.concat(Stream.make(boardWithEvent), Stream.never),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              staticLayers,
+              layer,
+              artefacts,
+              Layer.succeed(FileSystem.FileSystem, interruptingFs),
+            ),
+          ),
+          Effect.forkChild,
+        );
+        const maybeExit = yield* Fiber.await(fiber).pipe(Effect.timeoutOption("500 millis"));
+        if (Option.isNone(maybeExit)) {
+          yield* Fiber.interrupt(fiber);
+        }
+        expect(Option.isSome(maybeExit)).toBe(true);
+        if (Option.isSome(maybeExit)) {
+          expect(Exit.hasInterrupts(maybeExit.value)).toBe(true);
+        }
+        expect(writes).toBe(1);
         expect(warnings).toEqual([]);
       }
     }),
