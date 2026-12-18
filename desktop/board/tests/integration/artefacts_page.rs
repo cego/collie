@@ -1843,6 +1843,40 @@ fn seen_pages_stops_a_cursor_cycle_instead_of_looping() {
 }
 
 #[test]
+fn concurrent_seen_pages_walks_keep_stuck_when_both_repeat_a_cursor() {
+    use collie_desktop_board::pages::artefacts::STUCK;
+
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1", "r-2"]);
+    let plan = item("i-pc", "r-1", "a1", "plan.md", "text/markdown", b"# Plan\n");
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("mk-pc", plan)], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(
+        &mut runtime,
+        "artefacts-task-i-pc:t-1/artefacts-seen-all",
+        &mut at,
+    );
+    for _ in 0..2 {
+        harness
+            .fake
+            .will_answer("artefactSearch", Ok(page(vec![], json!("a"), vec![])));
+    }
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], json!("a"), vec![])));
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], json!("a"), vec![])));
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("artefactSearch").len(), 5);
+    assert_eq!(runtime.state.pages.artefacts.failed.as_deref(), Some(STUCK));
+}
+
+#[test]
 fn seen_pages_stops_at_its_page_limit() {
     use collie_desktop_board::pages::artefacts::MAX_PAGES;
 

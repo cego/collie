@@ -34,8 +34,8 @@ A missing or denied source can still have an available retained copy.
 Open **Artefacts** in Desktop's navigation to search retained material, including a Task's
 earlier Runs and Runs without current cards. **Search** matches titles, descriptions, URLs, and source
 paths by whole words, the last of which may be a word's start; the words match together within one field.
-It also matches board Task names. Task-name matches follow the **Run** filter,
-including its Machine when specified.
+It also matches board Task names, searching up to 24 matching Runs per query.
+Task-name matches follow the **Run** filter, including its Machine when specified.
 File contents are not searched. Filter by **Run**, **Kind**, and **Role**, which lists the usual
 roles and any other role found. Choose **Other role…** to type an unlisted role. Switch
 **Show** between **All** and **Unseen**, or use **Load more** for the next page. Press Enter
@@ -53,7 +53,8 @@ resources including those with retained exports, and artefacts whose preview can
 A group's **Mark all seen** acknowledges the unseen artefacts its Machine returns
 for those Runs and the submitted filters. It uses the Task-name matches from that search,
 even if a Task is renamed before you press the button. The action includes later pages.
-Desktop reports when a Machine could not be searched or a host repeats a page. In the
+Desktop stops automatic pagination after 100 pages per Run, and reports when a Machine
+could not be searched, a host repeats a page, or a host keeps sending more pages. In the
 **Unseen** view, what was just seen leaves the list and its preview stays open. If you
 mark it unseen elsewhere, it reappears when the host returns it in a search page,
 including **Load more** and Task-name matches. A search result received after a mark

@@ -2108,6 +2108,9 @@ fn streaming_many_file_parts_keeps_parsed_files_selection_and_filtered_rows_and_
     });
     settle(&mut runtime, &harness, 400.0);
     runtime.frame_at(500.0);
+    let shown = keys(&runtime);
+    assert!(shown.iter().any(|key| key == "tree-file-src/f1.rs"));
+    assert!(shown.iter().any(|key| key == "tree-file-src/f2.rs"));
     let tab = runtime.state.diff.as_ref().unwrap();
     assert_eq!(tab.state.files().len(), paths.len());
     let f3 = &tab.state.files()[tab.state.file_index("src/f3.rs").unwrap()];
@@ -2165,7 +2168,34 @@ fn streaming_many_file_parts_keeps_parsed_files_selection_and_filtered_rows_and_
     let f4 = &tab.state.files()[tab.state.file_index("src/f4.rs").unwrap()];
     assert!(
         f4.hunks[0].lines.iter().any(|line| line.text == "new"),
-        "new diff revision kept its unchanged cached file"
+        "new diff revision reparsed its unchanged file from its retained patch"
+    );
+
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(
+            json!({"diff": {"base": "def", "live": true, "files": revised_files}}),
+        )),
+    );
+    settle(&mut runtime, &harness, 800.0);
+    for path in &paths {
+        let content = PATCH.replace("src/a.rs", path).replace("+new", "+rebased");
+        let patch = json!({
+            "ref": format!("diff:{path}"),
+            "encoding": "utf8",
+            "content": content,
+            "size": content.len(),
+        });
+        harness.fake.answer("runFile", Ok(patch));
+        settle(&mut runtime, &harness, 900.0);
+    }
+    runtime.frame_at(1000.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert_eq!(tab.state.files().len(), paths.len());
+    let f4 = &tab.state.files()[tab.state.file_index("src/f4.rs").unwrap()];
+    assert!(
+        f4.hunks[0].lines.iter().any(|line| line.text == "rebased"),
+        "new diff base invalidated cached files even with identical counts"
     );
 }
 

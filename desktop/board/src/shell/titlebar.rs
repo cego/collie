@@ -1218,17 +1218,57 @@ pub fn chat_toggle(app: &App, k: &Kit, fit: &Fit) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::model::Shown;
+    use collie_desktop_protocol::generated::Machine;
 
     #[test]
     fn closed_bell_and_status_popovers_build_no_body() {
         let k = collie_desktop_theme::kit(true);
         let mut app = App::default();
+        app.notified(Notice {
+            title: "Build finished".into(),
+            body: "r1 is ready".into(),
+            silent: false,
+        });
+        app.machines.push(Shown {
+            machine: Machine {
+                installation: "build-install".into(),
+                profile: "build".into(),
+                name: "Build box".into(),
+                target: None,
+                route: None,
+            },
+            herds: Vec::new(),
+            cards: Vec::new(),
+            projects: Vec::new(),
+            suggestions: Vec::new(),
+            as_of: None,
+            build: None,
+            development: None,
+            protocol: None,
+            files: false,
+            task_chat_text: false,
+        });
         let fit = Fit::of(&app, k, 1280.0, false);
+
+        let mut bell_layer = Vec::new();
+        let _ = bell(&app, k, &mut bell_layer);
+        assert!(bell_layer.is_empty());
         assert!(bell_body(&app, k).is_none());
+
+        let mut status_layer = Vec::new();
+        let _ = status_button(&app, k, &fit, &mut status_layer);
+        assert!(status_layer.is_empty());
         assert!(status_body(&app, k, &fit).is_none());
+
         app.nav.bell.open = true;
+        let _ = bell(&app, k, &mut bell_layer);
+        assert!(!bell_layer.is_empty());
         assert!(bell_body(&app, k).is_some());
+
         app.nav.status_open = true;
+        let _ = status_button(&app, k, &fit, &mut status_layer);
+        assert!(!status_layer.is_empty());
         assert!(status_body(&app, k, &fit).is_some());
     }
 }

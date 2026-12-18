@@ -450,9 +450,9 @@ impl App {
                     let revision = one.item.revision;
                     app.send_seen(one, Some(revision));
                 }
-                let failed_before = app.pages.artefacts.failed.clone();
+                let had_next = next_cursor.is_some();
                 let next = app.onward_page(&asked, next_cursor, &mut visited, pages);
-                let stopped = app.pages.artefacts.failed != failed_before;
+                let stopped = had_next && next.is_none();
                 if let Some(next) = next {
                     app.seen_page(next, machine.clone(), visited, pages + 1);
                 }
