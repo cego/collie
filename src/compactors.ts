@@ -208,15 +208,14 @@ const readEvents: (
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
   );
   if (Option.isNone(info)) {
-    readEventsCache.deleteWhere((key) => pipe(key, Str.startsWith(`${dir}\0`)));
+    readEventsCache.delete(dir);
     return [];
   }
   const identity = `${Option.getOrUndefined(info.value.ino)}:${Option.getOrUndefined(Option.map(info.value.mtime, (at) => at.getTime()))}:${info.value.size}`;
-  const cacheKey = `${dir}\0${identity}`;
-  readEventsCache.deleteWhere((key) => pipe(key, Str.startsWith(`${dir}\0`)) && key !== cacheKey);
   return yield* readEventsCache.get(
-    cacheKey,
-    fs.readFileString(file).pipe(Effect.map(decodeBound)),
+    dir,
+    Effect.suspend(() => fs.readFileString(file).pipe(Effect.map(decodeBound))),
+    { stamp: identity },
   );
 });
 
@@ -304,7 +303,7 @@ export const writeEvent = Effect.fn("Compactors.writeEvent")(function* (
         ? [encodeEvent({ at: event.at, session: event.session, kind: "session" })]
         : [];
       yield* fs.writeFileString(file, `${Arr.join([...older, ...session, line], "\n")}\n`);
-      readEventsCache.deleteWhere((key) => pipe(key, Str.startsWith(`${dir}\0`)));
+      readEventsCache.delete(dir);
     }),
     TELEMETRY_CLAIMS,
   );
