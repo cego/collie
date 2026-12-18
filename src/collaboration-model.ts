@@ -1,10 +1,32 @@
 import * as Arr from "effect/Array";
-import { flow, Result, Schema } from "effect";
+import { Data, flow, Result, Schema } from "effect";
 
 export const THREAD_WAIT = "waiting_on_thread";
 export const MAX_INLINE_WAIT_SECONDS = 120;
 export const DEFAULT_INLINE_WAIT_SECONDS = 60;
 export const DEFAULT_THREADS_LIMIT = 50;
+export const MAX_THREAD_TURNS = 6;
+export const MAX_THREAD_HOPS = 2;
+
+export const AuthorityRung = Schema.Literals(["peer", "task", "pm", "human"]);
+export type AuthorityRung = typeof AuthorityRung.Type;
+
+export const EscalateTarget = Schema.Literals(["task", "pm", "human"]);
+export type EscalateTarget = typeof EscalateTarget.Type;
+
+const RUNG_RANK: Record<AuthorityRung, number> = {
+  peer: 0,
+  task: 1,
+  pm: 2,
+  human: 3,
+};
+
+export const rungRank = (rung: AuthorityRung) => RUNG_RANK[rung];
+
+export const nextRungUp = (rung: AuthorityRung) => {
+  const next: EscalateTarget | null = rung === "task" ? "pm" : rung === "pm" ? "human" : null;
+  return next;
+};
 
 export const ThreadStatus = Schema.Literals([
   "open",
@@ -25,6 +47,16 @@ export const DeliveryState = Schema.Literals([
   "timed_out",
 ]);
 export type DeliveryState = typeof DeliveryState.Type;
+
+export type DeliveryPhase = Data.TaggedEnum<{
+  Queued: { readonly owner: string };
+  Delivered: { readonly owner: string; readonly reminded: boolean };
+  Failed: { readonly owner: string };
+  Answered: { readonly seq: number };
+  Escalated: { readonly to: string; readonly hopCount: number };
+  TimedOut: { readonly owner: string };
+}>;
+export const DeliveryPhase = Data.taggedEnum<DeliveryPhase>();
 
 export const ThreadMessageKind = Schema.Literals(["ask", "reply", "escalate", "notify"]);
 export type ThreadMessageKind = typeof ThreadMessageKind.Type;
@@ -60,6 +92,11 @@ export const ThreadRecord = Schema.Struct({
   status: ThreadStatus,
   deliveryState: DeliveryState,
   owner: Schema.String,
+  ownerRung: AuthorityRung,
+  ownerAgent: Schema.NullOr(Schema.String),
+  remindedTurn: Schema.Int,
+  decision: Schema.NullOr(Schema.String),
+  grant: Schema.NullOr(Schema.String),
   requester: ThreadActor,
   waitingRun: Schema.NullOr(Schema.String),
   waitingAgent: Schema.NullOr(Schema.String),
@@ -70,6 +107,37 @@ export const ThreadRecord = Schema.Struct({
   updatedAt: Schema.String,
 });
 export type ThreadRecord = typeof ThreadRecord.Type;
+
+export const deliveryPhaseOf = (thread: ThreadRecord) => {
+  let phase: DeliveryPhase;
+  switch (thread.deliveryState) {
+    case "queued":
+      phase = DeliveryPhase.Queued({ owner: thread.owner });
+      break;
+    case "delivered":
+      phase = DeliveryPhase.Delivered({
+        owner: thread.owner,
+        reminded: thread.remindedTurn >= thread.turnCount && thread.turnCount > 0,
+      });
+      break;
+    case "failed":
+      phase = DeliveryPhase.Failed({ owner: thread.owner });
+      break;
+    case "answered":
+      phase = DeliveryPhase.Answered({ seq: thread.lastSeq });
+      break;
+    case "escalated":
+      phase = DeliveryPhase.Escalated({
+        to: thread.owner,
+        hopCount: thread.hopCount,
+      });
+      break;
+    case "timed_out":
+      phase = DeliveryPhase.TimedOut({ owner: thread.owner });
+      break;
+  }
+  return phase;
+};
 
 export const ThreadWithMessages = Schema.Struct({
   thread: ThreadRecord,
@@ -104,17 +172,48 @@ export class ThreadConflict extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("ThreadConflict", { thread: Schema.String, reason: Schema.String }) {}
 
+export class ThreadCrossProject extends Schema.TaggedError<
+  ThreadCrossProject,
+  { readonly brand: unique symbol }
+>()("ThreadCrossProject", {
+  fromProject: Schema.String,
+  targetProject: Schema.String,
+  target: Schema.String,
+  reason: Schema.String,
+}) {}
+
+export class ThreadTargetSettled extends Schema.TaggedError<
+  ThreadTargetSettled,
+  { readonly brand: unique symbol }
+>()("ThreadTargetSettled", {
+  target: Schema.String,
+  status: Schema.String,
+  reason: Schema.String,
+}) {}
+
+export class ThreadGrantLocked extends Schema.TaggedError<
+  ThreadGrantLocked,
+  { readonly brand: unique symbol }
+>()("ThreadGrantLocked", {
+  grant: Schema.String,
+  target: Schema.String,
+  reason: Schema.String,
+}) {}
+
 export const CollaborationError = Schema.Union([
   ThreadNotFound,
   ThreadInvalidInput,
   ThreadTargetUnavailable,
   ThreadConflict,
+  ThreadCrossProject,
+  ThreadTargetSettled,
+  ThreadGrantLocked,
 ]);
 export type CollaborationError = typeof CollaborationError.Type;
 
 export const AskInput = Schema.Struct({
   to: Schema.String.annotate({
-    description: "Who to ask: run:<run id>, agent:<agent name>, or a live Run id",
+    description: "Who to ask: task, pm, human, run:<run id>, agent:<agent name>, or a live Run id",
   }),
   question: Schema.String.annotate({
     description: "The question to ask; be specific so the recipient can answer in one turn",
@@ -139,6 +238,12 @@ export const AskInput = Schema.Struct({
       description: "Project id this Thread belongs to; inferred from the asking Run when omitted",
     }),
   ),
+  grant: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "Optional grant kind being requested (locked human-only grants always route to human)",
+    }),
+  ),
   waitSeconds: Schema.optionalKey(
     Schema.Int.annotate({
       description: `Bounded inline wait window in seconds (0-${MAX_INLINE_WAIT_SECONDS}, default ${DEFAULT_INLINE_WAIT_SECONDS})`,
@@ -161,9 +266,35 @@ export const AskWaiting = Schema.Struct({
   seq: Schema.Int,
   turn: Schema.Int,
   waitingOn: Schema.String,
+  decision: Schema.optionalKey(Schema.String),
 });
 export const AskResult = Schema.Union([AskAnswered, AskWaiting]);
 export type AskResult = typeof AskResult.Type;
+
+export const EscalateInput = Schema.Struct({
+  thread: Schema.String.annotate({
+    description: "The Thread id to escalate",
+  }),
+  to: EscalateTarget.annotate({
+    description: "Authority rung to escalate to: task, pm, or human",
+  }),
+  reason: Schema.String.annotate({
+    description: "Why this Thread is being escalated up the authority ladder",
+  }),
+  request_id: Schema.optionalKey(Schema.String),
+});
+export type EscalateInput = typeof EscalateInput.Type;
+
+export const EscalateResult = Schema.Struct({
+  status: Schema.Literal("escalated"),
+  thread: Schema.String,
+  seq: Schema.Int,
+  turn: Schema.Int,
+  hopCount: Schema.Int,
+  owner: Schema.String,
+  decision: Schema.NullOr(Schema.String),
+});
+export type EscalateResult = typeof EscalateResult.Type;
 
 export const ReplyInput = Schema.Struct({
   thread: Schema.String.annotate({
@@ -243,10 +374,15 @@ export const encodeThreadWait = flow(Schema.encodeResult(ThreadWaitJson), Result
 
 const AskResultJson = Schema.fromJsonString(AskResult);
 const ReplyResultJson = Schema.fromJsonString(ReplyResult);
+const EscalateResultJson = Schema.fromJsonString(EscalateResult);
 const ThreadsResultJson = Schema.fromJsonString(ThreadsResult);
 
 export const encodeAskResult = flow(Schema.encodeResult(AskResultJson), Result.getOrThrow);
 export const encodeReplyResult = flow(Schema.encodeResult(ReplyResultJson), Result.getOrThrow);
+export const encodeEscalateResult = flow(
+  Schema.encodeResult(EscalateResultJson),
+  Result.getOrThrow,
+);
 export const encodeThreadsResult = flow(Schema.encodeResult(ThreadsResultJson), Result.getOrThrow);
 
 export const formatThreadsHuman = (result: ThreadsResult) => {

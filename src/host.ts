@@ -113,8 +113,16 @@ import {
 import { Host } from "./sdk";
 import * as Scheduler from "effect/Scheduler";
 import { Collaboration, collaborationLayer } from "./collaboration";
-import type { ThreadDeliverer } from "./collaboration";
+import type { DeliveryOutcome, ThreadDeliverer } from "./collaboration";
+import {
+  ThreadCrossProject,
+  ThreadTargetSettled,
+  ThreadTargetUnavailable,
+} from "./collaboration-model";
 import type { ThreadActor } from "./collaboration-model";
+import { promptManager, promptTaskChat } from "./dispatcher";
+import { managerTerminal } from "./manager";
+import { wakeManagerDetailed } from "./manager-wake";
 import {
   EntryError,
   REFUSED_INPUT,
@@ -257,6 +265,7 @@ import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
 import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
+import type { AgentStatus } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
 import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
@@ -402,6 +411,7 @@ import {
   followUpField,
   startIn,
   taskChatWhere,
+  openTaskChat,
   handOverReady,
   planningSource,
   sourceMarkOf,
@@ -416,6 +426,7 @@ import { VerifySpecSchema } from "./verify-spec";
 import {
   AgentEntrySchema,
   everyRegistered,
+  lineageAgent,
   registeredForRuns,
   registeredNamed,
   REGISTERED,
@@ -4293,9 +4304,236 @@ export const frontDoorHandlers = (
           agent,
         };
       };
+      const projectIdOfTask = (taskId: string | null | undefined) =>
+        taskId === null || taskId === undefined || taskId === ""
+          ? Effect.succeed("")
+          : Effect.map(readTask(taskId), (taskRecord) => taskRecord?.project?.id ?? "");
+
+      const platform = yield* Effect.context<PlatformServices>();
+      const hostStore = yield* Store;
       const threadDeliverer: ThreadDeliverer = {
-        deliver: ({ target, text, request, actor }) =>
+        deliver: ({
+          target,
+          text,
+          request,
+          actor,
+          thread,
+          task,
+          project,
+          grant,
+          requesterRun,
+          requesterAgent,
+          isReminder,
+          allowFallback,
+        }) =>
           Effect.gen(function* () {
+            const herdr = new Herdr(env);
+            const asker: Asker =
+              actor.origin === "agent" && actor.run !== null && actor.agent !== null
+                ? {
+                    origin: "agent",
+                    from: {
+                      run: actor.run,
+                      agent: actor.agent,
+                      machine: { installation, name: machineName() },
+                    },
+                  }
+                : { origin: "host" };
+
+            const deliverHuman = Effect.gen(function* () {
+              const decisionName = `thread:${thread}`;
+              let decisionRun = requesterRun ?? actor.run;
+              if (decisionRun === null && task !== null && task !== undefined) {
+                const taskRuns = yield* hostStore.runs;
+                decisionRun =
+                  Option.getOrUndefined(Arr.findLast(taskRuns, (one) => one.task === task))?.run ??
+                  null;
+              }
+              if (decisionRun !== null) {
+                const humansSay =
+                  grant === "merge_default" || grant === "release" || grant === "stage"
+                    ? grant
+                    : undefined;
+                yield* hostStore.asking({
+                  run: decisionRun,
+                  decision: decisionName,
+                  prompt: text,
+                  options: [],
+                  asker: requesterAgent ?? actor.agent ?? actor.name,
+                  ...(humansSay !== undefined && { humansSay }),
+                });
+              }
+              const out: DeliveryOutcome = {
+                delivered: true,
+                resolvedTarget: "human",
+                ownerRung: "human",
+                ownerAgent: null,
+                decision: decisionName,
+              };
+              return out;
+            });
+
+            const deliverPm = (pmProject: string | null | undefined, fallbackToHuman: boolean) =>
+              Effect.gen(function* () {
+                const inferred =
+                  pmProject !== undefined && pmProject !== null && pmProject !== ""
+                    ? pmProject
+                    : yield* projectIdOfTask(task);
+                const projectId = inferred !== "" ? inferred : null;
+                if (projectId === null) {
+                  return yield* deliverHuman;
+                }
+                const record = yield* readProject(projectId);
+                if (record === null || isArchived(record)) {
+                  return yield* deliverHuman;
+                }
+                const terminal = managerTerminal(projectId);
+                if (isReminder === true) {
+                  const sent = yield* promptManager(herdr, terminal, text, request).pipe(
+                    Effect.result,
+                  );
+                  const out: DeliveryOutcome = {
+                    delivered: Result.isSuccess(sent),
+                    resolvedTarget: `pm:${projectId}`,
+                    ownerRung: "pm",
+                    ownerAgent: terminal,
+                    ...(Result.isFailure(sent) && { why: reason(sent.failure) }),
+                  };
+                  return out;
+                }
+                const outcome = yield* wakeManagerDetailed(env, projectId, "tell", text);
+                if (outcome === "woke") {
+                  const out: DeliveryOutcome = {
+                    delivered: true,
+                    resolvedTarget: `pm:${projectId}`,
+                    ownerRung: "pm",
+                    ownerAgent: terminal,
+                  };
+                  return out;
+                }
+                if (outcome === "gone" || fallbackToHuman) {
+                  return yield* deliverHuman;
+                }
+                const out: DeliveryOutcome = {
+                  delivered: false,
+                  resolvedTarget: `pm:${projectId}`,
+                  ownerRung: "pm",
+                  why:
+                    outcome === "paused"
+                      ? `Project Manager for ${projectId} is paused.`
+                      : `Project Manager for ${projectId} could not be woken (${outcome}).`,
+                };
+                return out;
+              });
+
+            const deliverTask = (taskId: string | null | undefined) =>
+              Effect.gen(function* () {
+                const resolvedTask =
+                  taskId !== undefined && taskId !== null && taskId !== "" ? taskId : null;
+                if (resolvedTask !== null) {
+                  const liveChat = yield* herdr
+                    .taskChat(resolvedTask)
+                    .pipe(Effect.orElseSucceed(() => undefined));
+                  if (liveChat !== undefined) {
+                    const sent = yield* promptTaskChat(herdr, liveChat.terminal, text, asker).pipe(
+                      Effect.result,
+                    );
+                    if (Result.isSuccess(sent)) {
+                      const out: DeliveryOutcome = {
+                        delivered: true,
+                        resolvedTarget: `task:${resolvedTask}`,
+                        ownerRung: "task",
+                        ownerAgent: liveChat.terminal,
+                      };
+                      return out;
+                    }
+                  }
+                  const lineage: Array<string> = [];
+                  let cur = requesterRun ?? actor.run;
+                  while (cur !== null && !lineage.includes(cur)) {
+                    lineage.push(cur);
+                    const row = yield* hostStore.run(cur);
+                    cur = row?.parent ?? null;
+                  }
+                  const liveTaskRuns = Arr.filter(
+                    yield* hostStore.live,
+                    (one) => one.task === resolvedTask,
+                  );
+                  for (const one of liveTaskRuns) {
+                    if (!lineage.includes(one.run)) {
+                      lineage.push(one.run);
+                    }
+                  }
+                  if (lineage.length > 0) {
+                    const alive = yield* herdr.agentList().pipe(Effect.orElseSucceed(() => []));
+                    const planner = yield* lineageAgent(alive, "planner", lineage).pipe(
+                      Effect.orElseSucceed(() => null),
+                    );
+                    if (planner !== null) {
+                      const steered = yield* registry
+                        .steer({
+                          runId: planner.runId,
+                          agent: planner.agent,
+                          text,
+                          request,
+                          actor: asker,
+                        })
+                        .pipe(Effect.result);
+                      if (
+                        Result.isSuccess(steered) &&
+                        (steered.success.delivered || steered.success.queued === true)
+                      ) {
+                        const out: DeliveryOutcome = {
+                          delivered: true,
+                          resolvedTarget: `run:${planner.runId}`,
+                          ownerRung: "task",
+                          ownerAgent: planner.agent,
+                        };
+                        return out;
+                      }
+                    }
+                  }
+                  const fs = yield* FileSystem.FileSystem;
+                  const path = yield* Path.Path;
+                  const priorChatDir = path.join(env.stateDir, "task-chats", resolvedTask);
+                  if (yield* fs.exists(priorChatDir).pipe(Effect.orElseSucceed(() => false))) {
+                    const reopened = yield* openTaskChat(env, resolvedTask, null).pipe(
+                      Effect.result,
+                    );
+                    if (Result.isSuccess(reopened)) {
+                      const sent = yield* promptTaskChat(
+                        herdr,
+                        reopened.success.terminal,
+                        text,
+                        asker,
+                      ).pipe(Effect.result);
+                      if (Result.isSuccess(sent)) {
+                        const out: DeliveryOutcome = {
+                          delivered: true,
+                          resolvedTarget: `task:${resolvedTask}`,
+                          ownerRung: "task",
+                          ownerAgent: reopened.success.terminal,
+                        };
+                        return out;
+                      }
+                    }
+                  }
+                }
+                return yield* deliverPm(project, true);
+              });
+
+            if (target === "human") {
+              return yield* deliverHuman;
+            }
+            if (target === "pm" || Str.startsWith("pm:")(target)) {
+              const explicit = Str.startsWith("pm:")(target) ? Str.slice(3)(target) : project;
+              return yield* deliverPm(explicit, allowFallback === true);
+            }
+            if (target === "task" || Str.startsWith("task:")(target)) {
+              const explicit = Str.startsWith("task:")(target) ? Str.slice(5)(target) : task;
+              return yield* deliverTask(explicit);
+            }
+
             let runId: string | null = null;
             let agentName: string | undefined = undefined;
             if (Str.startsWith("run:")(target)) {
@@ -4321,17 +4559,37 @@ export const frontDoorHandlers = (
               return { delivered: false, resolvedTarget: target, why: `unknown target ${target}` };
             }
             const resolvedTarget = `run:${runId}`;
-            const asker: Asker =
-              actor.origin === "agent" && actor.run !== null && actor.agent !== null
-                ? {
-                    origin: "agent",
-                    from: {
-                      run: actor.run,
-                      agent: actor.agent,
-                      machine: { installation, name: machineName() },
-                    },
-                  }
-                : { origin: "host" };
+            const targetView = yield* registry.view(runId);
+            const isReplyWake =
+              Str.includes(":wake:")(request) || Str.startsWith("timeout-wake:")(request);
+            if (!isReplyWake && isReminder !== true && targetView !== null) {
+              const fromProject =
+                project !== null && project !== undefined && project !== ""
+                  ? project
+                  : actor.run !== null
+                    ? yield* projectIdOfTask((yield* registry.view(actor.run))?.task)
+                    : "";
+              const targetProject = yield* projectIdOfTask(targetView.task);
+              if (
+                (actor.origin === "agent" || fromProject !== "") &&
+                (fromProject !== "" || targetProject !== "") &&
+                fromProject !== targetProject
+              ) {
+                return yield* new ThreadCrossProject({
+                  fromProject: fromProject || "unsorted",
+                  targetProject: targetProject || "unsorted",
+                  target,
+                  reason: `Cross-Project inquiry refused: Project "${fromProject || "unsorted"}" cannot ask target in Project "${targetProject || "unsorted"}".`,
+                });
+              }
+              if (terminalStatus(targetView.status)) {
+                return yield* new ThreadTargetSettled({
+                  target,
+                  status: targetView.status.status,
+                  reason: `Target Run ${runId} has already settled (${targetView.status.status}).`,
+                });
+              }
+            }
             const steered = yield* registry
               .steer({
                 runId,
@@ -4342,21 +4600,82 @@ export const frontDoorHandlers = (
               })
               .pipe(Effect.result);
             if (Result.isFailure(steered)) {
-              return { delivered: false, resolvedTarget, why: steered.failure.reason };
+              return {
+                delivered: false,
+                resolvedTarget,
+                ownerRung: "peer" as const,
+                why: steered.failure.reason,
+              };
             }
             const delivered = steered.success.delivered || steered.success.queued === true;
+            const ownerAgent =
+              agentName ?? (yield* registeredForRuns([runId])).at(-1)?.agent ?? null;
             return {
               delivered,
               resolvedTarget,
+              ownerRung: "peer" as const,
+              ownerAgent,
               ...(!delivered && { why: steered.success.detail }),
             };
-          }).pipe(Effect.provideContext(hosted), Effect.orDie),
+          }).pipe(
+            Effect.provideContext(hosted),
+            Effect.provideContext(platform),
+            Effect.catchDefect((defect) =>
+              Effect.fail(
+                new ThreadTargetUnavailable({
+                  target,
+                  reason: reason(defect),
+                }),
+              ),
+            ),
+          ),
       };
       const collaboration = Context.get(
         yield* Layer.buildWithScope(collaborationLayer(threadDeliverer), layerScope).pipe(
           Effect.provideContext(hosted),
         ),
         Collaboration,
+      );
+      const idleHerdr = new Herdr(env);
+      const wasBusy = (status: AgentStatus | undefined) =>
+        status === "working" || status === "blocked";
+      const watchIdle = <A>(
+        stream: Stream.Stream<ReadonlyArray<A>, never, PlatformServices>,
+        keyOf: (item: A) => string,
+        statusOf: (item: A) => AgentStatus,
+      ) => {
+        const previous = new Map<string, AgentStatus>();
+        return Stream.runForEach(stream, (items) =>
+          Effect.forEach(
+            items,
+            (item) => {
+              const key = keyOf(item);
+              const next = statusOf(item);
+              const before = previous.get(key);
+              previous.set(key, next);
+              if (wasBusy(before) && next === "idle") {
+                return collaboration.onAgentIdle(key).pipe(Effect.ignore);
+              }
+              return Effect.void;
+            },
+            { discard: true },
+          ),
+        ).pipe(Effect.provideContext(platform), Effect.ignore, Effect.forkIn(layerScope));
+      };
+      yield* watchIdle(
+        idleHerdr.agentRoster(),
+        (a) => a.name,
+        (a) => a.status,
+      );
+      yield* watchIdle(
+        idleHerdr.taskChats(),
+        (c) => c.terminal,
+        (c) => c.status,
+      );
+      yield* watchIdle(
+        idleHerdr.managers(),
+        (m) => m.terminal,
+        (m) => m.status,
       );
       return ServedFrontDoorRpcs.of({
         declare: (
@@ -4562,9 +4881,19 @@ export const frontDoorHandlers = (
                 ...whoOf(client),
                 result: Answered,
               },
-              registry
-                .answer({ runId, decision, value, request, by: whoOf(client) })
-                .pipe(Effect.map(saying(removed))),
+              registry.answer({ runId, decision, value, request, by: whoOf(client) }).pipe(
+                Effect.tap(() =>
+                  decision !== null && Str.startsWith("thread:")(decision)
+                    ? collaboration
+                        .reply(
+                          { thread: Str.slice(7)(decision), answer: value },
+                          { request: `${request}:thread-decision`, actor: threadActorOf(client) },
+                        )
+                        .pipe(Effect.ignore)
+                    : Effect.void,
+                ),
+                Effect.map(saying(removed)),
+              ),
             ),
           );
         },
@@ -6306,15 +6635,16 @@ export const frontDoorHandlers = (
             const actor = threadActorOf(client);
             let task = input.task;
             let project = input.project;
-            if ((task === undefined || project === undefined) && actor.run !== null) {
+            if (task === undefined && actor.run !== null) {
               const view = yield* registry.view(actor.run);
-              if (view !== null) {
-                if (task === undefined && view.task !== null) {
-                  task = view.task;
-                }
-                if (project === undefined && view.project !== "") {
-                  project = view.project;
-                }
+              if (view !== null && view.task !== null) {
+                task = view.task;
+              }
+            }
+            if (project === undefined && task !== undefined) {
+              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
+              if (taskProject !== "") {
+                project = taskProject;
               }
             }
             return yield* collaboration.ask(
@@ -6328,6 +6658,8 @@ export const frontDoorHandlers = (
           }),
         threadReply: ({ request, ...input }, { client }) =>
           collaboration.reply(input, { request, actor: threadActorOf(client) }),
+        threadEscalate: ({ request, ...input }, { client }) =>
+          collaboration.escalate(input, { request, actor: threadActorOf(client) }),
         threadList: (input) => collaboration.threads(input),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(

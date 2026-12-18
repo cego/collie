@@ -62,10 +62,16 @@ import {
   flockRunPage,
   asksArtefactOwner,
   askThread,
+  escalateThread,
   replyThread,
   listThreads,
 } from "./lifecycle";
-import { encodeAskResult, encodeReplyResult, encodeThreadsResult } from "./collaboration-model";
+import {
+  encodeAskResult,
+  encodeEscalateResult,
+  encodeReplyResult,
+  encodeThreadsResult,
+} from "./collaboration-model";
 import type { Door } from "./lifecycle";
 import { listAsked } from "./run-list";
 import { readArtefactLines, readRunLines } from "./run-read";
@@ -617,6 +623,18 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             request,
           });
           return result.ok ? encodeReplyResult(result.value) : result.error.message;
+        }),
+      ),
+    collie_escalate: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const request = input.request_id ?? (yield* newRequestId());
+          const result = yield* escalateThread(env, {
+            ...input,
+            door: yield* toolDoor(env),
+            request,
+          });
+          return result.ok ? encodeEscalateResult(result.value) : result.error.message;
         }),
       ),
     collie_threads: (input) =>

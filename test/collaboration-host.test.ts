@@ -7,7 +7,7 @@ import { expect, test } from "bun:test";
 import { Clock, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import { Agents, agentsLayer } from "../src/agents";
 import type { AgentHost, Launched } from "../src/agents";
-import { AskResult, ReplyResult, ThreadsResult } from "../src/collaboration-model";
+import { AskResult, EscalateResult, ReplyResult, ThreadsResult } from "../src/collaboration-model";
 import { Collaboration, collaborationLayer, waitingOnThreadOf } from "../src/collaboration";
 import { foundationLayer } from "../src/engine";
 import type { PluginEnv } from "../src/env";
@@ -16,7 +16,7 @@ import { connect } from "../src/host";
 import { stringifyJson } from "../src/json";
 import { CollieTools, ROLE_TOOLS, describeTool } from "../src/toolkit";
 import { TOOLS } from "../src/tools";
-import { sendsTo } from "./manager.test-utils";
+import { act, hostEnvOf, sendsTo } from "./manager.test-utils";
 import { fastForward, runEffect } from "./support/effect";
 import type { FakeHc } from "./support/fake-hc";
 import { forgeHttpOnPath } from "./support/forge";
@@ -36,12 +36,52 @@ const ToolInputSchema = Schema.Struct({
 const decodeStarted = Schema.decodeUnknownEffect(Started);
 const decodeAsk = Schema.decodeUnknownEffect(AskResult);
 const decodeReply = Schema.decodeUnknownEffect(ReplyResult);
+const decodeEscalate = Schema.decodeUnknownEffect(EscalateResult);
 const decodeThreads = Schema.decodeUnknownEffect(ThreadsResult);
 const decodeToolCall = Schema.decodeUnknownEffect(ToolCallData);
 const decodeToolInputSchema = Schema.decodeUnknownEffect(ToolInputSchema);
 const decodeAskJson = Schema.decodeUnknownEffect(Schema.fromJsonString(AskResult));
 const decodeReplyJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ReplyResult));
+const decodeEscalateJson = Schema.decodeUnknownEffect(Schema.fromJsonString(EscalateResult));
 const decodeThreadsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ThreadsResult));
+
+const HOURS_MINUTES = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+const minutesFromNow = (offset: number) =>
+  Effect.map(Clock.currentTimeMillis, (now) => HOURS_MINUTES.format(now + offset * 60_000));
+
+const startLiveAgentInTask = Effect.fn("CollabHostTest.startLiveAgentInTask")(function* (
+  world: World,
+  core: FakeHc,
+  label: string,
+  task?: string,
+) {
+  const args = [
+    "run",
+    "start",
+    "attended",
+    ...(task === undefined ? [] : ["--task", task]),
+    "--input",
+    `work=${label}`,
+  ];
+  const started = yield* collie(world, args);
+  expect(started.envelope).toMatchObject({ ok: true });
+  const { runId } = yield* decodeStarted(started.envelope.data).pipe(Effect.orDie);
+  const entry = yield* until(
+    () =>
+      Effect.map(registeredAt(world.state), (entries) =>
+        Option.getOrUndefined(Arr.findFirst(entries, (one) => one.runId === runId)),
+      ),
+    (one) => one !== undefined,
+  );
+  core.reportedOnly([entry!.agent]);
+  yield* core.report(entry!.agent, "idle");
+  return { runId, agent: entry!.agent };
+});
 
 const startLiveAgent = Effect.fn("CollabHostTest.startLiveAgent")(function* (
   world: World,
@@ -63,11 +103,11 @@ const startLiveAgent = Effect.fn("CollabHostTest.startLiveAgent")(function* (
   return { runId, agent: entry!.agent };
 });
 
-test("collie_ask, collie_reply, and collie_threads expose static MCP schemas and role allowlists", () =>
+test("collie_ask, collie_reply, collie_escalate, and collie_threads expose static MCP schemas and role allowlists", () =>
   runEffect(
     Effect.gen(function* () {
       const expected: Record<
-        "collie_ask" | "collie_reply" | "collie_threads",
+        "collie_ask" | "collie_reply" | "collie_escalate" | "collie_threads",
         {
           readonly required?: ReadonlyArray<string>;
           readonly properties: ReadonlyArray<string>;
@@ -82,6 +122,7 @@ test("collie_ask, collie_reply, and collie_threads expose static MCP schemas and
             "subject",
             "task",
             "project",
+            "grant",
             "waitSeconds",
             "request_id",
           ],
@@ -90,11 +131,20 @@ test("collie_ask, collie_reply, and collie_threads expose static MCP schemas and
           required: ["thread", "answer"],
           properties: ["thread", "answer", "request_id"],
         },
+        collie_escalate: {
+          required: ["thread", "to", "reason"],
+          properties: ["thread", "to", "reason", "request_id"],
+        },
         collie_threads: {
           properties: ["thread", "task", "project", "run", "status", "lastSeq", "limit"],
         },
       };
-      for (const name of ["collie_ask", "collie_reply", "collie_threads"] as const) {
+      for (const name of [
+        "collie_ask",
+        "collie_reply",
+        "collie_escalate",
+        "collie_threads",
+      ] as const) {
         const found = Option.getOrUndefined(Arr.findFirst(TOOLS, (t) => t.name === name));
         expect(found).toBeDefined();
         const fresh = describeTool(CollieTools.tools[name]).input();
@@ -456,6 +506,285 @@ test("host threadDeliverer reports undelivered steers as failed on ask and woke=
         expect(replyRes.envelope.ok).toBe(true);
         const reply = yield* decodeReply(replyRes.envelope.data).pipe(Effect.orDie);
         expect(reply.woke).toBe(false);
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("logical routing resolves pm (urgent wake in quiet hours, respects paused, unsorted -> human), task fallback chain, and human Decisions", () =>
+  proves(
+    "collie-collab-routing-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Core" }, "proj-1"))?.project ?? "";
+        const pmTerminal = `collie-manager-${project}`;
+        core.reportedOnly([pmTerminal]);
+
+        const quiet = { from: yield* minutesFromNow(-60), to: yield* minutesFromNow(60) };
+        expect(
+          (yield* act(world, { kind: "manager_set", project, wake: { quiet } }, "quiet-1"))?.state,
+        ).toBe("applied");
+
+        const taskFiled =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Filed work", project },
+            "task-filed",
+          ))?.task ?? "";
+        const agentFiled = yield* startLiveAgentInTask(world, core, "filed", taskFiled);
+
+        const pmAsk = yield* collie(
+          world,
+          ["ask", "pm", "Should we split this PR?", "--wait-seconds", "0"],
+          { COLLIE_RUN: agentFiled.runId, COLLIE_AGENT: agentFiled.agent },
+        );
+        expect(pmAsk.envelope.ok).toBe(true);
+        const pmWaiting = yield* decodeAsk(pmAsk.envelope.data).pipe(Effect.orDie);
+        expect(pmWaiting.status).toBe("waiting");
+        if (pmWaiting.status === "waiting") {
+          expect(pmWaiting.waitingOn).toBe(`pm:${project}`);
+        }
+        const pmSent = yield* until(
+          () => sendsTo(core, pmTerminal),
+          (sent) => Arr.some(sent, (text) => Str.includes("Should we split this PR?")(text)),
+        );
+        expect(pmSent.length).toBeGreaterThanOrEqual(1);
+
+        expect(
+          (yield* act(world, { kind: "manager_set", project, paused: true }, "pause-1"))?.state,
+        ).toBe("applied");
+        const countBeforePaused = (yield* sendsTo(core, pmTerminal)).length;
+        const pausedAsk = yield* collie(
+          world,
+          ["ask", "pm", "Should not wake while paused", "--wait-seconds", "0"],
+          { COLLIE_RUN: agentFiled.runId, COLLIE_AGENT: agentFiled.agent },
+        );
+        expect(pausedAsk.envelope.ok).toBe(false);
+        expect((yield* sendsTo(core, pmTerminal)).length).toBe(countBeforePaused);
+
+        expect(
+          (yield* act(world, { kind: "manager_set", project, paused: false }, "unpause-1"))?.state,
+        ).toBe("applied");
+
+        const taskFallback = yield* collie(
+          world,
+          ["ask", "task", "No chat yet, fall back to PM", "--wait-seconds", "0"],
+          { COLLIE_RUN: agentFiled.runId, COLLIE_AGENT: agentFiled.agent },
+        );
+        expect(taskFallback.envelope.ok).toBe(true);
+        const taskFallbackData = yield* decodeAsk(taskFallback.envelope.data).pipe(Effect.orDie);
+        expect(taskFallbackData.status).toBe("waiting");
+        if (taskFallbackData.status === "waiting") {
+          expect(taskFallbackData.waitingOn).toBe(`pm:${project}`);
+        }
+
+        const taskUnsorted =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Unsorted work" },
+            "task-unsorted",
+          ))?.task ?? "";
+        const agentUnsorted = yield* startLiveAgentInTask(world, core, "unsorted", taskUnsorted);
+        const unsortedPm = yield* collie(
+          world,
+          ["ask", "pm", "Unsorted falls back to human", "--wait-seconds", "0"],
+          { COLLIE_RUN: agentUnsorted.runId, COLLIE_AGENT: agentUnsorted.agent },
+        );
+        expect(unsortedPm.envelope.ok).toBe(true);
+        const unsortedData = yield* decodeAsk(unsortedPm.envelope.data).pipe(Effect.orDie);
+        expect(unsortedData.status).toBe("waiting");
+        if (unsortedData.status === "waiting") {
+          expect(unsortedData.waitingOn).toBe("human");
+          expect(unsortedData.decision).toBeDefined();
+        }
+
+        const humanAsk = yield* collie(
+          world,
+          ["ask", "human", "Approve production cutover?", "--wait-seconds", "0"],
+          { COLLIE_RUN: agentUnsorted.runId, COLLIE_AGENT: agentUnsorted.agent },
+        );
+        expect(humanAsk.envelope.ok).toBe(true);
+        const humanData = yield* decodeAsk(humanAsk.envelope.data).pipe(Effect.orDie);
+        expect(humanData.status).toBe("waiting");
+        if (humanData.status === "waiting") {
+          expect(humanData.waitingOn).toBe("human");
+          expect(humanData.decision).toBeDefined();
+          const decideRes = yield* collie(world, [
+            "run",
+            "answer",
+            agentUnsorted.runId,
+            "Approved for cutover",
+            "--decision",
+            humanData.decision!,
+          ]);
+          expect(decideRes.envelope.ok).toBe(true);
+          yield* until(
+            () => sendsTo(core, agentUnsorted.agent),
+            (sent) => Arr.some(sent, (text) => Str.includes("Approved for cutover")(text)),
+          );
+        }
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("peer targets enforce same-Project boundaries and reject settled target Runs cleanly", () =>
+  proves(
+    "collie-collab-peers-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const projA =
+          (yield* act(world, { kind: "project_create", name: "Alpha" }, "pa-1"))?.project ?? "";
+        const projB =
+          (yield* act(world, { kind: "project_create", name: "Beta" }, "pb-1"))?.project ?? "";
+        const taskA =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "A work", project: projA },
+            "ta-1",
+          ))?.task ?? "";
+        const taskB =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "B work", project: projB },
+            "tb-1",
+          ))?.task ?? "";
+        const a = yield* startLiveAgentInTask(world, core, "a", taskA);
+        const b = yield* startLiveAgentInTask(world, core, "b", taskB);
+
+        const cross = yield* collie(
+          world,
+          ["ask", `run:${b.runId}`, "Cross project leak?", "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(cross.envelope.ok).toBe(false);
+        expect(cross.envelope.error?.message).toContain("Project");
+        expect(
+          Arr.some(yield* sendsTo(core, b.agent), (text) =>
+            Str.includes("Cross project leak?")(text),
+          ),
+        ).toBe(false);
+
+        const taskA2 =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "A2 work", project: projA },
+            "ta-2",
+          ))?.task ?? "";
+        const startedHello = yield* collie(world, [
+          "run",
+          "start",
+          "hello",
+          "--task",
+          taskA2,
+          "--input",
+          "name=settled",
+        ]);
+        expect(startedHello.envelope.ok).toBe(true);
+        const { runId: settledRunId } = yield* decodeStarted(startedHello.envelope.data).pipe(
+          Effect.orDie,
+        );
+        yield* collie(world, ["run", "wait", settledRunId]);
+
+        const settledAsk = yield* collie(
+          world,
+          ["ask", `run:${settledRunId}`, "Are you still alive?", "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(settledAsk.envelope.ok).toBe(false);
+        expect(settledAsk.envelope.error?.message).toContain("settled");
+      }),
+    ["attended.workflow.ts", "hello.workflow.ts"],
+  ));
+
+test("core working -> idle transitions send one reminder then time out peer, and collie_escalate works via CLI and MCP", () =>
+  proves(
+    "collie-collab-idle-escalate-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Ops" }, "ops-1"))?.project ?? "";
+        const pmTerminal = `collie-manager-${project}`;
+        core.reportedOnly([pmTerminal]);
+        const task =
+          (yield* act(world, { kind: "create_task", instruction: "Ops task", project }, "ops-t1"))
+            ?.task ?? "";
+        const a = yield* startLiveAgentInTask(world, core, "asker", task);
+        const b = yield* startLiveAgentInTask(world, core, "peer", task);
+
+        const asked = yield* collie(
+          world,
+          ["ask", `run:${b.runId}`, "Confirm schema version?", "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(asked.envelope.ok).toBe(true);
+        const askData = yield* decodeAsk(asked.envelope.data).pipe(Effect.orDie);
+        const threadId = askData.thread;
+
+        yield* until(
+          () => sendsTo(core, b.agent),
+          (sent) => Arr.some(sent, (text) => Str.includes("Confirm schema version?")(text)),
+        );
+
+        yield* core.report(b.agent, "working");
+        yield* collie(world, ["threads", "--thread", threadId]);
+        yield* core.report(b.agent, "idle");
+
+        yield* until(
+          () => sendsTo(core, b.agent),
+          (sent) =>
+            Arr.some(
+              sent,
+              (text) => Str.includes("reminder")(text) && Str.includes(threadId)(text),
+            ),
+        );
+
+        yield* core.report(b.agent, "working");
+        yield* collie(world, ["threads", "--thread", threadId]);
+        yield* core.report(b.agent, "idle");
+
+        yield* until(
+          () => collie(world, ["threads", "--thread", threadId]),
+          (res) => res.envelope.ok && Str.includes("timed_out")(stringifyJson(res.envelope.data)),
+        );
+
+        const asked2 = yield* collie(
+          world,
+          ["ask", `run:${b.runId}`, "Need PM decision on retention", "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(asked2.envelope.ok).toBe(true);
+        const t2 = (yield* decodeAsk(asked2.envelope.data).pipe(Effect.orDie)).thread;
+
+        const escCli = yield* collie(world, ["escalate", t2, "pm", "Needs PM scope call"], {
+          COLLIE_RUN: b.runId,
+          COLLIE_AGENT: b.agent,
+        });
+        expect(escCli.envelope.ok).toBe(true);
+        const esc1 = yield* decodeEscalate(escCli.envelope.data).pipe(Effect.orDie);
+        expect(esc1.hopCount).toBe(1);
+        expect(esc1.owner).toBe(`pm:${project}`);
+
+        const escMcp = yield* collie(
+          world,
+          [
+            "tools",
+            "call",
+            "collie_escalate",
+            "--input",
+            stringifyJson({ thread: t2, to: "human", reason: "Operator sign-off required" }),
+          ],
+          { COLLIE_RUN: b.runId, COLLIE_AGENT: b.agent },
+        );
+        expect(escMcp.envelope.ok).toBe(true);
+        const escMcpData = yield* decodeToolCall(escMcp.envelope.data).pipe(Effect.orDie);
+        expect(escMcpData.text).toContain("escalated");
+        const esc2 = yield* decodeEscalateJson(escMcpData.text).pipe(Effect.orDie);
+        expect(esc2.hopCount).toBe(2);
+        expect(esc2.owner).toBe("human");
+        expect(esc2.decision).not.toBeNull();
       }),
     ["attended.workflow.ts"],
   ));

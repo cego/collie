@@ -10,7 +10,7 @@ import { ActionSchema, Escalate } from "./actions";
 import { DEFAULT_LIMIT, ListState } from "./run-list";
 import { DEFAULT_LINES } from "./text-lines";
 import { RegisterArtefact } from "./artefact-model";
-import { AskInput, ReplyInput, ThreadsInput } from "./collaboration-model";
+import { AskInput, EscalateInput, ReplyInput, ThreadsInput } from "./collaboration-model";
 import {
   ASKED_KINDS,
   ENDED_AGENT,
@@ -821,6 +821,14 @@ export const CollieTools = Toolkit.make(
       "the requester's wait state, and wakes the asking agent directly (inline or via host Delivery).",
     parameters: ReplyInput,
   }),
+  collieTool("collie_escalate", {
+    readOnly: false,
+    title: "Escalate a Collaboration Thread up the authority ladder",
+    description:
+      "Transfer ownership of an open Collaboration Thread up the authority ladder (`task` -> `pm` " +
+      "-> `human`), increment hop count, and open a standard Collie Decision when escalated to `human`.",
+    parameters: EscalateInput,
+  }),
   collieTool("collie_threads", {
     readOnly: true,
     title: "List or read Collaboration Threads",
@@ -855,6 +863,7 @@ export const ROLE_TOOLS = new Map<string, ReadonlyArray<ToolName>>([
       "collie_do",
       "collie_ask",
       "collie_reply",
+      "collie_escalate",
       "collie_threads",
     ],
   ],
@@ -866,6 +875,7 @@ export const ROLE_TOOLS = new Map<string, ReadonlyArray<ToolName>>([
       "collie_report",
       "collie_ask",
       "collie_reply",
+      "collie_escalate",
       "collie_threads",
     ],
   ],
@@ -878,6 +888,7 @@ export const ROLE_TOOLS = new Map<string, ReadonlyArray<ToolName>>([
       "collie_run",
       "collie_ask",
       "collie_reply",
+      "collie_escalate",
       "collie_threads",
     ],
   ],
@@ -911,8 +922,10 @@ export const TAKES: Record<ToolName, string> = {
   collie_propose:
     'It takes {"interpretation": "...", "actions": [...]}, and every action has to be one of the kinds in the schema.',
   collie_ask:
-    'It takes {"to": "run:<id>", "question": "..."}, with optional "thread", "subject", "task", "project", "waitSeconds" (0-120), and "request_id".',
+    'It takes {"to": "task|pm|human|run:<id>|agent:<name>", "question": "..."}, with optional "thread", "subject", "task", "project", "grant", "waitSeconds" (0-120), and "request_id".',
   collie_reply: 'It takes {"thread": "<thread id>", "answer": "..."}, with optional "request_id".',
+  collie_escalate:
+    'It takes {"thread": "<thread id>", "to": "task|pm|human", "reason": "..."}, with optional "request_id".',
   collie_threads:
     'It takes optional "thread", "task", "project", "run", "status" (array), "lastSeq", and "limit".',
 };

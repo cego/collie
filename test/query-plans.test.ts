@@ -1167,6 +1167,20 @@ test("collie_threads and collie_thread_messages hot queries use indexed plans wi
           ),
           { requireSubstrings: ["collie_threads_last_seq"] },
         );
+        assertIndexed(
+          "Threads.byOwnerAgentIdle",
+          yield* explain(
+            sql,
+            `SELECT id, updated_at FROM collie_threads
+             WHERE owner_agent = ? AND delivery_state = 'delivered' AND status IN ('open', 'waiting', 'escalated')
+             ORDER BY updated_at ASC`,
+            ["task-1-chat"],
+          ),
+          {
+            allowTempOrder: true,
+            requireSubstrings: ["collie_threads_owner_agent_delivery"],
+          },
+        );
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

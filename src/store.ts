@@ -2014,6 +2014,31 @@ export const migrations = (imports: {
       WHERE request IS NOT NULL
     `;
   }),
+  "69_collaboration_routing": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_threads)`;
+    const existing = new Set(Arr.map(cols, (c) => c.name));
+    if (!existing.has("owner_rung")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN owner_rung TEXT NOT NULL DEFAULT 'peer'`;
+    }
+    if (!existing.has("owner_agent")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN owner_agent TEXT`;
+    }
+    if (!existing.has("reminded_turn")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN reminded_turn INTEGER NOT NULL DEFAULT 0`;
+    }
+    if (!existing.has("decision")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN decision TEXT`;
+    }
+    if (!existing.has("grant_kind")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN grant_kind TEXT`;
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_owner_agent_delivery
+      ON collie_threads (owner_agent, delivery_state, status, updated_at)
+      WHERE owner_agent IS NOT NULL
+    `;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>

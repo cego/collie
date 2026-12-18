@@ -6,6 +6,12 @@ import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { runRecordsLayer } from "../src/run-records";
 import { storeLayer } from "../src/store";
+import {
+  DeliveryPhase,
+  MAX_THREAD_HOPS,
+  MAX_THREAD_TURNS,
+  deliveryPhaseOf,
+} from "../src/collaboration-model";
 import { Collaboration, collaborationLayer, waitingOnThreadOf } from "../src/collaboration";
 import type { ThreadDeliverer } from "../src/collaboration";
 import { runEffect } from "./support/effect";
@@ -620,6 +626,427 @@ test("status-filtered delta reads paginate ascending by last_seq without skippin
           expect(page2.threads).toHaveLength(1);
           const seen = Arr.map([...page1.threads, ...page2.threads], (entry) => entry.thread.id);
           expect(seen).toEqual(expected);
+        }
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("escalate transfers ownership up task -> pm -> human, enforces maxHops = 2, and opens a human Decision", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const decisions: Array<{
+        readonly thread: string;
+        readonly prompt: string;
+        readonly grant?: string;
+      }> = [];
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+            });
+            if (opts.target === "human") {
+              decisions.push({
+                thread: opts.thread,
+                prompt: opts.text,
+                grant: opts.grant ?? undefined,
+              });
+              return {
+                delivered: true,
+                resolvedTarget: "human",
+                ownerRung: "human" as const,
+                ownerAgent: null,
+                decision: `thread:${opts.thread}`,
+              };
+            }
+            if (opts.target === "pm") {
+              return {
+                delivered: true,
+                resolvedTarget: "pm:project-1",
+                ownerRung: "pm" as const,
+                ownerAgent: "collie-manager-project-1",
+              };
+            }
+            if (opts.target === "task") {
+              return {
+                delivered: true,
+                resolvedTarget: "task:task-1",
+                ownerRung: "task" as const,
+                ownerAgent: "task-1-chat",
+              };
+            }
+            return {
+              delivered: true,
+              resolvedTarget: opts.target,
+              ownerRung: "peer" as const,
+              ownerAgent: "peer-agent",
+            };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        expect(MAX_THREAD_HOPS).toBe(2);
+        expect(MAX_THREAD_TURNS).toBe(6);
+
+        const asked = yield* collab.ask(
+          {
+            to: "task",
+            question: "Should we keep the legacy column?",
+            task: "task-1",
+            project: "project-1",
+            waitSeconds: 0,
+          },
+          {
+            request: "esc-ask-1",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(asked.status).toBe("waiting");
+
+        const toPm = yield* collab.escalate(
+          { thread: asked.thread, to: "pm", reason: "Needs project-wide policy" },
+          {
+            request: "esc-1",
+            actor: { origin: "agent", name: "task-1-chat", run: null, agent: "task-1-chat" },
+          },
+        );
+        expect(toPm.status).toBe("escalated");
+        expect(toPm.hopCount).toBe(1);
+        expect(toPm.owner).toBe("pm:project-1");
+        expect(toPm.decision).toBeNull();
+
+        const downward = yield* collab
+          .escalate(
+            { thread: asked.thread, to: "task", reason: "Bounce back down" },
+            {
+              request: "esc-down",
+              actor: { origin: "agent", name: "pm", run: null, agent: "collie-manager-project-1" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(downward._tag).toBe("ThreadInvalidInput");
+
+        const toHuman = yield* collab.escalate(
+          { thread: asked.thread, to: "human", reason: "Needs operator call" },
+          {
+            request: "esc-2",
+            actor: { origin: "agent", name: "pm", run: null, agent: "collie-manager-project-1" },
+          },
+        );
+        expect(toHuman.status).toBe("escalated");
+        expect(toHuman.hopCount).toBe(2);
+        expect(toHuman.owner).toBe("human");
+        expect(toHuman.decision).toBe(`thread:${asked.thread}`);
+        expect(decisions).toHaveLength(1);
+        expect(decisions[0]!.prompt).toContain("Should we keep the legacy column?");
+        expect(decisions[0]!.prompt).toContain("Needs operator call");
+
+        const listed = yield* collab.threads({ thread: asked.thread });
+        expect(deliveryPhaseOf(listed.threads[0]!.thread)).toEqual(
+          DeliveryPhase.Escalated({
+            to: "human",
+            hopCount: 2,
+          }),
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("maxTurns = 6 auto-escalates the 7th turn to human with full Thread context and serializes concurrent writes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const decisions: Array<{ readonly thread: string; readonly prompt: string }> = [];
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            if (opts.target === "human") {
+              decisions.push({ thread: opts.thread, prompt: opts.text });
+              return {
+                delivered: true,
+                resolvedTarget: "human",
+                ownerRung: "human" as const,
+                ownerAgent: null,
+                decision: `thread:${opts.thread}:human`,
+              };
+            }
+            return {
+              delivered: true,
+              resolvedTarget: opts.target,
+              ownerRung: "peer" as const,
+              ownerAgent: "b1",
+            };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        let threadId: string | undefined;
+        for (let turn = 1; turn <= MAX_THREAD_TURNS; turn++) {
+          const asked = yield* collab.ask(
+            {
+              to: "run:run-b",
+              ...(threadId !== undefined && { thread: threadId }),
+              question: `Question turn ${turn}`,
+              task: "task-cap",
+              project: "project-cap",
+              waitSeconds: 0,
+            },
+            {
+              request: `cap-ask-${turn}`,
+              actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+            },
+          );
+          expect(asked.status).toBe("waiting");
+          expect(asked.turn).toBe(turn);
+          threadId = asked.thread;
+          yield* collab.reply(
+            { thread: threadId, answer: `Answer turn ${turn}` },
+            {
+              request: `cap-reply-${turn}`,
+              actor: { origin: "agent", name: "b1", run: "run-b", agent: "b1" },
+            },
+          );
+        }
+
+        const seventh = yield* collab.ask(
+          {
+            to: "run:run-b",
+            thread: threadId!,
+            question: "Question turn 7 should breach cap",
+            waitSeconds: 0,
+          },
+          {
+            request: "cap-ask-7",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(seventh.status).toBe("waiting");
+        if (seventh.status === "waiting") {
+          expect(seventh.waitingOn).toBe("human");
+          expect(seventh.decision).toBe(`thread:${threadId!}:human`);
+        }
+        expect(decisions).toHaveLength(1);
+        expect(decisions[0]!.prompt).toContain("Question turn 1");
+        expect(decisions[0]!.prompt).toContain("Answer turn 6");
+        expect(decisions[0]!.prompt).toContain("Question turn 7 should breach cap");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("onAgentIdle sends exactly one reminder then escalates task -> pm -> human or times out peers", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+            });
+            if (opts.target === "task") {
+              return {
+                delivered: true,
+                resolvedTarget: "task:task-idle",
+                ownerRung: "task" as const,
+                ownerAgent: "task-idle-chat",
+              };
+            }
+            if (opts.target === "pm") {
+              return {
+                delivered: true,
+                resolvedTarget: "pm:project-idle",
+                ownerRung: "pm" as const,
+                ownerAgent: "collie-manager-project-idle",
+              };
+            }
+            if (opts.target === "human") {
+              return {
+                delivered: true,
+                resolvedTarget: "human",
+                ownerRung: "human" as const,
+                ownerAgent: null,
+                decision: `thread:${opts.thread}:idle`,
+              };
+            }
+            return {
+              delivered: true,
+              resolvedTarget: opts.target,
+              ownerRung: "peer" as const,
+              ownerAgent: "peer-idle-agent",
+            };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+
+        const taskAsk = yield* collab.ask(
+          {
+            to: "task",
+            question: "Which fixture should we reuse?",
+            task: "task-idle",
+            project: "project-idle",
+            waitSeconds: 0,
+          },
+          {
+            request: "idle-ask-task",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(deliveries).toHaveLength(1);
+
+        yield* collab.onAgentIdle("task-idle-chat");
+        expect(deliveries).toHaveLength(2);
+        expect(deliveries[1]!.text).toContain(taskAsk.thread);
+        expect(deliveries[1]!.text).toContain("collie_reply");
+
+        yield* collab.onAgentIdle("task-idle-chat");
+        expect(deliveries).toHaveLength(3);
+        expect(deliveries[2]!.target).toBe("pm");
+        const afterTaskTimeout = yield* collab.threads({ thread: taskAsk.thread });
+        expect(afterTaskTimeout.threads[0]!.thread.owner).toBe("pm:project-idle");
+        expect(afterTaskTimeout.threads[0]!.thread.hopCount).toBe(1);
+
+        yield* collab.onAgentIdle("collie-manager-project-idle");
+        expect(deliveries).toHaveLength(4);
+        expect(deliveries[3]!.text).toContain(taskAsk.thread);
+
+        yield* collab.onAgentIdle("collie-manager-project-idle");
+        expect(deliveries).toHaveLength(5);
+        expect(deliveries[4]!.target).toBe("human");
+        const afterPmTimeout = yield* collab.threads({ thread: taskAsk.thread });
+        expect(afterPmTimeout.threads[0]!.thread.owner).toBe("human");
+        expect(afterPmTimeout.threads[0]!.thread.hopCount).toBe(2);
+
+        const peerAsk = yield* collab.ask(
+          {
+            to: "run:run-peer",
+            question: "Did you finish the migration?",
+            task: "task-idle",
+            project: "project-idle",
+            waitSeconds: 0,
+          },
+          {
+            request: "idle-ask-peer",
+            actor: { origin: "agent", name: "p1", run: "run-p", agent: "p1" },
+          },
+        );
+        const beforePeerIdle = deliveries.length;
+        yield* collab.onAgentIdle("peer-idle-agent");
+        expect(deliveries).toHaveLength(beforePeerIdle + 1);
+        expect(deliveries.at(-1)!.text).toContain(peerAsk.thread);
+
+        yield* collab.onAgentIdle("peer-idle-agent");
+        const peerState = yield* collab.threads({ thread: peerAsk.thread });
+        expect(peerState.threads[0]!.thread.status).toBe("timed_out");
+        expect(peerState.threads[0]!.thread.deliveryState).toBe("timed_out");
+        expect(yield* waitingOnThreadOf("run-p", "p1")).toBeNull();
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("locked human-only grants (merge_default, release, stage) route to human and reject agent replies", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+            });
+            return {
+              delivered: true,
+              resolvedTarget: opts.target,
+              ownerRung: opts.target === "human" ? ("human" as const) : ("pm" as const),
+              ownerAgent: opts.target === "human" ? null : "collie-manager-project-1",
+              ...(opts.target === "human" && { decision: `thread:${opts.thread}:grant` }),
+            };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        for (const grant of ["merge_default", "release", "stage"] as const) {
+          const asked = yield* collab.ask(
+            {
+              to: "pm",
+              question: `Approve ${grant}?`,
+              grant,
+              task: "task-grant",
+              project: "project-1",
+              waitSeconds: 0,
+            },
+            {
+              request: `grant-ask-${grant}`,
+              actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+            },
+          );
+          expect(asked.status).toBe("waiting");
+          if (asked.status === "waiting") {
+            expect(asked.waitingOn).toBe("human");
+          }
+          expect(deliveries.at(-1)!.target).toBe("human");
+
+          const denied = yield* collab
+            .reply(
+              { thread: asked.thread, answer: "Approved by PM" },
+              {
+                request: `grant-reply-agent-${grant}`,
+                actor: {
+                  origin: "agent",
+                  name: "pm",
+                  run: null,
+                  agent: "collie-manager-project-1",
+                },
+              },
+            )
+            .pipe(Effect.flip);
+          expect(denied._tag).toBe("ThreadGrantLocked");
+
+          const allowed = yield* collab.reply(
+            { thread: asked.thread, answer: "Approved by human" },
+            {
+              request: `grant-reply-human-${grant}`,
+              actor: { origin: "cli", name: "human", run: null, agent: null },
+            },
+          );
+          expect(allowed.status).toBe("answered");
         }
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),

@@ -12,16 +12,22 @@ import {
   Ref,
   Result,
   Schema,
+  Semaphore,
   Stream,
+  SynchronizedRef,
 } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
+  AuthorityRung,
   DEFAULT_INLINE_WAIT_SECONDS,
   DEFAULT_THREADS_LIMIT,
   DeliveryState,
   MAX_INLINE_WAIT_SECONDS,
+  MAX_THREAD_HOPS,
+  MAX_THREAD_TURNS,
   THREAD_WAIT,
   ThreadConflict,
+  ThreadGrantLocked,
   ThreadInvalidInput,
   ThreadMessageKind,
   ThreadNotFound,
@@ -29,21 +35,29 @@ import {
   ThreadTargetUnavailable,
   decodeThreadWait,
   encodeThreadWait,
+  nextRungUp,
+  rungRank,
 } from "./collaboration-model";
 import type {
   AskInput,
   AskResult,
   CollaborationError,
+  EscalateInput,
+  EscalateResult,
+  EscalateTarget,
   ReplyInput,
   ReplyResult,
   ThreadActor,
+  ThreadCrossProject,
   ThreadEvent,
   ThreadMessage,
   ThreadRecord,
+  ThreadTargetSettled,
   ThreadWithMessages,
   ThreadsInput,
   ThreadsResult,
 } from "./collaboration-model";
+import { isLocked } from "./project";
 import { RunRecords } from "./run-records";
 import { nowIso } from "./time";
 
@@ -55,6 +69,11 @@ interface RawThreadRow {
   readonly status: string;
   readonly delivery_state: string;
   readonly owner: string;
+  readonly owner_rung: string;
+  readonly owner_agent: string | null;
+  readonly reminded_turn: number;
+  readonly decision: string | null;
+  readonly grant_kind: string | null;
   readonly requester_origin: string;
   readonly requester_name: string;
   readonly requester_run: string | null;
@@ -88,11 +107,24 @@ interface RawMessageRow {
 const decodeStatus = Schema.decodeUnknownResult(ThreadStatus);
 const decodeDeliveryState = Schema.decodeUnknownResult(DeliveryState);
 const decodeMessageKind = Schema.decodeUnknownResult(ThreadMessageKind);
+const decodeAuthorityRung = Schema.decodeUnknownResult(AuthorityRung);
 
 const defaultWaitDuration = Config.Duration("COLLIE_ASK_WAIT").pipe(
   Config.withDefault(Duration.seconds(DEFAULT_INLINE_WAIT_SECONDS)),
   Effect.orElseSucceed(() => Duration.seconds(DEFAULT_INLINE_WAIT_SECONDS)),
 );
+
+const inferRung = (target: string) => {
+  const rung: AuthorityRung =
+    target === "human"
+      ? "human"
+      : target === "pm" || Str.startsWith("pm:")(target)
+        ? "pm"
+        : target === "task" || Str.startsWith("task:")(target)
+          ? "task"
+          : "peer";
+  return rung;
+};
 
 const toThreadRecord: (row: RawThreadRow) => ThreadRecord = (row) => ({
   id: row.id,
@@ -102,6 +134,11 @@ const toThreadRecord: (row: RawThreadRow) => ThreadRecord = (row) => ({
   status: Result.getOrElse(decodeStatus(row.status), () => "open" as const),
   deliveryState: Result.getOrElse(decodeDeliveryState(row.delivery_state), () => "queued" as const),
   owner: row.owner,
+  ownerRung: Result.getOrElse(decodeAuthorityRung(row.owner_rung), () => inferRung(row.owner)),
+  ownerAgent: row.owner_agent,
+  remindedTurn: row.reminded_turn,
+  decision: row.decision,
+  grant: row.grant_kind,
   requester: {
     origin: row.requester_origin,
     name: row.requester_name,
@@ -148,10 +185,57 @@ const newThreadId = Effect.sync(() => {
 });
 
 const inquiryPrompt = (thread: ThreadRecord, message: ThreadMessage) =>
-  `[Collie Thread ${thread.id} · turn ${message.turn}${thread.subject === null ? "" : ` · ${thread.subject}`}] ${message.body} (Reply with collie_reply thread "${thread.id}")`;
+  `[Collie Thread ${thread.id} · turn ${message.turn}${thread.subject === null ? "" : ` · ${thread.subject}`}] ${message.body} (Reply with collie_reply thread "${thread.id}" or escalate with collie_escalate)`;
 
 const replyPrompt = (thread: ThreadRecord, message: ThreadMessage) =>
   `[Collie Thread ${thread.id} · reply turn ${message.turn}] ${message.body}`;
+
+const reminderPrompt = (thread: ThreadRecord) =>
+  `[Collie Thread ${thread.id} · reminder] You went idle while owning unanswered Thread ${thread.id} (turn ${thread.turnCount}). Answer with collie_reply thread "${thread.id}" or escalate with collie_escalate.`;
+
+const timeoutPrompt = (thread: ThreadRecord) =>
+  `[Collie Thread ${thread.id} · timed_out] ${thread.owner} went idle twice without answering turn ${thread.turnCount}.`;
+
+const threadContextPrompt = (
+  thread: ThreadRecord,
+  messages: ReadonlyArray<ThreadMessage>,
+  reason: string,
+  extraQuestion?: string,
+) => {
+  const header = `[Collie Thread ${thread.id}${thread.subject === null ? "" : ` · ${thread.subject}`}] Escalated: ${reason}`;
+  const history = Arr.map(
+    messages,
+    (msg) =>
+      `#${msg.seq} [turn ${msg.turn} ${msg.kind}] ${msg.from.name} -> ${msg.to}: ${msg.body}`,
+  );
+  const tail = extraQuestion === undefined ? [] : [`Pending follow-up question: ${extraQuestion}`];
+  return Arr.join([header, ...history, ...tail], "\n");
+};
+
+const HOST_ACTOR: ThreadActor = {
+  origin: "host",
+  name: "collie",
+  run: null,
+  agent: null,
+};
+
+type InlineResolution =
+  | { readonly _tag: "replied"; readonly message: ThreadMessage }
+  | {
+      readonly _tag: "escalated";
+      readonly waitingOn: string;
+      readonly decision: string | null;
+    }
+  | { readonly _tag: "timed_out" };
+
+export interface DeliveryOutcome {
+  readonly delivered: boolean;
+  readonly resolvedTarget: string;
+  readonly ownerRung?: AuthorityRung;
+  readonly ownerAgent?: string | null;
+  readonly decision?: string | null;
+  readonly why?: string;
+}
 
 export interface ThreadDeliverer {
   readonly deliver: (opts: {
@@ -160,11 +244,17 @@ export interface ThreadDeliverer {
     readonly request: string;
     readonly actor: ThreadActor;
     readonly thread: string;
-  }) => Effect.Effect<{
-    readonly delivered: boolean;
-    readonly resolvedTarget: string;
-    readonly why?: string;
-  }>;
+    readonly task?: string | null;
+    readonly project?: string | null;
+    readonly grant?: string | null;
+    readonly requesterRun?: string | null;
+    readonly requesterAgent?: string | null;
+    readonly isReminder?: boolean;
+    readonly allowFallback?: boolean;
+  }) => Effect.Effect<
+    DeliveryOutcome,
+    ThreadCrossProject | ThreadTargetSettled | ThreadTargetUnavailable
+  >;
 }
 
 export interface AskContext {
@@ -177,13 +267,23 @@ export interface ReplyContext {
   readonly actor: ThreadActor;
 }
 
+export interface EscalateContext {
+  readonly request: string;
+  readonly actor: ThreadActor;
+}
+
 export interface CollaborationApi {
   readonly ask: (input: AskInput, ctx: AskContext) => Effect.Effect<AskResult, CollaborationError>;
   readonly reply: (
     input: ReplyInput,
     ctx: ReplyContext,
   ) => Effect.Effect<ReplyResult, CollaborationError>;
+  readonly escalate: (
+    input: EscalateInput,
+    ctx: EscalateContext,
+  ) => Effect.Effect<EscalateResult, CollaborationError>;
   readonly threads: (input: ThreadsInput) => Effect.Effect<ThreadsResult, CollaborationError>;
+  readonly onAgentIdle: (agent: string) => Effect.Effect<void>;
   readonly events: Stream.Stream<ThreadEvent>;
 }
 
@@ -221,11 +321,26 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
       const runRecords = yield* RunRecords;
       const configuredWait = yield* defaultWaitDuration;
       const bus = yield* PubSub.unbounded<ThreadEvent>();
-      const waiters = yield* Ref.make(new Map<string, Deferred.Deferred<ThreadMessage>>());
+      const waiters = yield* Ref.make(new Map<string, Deferred.Deferred<InlineResolution>>());
+      const threadLocks = yield* SynchronizedRef.make(new Map<string, Semaphore.Semaphore>());
+
+      const withThreadLock = <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>) =>
+        SynchronizedRef.modifyEffect(threadLocks, (map) => {
+          const existing = map.get(threadId);
+          if (existing !== undefined) {
+            return Effect.succeed([existing, map] as const);
+          }
+          return Effect.map(Semaphore.make(1), (sem) => {
+            const next = new Map(map);
+            next.set(threadId, sem);
+            return [sem, next] as const;
+          });
+        }).pipe(Effect.flatMap((sem) => sem.withPermits(1)(effect)));
 
       const readThread = (id: string) =>
         sql<RawThreadRow>`
           SELECT id, task, project, subject, status, delivery_state, owner,
+                 owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                  requester_origin, requester_name, requester_run, requester_agent,
                  waiting_run, waiting_agent, turn_count, hop_count, last_seq,
                  created_at, updated_at
@@ -236,6 +351,15 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
           Effect.map((rows) => (rows[0] === undefined ? null : toThreadRecord(rows[0]))),
           Effect.orDie,
         );
+
+      const readMessages = (threadId: string) =>
+        sql<RawMessageRow>`
+          SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                 to_target, body, request, decision, spec_revision, at
+          FROM collie_thread_messages
+          WHERE thread = ${threadId}
+          ORDER BY seq ASC
+        `.pipe(Effect.map(Arr.map(toThreadMessage)), Effect.orDie);
 
       const syncWaitControl = (runId: string | null, agent: string | null) =>
         runId === null
@@ -291,9 +415,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         `.pipe(Effect.map((rows) => (rows[0] === undefined ? null : toThreadMessage(rows[0]))));
 
       const ask = Effect.fn("Collaboration.ask")(function* (input: AskInput, ctx: AskContext) {
-        const to = Str.trim(input.to);
+        const rawTo = Str.trim(input.to);
         const question = Str.trim(input.question);
-        if (to === "") {
+        if (rawTo === "") {
           return yield* new ThreadInvalidInput({ reason: "Target `to` must not be empty." });
         }
         if (question === "") {
@@ -307,9 +431,14 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
             reason: `waitSeconds must be between 0 and ${MAX_INLINE_WAIT_SECONDS}.`,
           });
         }
+        const grant =
+          input.grant !== undefined && Str.trim(input.grant) !== "" ? Str.trim(input.grant) : null;
+        const lockedGrant = grant !== null && isLocked(grant);
+        const to = lockedGrant ? "human" : rawTo;
         const now = yield* nowIso;
         const createdId = input.thread === undefined ? yield* newThreadId : input.thread;
-        const recorded = yield* sql
+
+        const recordStep = sql
           .withTransaction(
             Effect.gen(function* () {
               if (input.thread === undefined) {
@@ -387,6 +516,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                   message: toThreadMessage(prior[0]),
                 };
               }
+              if (existing !== null && existing.turnCount >= MAX_THREAD_TURNS) {
+                return { _tag: "turn_cap" as const, thread: existing };
+              }
               const nextTurn = (existing?.turnCount ?? 0) + 1;
               const subject =
                 existing?.subject ??
@@ -395,6 +527,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                   : null);
               const task = existing?.task ?? input.task ?? null;
               const project = existing?.project ?? input.project ?? null;
+              const effectiveGrant = existing?.grant ?? grant;
+              const initialRung = inferRung(to);
               const seq = yield* nextSeq.pipe(Effect.orDie);
               const inserted = yield* sql<RawMessageRow>`
                 INSERT INTO collie_thread_messages (
@@ -413,11 +547,13 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                 yield* sql`
                   INSERT INTO collie_threads (
                     id, task, project, subject, status, delivery_state, owner,
+                    owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                     requester_origin, requester_name, requester_run, requester_agent,
                     waiting_run, waiting_agent, turn_count, hop_count, last_seq,
                     created_at, updated_at
                   ) VALUES (
                     ${createdId}, ${task}, ${project}, ${subject}, ${"open"}, ${"queued"}, ${to},
+                    ${initialRung}, ${null}, ${0}, ${null}, ${effectiveGrant},
                     ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
                     ${null}, ${null}, ${nextTurn}, ${0}, ${msg.seq}, ${now}, ${now}
                   )
@@ -428,6 +564,10 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                   SET status = ${"open"},
                       delivery_state = ${"queued"},
                       owner = ${to},
+                      owner_rung = ${initialRung},
+                      owner_agent = ${null},
+                      reminded_turn = ${0},
+                      grant_kind = ${effectiveGrant},
                       waiting_run = ${null},
                       waiting_agent = ${null},
                       turn_count = ${nextTurn},
@@ -448,11 +588,86 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
           )
           .pipe(Effect.orDie);
 
+        const recorded =
+          input.thread === undefined
+            ? yield* recordStep
+            : yield* withThreadLock(input.thread, recordStep);
+
         if (recorded._tag === "not_found") {
           return yield* new ThreadNotFound({ thread: recorded.id });
         }
         if (recorded._tag === "conflict") {
           return yield* new ThreadConflict({ thread: recorded.id, reason: recorded.reason });
+        }
+        if (recorded._tag === "turn_cap") {
+          const existing = recorded.thread;
+          const history = yield* readMessages(existing.id);
+          const capReason = `Thread reached maxTurns (${MAX_THREAD_TURNS}); escalating to human.`;
+          const prompt = threadContextPrompt(existing, history, capReason, question);
+          const sent = yield* deliverer.deliver({
+            target: "human",
+            text: prompt,
+            request: `${ctx.request}:turn-cap`,
+            actor: ctx.actor,
+            thread: existing.id,
+            task: existing.task,
+            project: existing.project,
+            grant: existing.grant,
+            requesterRun: ctx.actor.run ?? existing.requester.run,
+            requesterAgent: ctx.actor.agent ?? existing.requester.agent,
+          });
+          const escalatedAt = yield* nowIso;
+          const capMsg = yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const escSeq = yield* nextSeq;
+                const inserted = yield* sql<RawMessageRow>`
+                  INSERT INTO collie_thread_messages (
+                    seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                    to_target, body, request, decision, spec_revision, at
+                  ) VALUES (
+                    ${escSeq}, ${existing.id}, ${existing.turnCount}, ${"escalate"},
+                    ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
+                    ${"human"}, ${`${capReason} Follow-up: ${question}`}, ${ctx.request},
+                    ${sent.decision ?? null}, ${null}, ${escalatedAt}
+                  )
+                  RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                            to_target, body, request, decision, spec_revision, at
+                `;
+                yield* sql`
+                  UPDATE collie_threads
+                  SET status = ${"waiting"},
+                      delivery_state = ${"escalated"},
+                      owner = ${"human"},
+                      owner_rung = ${"human"},
+                      owner_agent = ${null},
+                      reminded_turn = ${0},
+                      decision = ${sent.decision ?? existing.decision},
+                      hop_count = ${existing.hopCount + 1},
+                      waiting_run = ${ctx.actor.run},
+                      waiting_agent = ${ctx.actor.agent},
+                      last_seq = ${inserted[0]!.seq},
+                      updated_at = ${escalatedAt}
+                  WHERE id = ${existing.id}
+                `;
+                return toThreadMessage(inserted[0]!);
+              }),
+            )
+            .pipe(Effect.orDie);
+          yield* syncWaitControl(ctx.actor.run, ctx.actor.agent);
+          const updated = (yield* readThread(existing.id)) ?? existing;
+          const capEvent: ThreadEvent = { _tag: "Message", thread: updated, message: capMsg };
+          yield* PubSub.publish(bus, capEvent);
+          const decisionId = sent.decision ?? updated.decision;
+          const res: AskResult = {
+            status: "waiting",
+            thread: existing.id,
+            seq: capMsg.seq,
+            turn: existing.turnCount,
+            waitingOn: "human",
+            ...(decisionId !== null && { decision: decisionId }),
+          };
+          return res;
         }
 
         if (recorded.duplicate) {
@@ -472,7 +687,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         }
 
         const key = waiterKey(recorded.thread.id, recorded.message.turn);
-        const waiter = yield* Deferred.make<ThreadMessage>();
+        const waiter = yield* Deferred.make<InlineResolution>();
         yield* Ref.update(waiters, (map) => {
           const next = new Map(map);
           next.set(key, waiter);
@@ -490,15 +705,57 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         return yield* Effect.ensuring(
           Effect.gen(function* () {
             let resolvedTarget = recorded.thread.owner;
+            let resolvedRung = recorded.thread.ownerRung;
+            let decisionId = recorded.thread.decision;
             if (!recorded.duplicate || recorded.thread.deliveryState === "failed") {
-              const sent = yield* deliverer.deliver({
-                target: to,
-                text: inquiryPrompt(recorded.thread, recorded.message),
-                request: `${ctx.request}:deliver`,
-                actor: ctx.actor,
-                thread: recorded.thread.id,
-              });
+              const sentResult = yield* deliverer
+                .deliver({
+                  target: to,
+                  text: inquiryPrompt(recorded.thread, recorded.message),
+                  request: `${ctx.request}:deliver`,
+                  actor: ctx.actor,
+                  thread: recorded.thread.id,
+                  task: recorded.thread.task,
+                  project: recorded.thread.project,
+                  grant: recorded.thread.grant,
+                  requesterRun: ctx.actor.run ?? recorded.thread.requester.run,
+                  requesterAgent: ctx.actor.agent ?? recorded.thread.requester.agent,
+                })
+                .pipe(Effect.result);
+              if (Result.isFailure(sentResult)) {
+                const err = sentResult.failure;
+                if (recorded.opened) {
+                  yield* sql
+                    .withTransaction(
+                      Effect.gen(function* () {
+                        yield* sql`DELETE FROM collie_thread_messages WHERE thread = ${recorded.thread.id}`;
+                        yield* sql`DELETE FROM collie_threads WHERE id = ${recorded.thread.id}`;
+                      }),
+                    )
+                    .pipe(Effect.orDie);
+                } else {
+                  const failedAt = yield* nowIso;
+                  yield* sql
+                    .withTransaction(
+                      Effect.gen(function* () {
+                        const failedSeq = yield* nextSeq;
+                        yield* sql`
+                          UPDATE collie_threads
+                          SET delivery_state = ${"failed"},
+                              last_seq = ${failedSeq},
+                              updated_at = ${failedAt}
+                          WHERE id = ${recorded.thread.id}
+                        `;
+                      }),
+                    )
+                    .pipe(Effect.orDie);
+                }
+                return yield* err;
+              }
+              const sent = sentResult.success;
               resolvedTarget = sent.resolvedTarget;
+              resolvedRung = sent.ownerRung ?? inferRung(resolvedTarget);
+              decisionId = sent.decision ?? decisionId;
               const deliveredAt = yield* nowIso;
               if (!sent.delivered) {
                 yield* sql
@@ -509,6 +766,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                         UPDATE collie_threads
                         SET delivery_state = ${"failed"},
                             owner = ${resolvedTarget},
+                            owner_rung = ${resolvedRung},
+                            owner_agent = ${null},
                             last_seq = ${failedSeq},
                             updated_at = ${deliveredAt}
                         WHERE id = ${recorded.thread.id}
@@ -518,7 +777,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                   .pipe(Effect.orDie);
                 return yield* new ThreadTargetUnavailable({
                   target: to,
-                  reason: `Target ${to} is not available for delivery.`,
+                  reason: sent.why ?? `Target ${to} is not available for delivery.`,
                 });
               }
               yield* sql
@@ -529,6 +788,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                       UPDATE collie_threads
                       SET delivery_state = CASE WHEN delivery_state IN ('queued', 'failed') THEN 'delivered' ELSE delivery_state END,
                           owner = ${resolvedTarget},
+                          owner_rung = ${resolvedRung},
+                          owner_agent = ${sent.ownerAgent ?? null},
+                          decision = ${decisionId},
                           last_seq = ${deliveredSeq},
                           updated_at = ${deliveredAt}
                       WHERE id = ${recorded.thread.id}
@@ -543,28 +805,76 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
               yield* PubSub.publish(bus, event);
             }
 
+            if (resolvedRung === "human") {
+              const waitingAt = yield* nowIso;
+              yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const waitSeq = yield* nextSeq;
+                    yield* sql`
+                      UPDATE collie_threads
+                      SET status = ${"waiting"},
+                          waiting_run = ${ctx.actor.run},
+                          waiting_agent = ${ctx.actor.agent},
+                          last_seq = ${waitSeq},
+                          updated_at = ${waitingAt}
+                      WHERE id = ${recorded.thread.id}
+                    `;
+                    yield* cleanupWaiter;
+                  }),
+                )
+                .pipe(Effect.orDie);
+              yield* syncWaitControl(ctx.actor.run, ctx.actor.agent);
+              const res: AskResult = {
+                status: "waiting",
+                thread: recorded.thread.id,
+                seq: recorded.message.seq,
+                turn: recorded.message.turn,
+                waitingOn: resolvedTarget,
+                ...(decisionId !== null && { decision: decisionId }),
+              };
+              return res;
+            }
+
             const waitDuration = clampWait(configuredWait, input.waitSeconds);
-            const answered =
+            const resolved =
               Duration.toMillis(waitDuration) === 0
                 ? yield* Deferred.poll(waiter).pipe(
                     Effect.flatMap(
                       Option.match({
-                        onNone: () => Effect.succeed(Option.none<ThreadMessage>()),
+                        onNone: () => Effect.succeed(Option.none<InlineResolution>()),
                         onSome: (eff) => eff.pipe(Effect.asSome),
                       }),
                     ),
                   )
                 : yield* Deferred.await(waiter).pipe(Effect.timeoutOption(waitDuration));
 
-            if (Option.isSome(answered)) {
-              const res: AskResult = {
-                status: "answered",
-                thread: recorded.thread.id,
-                seq: answered.value.seq,
-                turn: recorded.message.turn,
-                reply: answered.value,
-              };
-              return res;
+            if (Option.isSome(resolved)) {
+              if (resolved.value._tag === "replied") {
+                const res: AskResult = {
+                  status: "answered",
+                  thread: recorded.thread.id,
+                  seq: resolved.value.message.seq,
+                  turn: recorded.message.turn,
+                  reply: resolved.value.message,
+                };
+                return res;
+              }
+              if (resolved.value._tag === "escalated") {
+                const res: AskResult = {
+                  status: "waiting",
+                  thread: recorded.thread.id,
+                  seq: recorded.message.seq,
+                  turn: recorded.message.turn,
+                  waitingOn: resolved.value.waitingOn,
+                  ...(resolved.value.decision !== null && { decision: resolved.value.decision }),
+                };
+                return res;
+              }
+              return yield* new ThreadTargetUnavailable({
+                target: resolvedTarget,
+                reason: `Target ${resolvedTarget} timed out without answering.`,
+              });
             }
 
             const waitingAt = yield* nowIso;
@@ -612,6 +922,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
               seq: recorded.message.seq,
               turn: recorded.message.turn,
               waitingOn: resolvedTarget,
+              ...(decisionId !== null && { decision: decisionId }),
             };
             return res;
           }),
@@ -631,137 +942,478 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         if (answer === "") {
           return yield* new ThreadInvalidInput({ reason: "`answer` must not be empty." });
         }
+        return yield* withThreadLock(
+          threadId,
+          Effect.gen(function* () {
+            const now = yield* nowIso;
+            const settled = yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  const existing = yield* readThread(threadId);
+                  if (existing === null) {
+                    return { _tag: "not_found" as const };
+                  }
+                  if (
+                    existing.grant !== null &&
+                    isLocked(existing.grant) &&
+                    ctx.actor.origin === "agent"
+                  ) {
+                    return {
+                      _tag: "grant_locked" as const,
+                      grant: existing.grant,
+                      target: existing.owner,
+                    };
+                  }
+                  const prior = yield* sql<RawMessageRow>`
+                    SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                           to_target, body, request, decision, spec_revision, at
+                    FROM collie_thread_messages
+                    WHERE thread = ${threadId} AND request = ${ctx.request}
+                    LIMIT 1
+                  `;
+                  if (prior[0] !== undefined) {
+                    const sameArgs =
+                      prior[0].kind === "reply" &&
+                      sameActor(prior[0], ctx.actor) &&
+                      prior[0].body === answer;
+                    if (!sameArgs) {
+                      return {
+                        _tag: "conflict" as const,
+                        reason: `Request ${ctx.request} was already used on thread ${threadId} with different arguments.`,
+                      };
+                    }
+                    return {
+                      _tag: "ok" as const,
+                      duplicate: true,
+                      previousWaitingRun: existing.waitingRun,
+                      previousWaitingAgent: existing.waitingAgent,
+                      thread: existing,
+                      message: toThreadMessage(prior[0]),
+                    };
+                  }
+                  if (
+                    existing.status !== "open" &&
+                    existing.status !== "waiting" &&
+                    existing.status !== "escalated"
+                  ) {
+                    return {
+                      _tag: "conflict" as const,
+                      reason: `Thread ${threadId} is ${existing.status} and has no open turn awaiting a reply.`,
+                    };
+                  }
+                  const target =
+                    existing.waitingRun !== null
+                      ? `run:${existing.waitingRun}`
+                      : existing.requester.run !== null
+                        ? `run:${existing.requester.run}`
+                        : existing.requester.name;
+                  const seq = yield* nextSeq;
+                  const inserted = yield* sql<RawMessageRow>`
+                    INSERT INTO collie_thread_messages (
+                      seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                      to_target, body, request, decision, spec_revision, at
+                    ) VALUES (
+                      ${seq}, ${threadId}, ${existing.turnCount}, ${"reply"},
+                      ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
+                      ${target}, ${answer}, ${ctx.request}, ${existing.decision}, ${null}, ${now}
+                    )
+                    RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                              to_target, body, request, decision, spec_revision, at
+                  `;
+                  const msg = toThreadMessage(inserted[0]!);
+                  yield* sql`
+                    UPDATE collie_threads
+                    SET status = ${"answered"},
+                        delivery_state = ${"answered"},
+                        owner_agent = ${null},
+                        waiting_run = ${null},
+                        waiting_agent = ${null},
+                        last_seq = ${msg.seq},
+                        updated_at = ${now}
+                    WHERE id = ${threadId}
+                  `;
+                  const updated = (yield* readThread(threadId))!;
+                  return {
+                    _tag: "ok" as const,
+                    duplicate: false,
+                    previousWaitingRun: existing.waitingRun,
+                    previousWaitingAgent: existing.waitingAgent,
+                    thread: updated,
+                    message: msg,
+                  };
+                }),
+              )
+              .pipe(Effect.orDie);
+
+            if (settled._tag === "not_found") {
+              return yield* new ThreadNotFound({ thread: threadId });
+            }
+            if (settled._tag === "grant_locked") {
+              return yield* new ThreadGrantLocked({
+                grant: settled.grant,
+                target: settled.target,
+                reason: `Grant "${settled.grant}" is locked to human approval and cannot be answered by an agent.`,
+              });
+            }
+            if (settled._tag === "conflict") {
+              return yield* new ThreadConflict({ thread: threadId, reason: settled.reason });
+            }
+
+            if (settled.previousWaitingRun !== null) {
+              yield* syncWaitControl(settled.previousWaitingRun, settled.previousWaitingAgent);
+            }
+
+            const settledEvent: ThreadEvent = {
+              _tag: "Settled",
+              thread: settled.thread,
+              message: settled.message,
+            };
+            yield* PubSub.publish(bus, settledEvent);
+
+            const key = waiterKey(threadId, settled.message.turn);
+            const inlineWaiter = (yield* Ref.get(waiters)).get(key);
+            let woke = false;
+            if (settled.previousWaitingRun === null && inlineWaiter !== undefined) {
+              woke = yield* Deferred.succeed(inlineWaiter, {
+                _tag: "replied",
+                message: settled.message,
+              });
+            } else if (!settled.duplicate) {
+              const wakeRun = settled.previousWaitingRun ?? settled.thread.requester.run;
+              const wakeAgent = settled.previousWaitingAgent ?? settled.thread.requester.agent;
+              if (wakeRun !== null) {
+                const target =
+                  wakeAgent !== null ? `run:${wakeRun}:${wakeAgent}` : `run:${wakeRun}`;
+                const sent = yield* deliverer
+                  .deliver({
+                    target,
+                    text: replyPrompt(settled.thread, settled.message),
+                    request: `${ctx.request}:wake:${target}`,
+                    actor: ctx.actor,
+                    thread: threadId,
+                    task: settled.thread.task,
+                    project: settled.thread.project,
+                  })
+                  .pipe(Effect.result);
+                woke = Result.isSuccess(sent) && sent.success.delivered;
+              }
+            }
+
+            const res: ReplyResult = {
+              status: "answered",
+              thread: threadId,
+              seq: settled.message.seq,
+              turn: settled.message.turn,
+              woke,
+            };
+            return res;
+          }),
+        );
+      });
+
+      const performEscalate = Effect.fn("Collaboration.performEscalate")(function* (
+        threadId: string,
+        requestedTo: EscalateTarget,
+        reason: string,
+        ctx: EscalateContext,
+        options: { readonly allowFallback: boolean },
+      ) {
+        const existing = yield* readThread(threadId);
+        if (existing === null) {
+          return yield* new ThreadNotFound({ thread: threadId });
+        }
+        const prior = yield* sql<RawMessageRow>`
+          SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                 to_target, body, request, decision, spec_revision, at
+          FROM collie_thread_messages
+          WHERE thread = ${threadId} AND request = ${ctx.request}
+          LIMIT 1
+        `.pipe(Effect.orDie);
+        if (prior[0] !== undefined) {
+          const sameArgs =
+            prior[0].kind === "escalate" &&
+            sameActor(prior[0], ctx.actor) &&
+            prior[0].body === reason;
+          if (!sameArgs) {
+            return yield* new ThreadConflict({
+              thread: threadId,
+              reason: `Request ${ctx.request} was already used on thread ${threadId} with different arguments.`,
+            });
+          }
+          const dup: EscalateResult = {
+            status: "escalated",
+            thread: threadId,
+            seq: prior[0].seq,
+            turn: prior[0].turn,
+            hopCount: existing.hopCount,
+            owner: existing.owner,
+            decision: existing.decision,
+          };
+          return dup;
+        }
+        if (
+          existing.status !== "open" &&
+          existing.status !== "waiting" &&
+          existing.status !== "escalated"
+        ) {
+          return yield* new ThreadConflict({
+            thread: threadId,
+            reason: `Thread ${threadId} is ${existing.status} and cannot be escalated.`,
+          });
+        }
+        if (existing.ownerRung === "human") {
+          return yield* new ThreadConflict({
+            thread: threadId,
+            reason: `Thread ${threadId} is already escalated to human.`,
+          });
+        }
+        if (rungRank(requestedTo) <= rungRank(existing.ownerRung)) {
+          return yield* new ThreadInvalidInput({
+            reason: `Cannot escalate Thread ${threadId} from ${existing.ownerRung} to ${requestedTo}; escalation must move up the authority ladder (task -> pm -> human).`,
+          });
+        }
+        const effectiveTo: EscalateTarget =
+          existing.hopCount >= MAX_THREAD_HOPS ? "human" : requestedTo;
+        const effectiveReason =
+          existing.hopCount >= MAX_THREAD_HOPS && requestedTo !== "human"
+            ? `${reason} (Auto-escalated to human: maxHops ${MAX_THREAD_HOPS} reached)`
+            : reason;
+        const history = yield* readMessages(threadId);
+        const prompt = threadContextPrompt(existing, history, effectiveReason);
+        const sent = yield* deliverer.deliver({
+          target: effectiveTo,
+          text: prompt,
+          request: `${ctx.request}:escalate`,
+          actor: ctx.actor,
+          thread: threadId,
+          task: existing.task,
+          project: existing.project,
+          grant: existing.grant,
+          requesterRun: existing.waitingRun ?? existing.requester.run,
+          requesterAgent: existing.waitingAgent ?? existing.requester.agent,
+          allowFallback: options.allowFallback,
+        });
+        if (!sent.delivered) {
+          return yield* new ThreadTargetUnavailable({
+            target: effectiveTo,
+            reason: sent.why ?? `Escalation target ${effectiveTo} is not available.`,
+          });
+        }
+        const sentRung = sent.ownerRung ?? inferRung(sent.resolvedTarget);
         const now = yield* nowIso;
-        const settled = yield* sql
+        const nextHop = existing.hopCount + 1;
+        const nextDecision = sent.decision ?? existing.decision;
+        const waitingRun = existing.waitingRun ?? existing.requester.run;
+        const waitingAgent = existing.waitingAgent ?? existing.requester.agent;
+        const msg = yield* sql
           .withTransaction(
             Effect.gen(function* () {
-              const existing = yield* readThread(threadId);
-              if (existing === null) {
-                return { _tag: "not_found" as const };
-              }
-              const prior = yield* sql<RawMessageRow>`
-                SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
-                       to_target, body, request, decision, spec_revision, at
-                FROM collie_thread_messages
-                WHERE thread = ${threadId} AND request = ${ctx.request}
-                LIMIT 1
-              `;
-              if (prior[0] !== undefined) {
-                const sameArgs =
-                  prior[0].kind === "reply" &&
-                  sameActor(prior[0], ctx.actor) &&
-                  prior[0].body === answer;
-                if (!sameArgs) {
-                  return {
-                    _tag: "conflict" as const,
-                    reason: `Request ${ctx.request} was already used on thread ${threadId} with different arguments.`,
-                  };
-                }
-                return {
-                  _tag: "ok" as const,
-                  duplicate: true,
-                  previousWaitingRun: existing.waitingRun,
-                  previousWaitingAgent: existing.waitingAgent,
-                  thread: existing,
-                  message: toThreadMessage(prior[0]),
-                };
-              }
-              if (existing.status !== "open" && existing.status !== "waiting") {
-                return {
-                  _tag: "conflict" as const,
-                  reason: `Thread ${threadId} is ${existing.status} and has no open turn awaiting a reply.`,
-                };
-              }
-              const target =
-                existing.waitingRun !== null
-                  ? `run:${existing.waitingRun}`
-                  : existing.requester.run !== null
-                    ? `run:${existing.requester.run}`
-                    : existing.requester.name;
               const seq = yield* nextSeq;
               const inserted = yield* sql<RawMessageRow>`
                 INSERT INTO collie_thread_messages (
                   seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
                   to_target, body, request, decision, spec_revision, at
                 ) VALUES (
-                  ${seq}, ${threadId}, ${existing.turnCount}, ${"reply"},
+                  ${seq}, ${threadId}, ${existing.turnCount}, ${"escalate"},
                   ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
-                  ${target}, ${answer}, ${ctx.request}, ${null}, ${null}, ${now}
+                  ${sent.resolvedTarget}, ${effectiveReason}, ${ctx.request},
+                  ${nextDecision}, ${null}, ${now}
                 )
                 RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
                           to_target, body, request, decision, spec_revision, at
               `;
-              const msg = toThreadMessage(inserted[0]!);
               yield* sql`
                 UPDATE collie_threads
-                SET status = ${"answered"},
-                    delivery_state = ${"answered"},
-                    waiting_run = ${null},
-                    waiting_agent = ${null},
-                    last_seq = ${msg.seq},
+                SET status = ${"escalated"},
+                    delivery_state = ${sentRung === "human" ? "escalated" : "delivered"},
+                    owner = ${sent.resolvedTarget},
+                    owner_rung = ${sentRung},
+                    owner_agent = ${sent.ownerAgent ?? null},
+                    reminded_turn = ${0},
+                    hop_count = ${nextHop},
+                    decision = ${nextDecision},
+                    waiting_run = ${sentRung === "human" ? waitingRun : existing.waitingRun},
+                    waiting_agent = ${sentRung === "human" ? waitingAgent : existing.waitingAgent},
+                    last_seq = ${inserted[0]!.seq},
                     updated_at = ${now}
                 WHERE id = ${threadId}
               `;
-              const updated = (yield* readThread(threadId))!;
-              return {
-                _tag: "ok" as const,
-                duplicate: false,
-                previousWaitingRun: existing.waitingRun,
-                previousWaitingAgent: existing.waitingAgent,
-                thread: updated,
-                message: msg,
-              };
+              return toThreadMessage(inserted[0]!);
             }),
           )
           .pipe(Effect.orDie);
 
-        if (settled._tag === "not_found") {
-          return yield* new ThreadNotFound({ thread: threadId });
-        }
-        if (settled._tag === "conflict") {
-          return yield* new ThreadConflict({ thread: threadId, reason: settled.reason });
-        }
-
-        if (settled.previousWaitingRun !== null) {
-          yield* syncWaitControl(settled.previousWaitingRun, settled.previousWaitingAgent);
-        }
-
-        const settledEvent: ThreadEvent = {
-          _tag: "Settled",
-          thread: settled.thread,
-          message: settled.message,
-        };
-        yield* PubSub.publish(bus, settledEvent);
-
-        const key = waiterKey(threadId, settled.message.turn);
-        const inlineWaiter = (yield* Ref.get(waiters)).get(key);
-        let woke = false;
-        if (settled.previousWaitingRun === null && inlineWaiter !== undefined) {
-          woke = yield* Deferred.succeed(inlineWaiter, settled.message);
-        } else if (!settled.duplicate) {
-          const wakeRun = settled.previousWaitingRun ?? settled.thread.requester.run;
-          const wakeAgent = settled.previousWaitingAgent ?? settled.thread.requester.agent;
-          if (wakeRun !== null) {
-            const target = wakeAgent !== null ? `run:${wakeRun}:${wakeAgent}` : `run:${wakeRun}`;
-            const sent = yield* deliverer.deliver({
-              target,
-              text: replyPrompt(settled.thread, settled.message),
-              request: `${ctx.request}:wake:${target}`,
-              actor: ctx.actor,
-              thread: threadId,
+        if (sentRung === "human" && waitingRun !== null) {
+          yield* syncWaitControl(waitingRun, waitingAgent);
+          const key = waiterKey(threadId, existing.turnCount);
+          const inlineWaiter = (yield* Ref.get(waiters)).get(key);
+          if (inlineWaiter !== undefined) {
+            yield* Deferred.succeed(inlineWaiter, {
+              _tag: "escalated",
+              waitingOn: sent.resolvedTarget,
+              decision: nextDecision,
             });
-            woke = sent.delivered;
           }
         }
 
-        const res: ReplyResult = {
-          status: "answered",
+        const updated = (yield* readThread(threadId)) ?? existing;
+        const escEvent: ThreadEvent = { _tag: "Message", thread: updated, message: msg };
+        yield* PubSub.publish(bus, escEvent);
+
+        const res: EscalateResult = {
+          status: "escalated",
           thread: threadId,
-          seq: settled.message.seq,
-          turn: settled.message.turn,
-          woke,
+          seq: msg.seq,
+          turn: existing.turnCount,
+          hopCount: nextHop,
+          owner: sent.resolvedTarget,
+          decision: nextDecision,
         };
         return res;
+      });
+
+      const escalate = Effect.fn("Collaboration.escalate")(function* (
+        input: EscalateInput,
+        ctx: EscalateContext,
+      ) {
+        const threadId = Str.trim(input.thread);
+        const reason = Str.trim(input.reason);
+        if (threadId === "") {
+          return yield* new ThreadInvalidInput({ reason: "`thread` must not be empty." });
+        }
+        if (reason === "") {
+          return yield* new ThreadInvalidInput({ reason: "`reason` must not be empty." });
+        }
+        return yield* withThreadLock(
+          threadId,
+          performEscalate(threadId, input.to, reason, ctx, { allowFallback: false }),
+        );
+      });
+
+      const onAgentIdle = Effect.fn("Collaboration.onAgentIdle")(function* (agent: string) {
+        const rows = yield* sql<RawThreadRow>`
+          SELECT id, task, project, subject, status, delivery_state, owner,
+                 owner_rung, owner_agent, reminded_turn, decision, grant_kind,
+                 requester_origin, requester_name, requester_run, requester_agent,
+                 waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                 created_at, updated_at
+          FROM collie_threads
+          WHERE owner_agent = ${agent}
+            AND delivery_state = 'delivered'
+            AND status IN ('open', 'waiting', 'escalated')
+          ORDER BY updated_at ASC
+        `.pipe(Effect.orDie);
+        for (const row of rows) {
+          yield* withThreadLock(
+            row.id,
+            Effect.gen(function* () {
+              const current = yield* readThread(row.id);
+              if (
+                current === null ||
+                current.ownerAgent !== agent ||
+                current.deliveryState !== "delivered" ||
+                (current.status !== "open" &&
+                  current.status !== "waiting" &&
+                  current.status !== "escalated")
+              ) {
+                return;
+              }
+              if (current.remindedTurn < current.turnCount) {
+                const remindedAt = yield* nowIso;
+                const sent = yield* deliverer
+                  .deliver({
+                    target: current.owner,
+                    text: reminderPrompt(current),
+                    request: `reminder:${current.id}:t${current.turnCount}:h${current.hopCount}`,
+                    actor: HOST_ACTOR,
+                    thread: current.id,
+                    task: current.task,
+                    project: current.project,
+                    isReminder: true,
+                  })
+                  .pipe(Effect.result);
+                if (Result.isSuccess(sent) && sent.success.delivered) {
+                  yield* sql
+                    .withTransaction(
+                      Effect.gen(function* () {
+                        const remSeq = yield* nextSeq;
+                        yield* sql`
+                          UPDATE collie_threads
+                          SET reminded_turn = ${current.turnCount},
+                              last_seq = ${remSeq},
+                              updated_at = ${remindedAt}
+                          WHERE id = ${current.id}
+                        `;
+                      }),
+                    )
+                    .pipe(Effect.orDie);
+                }
+                return;
+              }
+
+              const next = nextRungUp(current.ownerRung);
+              if (next !== null) {
+                yield* performEscalate(
+                  current.id,
+                  next,
+                  `${current.owner} went idle twice without replying to turn ${current.turnCount}.`,
+                  {
+                    request: `idle-timeout:${current.id}:t${current.turnCount}:h${current.hopCount}`,
+                    actor: HOST_ACTOR,
+                  },
+                  { allowFallback: true },
+                ).pipe(Effect.ignore);
+                return;
+              }
+
+              const timedOutAt = yield* nowIso;
+              yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const outSeq = yield* nextSeq;
+                    yield* sql`
+                      UPDATE collie_threads
+                      SET status = ${"timed_out"},
+                          delivery_state = ${"timed_out"},
+                          owner_agent = ${null},
+                          waiting_run = ${null},
+                          waiting_agent = ${null},
+                          last_seq = ${outSeq},
+                          updated_at = ${timedOutAt}
+                      WHERE id = ${current.id}
+                    `;
+                  }),
+                )
+                .pipe(Effect.orDie);
+              if (current.waitingRun !== null) {
+                yield* syncWaitControl(current.waitingRun, current.waitingAgent);
+              }
+              const key = waiterKey(current.id, current.turnCount);
+              const inlineWaiter = (yield* Ref.get(waiters)).get(key);
+              if (inlineWaiter !== undefined) {
+                yield* Deferred.succeed(inlineWaiter, { _tag: "timed_out" });
+              } else {
+                const wakeRun = current.waitingRun ?? current.requester.run;
+                const wakeAgent = current.waitingAgent ?? current.requester.agent;
+                if (wakeRun !== null) {
+                  const target =
+                    wakeAgent !== null ? `run:${wakeRun}:${wakeAgent}` : `run:${wakeRun}`;
+                  yield* deliverer
+                    .deliver({
+                      target,
+                      text: timeoutPrompt(current),
+                      request: `timeout-wake:${current.id}:t${current.turnCount}`,
+                      actor: HOST_ACTOR,
+                      thread: current.id,
+                      task: current.task,
+                      project: current.project,
+                    })
+                    .pipe(Effect.ignore);
+                }
+              }
+            }),
+          );
+        }
       });
 
       const threads = Effect.fn("Collaboration.threads")(function* (input: ThreadsInput) {
@@ -773,6 +1425,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
           if (input.thread !== undefined) {
             return yield* sql<RawThreadRow>`
                 SELECT id, task, project, subject, status, delivery_state, owner,
+                       owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
                        waiting_run, waiting_agent, turn_count, hop_count, last_seq,
                        created_at, updated_at
@@ -784,6 +1437,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
           if (input.task !== undefined && statuses.length === 1) {
             return yield* sql<RawThreadRow>`
                 SELECT id, task, project, subject, status, delivery_state, owner,
+                       owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
                        waiting_run, waiting_agent, turn_count, hop_count, last_seq,
                        created_at, updated_at
@@ -796,6 +1450,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
           if (input.project !== undefined && statuses.length === 1) {
             return yield* sql<RawThreadRow>`
                 SELECT id, task, project, subject, status, delivery_state, owner,
+                       owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
                        waiting_run, waiting_agent, turn_count, hop_count, last_seq,
                        created_at, updated_at
@@ -814,6 +1469,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
           ) {
             return yield* sql<RawThreadRow>`
                 SELECT id, task, project, subject, status, delivery_state, owner,
+                       owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
                        waiting_run, waiting_agent, turn_count, hop_count, last_seq,
                        created_at, updated_at
@@ -831,6 +1487,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
           ) {
             return yield* sql<RawThreadRow>`
                 SELECT id, task, project, subject, status, delivery_state, owner,
+                       owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
                        waiting_run, waiting_agent, turn_count, hop_count, last_seq,
                        created_at, updated_at
@@ -858,6 +1515,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
           }
           return yield* sql<RawThreadRow>`
               SELECT id, task, project, subject, status, delivery_state, owner,
+                     owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                      requester_origin, requester_name, requester_run, requester_agent,
                      waiting_run, waiting_agent, turn_count, hop_count, last_seq,
                      created_at, updated_at
@@ -913,6 +1571,6 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
 
       const events = Stream.fromPubSub(bus);
 
-      return Collaboration.of({ ask, reply, threads, events });
+      return Collaboration.of({ ask, reply, escalate, threads, onAgentIdle, events });
     }),
   );

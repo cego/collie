@@ -87,6 +87,8 @@ import type {
   AskInput,
   AskResult,
   CollaborationError,
+  EscalateInput,
+  EscalateResult,
   ReplyInput,
   ReplyResult,
   ThreadsInput,
@@ -222,6 +224,16 @@ const refused: (cause: HostFailure) => Failure = (cause) => {
       return err("invalid_state", cause.reason, { target: cause.target });
     case "ThreadConflict":
       return err("invalid_state", cause.reason, { thread: cause.thread });
+    case "ThreadCrossProject":
+      return err("invalid_input", cause.reason, {
+        fromProject: cause.fromProject,
+        targetProject: cause.targetProject,
+        target: cause.target,
+      });
+    case "ThreadTargetSettled":
+      return err("invalid_state", cause.reason, { target: cause.target, status: cause.status });
+    case "ThreadGrantLocked":
+      return err("invalid_input", cause.reason, { grant: cause.grant, target: cause.target });
     case "HostVersionMismatch":
       return err("operation_failed", cause.restart, { host: cause.host, pid: cause.pid });
     case "HostUnavailable":
@@ -1882,6 +1894,15 @@ export const replyThread: (
   env,
   { door, ...payload },
 ) => asks(env, (client) => client.threadReply(payload), door);
+
+export const escalateThread: (
+  env: PluginEnv,
+  options: EscalateInput & { readonly door: Door; readonly request: string },
+) => Effect.Effect<
+  { readonly ok: true; readonly value: EscalateResult } | Failure,
+  never,
+  Client
+> = (env, { door, ...payload }) => asks(env, (client) => client.threadEscalate(payload), door);
 
 export const listThreads: (
   env: PluginEnv,

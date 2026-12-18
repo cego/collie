@@ -2,13 +2,20 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, Option, Result, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { AskInput, ReplyInput, ThreadsInput, formatThreadsHuman } from "../collaboration-model";
-import { askThread, listThreads, replyThread } from "../lifecycle";
+import {
+  AskInput,
+  EscalateInput,
+  ReplyInput,
+  ThreadsInput,
+  formatThreadsHuman,
+} from "../collaboration-model";
+import { askThread, escalateThread, listThreads, replyThread } from "../lifecycle";
 import { err, newRequestId } from "../operations";
 import { answering, cliDoor, requestIdFlag } from "./shared";
 
 const decodeAsk = Schema.decodeUnknownResult(AskInput);
 const decodeReply = Schema.decodeUnknownResult(ReplyInput);
+const decodeEscalate = Schema.decodeUnknownResult(EscalateInput);
 const decodeThreads = Schema.decodeUnknownResult(ThreadsInput);
 
 export const ask = Command.make(
@@ -36,13 +43,17 @@ export const ask = Command.make(
       Flag.withDescription("Project id this Thread belongs to"),
       Flag.optional,
     ),
+    grant: Flag.String("grant").pipe(
+      Flag.withDescription("Optional grant kind being requested"),
+      Flag.optional,
+    ),
     waitSeconds: Flag.Int("wait-seconds").pipe(
       Flag.withDescription("Bounded inline wait window in seconds (0-120)"),
       Flag.optional,
     ),
     requestId: requestIdFlag,
   },
-  ({ to, question, thread, subject, task, project, waitSeconds, requestId }) =>
+  ({ to, question, thread, subject, task, project, grant, waitSeconds, requestId }) =>
     answering((env) =>
       Effect.gen(function* () {
         const candidate = {
@@ -52,6 +63,7 @@ export const ask = Command.make(
           ...(Option.isSome(subject) && { subject: subject.value }),
           ...(Option.isSome(task) && { task: task.value }),
           ...(Option.isSome(project) && { project: project.value }),
+          ...(Option.isSome(grant) && { grant: grant.value }),
           ...(Option.isSome(waitSeconds) && { waitSeconds: waitSeconds.value }),
         };
         const decoded = decodeAsk(candidate);
@@ -109,6 +121,44 @@ export const reply = Command.make(
       }),
     ),
 ).pipe(Command.withDescription("Answer an open Collaboration Thread"));
+
+export const escalate = Command.make(
+  "escalate",
+  {
+    thread: Argument.String("thread").pipe(Argument.withDescription("The Thread id to escalate")),
+    to: Argument.String("to").pipe(
+      Argument.withDescription("Authority rung to escalate to: task, pm, or human"),
+    ),
+    reason: Argument.String("reason").pipe(
+      Argument.withDescription("Why this Thread is being escalated"),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ thread, to, reason, requestId }) =>
+    answering((env) =>
+      Effect.gen(function* () {
+        const decoded = decodeEscalate({ thread, to, reason });
+        if (Result.isFailure(decoded)) {
+          return err("invalid_input", decoded.failure.message);
+        }
+        const request = Option.isSome(requestId) ? requestId.value : yield* newRequestId();
+        const res = yield* escalateThread(env, {
+          ...decoded.success,
+          door: yield* cliDoor(env),
+          request,
+        });
+        if (!res.ok) {
+          return res;
+        }
+        const data = res.value;
+        return {
+          ok: true as const,
+          data,
+          human: `${data.thread} escalated to ${data.owner} (hop ${data.hopCount}, seq ${data.seq})${data.decision === null ? "" : `; decision ${data.decision}`}.`,
+        };
+      }),
+    ),
+).pipe(Command.withDescription("Escalate an open Collaboration Thread up the authority ladder"));
 
 export const threads = Command.make(
   "threads",

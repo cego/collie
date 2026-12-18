@@ -4452,30 +4452,46 @@ See [Inspecting a Run's material](artefacts.md) for native presentation and trac
 
 ## Collaboration Threads
 
-`collie ask`, `collie reply`, and `collie threads` run agent-to-agent and human-to-agent
-questions through host-owned Collaboration Threads in `host.db`. The same operations are
-exposed over MCP as `collie_ask`, `collie_reply`, and `collie_threads`.
+`collie ask`, `collie reply`, `collie escalate`, and `collie threads` run agent-to-agent and
+human-to-agent questions through host-owned Collaboration Threads in `host.db`. The same
+operations are exposed over MCP as `collie_ask`, `collie_reply`, `collie_escalate`, and
+`collie_threads`.
 
 ```sh
-collie ask run:<id> "Which branch owns this migration?" --wait-seconds 60 --request-id ask-1
+collie ask task "Which migration owns this table?" --wait-seconds 60 --request-id ask-1
+collie ask pm "Should we split this PR?" --request-id ask-pm
+collie ask human "Approve production cutover?" --request-id ask-human
 collie ask run:<id> "Follow-up question" --thread thread-<id> --request-id ask-2
 collie reply thread-<id> "Migration 68 on main." --request-id reply-1
-collie threads --task <task> --status open --status waiting --last-seq 0 --limit 50
+collie escalate thread-<id> pm "Needs project-wide decision" --request-id esc-1
+collie threads --task <task> --status open,waiting --last-seq 0 --limit 50
 ```
 
-`collie ask` opens a Thread (or appends a turn when `--thread` is given), delivers the
-question to `run:<id>`, `run:<id>:<agent>`, or `agent:<name>`, and waits up to
-`--wait-seconds` (default 60, capped at 120; `COLLIE_ASK_WAIT` overrides the default). If a
-reply lands within the window, `ask` returns `{ status: "answered", thread, seq, turn, reply }`.
-If the window elapses first, `ask` returns `{ status: "waiting", thread, seq, turn, waitingOn }`
-and records a `waiting_on_thread` control on the asking agent, pausing Output-missing
-reminders and the idle timeout clock until a reply wakes it via Delivery. When the target
-cannot be reached, `ask` fails immediately without waiting. Reusing `--request-id` returns
-the original Thread without creating a duplicate or re-delivering the question.
+`collie ask` opens a Thread (or appends a turn when `--thread` is given) and resolves logical
+targets on the host: `task` routes to a live Task chat, else a live Planner Run in lineage,
+else reopens a previously existing Task chat, else falls back to `pm` (or `human` if Unsorted);
+`pm` wakes or starts the Project Manager urgently (bypassing quiet hours and periodic check-ins,
+respecting only explicit `paused`, and falling back to `human` for Unsorted Tasks); `human`
+immediately creates a standard Collie Decision linked to the Thread; and peer targets
+(`run:<id>`, `run:<id>:<agent>`, `agent:<name>`) enforce same-Project boundaries and fail
+cleanly when the target Run has already settled. Inquiries block inline up to `--wait-seconds`
+(default 60, capped at 120; `COLLIE_ASK_WAIT` overrides the default); if still unanswered or
+routed to `human`, `ask` returns `{ status: "waiting", thread, seq, turn, waitingOn }` and
+records a `waiting_on_thread` control on the asking agent, pausing Output-missing reminders and
+idle timeout clocks until a reply wakes it via Delivery. Hard guardrails cap Threads at 6 turns
+and 2 hops (auto-escalating breaches to `human` with full Thread context) and keep locked
+human-only grants (`merge_default`, `release`, `stage`) restricted to human approval.
 
-`collie reply` settles an `open` or `waiting` Thread turn, clears `waiting_on_thread`, and
-wakes the asking agent inline or via Delivery. Replying to a Thread with no open turn under a
-new `--request-id` fails with a conflict error.
+`collie reply` settles an `open`, `waiting`, or `escalated` Thread turn, clears
+`waiting_on_thread`, and wakes the asking agent inline or via Delivery. Answering a `thread:*`
+Collie Decision via `collie run answer` settles its linked Thread the same way.
+
+`collie escalate` transfers an open Thread up the authority ladder (`task` → `pm` → `human`),
+increments its hop count, and opens a standard Collie Decision when escalated to `human`. When
+a recipient agent goes `idle` while owning an unanswered `delivered` Thread without replying or
+escalating, the host sends one automatic reply reminder naming the Thread id; going `idle` a
+second time times out the turn and escalates one rung up (`task` → `pm` → `human`, or
+`timed_out` for peers).
 
 `collie threads` lists Threads filtered by `--thread`, `--task`, `--project`, `--run`, or
 `--status`, with incremental `--last-seq` (`last_seq > lastSeq` and `seq > lastSeq`) delta

@@ -4,6 +4,8 @@ import {
   AskInput,
   AskResult,
   CollaborationError,
+  EscalateInput,
+  EscalateResult,
   ReplyInput,
   ReplyResult,
   ThreadsInput,
@@ -2631,6 +2633,11 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("threadReply", {
     payload: { ...ReplyInput.fields, request: Schema.String },
     success: ReplyResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
+  Rpc.make("threadEscalate", {
+    payload: { ...EscalateInput.fields, request: Schema.String },
+    success: EscalateResult,
     error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
   }),
   Rpc.make("threadList", {
