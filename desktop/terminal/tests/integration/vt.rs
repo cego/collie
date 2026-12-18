@@ -153,12 +153,29 @@ fn vt_lifecycle_writes_resizes_renders_and_drops_cleanly() {
     for _ in 0..32 {
         let mut vt = Vt::new(20, 4, &GHOSTTY);
         vt.write(b"hello\r\nworld");
+        assert_eq!(vt.frame().rows.len(), 4);
+
         vt.resize(40, 10, 8, 16);
         let frame = vt.frame();
+        assert_eq!((vt.cols, vt.rows), (40, 10));
+        assert_eq!(frame.rows.len(), 10);
+        assert!(frame.rows.iter().all(|row| row.len() == 40));
         assert_eq!(frame.line(0), "hello");
         assert_eq!(frame.line(1), "world");
+
+        vt.write(b"\x1b[18t");
+        assert_eq!(vt.take_replies(), b"\x1b[8;10;40t");
+        vt.write(b"\x1b[16t");
+        assert_eq!(vt.take_replies(), b"\x1b[6;16;8t");
+
+        vt.write(b"\x1b[3;1H");
+        vt.frame();
         vt.write(b"\x1b[?2026h");
-        assert_eq!(vt.frame().line(0), "hello");
+        vt.write(b"held");
+        let held = vt.frame();
+        assert_eq!(held.line(2), "");
+        vt.write(b"\x1b[?2026l");
+        assert_eq!(vt.frame().line(2), "held");
         drop(vt);
     }
 }

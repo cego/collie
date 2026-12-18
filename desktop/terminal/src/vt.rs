@@ -140,6 +140,31 @@ struct Shared {
 
 const REPLY_CAP: usize = 64 * 1024;
 
+#[cfg(test)]
+mod teardown_log {
+    use std::cell::RefCell;
+
+    std::thread_local! {
+        static EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(event: &'static str) {
+        EVENTS.with(|events| events.borrow_mut().push(event));
+    }
+
+    pub(super) fn take() -> Vec<&'static str> {
+        EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()))
+    }
+}
+
+#[cfg(test)]
+fn record_teardown(event: &'static str) {
+    teardown_log::record(event);
+}
+
+#[cfg(not(test))]
+fn record_teardown(_event: &'static str) {}
+
 fn ok(r: GhosttyResult, what: &str) {
     assert!(r == GHOSTTY_SUCCESS, "{what} failed: {r}");
 }
@@ -1102,25 +1127,29 @@ impl Vt {
 impl Drop for Vt {
     fn drop(&mut self) {
         unsafe {
-            ghostty_terminal_set(
-                self.term,
-                GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
-                std::ptr::null(),
-            );
-            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SIZE, std::ptr::null());
-            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_WRITE_PTY, std::ptr::null());
-            ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_USERDATA, std::ptr::null());
+            for (option, event) in [
+                (GHOSTTY_TERMINAL_OPT_RENDER_HOLD, "clear_render_hold"),
+                (GHOSTTY_TERMINAL_OPT_SIZE, "clear_size"),
+                (GHOSTTY_TERMINAL_OPT_WRITE_PTY, "clear_write_pty"),
+                (GHOSTTY_TERMINAL_OPT_USERDATA, "clear_userdata"),
+            ] {
+                ghostty_terminal_set(self.term, option, std::ptr::null());
+                record_teardown(event);
+            }
             ghostty_terminal_free(self.term);
+            record_teardown("free_terminal");
             let shared = self.shared.as_ptr();
             let state = (*shared).state;
             ghostty_render_state_row_cells_free(self.cells);
             ghostty_render_state_row_iterator_free(self.rows_it);
             ghostty_render_state_free(state);
+            record_teardown("free_render_state");
             ghostty_mouse_event_free(self.mouse_event);
             ghostty_mouse_encoder_free(self.mouse);
             ghostty_key_event_free(self.key_event);
             ghostty_key_encoder_free(self.keys);
             drop(Box::from_raw(shared));
+            record_teardown("free_shared");
         }
     }
 }
@@ -1155,6 +1184,25 @@ mod tests {
             });
             assert_eq!(text, None);
         }
+    }
+
+    #[test]
+    fn dropping_vt_clears_callbacks_frees_terminal_then_render_state_and_shared() {
+        teardown_log::take();
+        let vt = Vt::new(8, 3, &crate::config::GHOSTTY);
+        drop(vt);
+        assert_eq!(
+            teardown_log::take(),
+            vec![
+                "clear_render_hold",
+                "clear_size",
+                "clear_write_pty",
+                "clear_userdata",
+                "free_terminal",
+                "free_render_state",
+                "free_shared",
+            ]
+        );
     }
 
     #[test]
