@@ -103,7 +103,7 @@ export interface Recorded {
   readonly metrics: ReadonlyArray<Metric>;
 }
 
-const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)(?!\w)/gi;
+const CLOSES = /\b(?:close[sd]|fixe[sd]|resolve[sd])\s+#(\d+)(?!\w)/gi;
 
 export const goalIn = (input: RunView["input"]) => {
   const value = input.goal;

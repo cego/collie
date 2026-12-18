@@ -591,35 +591,43 @@ export const sweep = <E = never, R = never>(
         const retried = new Set(Arr.map(judged.retry ?? [], (item) => item.target));
         keep.push(...Arr.filter(judged.keep, (one) => !retried.has(one.target)));
         const todo = [...judged.remove, ...(judged.retry ?? [])];
-        const outcomes =
-          sweeper.removeBatch !== undefined && todo.length > 0
-            ? yield* sweeper.removeBatch(todo)
-            : yield* Effect.forEach(todo, (item) => sweeper.remove(item));
-        for (let at = 0; at < todo.length; at += 1) {
-          const item = todo[at]!;
-          const outcome = outcomes[at] ?? { kept: "already gone" };
-          if ("kept" in outcome) {
-            keep.push({
-              kind: item.kind,
-              target: item.target,
-              reason: outcome.kept,
-            });
-            continue;
+        const recordOutcome = (
+          item: CleanupItem,
+          outcome: { freed: number; archive?: string } | { kept: string },
+        ) =>
+          Effect.gen(function* () {
+            if ("kept" in outcome) {
+              keep.push({
+                kind: item.kind,
+                target: item.target,
+                reason: outcome.kept,
+              });
+              return;
+            }
+            if (DB_SWEEPER_KINDS.has(item.kind)) {
+              freedDbRows = true;
+            }
+            const reason =
+              outcome.archive !== undefined && !pipe(item.reason, Str.includes(outcome.archive))
+                ? `${item.reason} (archived to ${outcome.archive})`
+                : item.reason;
+            const gone = { ...item, bytes: outcome.freed, reason };
+            removed.push(gone);
+            const entry: typeof JournalLine.Type =
+              outcome.archive === undefined
+                ? { at: yield* nowIso, by, ...gone }
+                : { at: yield* nowIso, by, ...gone, archive: outcome.archive };
+            yield* appendJournal(journal, JournalJson, entry).pipe(Effect.ignore);
+          });
+        if (sweeper.removeBatch !== undefined && todo.length > 0) {
+          const outcomes = yield* sweeper.removeBatch(todo);
+          for (let at = 0; at < todo.length; at += 1) {
+            yield* recordOutcome(todo[at]!, outcomes[at] ?? { kept: "already gone" });
           }
-          if (DB_SWEEPER_KINDS.has(item.kind)) {
-            freedDbRows = true;
+        } else {
+          for (const item of todo) {
+            yield* recordOutcome(item, yield* sweeper.remove(item));
           }
-          const reason =
-            outcome.archive !== undefined && !pipe(item.reason, Str.includes(outcome.archive))
-              ? `${item.reason} (archived to ${outcome.archive})`
-              : item.reason;
-          const gone = { ...item, bytes: outcome.freed, reason };
-          removed.push(gone);
-          const entry: typeof JournalLine.Type =
-            outcome.archive === undefined
-              ? { at: yield* nowIso, by, ...gone }
-              : { at: yield* nowIso, by, ...gone, archive: outcome.archive };
-          yield* appendJournal(journal, JournalJson, entry).pipe(Effect.ignore);
         }
       }
       if (freedDbRows) {
