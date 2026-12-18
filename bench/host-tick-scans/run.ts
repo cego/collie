@@ -79,11 +79,11 @@ const SEEN_ONLY_SETTLED_COUNT = 8;
 const UNDISPOSED_SETTLED_COUNT =
   SETTLED_RUN_COUNT - DISPOSED_SETTLED_COUNT - SEEN_ONLY_SETTLED_COUNT;
 const METRICS_PER_RUN = 8;
-const LISTING_ROUNDS = 8;
-const JOIN_ROUNDS = 20;
-const NEWS_ROUNDS = 20;
-const RECOVERY_ROUNDS = 20;
-const HEAL_ROUNDS = 20;
+const LISTING_ROUNDS = 16;
+const JOIN_ROUNDS = 60;
+const NEWS_ROUNDS = 80;
+const RECOVERY_ROUNDS = 80;
+const HEAL_ROUNDS = 80;
 const INSTALLATION = "bench-install";
 const BASE_AT = "2026-09-14T10:00:00.000Z";
 const EXPIRES_AT = "2099-09-14T10:00:00.000Z";
@@ -184,17 +184,28 @@ const makeNewsView = (taskId: string, runId: string) => {
   const returned: TaskView = {
     id: taskId,
     name: taskId,
-    workflow: "implement",
-    state: "running",
-    runs: [],
-    run: runId,
-    cwd: "/work",
-    branch: null,
+    project: "proj",
+    state: "active",
+    steps: [],
+    sentence: "",
+    age: "0m",
+    drift: null,
+    held: null,
+    heldBy: null,
+    decision: null,
+    agents: [],
+    children: [],
     mr: null,
-    held: false,
+    branch: null,
+    disposition: null,
     landed: false,
-    ended: false,
-    created: BASE_AT,
+    ended: null,
+    mrState: null,
+    planReady: false,
+    offer: null,
+    run: runId,
+    runs: [runId],
+    at: NOW_MS,
   };
   return returned;
 };
@@ -246,10 +257,16 @@ const result = await runtime.runPromise(
       const userDir = `${root}/user`;
       const workDir = `${root}/work`;
       const projectsRoot = `${root}/projects-root`;
+      const procDir = `${root}/proc`;
       yield* fs.makeDirectory(stateDir, { recursive: true });
       yield* fs.makeDirectory(userDir, { recursive: true });
       yield* fs.makeDirectory(workDir, { recursive: true });
       yield* fs.makeDirectory(projectsRoot, { recursive: true });
+      yield* fs.makeDirectory(procDir, { recursive: true });
+      yield* fs.writeFileString(
+        `${procDir}/meminfo`,
+        "MemTotal:       67108864 kB\nMemAvailable:   50000000 kB\n",
+      );
       yield* fs.writeFileString(`${stateDir}/installation`, `${INSTALLATION}\n`);
       yield* writeConfigValue(userDir, "projects.root", projectsRoot);
       yield* writeConfigValue(userDir, "proactive", true);
@@ -292,6 +309,7 @@ const result = await runtime.runPromise(
         COLLIE_STATE_DIR: stateDir,
         COLLIE_USER_DIR: userDir,
         COLLIE_CWD: workDir,
+        COLLIE_PROC: procDir,
         HC_SOCKET: coreSocket,
       });
       const herdr = new Herdr(env);
@@ -299,6 +317,7 @@ const result = await runtime.runPromise(
         COLLIE_STATE_DIR: stateDir,
         COLLIE_USER_DIR: userDir,
         COLLIE_CWD: workDir,
+        COLLIE_PROC: procDir,
         HC_SOCKET: `${root}/none.sock`,
       });
       const tickHerdr = new Herdr(tickEnv);
@@ -877,11 +896,13 @@ const result = await runtime.runPromise(
         const newsArtefacts: typeof baseArtefacts = {
           ...baseArtefacts,
           pass: () =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               newsSeen += 1;
               if (newsSeen > NEWS_ROUNDS) {
                 Deferred.doneUnsafe(newsDone, Exit.void);
+                return Effect.never;
               }
+              return Effect.void;
             }),
         };
         const newsFiber = yield* Effect.forkChild(
