@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { appWindow } from "../browser";
+import { Effect, FileSystem } from "effect";
+import { appWindow, appWindowFor } from "../browser";
 
 const URL_ = "https://claude.ai/artifact/1";
 
@@ -77,4 +78,22 @@ test("spaces around an entry's equals sign are allowed", () => {
     "chromium",
     `--app=${URL_}`,
   ]);
+});
+
+test("appWindowFor short-circuits to null before probing the browser for disallowed URLs", () => {
+  const fs = FileSystem.layerNoop({
+    readFileString: () =>
+      Effect.die("appWindowFor must not read desktop entries for disallowed URLs"),
+  });
+  for (const url of [
+    "file:///etc/passwd",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+    " https://example.test/",
+    "https://example.test/ ",
+    "http:/etc/passwd",
+    "",
+  ]) {
+    expect(Effect.runSync(appWindowFor(url).pipe(Effect.provide(fs)))).toBeNull();
+  }
 });

@@ -109,10 +109,14 @@ pub struct Link {
 
 /// Whether `url` names a web link: the only schemes a terminal may open.
 pub fn is_web_url(url: &str) -> bool {
-    ["http://", "https://"].iter().any(|scheme| {
-        url.get(..scheme.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
-    })
+    let Some(tail) = ["http://", "https://"].iter().find_map(|scheme| {
+        let head = url.get(..scheme.len())?;
+        head.eq_ignore_ascii_case(scheme)
+            .then(|| &url[scheme.len()..])
+    }) else {
+        return false;
+    };
+    !tail.is_empty() && !tail.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// The web links in a drawn line, by the one-based columns they span.

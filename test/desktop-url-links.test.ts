@@ -257,6 +257,11 @@ test("openLink rejects file URLs outside the evidence directory, traversal and s
         expect(yield* links.openLink(url)).toBe(false);
       }
       expect(calls.spawns).toEqual([]);
+      const canonicalInside = yield* fs.realPath(inside);
+      expect(yield* links.openLink(`file://${encodeURI(inside)}`)).toBe(true);
+      expect(calls.spawns).toEqual([
+        { argv: ["xdg-open", `file://${encodeURI(canonicalInside)}`], detached: false },
+      ]);
     }),
   ));
 

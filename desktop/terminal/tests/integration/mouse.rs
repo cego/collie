@@ -247,8 +247,13 @@ fn osc_8_links_with_disallowed_schemes_are_neither_hovered_nor_opened() {
     for url in [
         "file:///tmp/evidence.html",
         "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
         "smb://server/share",
         "custom://open",
+        "http://",
+        "https://",
+        "http://example.test/ with space",
+        " https://example.test/",
     ] {
         let mut s = session(format!("\x1b]8;;{url}\x1b\\link\x1b]8;;\x1b\\").as_bytes());
         let (x, y) = at(1, 0);

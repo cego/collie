@@ -39,7 +39,7 @@ const privateRoot = (root: string) =>
       return null;
     }
     return canonical.value;
-  }).pipe(Effect.orElseSucceed(() => null));
+  });
 
 const evidenceFile = (url: string, root: string | undefined) =>
   Effect.gen(function* () {
@@ -77,7 +77,7 @@ const evidenceFile = (url: string, root: string | undefined) =>
       return null;
     }
     return canonicalFile.value;
-  }).pipe(Effect.orElseSucceed(() => null));
+  });
 
 export const linkHandlers = (deps: LinkDeps) => {
   const launch = (argv: ReadonlyArray<string>, detached: boolean) =>
@@ -110,7 +110,7 @@ export const linkHandlers = (deps: LinkDeps) => {
     Effect.gen(function* () {
       const web = webUrl(url);
       if (web !== null) {
-        const command = yield* deps.appWindow(web).pipe(Effect.orElseSucceed(() => null));
+        const command = yield* deps.appWindow(web);
         if (command !== null && command.length > 0) {
           const opened = yield* launch(command, true);
           if (opened) {

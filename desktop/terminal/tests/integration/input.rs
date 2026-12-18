@@ -2,7 +2,7 @@
 
 use collie_desktop_protocol::generated::At;
 use collie_desktop_terminal::input::{
-    Key, KeyAction, Link, is_mouse_report, key_action, links_in, pane_line, pane_where,
+    Key, KeyAction, Link, is_mouse_report, is_web_url, key_action, links_in, pane_line, pane_where,
 };
 
 fn key(pressed: &str, ctrl: bool, meta: bool, shift: bool) -> Key {
@@ -86,6 +86,34 @@ fn a_lines_web_links_are_found_by_the_columns_they_span() {
         ]
     );
     assert_eq!(links_in("no link, file:///etc/passwd"), vec![]);
+}
+
+#[test]
+fn is_web_url_requires_a_non_empty_tail_without_whitespace_or_controls() {
+    for valid in [
+        "http://example.test/",
+        "https://example.test/a?b=c#d",
+        "HTTPS://Example.TEST/path",
+    ] {
+        assert!(is_web_url(valid), "expected valid: {valid:?}");
+    }
+    for invalid in [
+        "http://",
+        "https://",
+        "HTTP://",
+        " http://example.test/",
+        "http://example.test/ ",
+        "http://example.test/ path",
+        "https://example.test/\tpath",
+        "https://example.test/\n",
+        "https://example.test/\0",
+        "https://example.test/\x7f",
+        "data:text/html,<script>alert(1)</script>",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+    ] {
+        assert!(!is_web_url(invalid), "expected invalid: {invalid:?}");
+    }
 }
 
 fn pane(session: Option<&str>, workspace: &str, tab: Option<&str>) -> At {
