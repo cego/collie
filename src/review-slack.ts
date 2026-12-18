@@ -5,6 +5,7 @@ import { mrId, mrTarget, readMrRef } from "./board-model";
 import type { MrRef } from "./board-model";
 import type { slackApi } from "./slack";
 import { slackMessageRef } from "./slack";
+import { isSlackAuthFailure, SLACK_FIX } from "./slack-credentials";
 import { epochMs } from "./time";
 
 const Correlation = Schema.Union([
@@ -65,6 +66,7 @@ export const reconcileReviewSlack = (options: {
   readonly permalink?: string;
   readonly wanted: ReadonlyArray<string>;
   readonly api: Effect.Effect<ReturnType<typeof slackApi>, string, FileSystem.FileSystem>;
+  readonly onConnectionFailure?: (reason: string) => Effect.Effect<void>;
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -85,10 +87,16 @@ export const reconcileReviewSlack = (options: {
         Arr.map(reactions, (one) => `:${one}:`),
         " ",
       );
-    const lacking = (missing: ReadonlyArray<string>, reason: string) => {
-      const said = `Slack missing ${named(missing)}: ${reason}; sign in again in Desktop Settings › Connections`;
-      return { said, trouble: said };
-    };
+    const fixPhrase = `${Str.toLowerCase(Str.slice(0, 1)(SLACK_FIX))}${Str.slice(1)(SLACK_FIX)}`;
+    const lacking = (missing: ReadonlyArray<string>, reason: string) =>
+      Effect.gen(function* () {
+        const auth = isSlackAuthFailure(reason);
+        if (auth && options.onConnectionFailure !== undefined) {
+          yield* options.onConnectionFailure(reason).pipe(Effect.ignore);
+        }
+        const said = `Slack missing ${named(missing)}: ${reason}; ${fixPhrase}`;
+        return { said, trouble: auth ? undefined : said };
+      });
     const outcome = yield* Effect.gen(function* () {
       const api = yield* options.api;
       if (state.message === undefined) {
@@ -146,9 +154,9 @@ export const reconcileReviewSlack = (options: {
       }
       return yield* api.reconcile(state.message.channel, state.message.ts, state.wanted).pipe(
         Effect.as({ said: `Slack: ${named(state.wanted)}`, trouble: undefined }),
-        Effect.catch(({ missing, reason }) => Effect.succeed(lacking(missing, reason))),
+        Effect.catch(({ missing, reason }) => lacking(missing, reason)),
       );
-    }).pipe(Effect.catch((reason) => Effect.succeed(lacking(state.wanted, reason))));
+    }).pipe(Effect.catch((reason) => lacking(state.wanted, reason)));
     state.trouble = outcome.trouble;
     yield* keep();
     return outcome.said;

@@ -25,6 +25,11 @@ export const SLACK_FIX = "Sign in again to Slack in Desktop Settings › Connect
 const SIGN_IN = "Sign in to Slack in Desktop Settings › Connections";
 export const SLACK_BOT_RETIRED = "Collie no longer posts with a Slack bot token: sign in to Slack";
 
+const SLACK_AUTH_FAILURE_RE =
+  /token_expired|invalid_auth|not_authed|account_inactive|token_revoked|missing_scope|invalid_refresh_token|ekm_access_denied|org_login_required|HTTP 401|HTTP 403|Not signed in to Slack|no longer posts with a Slack bot token|Slack's sign-in file could not be read|lacks the token, user or team|token is a bot's|token belongs to|token is for team|Slack needs /i;
+
+export const isSlackAuthFailure = (reason: string) => SLACK_AUTH_FAILURE_RE.test(reason);
+
 const isTokenExpired = (reason: string) => Str.includes("token_expired")(reason);
 
 const verifyOwner = (

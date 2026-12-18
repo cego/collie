@@ -1067,7 +1067,12 @@ export const sideJobs = <E, R>(opts: {
         sweepEvery(env.stateDir, opts.sweepers),
         syncer(gitSync(opts.boards, opts.recover)),
         syncer(connectionSync(env, opts.slackPeers, opts.connectionHealth)),
-        syncer(connectionRefresh(env, { slackPeers: opts.slackPeers })),
+        syncer(
+          connectionRefresh(env, {
+            slackPeers: opts.slackPeers,
+            connectionHealth: opts.connectionHealth,
+          }),
+        ),
         ...(opts.connectionHealth !== undefined
           ? [
               syncer(

@@ -37,6 +37,13 @@ export type Answered<A> =
       readonly transient?: boolean;
     };
 
+export interface ForgeAuthFailure {
+  readonly forge: MrForge;
+  readonly host: string;
+  readonly reason: string;
+  readonly fix: string;
+}
+
 export interface Asked {
   attempts: number;
   limited: number;
@@ -92,6 +99,7 @@ interface Slot {
   provider: Promise<Provider> | null;
   token: string | null;
   expires: number | null;
+  hadToken: boolean;
 }
 
 // WARNING: the forge client's own reading of a refusal, restated here: a body names limits its headers cannot.
@@ -216,7 +224,12 @@ const refusedByLimit: (response: Response) => Promise<boolean> = (response) => {
     });
 };
 
-const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
+const make = (
+  run: Runner,
+  fetch: FetchLike | undefined,
+  base: string | null,
+  onAuthFailure?: (failure: ForgeAuthFailure) => Effect.Effect<void>,
+) =>
   Effect.sync(() => {
     let attempts = 0;
     const slots = new Map<string, Slot>();
@@ -239,10 +252,20 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
         provider: null,
         token: null,
         expires: null,
+        hadToken: false,
       };
       slots.set(key, slot);
       return slot;
     };
+    const reportAuthFailure = (login: ForgeLogin, reason: string) =>
+      onAuthFailure === undefined
+        ? Effect.void
+        : onAuthFailure({
+            forge: login.forge,
+            host: login.host,
+            reason,
+            fix: login.relogin,
+          }).pipe(Effect.ignore);
 
     const built = (login: ForgeLogin, slot: Slot, transport: FetchLike | undefined) =>
       library().then(({ github, gitlab }) => {
@@ -306,6 +329,7 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
           }
           slot.token = token;
           slot.expires = expires;
+          slot.hadToken = true;
           return token;
         }),
       );
@@ -367,6 +391,9 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
         const notReady = { ok: false, reason: login.notReady } as const;
         const first = yield* tokenOf(login, cwd, slot);
         if (first === null) {
+          if (slot.hadToken) {
+            yield* reportAuthFailure(login, login.notReady);
+          }
           return notReady;
         }
         const sent = yield* send(first);
@@ -375,15 +402,18 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
         }
         const second = yield* tokenOf(login, cwd, slot);
         if (second === null) {
+          yield* reportAuthFailure(login, login.notReady);
           return notReady;
         }
         const resent = yield* send(second);
         if (!resent.refused) {
           return resent.sent;
         }
+        const refusedReason = `${login.display} refused ${login.cli}'s login for ${login.host}: run ${login.relogin}`;
+        yield* reportAuthFailure(login, refusedReason);
         return {
           ok: false,
-          reason: `${login.display} refused ${login.cli}'s login for ${login.host}: run ${login.relogin}`,
+          reason: refusedReason,
           status: 401,
         } as const;
       });
@@ -529,18 +559,26 @@ export const pagesAs: <S extends Schema.Decoder<unknown>>(
 
 const PAGE = 100;
 
-export const forgeHttpLayer = Layer.effect(ForgeHttp)(
-  Effect.gen(function* () {
-    const spawner = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
-    const base = yield* Config.String("COLLIE_FORGE_API").pipe(
-      Config.withDefault(""),
-      Effect.orElseSucceed(() => ""),
-    );
-    const run: Runner = (cmd, args, cwd) =>
-      shell(cmd, args, cwd).pipe(Effect.provideContext(spawner));
-    return yield* make(run, undefined, base === "" ? null : base);
-  }),
-);
+export const forgeHttpLayerWith = (options?: {
+  readonly onAuthFailure?: (failure: ForgeAuthFailure) => Effect.Effect<void>;
+}) =>
+  Layer.effect(ForgeHttp)(
+    Effect.gen(function* () {
+      const spawner = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
+      const base = yield* Config.String("COLLIE_FORGE_API").pipe(
+        Config.withDefault(""),
+        Effect.orElseSucceed(() => ""),
+      );
+      const run: Runner = (cmd, args, cwd) =>
+        shell(cmd, args, cwd).pipe(Effect.provideContext(spawner));
+      return yield* make(run, undefined, base === "" ? null : base, options?.onAuthFailure);
+    }),
+  );
 
-export const forgeHttpTest = (run: Runner, fetch?: FetchLike) =>
-  Layer.effect(ForgeHttp)(make(run, fetch, null));
+export const forgeHttpLayer = forgeHttpLayerWith();
+
+export const forgeHttpTest = (
+  run: Runner,
+  fetch?: FetchLike,
+  onAuthFailure?: (failure: ForgeAuthFailure) => Effect.Effect<void>,
+) => Layer.effect(ForgeHttp)(make(run, fetch, null, onAuthFailure));

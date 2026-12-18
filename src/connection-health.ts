@@ -16,6 +16,7 @@ import type { Toasted } from "./board-model";
 import { CONNECTION_NAMES, ConnectionId } from "./connection-model";
 import type { ConnectionAlert, ConnectionReading } from "./connection-model";
 import { clearConnectionProbeCache, connectionsOnMachine } from "./connections";
+import { DOCKER_LOGIN_FIX } from "./connection-probes";
 import { loadDefaults } from "./config";
 import type { PluginEnv } from "./env";
 import type { Runner } from "./mr";
@@ -377,7 +378,26 @@ export const makeConnectionHealth = (options: MakeConnectionHealthOptions) =>
           const reading =
             options.probe === undefined
               ? fallback
-              : yield* options.probe(id).pipe(Effect.catchCause(() => Effect.succeed(fallback)));
+              : yield* options.probe(id).pipe(
+                  Effect.map((probed) => {
+                    if (probed.state === "ok") {
+                      return isTransientConnectionError(reason) ? probed : fallback;
+                    }
+                    if (
+                      reportOpts.fix !== undefined &&
+                      reportOpts.fix !== "" &&
+                      (probed.fix === "" || probed.fix === DOCKER_LOGIN_FIX)
+                    ) {
+                      return {
+                        state: probed.state,
+                        detail: redact(reason),
+                        fix: redact(reportOpts.fix),
+                      } satisfies ConnectionReading;
+                    }
+                    return probed;
+                  }),
+                  Effect.catchCause(() => Effect.succeed(fallback)),
+                );
           return yield* lock.withPermits(1)(
             observeUnlocked(
               id,

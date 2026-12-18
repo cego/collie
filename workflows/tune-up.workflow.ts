@@ -18,6 +18,7 @@ import {
   agentWork,
   ask,
   calibrationOf,
+  containerRegistryAuthError,
   contentOf,
   defineWorkflow,
   endsWithoutPatchOf,
@@ -1665,6 +1666,15 @@ export default defineWorkflow({
             for (const spec of owedLocally(yield* host.approved(runId))) {
               const ran = yield* host.verify({ runId, name: spec.name, cwd, pass: "gate" });
               if (ran.result !== "pass") {
+                const auth = containerRegistryAuthError(ran);
+                if (auth !== null) {
+                  const where = auth.registry === null ? "container registry" : auth.registry;
+                  const why = `Check ${spec.name} failed container registry authentication for ${where}: run ${auth.fix}, then resume ${runId}.`;
+                  yield* host.record(runId, why);
+                  yield* stepFailed(why);
+                  yield* host.parked(runId, why, "login-missing");
+                  return yield* Workflow.suspend(yield* WorkflowInstance);
+                }
                 failing.push(spec.name);
               }
             }

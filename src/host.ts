@@ -278,7 +278,7 @@ import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
 import { mrIdIn, projectHere, shell } from "./mr";
 import { takeUp } from "./take-up";
-import { ForgeHttp, forgeHttpLayer } from "./forge/http";
+import { ForgeHttp, forgeHttpLayerWith } from "./forge/http";
 import { forgeOf } from "./forge/forge";
 import { fetchRef, followDetail } from "./run-detail";
 import { buildMachineOwn, buildRunDetail } from "./views";
@@ -7557,6 +7557,11 @@ const own = (
       reading: Parameters<ConnectionHealthService["observe"]>[1],
       runId?: string,
     ) => connectionHealth.observe(id, reading, { source: "read", runId }).pipe(Effect.asVoid);
+    const onConnectionFailure = (
+      id: Parameters<ConnectionHealthService["reportFailure"]>[0],
+      reason: string,
+      opts?: Parameters<ConnectionHealthService["reportFailure"]>[2],
+    ) => connectionHealth.reportFailure(id, reason, opts).pipe(Effect.asVoid);
     // WARNING: scoped as Layer.launch is, so a stop ends the server before the rest of the host.
     return yield* Effect.scoped(
       Effect.gen(function* () {
@@ -7648,6 +7653,7 @@ const own = (
                       userDir: env.userDir,
                       slackPeers: slackPeerLookup,
                       onConnectionReading,
+                      onConnectionFailure,
                       toast: (title, body, sound, runId) =>
                         PubSub.publish(toasted, {
                           runId,
@@ -7740,7 +7746,12 @@ const own = (
                 ),
               ),
             ),
-            Layer.provide(forgeHttpLayer),
+            Layer.provide(
+              forgeHttpLayerWith({
+                onAuthFailure: (failure) =>
+                  onConnectionFailure(failure.forge, failure.reason, { fix: failure.fix }),
+              }),
+            ),
             Layer.provide(movedFactsLayer),
             Layer.tap(() => Effect.forkScoped(onceAnswering)),
           ),

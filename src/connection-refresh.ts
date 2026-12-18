@@ -2,10 +2,13 @@ import { Clock, Effect } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import type { PluginEnv } from "./env";
 import { clearConnectionProbeCache } from "./connections";
+import { isTransientConnectionError } from "./connection-health";
+import type { ConnectionHealthService } from "./connection-health";
 import { glabLoginOn } from "./forge/gitlab-checks";
 import { shell } from "./mr";
 import type { Runner } from "./mr";
 import type { SlackOAuth } from "./slack";
+import { SLACK_FIX } from "./slack-credentials";
 import {
   SLACK_FALLBACK_RENEW_BEFORE_MS,
   SLACK_RENEW_BEFORE_MS,
@@ -51,6 +54,7 @@ export interface ConnectionRefreshOptions {
   readonly oauth?: SlackOAuth;
   readonly renewBeforeMs?: number;
   readonly slackPeers?: SlackPeerSync;
+  readonly connectionHealth?: ConnectionHealthService;
 }
 
 export const connectionRefresh = (env: PluginEnv, options: ConnectionRefreshOptions = {}) => {
@@ -72,7 +76,19 @@ export const connectionRefresh = (env: PluginEnv, options: ConnectionRefreshOpti
       pushToPeers: options.slackPeers?.pushToPeers,
     }).pipe(
       Effect.catch((reason) =>
-        Effect.logWarning(`Slack token refresh failed: ${reason}`).pipe(Effect.as(null)),
+        Effect.gen(function* () {
+          yield* Effect.logWarning(`Slack token refresh failed: ${reason}`);
+          if (options.connectionHealth !== undefined && !isTransientConnectionError(reason)) {
+            yield* options.connectionHealth
+              .observe(
+                "slack",
+                { state: "broken", detail: reason, fix: SLACK_FIX },
+                { source: "caller" },
+              )
+              .pipe(Effect.ignore);
+          }
+          return null;
+        }),
       ),
     );
     if (refreshed !== null && (refreshed.renewed || refreshed.adopted)) {
