@@ -9,9 +9,10 @@ import * as Statement from "effect/sql/Statement";
 import { Deferred, Effect, Fiber, FileSystem, Layer, Schema, Stream } from "effect";
 import type { Path } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
+import { ARCHIVE } from "../src/archive";
 import { RunModel, runModelLayer } from "../src/run-model";
-import { Store, migrate, storeLayer } from "../src/store";
-import { TaskSchema } from "../src/task";
+import { RUNS, Store, migrate, storeLayer } from "../src/store";
+import { TaskSchema, Tasks, tasksLayer } from "../src/task";
 import { RunReport } from "../src/board-model";
 import { runEffect } from "./support/effect";
 import { isVersionProbe } from "./support/records";
@@ -1036,5 +1037,202 @@ test("hot-path SQLite indexes exist after store initialization", () =>
       const names = new Set(Arr.map(rows, (row) => row.name));
       expect(names.has("collie_run_facts_name")).toBe(true);
       expect(names.has("collie_narratives_run_ordinal")).toBe(true);
+    }),
+  ));
+
+test("Store.admit, Store.place, and Store.revive invalidate ARCHIVE reactively and revive cards inside the mutation transaction", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-store-archive-inval-" });
+      const reactivity = yield* Reactivity.make;
+      const reactivityLayer = Layer.succeed(Reactivity.Reactivity, reactivity);
+      const dbLayer = SqliteClient.layer({ filename: `${dir}/host.db` }).pipe(
+        Layer.provide(reactivityLayer),
+      );
+      const layer = Layer.mergeAll(storeLayer(), tasksLayer).pipe(
+        Layer.provide(reactivityLayer),
+        Layer.provideMerge(dbLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const store = yield* Store;
+        const tasks = yield* Tasks;
+        const sql = yield* SqlClient.SqlClient;
+
+        const makeTask = (id: string) =>
+          tasks.put({
+            id,
+            workspace: null,
+            label: id,
+            cwd: "/work/thing",
+            herd: null,
+            created_at: "2026-12-15T12:00:00.000Z",
+          });
+
+        yield* makeTask("task-admit");
+        yield* makeTask("task-place");
+        yield* makeTask("task-revive");
+
+        yield* store.admit(admission("req-admit-0", "r-admit-0", {}, { task: "task-admit" }));
+        yield* store.admit(admission("req-place-0", "r-place-0", {}, { task: "task-place" }));
+        yield* store.admit(admission("req-revive-0", "r-revive-0", {}, { task: "task-revive" }));
+
+        for (const id of ["task-admit", "task-place", "task-revive"]) {
+          yield* sql`
+            INSERT INTO collie_archive (task, archived_at, moved)
+            VALUES (${id}, 1000, 1)
+            ON CONFLICT (task) DO UPDATE SET archived_at = 1000
+          `;
+        }
+        yield* reactivity.invalidate(ARCHIVE);
+
+        expect(yield* tasks.listLive).toEqual([]);
+        expect(yield* store.runs).toEqual([]);
+
+        let archiveFlips = 0;
+        const offArchive = reactivity.registerUnsafe(ARCHIVE, () => {
+          archiveFlips += 1;
+        });
+        const flipsAtRuns: Array<number> = [];
+        const offRuns = reactivity.registerUnsafe(RUNS, () => {
+          flipsAtRuns.push(archiveFlips);
+        });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            offArchive();
+            offRuns();
+          }),
+        );
+
+        const flipsBeforeAdmit = archiveFlips;
+        yield* store.admit(admission("req-admit-1", "r-admit-1", {}, { task: "task-admit" }));
+        expect(archiveFlips).toBeGreaterThan(flipsBeforeAdmit);
+        expect(flipsAtRuns.at(-1)).toBeGreaterThan(flipsBeforeAdmit);
+        expect(Arr.map(yield* tasks.listLive, (t) => t.id)).toEqual(["task-admit"]);
+        expect(Arr.map(yield* store.runs, (r) => r.run)).toEqual(["r-admit-0", "r-admit-1"]);
+
+        yield* store.admit(admission("req-place-1", "r-place-1", {}));
+        const flipsBeforePlace = archiveFlips;
+        yield* store.place("r-place-1", {
+          checkout: '{"cwd":"/work/place"}',
+          task: "task-place",
+        });
+        expect(archiveFlips).toBeGreaterThan(flipsBeforePlace);
+        expect(flipsAtRuns.at(-1)).toBeGreaterThan(flipsBeforePlace);
+        expect(Arr.map(yield* tasks.listLive, (t) => t.id).sort()).toEqual([
+          "task-admit",
+          "task-place",
+        ]);
+        expect(Arr.map(yield* store.runs, (r) => r.run)).toContain("r-place-0");
+        expect(Arr.map(yield* store.runs, (r) => r.run)).toContain("r-place-1");
+
+        const flipsBeforeRevive = archiveFlips;
+        yield* store.revive(["r-revive-0"]);
+        expect(archiveFlips).toBeGreaterThan(flipsBeforeRevive);
+        expect(Arr.map(yield* tasks.listLive, (t) => t.id).sort()).toEqual([
+          "task-admit",
+          "task-place",
+          "task-revive",
+        ]);
+        expect(Arr.map(yield* store.runs, (r) => r.run)).toContain("r-revive-0");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("Store.retire purges release claims, task pins, proposal runs, deliveries, and agents while keeping step timing samples", () =>
+  onStore(
+    "collie-store-retire-tables-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* store.admit(admission("req-retired", "run-retired", {}, { task: "task-1" }));
+      yield* store.accepted("run-retired");
+      yield* store.admit(admission("req-kept", "run-kept", {}, { task: "task-2" }));
+      yield* store.accepted("run-kept");
+
+      const mrRetired = "gitlab.example.com/mk/app!42";
+      const mrKept = "gitlab.example.com/mk/app!43";
+      yield* store.claimRelease([
+        {
+          mr: mrRetired,
+          project: "project-1",
+          task: "task-1",
+          request: "req-retired",
+          run_id: "run-retired",
+          policy: "manual",
+          created_at: "2026-12-16T00:00:00Z",
+        },
+        {
+          mr: mrKept,
+          project: "project-1",
+          task: "task-2",
+          request: "req-kept",
+          run_id: "run-kept",
+          policy: "manual",
+          created_at: "2026-12-16T00:00:00Z",
+        },
+      ]);
+      yield* sql`
+        INSERT INTO collie_task_pins (run, task, revision, record)
+        VALUES ('run-retired', 'task-1', 1, '{}'), ('run-kept', 'task-2', 1, '{}')
+      `;
+      yield* sql`
+        INSERT INTO collie_proposal_runs (run, proposal)
+        VALUES ('run-retired', 'p-1'), ('run-kept', 'p-2')
+      `;
+      yield* sql`
+        INSERT INTO collie_step_times (run, key, workflow, step, at, ms)
+        VALUES
+          ('run-retired', 's-1', 'release', 'ship', '2026-12-16T00:00:00Z', 100),
+          ('run-kept', 's-2', 'release', 'ship', '2026-12-16T00:00:00Z', 100)
+      `;
+      yield* sql`
+        INSERT INTO collie_deliveries (ledger, line)
+        VALUES
+          ('l-1', '{"id":"d-1","run":"run-retired","state":"sent"}'),
+          ('l-1', '{"id":"d-2","run":"run-kept","state":"sent"}')
+      `;
+      yield* sql`
+        INSERT INTO collie_agents (register, agent, record)
+        VALUES
+          ('reg-1', 'agent-retired', '{"runId":"run-retired","agent":"agent-retired"}'),
+          ('reg-1', 'agent-kept', '{"runId":"run-kept","agent":"agent-kept"}')
+      `;
+
+      const gone = yield* store.retire(["run-retired"], () => Effect.void);
+      expect(gone).toEqual(["run-retired"]);
+
+      expect(yield* store.releaseClaims([mrRetired, mrKept])).toHaveLength(1);
+      expect((yield* store.releaseClaims([mrKept]))[0]?.run_id).toBe("run-kept");
+      expect(
+        yield* sql<{ readonly run: string }>`SELECT run FROM collie_task_pins ORDER BY run`,
+      ).toEqual([{ run: "run-kept" }]);
+      expect(
+        yield* sql<{ readonly run: string }>`SELECT run FROM collie_proposal_runs ORDER BY run`,
+      ).toEqual([{ run: "run-kept" }]);
+      expect(
+        yield* sql<{ readonly run: string }>`SELECT run FROM collie_step_times ORDER BY run`,
+      ).toEqual([{ run: "run-kept" }, { run: "run-retired" }]);
+      expect(
+        yield* sql<{ readonly run: string }>`SELECT run FROM collie_deliveries ORDER BY run`,
+      ).toEqual([{ run: "run-kept" }]);
+      expect(
+        yield* sql<{ readonly agent: string }>`SELECT agent FROM collie_agents ORDER BY agent`,
+      ).toEqual([{ agent: "agent-kept" }]);
+
+      const reclaimed = yield* store.claimRelease([
+        {
+          mr: mrRetired,
+          project: "project-1",
+          task: "task-1",
+          request: "req-next-release",
+          run_id: null,
+          policy: "manual",
+          created_at: "2026-12-16T01:00:00Z",
+        },
+      ]);
+      expect(reclaimed).toEqual([mrRetired]);
     }),
   ));

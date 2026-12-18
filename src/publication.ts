@@ -70,9 +70,7 @@ export const keptByRevision = <S extends Schema.Top & Schema.Codec<S["Type"], un
       }
       const pending = reading.get(key);
       if (pending?.revision === revision) {
-        return Deferred.await(pending.wired).pipe(
-          Effect.catchCause(() => reused(key, revision, reply)),
-        );
+        return Deferred.await(pending.wired).pipe(Effect.catch(() => reused(key, revision, reply)));
       }
       const wired = Deferred.makeUnsafe<Wired, void>();
       reading.set(key, { revision, wired });

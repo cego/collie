@@ -2558,7 +2558,8 @@ function makeStore(stateDir: string | undefined) {
         const placingMeta = placingMetaOf(admission.placing, null);
         const claimed = yield* mutation(
           [admission.run],
-          sql`
+          Effect.gen(function* () {
+            const rows = yield* sql`
               INSERT INTO collie_runs
                 (run, request, workflow, project, input, generation, execution,
                  task, parent, provenance, options, asked, placing, admitted,
@@ -2573,7 +2574,18 @@ function makeStore(stateDir: string | undefined) {
               )
               ON CONFLICT(request) DO NOTHING
               RETURNING run
-            `,
+            `;
+            if (rows.length > 0) {
+              yield* Effect.all([
+                reviveCards(admission.task === null ? [] : [admission.task]),
+                reviveCardsOf(admission.parent === null ? [] : [admission.parent]),
+              ]).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.provideService(Reactivity.Reactivity, reactivity),
+              );
+            }
+            return rows;
+          }),
         ).pipe(Effect.orDie);
 
         const [row] = yield* byRequest(admission.request).pipe(Effect.orDie);
@@ -2581,10 +2593,6 @@ function makeStore(stateDir: string | undefined) {
           return yield* Effect.die(new Error(`request "${admission.request}" claimed nothing`));
         }
         if (claimed.length > 0) {
-          yield* Effect.all([
-            reviveCards(admission.task === null ? [] : [admission.task]),
-            reviveCardsOf(admission.parent === null ? [] : [admission.parent]),
-          ]).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
           return { row, fresh: true };
         }
         if (
@@ -2611,16 +2619,18 @@ function makeStore(stateDir: string | undefined) {
         const branchName = branchOfCheckout(placed.checkout);
         yield* mutation(
           [run],
-          sql`
+          Effect.gen(function* () {
+            yield* sql`
               UPDATE collie_runs
               SET checkout = ${placed.checkout}, branch = ${branchName}, task = COALESCE(${placed.task}, task)
               WHERE run = ${run}
-            `,
+            `;
+            yield* reviveCards(placed.task === null ? [] : [placed.task]).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+              Effect.provideService(Reactivity.Reactivity, reactivity),
+            );
+          }),
         ).pipe(Effect.orDie);
-        yield* reviveCards(placed.task === null ? [] : [placed.task]).pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
-          Effect.orDie,
-        );
         const [row] = yield* byRun(run).pipe(Effect.orDie);
         if (row === undefined) {
           return yield* Effect.die(new Error(`run "${run}" is not admitted`));
@@ -2741,6 +2751,16 @@ function makeStore(stateDir: string | undefined) {
                 yield* sql`DELETE FROM collie_run_facts WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_run_activity WHERE run = ${run}`.pipe(Effect.orDie);
                 yield* sql`DELETE FROM collie_controls WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_release_claims WHERE run_id = ${run}`.pipe(
+                  Effect.orDie,
+                );
+                yield* sql`DELETE FROM collie_task_pins WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_proposal_runs WHERE run = ${run}`.pipe(Effect.orDie);
+                yield* sql`DELETE FROM collie_deliveries WHERE run = ${run}`.pipe(Effect.orDie);
+                // oxlint-disable-next-line collie/no-json-extract-in-where -- Uses the expression index collie_agents_run on json_extract(record, '$.runId').
+                yield* sql`DELETE FROM collie_agents WHERE json_extract(record, '$.runId') = ${run}`.pipe(
+                  Effect.orDie,
+                );
                 yield* sql`DELETE FROM collie_runs WHERE run = ${run}`.pipe(Effect.orDie);
                 gone.push(run);
               }
@@ -2779,7 +2799,14 @@ function makeStore(stateDir: string | undefined) {
       moved: (told) => Effect.sync(() => void moving.add(told)),
       liveOf,
       revive: (runs) =>
-        reviveCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
+        sql
+          .withTransaction(
+            reviveCardsOf(runs).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+              Effect.provideService(Reactivity.Reactivity, reactivity),
+            ),
+          )
+          .pipe(Effect.orDie),
       related: (run, also) =>
         selected(sql`
           WITH own AS MATERIALIZED (

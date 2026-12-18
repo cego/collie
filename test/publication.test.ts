@@ -1,10 +1,13 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import {
+  Cause,
   Clock,
   Deferred,
   Effect,
+  Exit,
   Fiber,
+  Option,
   Queue,
   Result,
   Schema,
@@ -364,6 +367,52 @@ test("a reply that failed is read again by the next request for its revision", (
       const next = yield* kept("page", "r1", Effect.succeed({ name: "one" }));
 
       expect([failed, next.wire]).toEqual(["unread", '{"name":"one"}']);
+    }),
+  ));
+
+test("interrupting a fiber waiting inside keptByRevision terminates with interruption and leaves subsequent reads intact", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counted = countedEncode();
+      const kept = keptByRevision(Named, 8, counted.encode);
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const leaderReply = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(gate)),
+        Effect.as({ name: "published" }),
+      );
+      let waiterInvocations = 0;
+      const waiterReply = Effect.sync(() => {
+        waiterInvocations++;
+        return { name: "waiter" };
+      });
+
+      const leader = yield* Effect.forkChild(kept("page", "r1", leaderReply));
+      yield* Deferred.await(started);
+      const waiter = yield* Effect.forkChild(kept("page", "r1", waiterReply));
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+
+      const interrupted = yield* Fiber.interrupt(waiter).pipe(
+        Effect.andThen(Fiber.await(waiter)),
+        Effect.timeoutOption("200 millis"),
+        Effect.ensuring(Deferred.succeed(gate, undefined)),
+      );
+
+      expect(Option.isSome(interrupted)).toBe(true);
+      if (Option.isSome(interrupted)) {
+        expect(Exit.isFailure(interrupted.value)).toBe(true);
+        if (Exit.isFailure(interrupted.value)) {
+          expect(Cause.hasInterruptsOnly(interrupted.value.cause)).toBe(true);
+        }
+      }
+      expect(waiterInvocations).toBe(0);
+
+      const first = yield* Fiber.join(leader);
+      const subsequent = yield* kept("page", "r1", Effect.succeed({ name: "ignored" }));
+      expect(first.wire).toBe('{"name":"published"}');
+      expect(subsequent.wire).toBe(first.wire);
+      expect(counted.encodes()).toBe(1);
     }),
   ));
 
