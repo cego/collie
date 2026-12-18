@@ -2,12 +2,13 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Clock, Deferred, Effect, Exit, FileSystem, Path, Result } from "effect";
+import { Effect, FileSystem, Path, Result } from "effect";
 import { configValue, gitlabHostOf, readConfig } from "./config";
 import type { PluginEnv } from "./env";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import type { ProjectRecord } from "./project";
 import { isString } from "./schema";
+import { singleFlightCache } from "./single-flight";
 
 export type ProjectsRootSource = "config" | "gitte" | "home";
 
@@ -41,11 +42,6 @@ const SKIPPED = "node_modules";
 const WALK_AT_ONCE = 32;
 const REMOTES_CONCURRENCY = 16;
 
-interface CheckoutsCacheEntry {
-  readonly value: ReadonlyArray<string>;
-  readonly expiresAt: number;
-}
-
 export interface GitCheckoutInfo {
   readonly gitDir: string;
   readonly commonDir: string;
@@ -60,13 +56,13 @@ interface RemotesCacheEntry {
   readonly info: GitCheckoutInfo;
 }
 
-const checkoutsCache = new Map<string, CheckoutsCacheEntry>();
-const checkoutsInFlight = new Map<string, Deferred.Deferred<ReadonlyArray<string>>>();
+const checkoutsCache = singleFlightCache<ReadonlyArray<string>>({
+  ttlMs: CHECKOUTS_CACHE_TTL_MS,
+});
 const remotesCache = new Map<string, RemotesCacheEntry>();
 
 export const clearProjectsCache = () => {
   checkoutsCache.clear();
-  checkoutsInFlight.clear();
   remotesCache.clear();
 };
 
@@ -303,44 +299,8 @@ const scanCheckoutsUnder = Effect.fn("Projects.scanCheckoutsUnder")(function* (r
 export const checkoutsUnder = Effect.fn("Projects.checkoutsUnder")(function* (root: string) {
   const path = yield* Path.Path;
   const key = path.resolve(root);
-  const now = yield* Clock.currentTimeMillis;
-  const cached = checkoutsCache.get(key);
-  if (cached !== undefined && now < cached.expiresAt) {
-    return [...cached.value];
-  }
-
-  const existing = checkoutsInFlight.get(key);
-  if (existing !== undefined) {
-    return [...(yield* Deferred.await(existing))];
-  }
-
-  const deferred = yield* Deferred.make<ReadonlyArray<string>>();
-  checkoutsInFlight.set(key, deferred);
-  return yield* scanCheckoutsUnder(root).pipe(
-    Effect.tap((found) =>
-      Clock.currentTimeMillis.pipe(
-        Effect.map((doneAt) => {
-          checkoutsCache.set(key, {
-            value: found,
-            expiresAt: doneAt + CHECKOUTS_CACHE_TTL_MS,
-          });
-        }),
-      ),
-    ),
-    Effect.onExit((exit) =>
-      Effect.sync(() => {
-        checkoutsInFlight.delete(key);
-      }).pipe(
-        Effect.andThen(
-          Exit.isSuccess(exit)
-            ? Deferred.succeed(deferred, exit.value)
-            : Deferred.done(deferred, exit),
-        ),
-        Effect.ignore,
-      ),
-    ),
-    Effect.map((found) => [...found]),
-  );
+  const found = yield* checkoutsCache.get(key, scanCheckoutsUnder(root));
+  return [...found];
 });
 
 const remoteUrlsViaGit = (checkoutDir: string, remote: "origin" | "upstream") =>

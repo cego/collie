@@ -9,7 +9,6 @@ import {
   Config,
   Context,
   Data,
-  Deferred,
   Duration,
   Effect,
   Exit,
@@ -104,6 +103,7 @@ const submitCompaction = Effect.fn("Compactors.submitCompaction")(function* (
   return yield* new Unsubmitted({ message: outcome.detail, cause: outcome });
 });
 import { harnessBinary } from "./harness";
+import { singleFlightCache } from "./single-flight";
 import { agyCheckpoints, agyContextTokens, agyPromptReady, agyTranscriptPath } from "./antigravity";
 import { selfCommand } from "./env";
 import { shell } from "./mr";
@@ -177,15 +177,11 @@ const lostSince = Effect.fn("Compactors.lostSince")(function* (dir: string, sinc
   });
 });
 
-// WARNING: keyed by the file's identity, not by the host's own writes: hooks and status lines in other processes write it too.
-const readEventsCache = new Map<
-  string,
-  {
-    readonly identity: string;
-    readonly events: Deferred.Deferred<ReadonlyArray<TelemetryEvent>, PlatformError>;
-  }
->();
 const READ_EVENTS_AGENTS = 256;
+// WARNING: keyed by the file's identity, not by the host's own writes: hooks and status lines in other processes write it too.
+const readEventsCache = singleFlightCache<ReadonlyArray<TelemetryEvent>, PlatformError>({
+  capacity: READ_EVENTS_AGENTS,
+});
 
 const decodeBound = (text: string) => {
   const decoded = Arr.getSomes(Arr.map(Str.split(text, "\n"), (line) => decodeEvent(line)));
@@ -211,37 +207,15 @@ const readEvents: (
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
   );
   if (Option.isNone(info)) {
-    readEventsCache.delete(dir);
+    readEventsCache.deleteWhere((key) => pipe(key, Str.startsWith(`${dir}\0`)));
     return [];
   }
   const identity = `${Option.getOrUndefined(info.value.ino)}:${Option.getOrUndefined(Option.map(info.value.mtime, (at) => at.getTime()))}:${info.value.size}`;
-  const known = readEventsCache.get(dir);
-  readEventsCache.delete(dir);
-  if (known?.identity === identity) {
-    readEventsCache.set(dir, known);
-    return yield* Deferred.await(known.events).pipe(Effect.catchCause(() => readEvents(dir)));
-  }
-  const entry = {
-    identity,
-    events: Deferred.makeUnsafe<ReadonlyArray<TelemetryEvent>, PlatformError>(),
-  };
-  readEventsCache.set(dir, entry);
-  const oldest = readEventsCache.keys().next().value;
-  if (readEventsCache.size > READ_EVENTS_AGENTS && oldest !== undefined) {
-    readEventsCache.delete(oldest);
-  }
-  return yield* fs.readFileString(file).pipe(
-    Effect.map(decodeBound),
-    Effect.onExit((exit) =>
-      Effect.andThen(
-        Effect.sync(() => {
-          if (!Exit.isSuccess(exit) && readEventsCache.get(dir) === entry) {
-            readEventsCache.delete(dir);
-          }
-        }),
-        Deferred.done(entry.events, exit),
-      ),
-    ),
+  const cacheKey = `${dir}\0${identity}`;
+  readEventsCache.deleteWhere((key) => pipe(key, Str.startsWith(`${dir}\0`)) && key !== cacheKey);
+  return yield* readEventsCache.get(
+    cacheKey,
+    fs.readFileString(file).pipe(Effect.map(decodeBound)),
   );
 });
 
@@ -329,7 +303,7 @@ export const writeEvent = Effect.fn("Compactors.writeEvent")(function* (
         ? [encodeEvent({ at: event.at, session: event.session, kind: "session" })]
         : [];
       yield* fs.writeFileString(file, `${Arr.join([...older, ...session, line], "\n")}\n`);
-      readEventsCache.delete(dir);
+      readEventsCache.deleteWhere((key) => pipe(key, Str.startsWith(`${dir}\0`)));
     }),
     TELEMETRY_CLAIMS,
   );

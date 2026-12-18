@@ -1,5 +1,16 @@
 import { expect, test } from "bun:test";
-import { Clock, Effect, FileSystem, Path, Result, Schema, flow } from "effect";
+import {
+  Clock,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Path,
+  Result,
+  Schema,
+  flow,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { controlDir, readControl } from "../src/compaction";
 import type { CompactionPorts, ControlRecord } from "../src/compaction";
@@ -218,5 +229,53 @@ test("questionsSince caches by (mtime, size) and takeHarnessQuestions throttles 
         Effect.provideService(Clock.Clock, clock),
         Effect.provideService(FileSystem.FileSystem, countingFs),
       );
+    }),
+  ));
+
+test("readEvents waiter interruption exits promptly without looping and leader interruption does not poison sibling waiters", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-events-interrupt-" });
+      const file = path.join(dir, "events.jsonl");
+
+      yield* writeEvent(dir, { session: "s1", kind: "session" });
+      yield* writeEvent(dir, { session: "s1", kind: "out", reason: "limit reached" });
+
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let reads = 0;
+      const gatedFs: FileSystem.FileSystem = {
+        ...realFs,
+        readFileString: (target, encoding) =>
+          target === file
+            ? Effect.gen(function* () {
+                reads += 1;
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(gate);
+                return yield* realFs.readFileString(target, encoding);
+              })
+            : realFs.readFileString(target, encoding),
+      };
+
+      yield* Effect.gen(function* () {
+        const leader = yield* Effect.forkChild(ranOutSince(dir, 0));
+        yield* Deferred.await(started);
+
+        const cancelledWaiter = yield* Effect.forkChild(eventsStatusSince(dir, 0));
+        const survivingWaiter = yield* Effect.forkChild(stoppedSince(dir, 0));
+        yield* Effect.sleep("20 millis");
+
+        yield* Fiber.interrupt(cancelledWaiter).pipe(Effect.timeout("500 millis"));
+        expect(Exit.hasInterrupts(yield* Fiber.await(cancelledWaiter))).toBe(true);
+
+        yield* Fiber.interrupt(leader).pipe(Effect.timeout("500 millis"));
+        expect(Exit.hasInterrupts(yield* Fiber.await(leader))).toBe(true);
+
+        yield* Deferred.succeed(gate, undefined);
+        expect(yield* Fiber.join(survivingWaiter)).toBeNull();
+        expect(reads).toBe(1);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, gatedFs));
     }),
   ));

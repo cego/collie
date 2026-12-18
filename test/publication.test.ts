@@ -4,6 +4,7 @@ import {
   Clock,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Queue,
   Result,
@@ -380,5 +381,58 @@ test("a reply read afresh is encoded again only once what it read has changed", 
       expect(again.wire).toBe(first.wire);
       expect(moved.wire).toBe('{"name":"two"}');
       expect(counted.encodes()).toBe(2);
+    }),
+  ));
+
+test("interrupting a waiter on keptByRevision exits promptly without looping while leader completes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counted = countedEncode();
+      const kept = keptByRevision(Named, 8, counted.encode);
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const reply = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(gate)),
+        Effect.as({ name: "one" }),
+      );
+
+      const leader = yield* Effect.forkChild(kept("page", "r1", reply));
+      yield* Deferred.await(started);
+
+      const waiter = yield* Effect.forkChild(kept("page", "r1", reply));
+      yield* Effect.yieldNow;
+
+      yield* Fiber.interrupt(waiter).pipe(Effect.timeout("500 millis"));
+      expect(Exit.hasInterrupts(yield* Fiber.await(waiter))).toBe(true);
+
+      yield* Deferred.succeed(gate, undefined);
+      expect((yield* Fiber.join(leader)).wire).toBe('{"name":"one"}');
+      expect(counted.encodes()).toBe(1);
+    }),
+  ));
+
+test("interrupting the leader on keptByRevision does not interrupt a concurrent waiter", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counted = countedEncode();
+      const kept = keptByRevision(Named, 8, counted.encode);
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const leaderReply = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(gate)),
+        Effect.as({ name: "leader" }),
+      );
+
+      const leader = yield* Effect.forkChild(kept("page", "r1", leaderReply));
+      yield* Deferred.await(started);
+
+      const waiter = yield* Effect.forkChild(
+        kept("page", "r1", Effect.succeed({ name: "waiter" })),
+      );
+      yield* Effect.yieldNow;
+
+      yield* Fiber.interrupt(leader);
+      expect(Exit.hasInterrupts(yield* Fiber.await(leader))).toBe(true);
+      expect((yield* Fiber.join(waiter)).wire).toBe('{"name":"waiter"}');
     }),
   ));

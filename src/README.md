@@ -20,6 +20,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `definitions.ts`        | Layers, personas, and the `extends:` override a persona fork writes                                                                   |
 | `yaml.ts`               | Frontmatter split and write-back over Effect's YAML parser                                                                            |
 | `schema.ts`             | Shared Schema predicates used across boundary decoders                                                                                |
+| `single-flight.ts`      | Interrupt-safe single-flight async cache with reference-counted fibers, optional TTL, bounded LRU capacity, and generation clears     |
 | `journal.ts`            | Append-only JSONL, in a file or a Run's rows: the read that survives a torn line, and the append                                      |
 | `harness.ts`            | Per-harness start, model and effort flags, persona injection, and the Collie MCP tools it wires in                                    |
 | `inputs.ts`             | Input inference from branch, cwd, earlier runs and glab                                                                               |

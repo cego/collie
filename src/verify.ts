@@ -34,6 +34,7 @@ import { nowIso, epochMs } from "./time";
 import { CurrentStep } from "./steps";
 import type { StepPlace } from "./steps";
 import { Pass, ProofSchema, VerificationSchema } from "./verify-model";
+import { singleFlightCache } from "./single-flight";
 import { stringifyJson } from "./json";
 import type { FailedTest, MovedPath, Prepare, Snapshot } from "./verify-model";
 
@@ -420,32 +421,33 @@ const INSTALLED_LOCKFILES = [
 const digests = new Map<string, string>();
 
 interface PackageRootsCacheEntry {
-  readonly indexStamp: string;
   readonly roots: ReadonlyArray<string>;
-  readonly expiresAt: number;
+  readonly cache: boolean;
 }
 
 interface InstalledCacheEntry {
   readonly stamp: string;
   readonly scopeDirs: ReadonlyArray<string>;
   readonly value: string;
-  readonly expiresAt: number;
 }
 
-const packageRootsCache = new Map<string, PackageRootsCacheEntry>();
-const packageRootsInFlight = new Map<string, Deferred.Deferred<ReadonlyArray<string>>>();
-const installedCache = new Map<string, InstalledCacheEntry>();
-const installedInFlight = new Map<
-  string,
-  Deferred.Deferred<string, PlatformError.PlatformError | Cause.UnknownError>
->();
-const environmentInFlight = new Map<string, Deferred.Deferred<string | null>>();
+const packageRootsCache = singleFlightCache<PackageRootsCacheEntry>({
+  ttlMs: VERIFY_CACHE_TTL_MS,
+  shouldCache: (entry) => entry.cache,
+});
+const installedCache = singleFlightCache<
+  InstalledCacheEntry,
+  PlatformError.PlatformError | Cause.UnknownError
+>({
+  ttlMs: VERIFY_CACHE_TTL_MS,
+});
+const environmentInFlight = singleFlightCache<string | null>({
+  ttlMs: 0,
+});
 
 export const clearVerifyCache = () => {
   packageRootsCache.clear();
-  packageRootsInFlight.clear();
   installedCache.clear();
-  installedInFlight.clear();
   environmentInFlight.clear();
 };
 
@@ -496,46 +498,22 @@ const packageRoots = Effect.fn("Verify.packageRoots")(function* (cwd: string) {
   }
   const root = place.root;
   const indexStamp = yield* lstatStamp(place.index);
-  const now = yield* Clock.currentTimeMillis;
-  const cached = packageRootsCache.get(root);
-  if (cached !== undefined && now < cached.expiresAt && cached.indexStamp === indexStamp) {
-    return cached.roots;
-  }
-
-  const flightKey = `${root}\0${indexStamp}`;
-  const existing = packageRootsInFlight.get(flightKey);
-  if (existing !== undefined) {
-    return yield* Deferred.await(existing);
-  }
-
-  const deferred = yield* Deferred.make<ReadonlyArray<string>>();
-  packageRootsInFlight.set(flightKey, deferred);
-  return yield* Effect.gen(function* () {
-    const listed = yield* git(["ls-files", "-z", "--", ":(glob)**/package.json"], root);
-    if (listed.code !== 0) {
-      const fallback: ReadonlyArray<string> = [cwd];
-      return fallback;
-    }
-    const files = Arr.filter(Str.split(listed.stdout, "\0"), (file) => file !== "");
-    const roots: ReadonlyArray<string> = Arr.map(files, (file) =>
-      path.join(root, path.dirname(file)),
-    );
-    const doneAt = yield* Clock.currentTimeMillis;
-    packageRootsCache.set(root, {
-      indexStamp,
-      roots,
-      expiresAt: doneAt + VERIFY_CACHE_TTL_MS,
-    });
-    return roots;
-  }).pipe(
-    Effect.onExit((exit) =>
-      Effect.sync(() => {
-        if (packageRootsInFlight.get(flightKey) === deferred) {
-          packageRootsInFlight.delete(flightKey);
-        }
-      }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
-    ),
+  const entry = yield* packageRootsCache.get(
+    `${root}\0${indexStamp}`,
+    Effect.gen(function* () {
+      const listed = yield* git(["ls-files", "-z", "--", ":(glob)**/package.json"], root);
+      if (listed.code !== 0) {
+        const fallback: ReadonlyArray<string> = [cwd];
+        return { roots: fallback, cache: false };
+      }
+      const files = Arr.filter(Str.split(listed.stdout, "\0"), (file) => file !== "");
+      const roots: ReadonlyArray<string> = Arr.map(files, (file) =>
+        path.join(root, path.dirname(file)),
+      );
+      return { roots, cache: true };
+    }),
   );
+  return entry.roots;
 });
 
 const identityLine = (name: string, at: string) =>
@@ -602,42 +580,25 @@ const scanInstalledAt = (root: string) =>
 
 // WARNING: a file rewritten in place inside a package goes unseen: only entry identity is read.
 export const installedAt = Effect.fn("Verify.installedAt")(function* (root: string) {
-  const now = yield* Clock.currentTimeMillis;
-  const cached = installedCache.get(root);
-  if (cached !== undefined && now < cached.expiresAt) {
-    const currentStamp = yield* installedStamp(root, cached.scopeDirs);
-    if (currentStamp === cached.stamp) {
-      return cached.value;
-    }
-  }
-
-  const existing = installedInFlight.get(root);
-  if (existing !== undefined) {
-    return yield* Deferred.await(existing);
-  }
-
-  const deferred = yield* Deferred.make<string, PlatformError.PlatformError | Cause.UnknownError>();
-  installedInFlight.set(root, deferred);
-  return yield* Effect.gen(function* () {
-    const scanned = yield* scanInstalledAt(root);
-    const stamp = yield* installedStamp(root, scanned.scopeDirs);
-    const doneAt = yield* Clock.currentTimeMillis;
-    installedCache.set(root, {
-      stamp,
-      scopeDirs: scanned.scopeDirs,
-      value: scanned.value,
-      expiresAt: doneAt + VERIFY_CACHE_TTL_MS,
-    });
-    return scanned.value;
-  }).pipe(
-    Effect.onExit((exit) =>
-      Effect.sync(() => {
-        if (installedInFlight.get(root) === deferred) {
-          installedInFlight.delete(root);
-        }
-      }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
-    ),
+  const entry = yield* installedCache.get(
+    root,
+    Effect.gen(function* () {
+      const scanned = yield* scanInstalledAt(root);
+      const stamp = yield* installedStamp(root, scanned.scopeDirs);
+      return {
+        stamp,
+        scopeDirs: scanned.scopeDirs,
+        value: scanned.value,
+      };
+    }),
+    {
+      isValid: (cached) =>
+        installedStamp(root, cached.scopeDirs).pipe(
+          Effect.map((currentStamp) => currentStamp === cached.stamp),
+        ),
+    },
   );
+  return entry.value;
 });
 
 // WARNING: null where any part cannot be read, and no record is reused under a null environment.
@@ -650,39 +611,25 @@ export const environmentOf = Effect.fn("Verify.environmentOf")(
         ? null
         : `isolated after ${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(isolated.prepare ?? null)}`;
     const flightKey = Arr.join([execIdentity, cwd, isolatedPart ?? "", ...envVars], "\0");
-
-    const existing = environmentInFlight.get(flightKey);
-    if (existing !== undefined) {
-      return yield* Deferred.await(existing);
-    }
-
-    const deferred = yield* Deferred.make<string | null>();
-    environmentInFlight.set(flightKey, deferred);
-    return yield* Effect.gen(function* () {
-      const runtimeParts = yield* Effect.forEach(
-        TOOLCHAIN_RUNTIMES,
-        (runtime) =>
-          Effect.gen(function* () {
-            const found = Bun.which(runtime, { PATH: Bun.env.PATH ?? "" });
-            return `${runtime}=${found === null ? "" : yield* identityOf(found)}`;
-          }),
-        { concurrency: 2 },
-      );
-      const tailParts =
-        isolatedPart === null
-          ? yield* Effect.forEach(yield* packageRoots(cwd), installedAt, { concurrency: 8 })
-          : [isolatedPart];
-      const parts = [execIdentity, ...runtimeParts, ...envVars, ...tailParts];
-      return Bun.hash(Arr.join(parts, "\n")).toString(16);
-    }).pipe(
-      Effect.orElseSucceed(() => null),
-      Effect.onExit((exit) =>
-        Effect.sync(() => {
-          if (environmentInFlight.get(flightKey) === deferred) {
-            environmentInFlight.delete(flightKey);
-          }
-        }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
-      ),
+    return yield* environmentInFlight.get(
+      flightKey,
+      Effect.gen(function* () {
+        const runtimeParts = yield* Effect.forEach(
+          TOOLCHAIN_RUNTIMES,
+          (runtime) =>
+            Effect.gen(function* () {
+              const found = Bun.which(runtime, { PATH: Bun.env.PATH ?? "" });
+              return `${runtime}=${found === null ? "" : yield* identityOf(found)}`;
+            }),
+          { concurrency: 2 },
+        );
+        const tailParts =
+          isolatedPart === null
+            ? yield* Effect.forEach(yield* packageRoots(cwd), installedAt, { concurrency: 8 })
+            : [isolatedPart];
+        const parts = [execIdentity, ...runtimeParts, ...envVars, ...tailParts];
+        return Bun.hash(Arr.join(parts, "\n")).toString(16);
+      }).pipe(Effect.orElseSucceed(() => null)),
     );
   },
   Effect.orElseSucceed(() => null),
@@ -1169,14 +1116,24 @@ export const collect = Effect.fn("Verify.collect")(function* (
     if (running === undefined) {
       break;
     }
-    running.joined.push(askerOf(what));
+    const asker = askerOf(what);
+    running.joined.push(asker);
     if (echo?.said !== undefined) {
       yield* echo.said(`"${what.name}" is already running on this tree: waiting on it`);
     }
-    const exit = yield* Effect.exit(Deferred.await(running.done));
+    const outcome = yield* Deferred.await(running.done).pipe(
+      Effect.onInterrupt(() =>
+        Effect.sync(() => {
+          const idx = running.joined.indexOf(asker);
+          if (idx >= 0) {
+            running.joined.splice(idx, 1);
+          }
+        }),
+      ),
+    );
     // WARNING: where the run it waited on was interrupted, it runs anew.
-    if (!Exit.hasInterrupts(exit)) {
-      return yield* exit;
+    if (outcome !== "interrupted") {
+      return yield* outcome;
     }
   }
   const entry: UnderWay = { done: Deferred.makeUnsafe(), joined: [] };
@@ -1188,7 +1145,12 @@ export const collect = Effect.fn("Verify.collect")(function* (
     return entry.joined;
   });
   return yield* collectPrepared(runDir, what, prepared, key, echo, close).pipe(
-    Effect.onExit((exit) => Effect.andThen(close, Deferred.done(entry.done, exit))),
+    Effect.onExit((exit) =>
+      Effect.andThen(
+        close,
+        Deferred.succeed(entry.done, Exit.hasInterrupts(exit) ? "interrupted" : exit),
+      ),
+    ),
   );
 });
 
@@ -1254,7 +1216,7 @@ const unprepared = Effect.fn("Verify.unprepared")(function* (
 });
 
 interface UnderWay {
-  readonly done: Deferred.Deferred<Verification, VerifyRefused>;
+  readonly done: Deferred.Deferred<Exit.Exit<Verification, VerifyRefused> | "interrupted">;
   readonly joined: Array<Asker>;
 }
 
