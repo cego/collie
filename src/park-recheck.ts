@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import { RunRecords } from "./run-records";
 import { mrRefOf } from "./board-model";
 import { forgeOf } from "./forge/forge";
@@ -16,6 +16,8 @@ import type { ParkCause } from "./park-cause";
 import { readStepLines } from "./steps";
 import { isSettledDelivery, newestById, readLedger } from "./steering";
 import { keptFor, readControl } from "./compaction";
+import type { CompactionPorts, ReadyContext } from "./compaction";
+import { COMPACTION_PORTS } from "./compactors";
 import { stillRunning } from "./processes";
 import { planRevision } from "./hand-over";
 import { defaultBase } from "./inputs";
@@ -122,6 +124,24 @@ const unsettledJournal = (dir: string) => runJournal(dir, "unsettled-deliveries.
 export const rememberUnsettled = (dir: string, held: typeof UnsettledDelivery.Type) =>
   appendRunJournal(unsettledJournal(dir), UnsettledDelivery, held);
 
+const NotReady = Schema.fromJsonString(
+  Schema.Struct({
+    agent: Schema.String,
+    terminal: Schema.NullOr(Schema.String),
+  }),
+);
+
+const notReadyJournal = (dir: string) => runJournal(dir, "agent-not-ready.jsonl");
+
+export const rememberNotReady = (dir: string, target: typeof NotReady.Type) =>
+  appendRunJournal(notReadyJournal(dir), NotReady, target);
+
+const lastNotReady = (dir: string) =>
+  Effect.map(
+    readRunJournal(notReadyJournal(dir), NotReady).pipe(Effect.orElseSucceed(() => [])),
+    (entries) => entries.at(-1),
+  );
+
 const lastUnsettled = (dir: string) =>
   Effect.map(
     readRunJournal(unsettledJournal(dir), UnsettledDelivery).pipe(Effect.orElseSucceed(() => [])),
@@ -192,9 +212,10 @@ export const recheckPark = (
   view: Pick<RunView, "park" | "cwd" | "runId" | "mr" | "branch"> &
     Partial<Pick<RunView, "input" | "strategies">>,
   stateDir: string,
-  herdr: Pick<Herdr, "agentList">,
+  herdr: Pick<Herdr, "agentList"> & Partial<Pick<Herdr, "terminalRead">>,
   target?: Effect.Effect<string | null, TargetUnreadable>,
   conflicts = conflictFacts([view.runId]),
+  ports: CompactionPorts = COMPACTION_PORTS,
 ) =>
   Effect.gen(function* () {
     switch (view.park?.cause) {
@@ -458,12 +479,55 @@ export const recheckPark = (
           ? reply(true, `origin lists ${branch}`)
           : reply(false, `origin lists no ${ref}`, true);
       }
-      case "herdr-unavailable":
-      case "agent-not-ready": {
+      case "herdr-unavailable": {
         const read = yield* herdr.agentList().pipe(Effect.result);
         return read._tag === "Success"
           ? reply(true, "core listed its agents")
           : reply(false, herdrFailureReason(read.failure), true);
+      }
+      case "agent-not-ready": {
+        const read = yield* herdr.agentList().pipe(Effect.result);
+        if (read._tag === "Failure") {
+          return reply(false, herdrFailureReason(read.failure), true);
+        }
+        const parked = yield* lastNotReady(`${stateDir}/runs/${view.runId}`);
+        if (parked === undefined) {
+          return reply(true, "core listed its agents");
+        }
+        const live = Arr.findFirst(
+          read.success,
+          (one) =>
+            one.name === parked.agent &&
+            (parked.terminal === null || one.terminalId === parked.terminal),
+        );
+        if (Option.isNone(live)) {
+          return reply(true, `${parked.agent}'s terminal is gone and can be relaunched`);
+        }
+        const record = yield* readControl(stateDir, parked.agent);
+        const ready = record === null ? undefined : ports[record.harness]?.ready;
+        if (record === null || ready === undefined) {
+          return reply(true, `${parked.agent} is listed by core`);
+        }
+        const terminalRead = herdr.terminalRead;
+        const readyCtx: ReadyContext =
+          terminalRead === undefined
+            ? record
+            : {
+                ...record,
+                readPane: () =>
+                  terminalRead.call(herdr, parked.agent).pipe(Effect.orElseSucceed(() => null)),
+              };
+        const probed = yield* ready(readyCtx).pipe(
+          Effect.timeoutOption(2000),
+          Effect.map(Option.getOrElse(() => false)),
+          Effect.result,
+        );
+        if (probed._tag === "Failure") {
+          return reply(false, `${parked.agent} is still not ready (${String(probed.failure)})`);
+        }
+        return probed.success
+          ? reply(true, `${parked.agent} is ready`)
+          : reply(false, `${parked.agent} is still not ready`);
       }
       default:
         return reply(false, "cause has no recheck");

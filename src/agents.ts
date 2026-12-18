@@ -269,7 +269,7 @@ import {
   alreadySent,
   toldLine,
 } from "./steering";
-import { rememberUnsettled } from "./park-recheck";
+import { rememberNotReady, rememberUnsettled } from "./park-recheck";
 import type { Records } from "./records";
 import { RELAUNCH, RunRecords } from "./run-records";
 import { malformedIn, mentionedSkills, renderTemplate, skillMention, skillsIn } from "./template";
@@ -1810,6 +1810,8 @@ export const handOffWork: (given: {
 const TRANSIENT_CAUSES: ReadonlySet<ParkCause> = new Set([
   "herdr-unavailable",
   "forge-unavailable",
+  "agent-not-ready",
+  "delivery-unsettled",
 ]);
 
 // WARNING: the Activity is left unfinished so a resume runs it again: the launch finds its agent and the same delivery goes out.
@@ -3499,9 +3501,15 @@ const makeAgents: (
             host.readyMs ?? READY_TIMEOUT_MS,
           );
           if (late !== null) {
-            const pane = (yield* entryFor(ask, agent, null)).entry?.paneId ?? "unknown";
+            const found = (yield* entryFor(ask, agent, null)).entry;
+            const pane = found?.paneId ?? "unknown";
+            yield* rememberNotReady(`${host.dir}/runs/${ask.runId}`, {
+              agent,
+              terminal: found?.incarnation?.terminalId ?? launched.terminalId ?? null,
+            });
             return yield* new AgentParked({
               operation: ask.operation,
+              cause: "agent-not-ready",
               reason: `${agent} in pane ${pane} was started, but ${late}, so nothing was typed into it. Look at the pane; once it shows its prompt, \`collie run resume ${ask.runId}\`.`,
             });
           }
@@ -3552,6 +3560,12 @@ const makeAgents: (
           }
         }
         if (asked.refused) {
+          if (asked.code === "unavailable") {
+            yield* rememberNotReady(`${host.dir}/runs/${ask.runId}`, {
+              agent,
+              terminal: launched.terminalId ?? null,
+            });
+          }
           return yield* refusedWith(
             ask,
             `${agent} was not given its work (${asked.why})`,
@@ -3560,6 +3574,14 @@ const makeAgents: (
           );
         }
         if (!asked.sent) {
+          if (asked.blockedBy !== undefined) {
+            yield* rememberUnsettled(`${host.dir}/runs/${ask.runId}`, asked.blockedBy);
+            return yield* unsettled(
+              ask,
+              `${agent} was not given its work (${asked.why})`,
+              "delivery-unsettled",
+            );
+          }
           return yield* unsettled(ask, `${agent} was not given its work (${asked.why})`);
         }
         yield* log(
@@ -3630,9 +3652,18 @@ const makeAgents: (
           Effect.orElseSucceed(() => ({
             sent: false,
             why: "what was sent is not on file",
+            blockedBy: undefined,
           })),
         );
         if (!again.sent) {
+          if (again.blockedBy !== undefined) {
+            yield* rememberUnsettled(`${host.dir}/runs/${launched.runId}`, again.blockedBy);
+            return yield* new AgentParked({
+              operation: launched.operation,
+              cause: "delivery-unsettled",
+              reason: `${launched.agent} in pane ${found.entry.paneId} could not be sent ${kind === "step" ? "its step's prompt" : "its repair"} again (${again.why}). \`collie run resume ${launched.runId}\` tries again.`,
+            });
+          }
           return yield* new AgentParked({
             operation: launched.operation,
             reason: `${launched.agent} in pane ${found.entry.paneId} could not be sent ${kind === "step" ? "its step's prompt" : "its repair"} again (${again.why}). \`collie run resume ${launched.runId}\` tries again.`,
@@ -4066,12 +4097,26 @@ const makeAgents: (
             : `${launched.agent}: could not be asked to write it again (${sent.why})`,
         );
         if (sent.refused) {
+          if (sent.code === "unavailable") {
+            yield* rememberNotReady(`${host.dir}/runs/${launched.runId}`, {
+              agent: launched.agent,
+              terminal: launched.terminalId ?? null,
+            });
+          }
           return yield* refusedWith(
             launched,
             `${launched.agent} was not asked to write ${launched.operation}.json again (${sent.why})`,
             file,
             sent.code === "unavailable",
           );
+        }
+        if (!sent.sent && sent.blockedBy !== undefined) {
+          yield* rememberUnsettled(`${host.dir}/runs/${launched.runId}`, sent.blockedBy);
+          return yield* new AgentParked({
+            operation: launched.operation,
+            cause: "delivery-unsettled",
+            reason: `${launched.agent} was not asked to write ${launched.operation}.json again (${sent.why}). Collie rechecks it; \`collie run deliveries ${launched.runId} --reconcile ${sent.blockedBy.delivery} --as sent|not-sent\` settles it now.`,
+          });
         }
         return sent.sent;
       }).pipe(
@@ -4625,8 +4670,13 @@ const makeAgents: (
           (one.state === "unknown" || one.state === "reserved" || isUnobserved(one)),
       );
       if (Option.isSome(held)) {
+        yield* rememberUnsettled(`${host.dir}/runs/${ask.runId}`, {
+          terminal: held.value.incarnation,
+          delivery: held.value.id,
+        });
         return yield* new AgentParked({
           operation: ask.operation,
+          cause: "delivery-unsettled",
           reason: `${agent}: delivery ${held.value.id} remains ${held.value.state}; server loss does not say whether it was received. Settle it with \`collie run deliveries ${ask.runId} --reconcile ${held.value.id} --as sent|not-sent\`, then \`collie run resume ${ask.runId}\`.`,
         });
       }
@@ -4806,8 +4856,17 @@ const makeAgents: (
           return handed;
         }
         if (outcome.reason === "unknown" || outcome.reason === "blocked") {
+          const terminal = entry.incarnation?.terminalId;
+          const held =
+            outcome.id != null && terminal !== undefined
+              ? { terminal, delivery: outcome.id }
+              : undefined;
+          if (held !== undefined) {
+            yield* rememberUnsettled(`${host.dir}/runs/${options.runId}`, held);
+          }
           return yield* new AgentParked({
             operation: "handoff",
+            ...(held !== undefined && { cause: "delivery-unsettled" as const }),
             reason: `Nobody can say whether ${entry.agent} of ${entry.runId} was handed this (${outcome.detail}), so no second agent was started on it. \`collie run deliveries ${entry.runId}\` shows it; settle it with \`--reconcile <id> --as sent\` or \`--as not-sent\`, then \`collie run resume ${options.runId}\`.`,
           });
         }

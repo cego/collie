@@ -72,7 +72,7 @@ import {
   runDir,
 } from "../src/engine";
 import { readStepLines } from "../src/steps";
-import { parkOf } from "../src/park-cause";
+import { PARK_CAUSES, parkOf } from "../src/park-cause";
 import { readMetrics } from "../src/metrics";
 import { usageOf } from "../src/usage-ledger-model";
 import type { Source, UsageEntry } from "../src/usage-ledger-model";
@@ -3734,6 +3734,42 @@ export const register = (share: number) => {
         expect(Arr.map(resumedSteps, (one) => [one.id, one.state])).toEqual([
           [parkedSteps[0]!.id, "acknowledged"],
         ]);
+      }),
+    ));
+
+  test("a harness startup readiness timeout during launch parks agent-not-ready and never heals", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([{ verdict: "clean", note: "ready" }]);
+        let ready = false;
+        const ports: CompactionPorts = {
+          ...Struct.omit(COMPACTION_PORTS, ["codex"]),
+          claude: {
+            ...COMPACTION_PORTS.claude!,
+            gate: Effect.void,
+            ready: () => Effect.succeed(ready),
+          },
+        };
+        yield* interrupted("r1", suspended("r1"), {
+          ports,
+          compactAtTokens: 1000,
+          readyMs: 40,
+          pollMs: 10,
+        });
+
+        expect(yield* statusNow("r1")).toBe("suspended");
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("agent-not-ready");
+        expect(PARK_CAUSES["agent-not-ready"]).toEqual({ kind: "rechecks", neverHeals: true });
+        expect(yield* controlOf(PARKED, "r1")).toMatch(/gave no sign it was up/);
+        const recoveries = Arr.filter(
+          yield* readMetrics(evidenceDir(dir, "r1")).pipe(Effect.provide(recordsAt(dir))),
+          (line) => line.kind === "recovery" && line.action === "healed",
+        );
+        expect(recoveries).toEqual([]);
+
+        ready = true;
+        const result = yield* releasedInto("r1", { ports, readyMs: 40, pollMs: 10 });
+        expect(result._tag === "Success" && result.success.note).toBe("ready");
       }),
     ));
 

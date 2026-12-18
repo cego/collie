@@ -94,6 +94,14 @@ As of `cego/collie@c3005804` (0.123.1), on vm-mk:
     or the merge request merged or closed. A Review wait's own poll and the Run's CI fix round
     can still clear it, so it never goes to a Heal. `herdr-unavailable` rechecks by listing
     agents on core as a launch does, so it clears only when a launch's first call would succeed.
+    `agent-not-ready` covers harness startup readiness timeouts during launch (`awaitReady`) and
+    `unavailable` send refusals while a terminal is still starting; before parking, the host
+    records the parked agent incarnation (`agent` and `terminal`) in `agent-not-ready.jsonl`. Its
+    recheck lists agents on core and verifies that specific incarnation: while the parked
+    terminal is live and its harness readiness probe does not succeed, the park stays waiting
+    without reporting a recheck error; it clears only once that incarnation's readiness probe
+    succeeds or the parked terminal is gone from core and can be cleanly relaunched (falling back
+    to core listing when no incarnation record exists).
     `predecessor-not-quiet` rechecks what a stopped agent left running in its pane, as the
     Run's `not-quiet.jsonl` records it, and clears once none of it is still running and no
     control record of that agent is kept
@@ -105,18 +113,22 @@ As of `cego/collie@c3005804` (0.123.1), on vm-mk:
     absent after two reminders, a failure that parks its Step for correcting (`step-failed`,
     [ADR-draft-a-fixable-failure-parks-its-step](draft-a-fixable-failure-parks-its-step.md)),
     or an `unknown` cause.
-  - **`delivery-unsettled`:** an Output reminder held behind an earlier copy of itself whose
-    fate nobody knows. Before parking, the host settles that copy as sent where the agent's
-    own submit record shows it landed, and so counts the reminder sent; it checks once more
-    after a poll. It rechecks the copy's state in its ledger, and never heals.
+  - **`delivery-unsettled`:** a delivery blocked behind an unsettled (`reserved` or `unknown`)
+    reservation at any delivery boundary — step launch (`launching`), hand-off (`handOff`),
+    uncertain-step recovery (`uncertainStep`), confirmation resends (`confirmed`), repair
+    delivery (`repair`), and Output reminders (`remind`). For Output reminders, before parking,
+    the host settles that copy as sent where the agent's own submit record shows it landed, and
+    so counts the reminder sent; it checks once more after a poll. At every delivery site, before
+    parking, the host journals the blocking delivery and terminal in `unsettled-deliveries.jsonl`.
+    It rechecks the delivery's state in its ledger until it settles, and never heals.
   - **`never heals`:** set on a cause only a person can act on, such as a missing login, a
     force-push, a human's dirty checkout, or a Review wait held by requested changes or a
     forge that will not merge (`review-blocked`), whose own poll leaves the park once that is
     repaired, or a production wait whose forge lists no production environment
     (`production-absent`). That park goes straight to you, without a Heal (D7). It is also set on
     `herdr-unavailable`: a Heal launches its agent through core too, so it cannot run while
-    core cannot list agents. And it is set on `predecessor-not-quiet` and `hand-over-stale`,
-    whose rechecks clear them.
+    core cannot list agents. And it is set on `agent-not-ready`, `delivery-unsettled`,
+    `predecessor-not-quiet` and `hand-over-stale`, whose rechecks clear them.
 - **What it shows:** the cause, each recovery action taken, and that action's outcome. The
   Run's record shows them, and so do the card, `run show` and chat's reads.
 - **Its identity:** `<cause>-<hash>` of the Run, the cause and the evidence that cause is
