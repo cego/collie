@@ -2,6 +2,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import * as zlib from "node:zlib";
 import { BunServices } from "@effect/platform-bun";
 import type { Path, Scope } from "effect";
 import { Effect, FileSystem, Schema, flow, Result } from "effect";
@@ -27,7 +28,12 @@ const TAR = new TextEncoder().encode("the 0.34.0 bundle");
 const ARTIFACT = "stable-linux-x64-collie-desktop.tar.zst";
 const ROOT = "dk.cego.collie.desktop/stable";
 
-const serveRelease = (signature: string | null, tar: Uint8Array = TAR, version = "0.34.0") =>
+const serveRelease = (
+  signature: string | null,
+  tar: Uint8Array = TAR,
+  version = "0.34.0",
+  compressed?: Uint8Array,
+) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const asked: Array<string> = [];
@@ -45,7 +51,7 @@ const serveRelease = (signature: string | null, tar: Uint8Array = TAR, version =
             artifact: { file: ARTIFACT },
           }),
         ],
-        [ARTIFACT, Bun.zstdCompressSync(tar)],
+        [ARTIFACT, compressed ?? Bun.zstdCompressSync(tar)],
       ]);
       if (signature !== null) {
         files.set("stable-linux-x64-collie-desktop.tar.sig", signature);
@@ -364,4 +370,89 @@ test("Desktop's data is looked for where the old updater keeps it: XDG on Linux,
   expect(dataHomeOf("/home/mk", "/data", "linux")).toBe("/data");
   expect(dataHomeOf("/home/mk", "relative", "linux")).toBe("/home/mk/.local/share");
   expect(dataHomeOf("/Users/mk", "/data", "darwin")).toBe("/Users/mk/Library/Application Support");
+});
+
+const compressWithoutFrameContentSize = (totalBytes: number) =>
+  Effect.callback<Uint8Array, Error>((resume) => {
+    const compressor = zlib.createZstdCompress();
+    const chunks: Array<Buffer> = [];
+    compressor.on("data", (chunk: Buffer) => chunks.push(chunk));
+    compressor.on("end", () => resume(Effect.succeed(new Uint8Array(Buffer.concat(chunks)))));
+    compressor.on("error", (error) => resume(Effect.fail(error)));
+    const block = new Uint8Array(1024 * 1024);
+    for (let written = 0; written < totalBytes; written += block.byteLength) {
+      const remaining = totalBytes - written;
+      compressor.write(remaining >= block.byteLength ? block : block.subarray(0, remaining));
+    }
+    compressor.end();
+  });
+
+test("a high-ratio zstd bomb without Frame_Content_Size is rejected before signature verification and leaves nothing behind", () => {
+  const key = pair();
+  const bombBytes = 16 * 1024 * 1024;
+  return run((data) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const bomb = yield* compressWithoutFrameContentSize(bombBytes);
+      expect((bomb[4] ?? 0xff) & 0xe0).toBe(0);
+      expect(bomb.byteLength).toBeLessThan(8 * 1024);
+
+      const release = yield* serveRelease(
+        signRelease(new Uint8Array(bombBytes), key.privateKey),
+        TAR,
+        "0.34.0",
+        bomb,
+      );
+      yield* install(data, release.base, "0.33.0");
+
+      const step = yield* updateDesktop("0.34.0", {
+        dataHome: data,
+        key: key.publicKey,
+        platform: "linux-x64",
+        running: () => Effect.succeed(false),
+        bounds: { maxUncompressedBytes: 256 * 1024 },
+      });
+
+      expect(step).toMatchObject({ step: "desktop", state: "failed" });
+      expect(step?.detail).toContain("exceeds");
+      expect(release.asked).not.toContain("stable-linux-x64-collie-desktop.tar.sig");
+      expect(yield* staged(data)).toBeNull();
+      expect(yield* fs.exists(`${data}/${ROOT}/self-extraction`)).toBe(false);
+    }),
+  );
+});
+
+test("a compressed Desktop update exceeding the compressed download cap is rejected before signature verification", () => {
+  const key = pair();
+  const payload = new Uint8Array(64 * 1024);
+  crypto.getRandomValues(payload);
+  const compressed = Bun.zstdCompressSync(payload);
+  expect(compressed.byteLength).toBeGreaterThan(32 * 1024);
+
+  return run((data) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const release = yield* serveRelease(
+        signRelease(payload, key.privateKey),
+        payload,
+        "0.34.0",
+        compressed,
+      );
+      yield* install(data, release.base, "0.33.0");
+
+      const step = yield* updateDesktop("0.34.0", {
+        dataHome: data,
+        key: key.publicKey,
+        platform: "linux-x64",
+        running: () => Effect.succeed(false),
+        bounds: { maxCompressedBytes: 16 * 1024, maxUncompressedBytes: 256 * 1024 },
+      });
+
+      expect(step).toMatchObject({ step: "desktop", state: "failed" });
+      expect(step?.detail).toContain("exceeds");
+      expect(release.asked).not.toContain("stable-linux-x64-collie-desktop.tar.sig");
+      expect(yield* staged(data)).toBeNull();
+      expect(yield* fs.exists(`${data}/${ROOT}/self-extraction`)).toBe(false);
+    }),
+  );
 });
