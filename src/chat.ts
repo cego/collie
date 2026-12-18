@@ -14,6 +14,7 @@ import {
   resolveCacheTtlTier,
 } from "./cache-ttl-model";
 import { readOperatorClaudeSettings } from "./cache-ttl";
+import { OPENCODE_USAGE } from "./compactors";
 import {
   autoCompactWindowAsWritten,
   FALLBACK_DEFAULTS,
@@ -26,7 +27,14 @@ import { redact } from "./redact";
 import { NATIVE, newsPath } from "./news";
 import { selfCommand } from "./env";
 import type { PluginEnv } from "./env";
-import { autoCompactWindowFor, HARNESSES, harnessBinary, installedHelp } from "./harness";
+import {
+  autoCompactWindowFor,
+  HARNESSES,
+  harnessBinary,
+  installedHelp,
+  OPENCODE_PLUGIN_PACKAGE,
+  opencodeUsage,
+} from "./harness";
 import { DEFAULT_MODEL } from "./harness-choice";
 import type { Herdr } from "./herdr";
 import { reason } from "./naming";
@@ -38,6 +46,8 @@ import { herdDir, machineHerd } from "./steering";
 import { nowIso } from "./time";
 import { TOOLS } from "./tools";
 import { parseJson, stringifyJson } from "./json";
+
+const isJsonArray = Schema.is(Schema.Array(Schema.Json));
 
 export const CHAT_HARNESSES = ["claude", "codex", "pi", "antigravity", "opencode"] as const;
 export type ChatHarness = (typeof CHAT_HARNESSES)[number];
@@ -733,7 +743,7 @@ export const taskChatTranscriptFile = Effect.fn("Chat.taskChatTranscriptFile")(f
   }
   if (record.harness === "opencode") {
     return {
-      path: path.join(env.stateDir, "task-chats", task, "usage.jsonl"),
+      path: path.join(env.stateDir, "task-chats", task, OPENCODE_USAGE),
       format: "opencode" as const,
     };
   }
@@ -815,10 +825,23 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
     opts.resumeSession !== undefined && opts.resumeSession !== "" ? opts.resumeSession : null;
   const resuming = resumeId !== null;
   const session = resumeId !== null ? resumeId : yield* (yield* SecureRandom.SecureRandom).uuidV4();
-  const opencodeConfig =
-    harness === "opencode" && cacheLaunch.opencodeSettings !== undefined
-      ? stringifyJson(cacheLaunch.opencodeSettings)
-      : env.raw.OPENCODE_CONFIG_CONTENT;
+  let opencodeConfig = env.raw.OPENCODE_CONFIG_CONTENT;
+  if (harness === "opencode") {
+    const withCache = cacheLaunch.opencodeSettings ?? existingOcSettings;
+    const pluginDir = path.join(own, "collie-plugin");
+    yield* fs.makeDirectory(pluginDir, { recursive: true });
+    yield* fs.writeFileString(path.join(pluginDir, "package.json"), OPENCODE_PLUGIN_PACKAGE);
+    yield* fs.writeFileString(
+      path.join(pluginDir, "index.js"),
+      opencodeUsage(path.join(own, OPENCODE_USAGE), null),
+    );
+    const plugins = isJsonArray(withCache.plugins)
+      ? withCache.plugins
+      : isJsonArray(withCache.plugin)
+        ? withCache.plugin
+        : [];
+    opencodeConfig = stringifyJson({ ...withCache, plugins: [...plugins, pluginDir] });
+  }
   return {
     harness,
     binary: harnessBinary(harness),

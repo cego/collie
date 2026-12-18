@@ -3,6 +3,7 @@ import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Clock, Effect, FileSystem, Path, Schema } from "effect";
 import { readTaskChatSession, writeTaskChatSession } from "../src/chat";
+import { OPENCODE_USAGE } from "../src/compactors";
 import { connect } from "../src/host";
 import { stringifyJson } from "../src/json";
 import { managerTerminal } from "../src/manager";
@@ -435,6 +436,90 @@ test("live host gates warm-only collie_notify within and past a nonzero dynamic 
         ]);
         expect(chatColdNotify.envelope.ok).toBe(true);
         expect((yield* sendsTo(core, chatTerm)).length).toBe(chatBeforeCold);
+      }),
+    [],
+  ));
+
+test("live host wires OpenCode Task chat usage plugin and resumes closed session from opencode-usage.jsonl", () =>
+  proves(
+    "collie-cache-ttl-opencode-chat-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.writeFileString(
+          path.join(world.config, "config.json"),
+          stringifyJson({ run_model: false, chat_harness: "opencode" }),
+        );
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "OpenCode Chat Project" }, "oc-proj"))
+            ?.project ?? "";
+        const task =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "OpenCode Chat Task", project },
+            "oc-task",
+          ))?.task ?? "";
+
+        yield* act(world, { kind: "task_chat", task }, "oc-open-chat");
+        const chatTerm = `${task}-chat`;
+        const firstLaunches = yield* until(
+          () => launchesOf(core, chatTerm),
+          (found) => found.length >= 1,
+        );
+        const pluginDir = path.join(world.state, "task-chats", task, "collie-plugin");
+        const usageFile = path.join(world.state, "task-chats", task, OPENCODE_USAGE);
+        expect(firstLaunches[0]?.env.OPENCODE_CONFIG_CONTENT ?? "").toContain(pluginDir);
+        const pluginIndex = yield* fs
+          .readFileString(path.join(pluginDir, "index.js"))
+          .pipe(Effect.orElseSucceed(() => ""));
+        expect(pluginIndex).toContain(usageFile);
+
+        const session1 = yield* readTaskChatSession(world.state, task);
+        expect(session1).not.toBeNull();
+        if (session1 === null) {
+          return;
+        }
+        yield* fs.writeFileString(
+          usageFile,
+          `${stringifyJson({
+            id: "oc-msg-1",
+            session: session1.session,
+            at: "2026-12-18T10:00:00.000Z",
+            model: "anthropic/claude-opus-4-6",
+            input: 400,
+            output: 90,
+            reasoning: 0,
+            cacheRead: 0,
+            cacheCreation: 5000,
+            cacheCreation1h: 5000,
+            cacheCreation5m: 0,
+          })}\n`,
+        );
+        yield* core.exit(chatTerm, 0);
+
+        const warmAsk = yield* collie(world, [
+          "ask",
+          "task",
+          "OpenCode warm follow-up?",
+          "--task",
+          task,
+          "--project",
+          project,
+          "--wait-seconds",
+          "0",
+          "--request-id",
+          "oc-warm-ask",
+        ]);
+        expect(warmAsk.envelope.ok).toBe(true);
+        const secondLaunches = yield* until(
+          () => launchesOf(core, chatTerm),
+          (found) => found.length >= 2,
+        );
+        const sessionIdx = secondLaunches[1]!.argv.indexOf("--session");
+        expect(sessionIdx).toBeGreaterThan(-1);
+        expect(secondLaunches[1]!.argv[sessionIdx + 1]).toBe(session1.session);
       }),
     [],
   ));

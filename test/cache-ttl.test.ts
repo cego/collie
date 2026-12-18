@@ -16,7 +16,8 @@ import {
   makeCacheTtlResolver,
   resolveEffectiveCacheTtl,
 } from "../src/cache-ttl";
-import { taskChatTranscriptFile } from "../src/chat";
+import { taskChatLaunch, taskChatTranscriptFile } from "../src/chat";
+import { OPENCODE_USAGE } from "../src/compactors";
 import { stringifyJson } from "../src/json";
 import { managerWarmWindowMs } from "../src/manager-wake";
 import { parseSetting, settingOf } from "../src/settings";
@@ -541,6 +542,58 @@ describe("Pi Task chat transcript discovery", () => {
           },
         );
         expect(found).toEqual({ path: expected, format: "pi" });
+      }).pipe(Effect.scoped),
+    ));
+
+  test("wires OpenCode usage plugin and points taskChatTranscriptFile at opencode-usage.jsonl", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "collie-oc-transcript-" });
+        const userDir = path.join(tmp, "user");
+        const stateDir = path.join(tmp, "state");
+        yield* fs.makeDirectory(userDir, { recursive: true });
+        yield* fs.makeDirectory(stateDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(userDir, "config.json"),
+          stringifyJson({ chat_harness: "opencode" }),
+        );
+        const env = {
+          pluginRoot: tmp,
+          home: tmp,
+          collieDir: tmp,
+          userDir,
+          claudeManagedDir: tmp,
+          stateDir,
+          gitlabLogin: null,
+          githubLogin: null,
+          cwd: tmp,
+          cwdExplicit: false,
+          raw: {},
+        };
+        const launched = yield* taskChatLaunch({
+          env,
+          task: "task-oc",
+          context: "OpenCode Task chat context",
+          checkout: tmp,
+        });
+        const expectedUsage = path.join(stateDir, "task-chats", "task-oc", OPENCODE_USAGE);
+        const pluginDir = path.join(stateDir, "task-chats", "task-oc", "collie-plugin");
+        const pluginIndex = yield* fs
+          .readFileString(path.join(pluginDir, "index.js"))
+          .pipe(Effect.orElseSucceed(() => ""));
+        expect(pluginIndex).toContain(expectedUsage);
+        expect(launched.serverEnv.OPENCODE_CONFIG_CONTENT ?? "").toContain(pluginDir);
+
+        const found = yield* taskChatTranscriptFile(env, "task-oc", {
+          harness: "opencode",
+          model: "anthropic/claude-opus-4-6",
+          session: launched.session,
+          cwd: tmp,
+          lastActiveAt: "2026-12-18T10:00:00.000Z",
+        });
+        expect(found).toEqual({ path: expectedUsage, format: "opencode" });
       }).pipe(Effect.scoped),
     ));
 });
