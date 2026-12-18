@@ -94,7 +94,12 @@ fn at_change(entry: &str, micro: Option<&str>) -> Target {
 fn a_change_micro_step_reads_its_run_beside_the_parents_and_shows_its_summary_meanwhile() {
     let harness = Harness::new();
     let mut app = opened(&harness);
-    assert_eq!(reading(&harness), [RUN]);
+    assert_eq!(
+        app.flow_target(),
+        Some(at_change("c-rust", Some("review"))),
+        "opening Flow directly auto-focuses the active child micro-step"
+    );
+    assert_eq!(reading(&harness), [RUN, "r-rust"]);
     app.select(at_change("c-rust", Some("review")));
     assert_eq!(reading(&harness), [RUN, "r-rust"]);
     assert_eq!(app.flow_target(), Some(at_change("c-rust", Some("review"))));

@@ -593,6 +593,41 @@ fn parallel_waves_share_a_full_height_split_and_persist_a_dragged_divider() {
         (graph[2] - inspector[2]).abs() < 4.0,
         "stacked panes share the record width: {graph:?} {inspector:?}"
     );
+
+    let (vx, vy) = runtime
+        .find("flow-split-handle")
+        .expect("stacked split handle");
+    runtime.pointer_move(vx, vy);
+    runtime.frame(1.0);
+    runtime.pointer_down(vx, vy);
+    runtime.frame(1.0);
+    runtime.pointer_move(vx, vy - 90.0);
+    runtime.frame(1.0);
+    runtime.pointer_up(vx, vy - 90.0);
+    runtime.frame(1.0);
+    let dragged = rect(&runtime, "flow-graph");
+    assert!(
+        dragged[3] < graph[3] - 20.0,
+        "dragging the stacked divider up shortens the graph: {graph:?} -> {dragged:?}"
+    );
+    runtime.invalidate();
+    runtime.frame(1.0);
+    let settled = rect(&runtime, "flow-graph");
+    assert!(
+        (settled[3] - dragged[3]).abs() < 4.0,
+        "the stacked divider holds the dragged ratio instead of jumping: {dragged:?} -> {settled:?}"
+    );
+
+    runtime.set_viewport((1600.0, 1000.0), 1.0);
+    for _ in 0..4 {
+        runtime.invalidate();
+        runtime.frame(1.0);
+    }
+    assert!(
+        (rect(&runtime, "flow-graph")[2] - narrower).abs() < 4.0
+            && (rect(&runtime, "inspector")[2] - wider).abs() < 4.0,
+        "dragging the stacked divider keeps the wide horizontal ratio"
+    );
 }
 
 #[test]
@@ -660,6 +695,28 @@ fn parallel_change_runs_render_in_labeled_wave_swimlanes_without_supersede_contr
     assert!(cons_text.contains("consolidation"), "{cons_text}");
     assert!(!cons_text.contains(".--"), "{cons_text}");
 
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Change {
+            step: spot(RUN, "changes"),
+            entry: "c-rust".into(),
+            micro: Some("review".into()),
+        }),
+        "auto-focus starts on the blocked micro-step"
+    );
+    press(&mut runtime, &format!("flow-{RUN}-plan"));
+    runtime.frame(1.0);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Step(spot(RUN, "plan"))),
+        "the micro-step test starts with another Step selected"
+    );
+    let before = harness
+        .fake
+        .asked_of("runDetail")
+        .into_iter()
+        .filter(|p| p["runId"] == "r-rust")
+        .count();
     let micro = node_at(&runtime, "flow-micro-c-rust-review").expect("a clickable micro-step");
     assert_eq!(micro["role"], "button");
     assert!(
@@ -683,7 +740,10 @@ fn parallel_change_runs_render_in_labeled_wave_swimlanes_without_supersede_contr
         .into_iter()
         .filter_map(|p| p["runId"].as_str().map(String::from))
         .collect();
-    assert!(asked.contains(&"r-rust".to_string()), "{asked:?}");
+    assert!(
+        asked.iter().filter(|id| *id == "r-rust").count() > before,
+        "clicking the micro-step subscribes to its Change run again: {asked:?}"
+    );
     let crumbs = said_in(&runtime, "inspector");
     for wanted in ["Change runs", "Wave 1", "desktop-rust", "Review"] {
         assert!(
@@ -741,6 +801,22 @@ fn superseded_runs_collapse_into_history_and_the_standalone_overflow_owns_supers
         node_at(&runtime, "flow-history-r-child").is_none(),
         "child Change runs stay out of the history rail"
     );
+    assert!(
+        node_at(&runtime, "flow-history-line-r-old/flow-run-menu-r-old").is_some(),
+        "an earlier standalone Run has its overflow menu in the history rail"
+    );
+    assert!(
+        node_at(&runtime, "flow-history-line-r-later/flow-run-menu-r-later").is_none(),
+        "the newest Run has nothing later to be superseded by"
+    );
+    press(&mut runtime, "flow-history-line-r-old/flow-run-menu-r-old");
+    runtime.frame(1.0);
+    assert!(
+        node_at(&runtime, "flow-supersede-r-old").is_some(),
+        "the history rail's overflow offers Mark superseded by…"
+    );
+    press(&mut runtime, "flow-history-line-r-old/flow-run-menu-r-old");
+    runtime.frame(1.0);
 
     press(&mut runtime, "flow-history-r-old");
     harness.fake.push(
@@ -751,11 +827,26 @@ fn superseded_runs_collapse_into_history_and_the_standalone_overflow_owns_supers
     assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-old");
     assert_eq!(runtime.state.record_tab(), "flow");
     assert!(node_at(&runtime, "flow-r-old-old-step").is_some());
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Step(spot("r-old", "old-step"))),
+        "a history switch auto-focuses its Step without a click"
+    );
+    assert!(node_at(&runtime, "inspector").is_some());
     assert!(node_at(&runtime, "flow-return-current").is_some());
     assert!(
-        keys_starting(&runtime, "flow-supersede-").is_empty()
-            && keys_starting(&runtime, "flow-run-menu-").is_empty(),
-        "a historical Run is read-only"
+        node_at(&runtime, "flow-run-menu-r-old").is_some(),
+        "a historical standalone Run keeps its overflow menu"
+    );
+    press(&mut runtime, "flow-run-menu-r-old");
+    runtime.frame(1.0);
+    assert!(node_at(&runtime, "flow-supersede-r-old").is_some());
+    press(&mut runtime, "flow-supersede-r-old");
+    runtime.frame(1.0);
+    assert!(
+        node_at(&runtime, "flow-form").is_some()
+            && node_at(&runtime, "supersede-pick-r-later").is_some(),
+        "a historical Run's supersede form renders on its read-only Flow"
     );
 
     press(&mut runtime, "flow-return-current");
@@ -911,6 +1002,13 @@ fn control_bar_rollups_filters_density_and_attention_follow_live_state() {
         "{attention:#}"
     );
     assert!(said_in(&runtime, "flow-attention").contains("SafeHandle"));
+    press(&mut runtime, &format!("flow-{RUN}-plan"));
+    runtime.frame(1.0);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Step(spot(RUN, "plan"))),
+        "the attention jump test starts with another Step selected"
+    );
     press(&mut runtime, "flow-attention-jump");
     settle(&harness, &mut runtime);
     assert_eq!(
@@ -940,6 +1038,162 @@ fn control_bar_rollups_filters_density_and_attention_follow_live_state() {
 }
 
 #[test]
+fn keyboard_navigation_skips_change_swimlanes_hidden_by_the_status_filter() {
+    let harness = Harness::new();
+    let mut runtime = flow_scene(
+        &harness,
+        RUN,
+        parallel_flow(),
+        parallel_runs(),
+        changes_empty(),
+        (1600.0, 1000.0),
+    );
+    press(&mut runtime, "flow-filter-active");
+    runtime.frame(1.0);
+    assert!(node_at(&runtime, "flow-change-c-cons").is_some());
+    assert!(node_at(&runtime, "flow-change-c-sec").is_none());
+    assert!(node_at(&runtime, "flow-change-c-rust").is_none());
+    press(&mut runtime, &format!("flow-{RUN}-plan"));
+    runtime.frame(1.0);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Step(spot(RUN, "plan")))
+    );
+    key(&mut runtime, Key::Text("j".into()));
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Step(spot(RUN, "changes")))
+    );
+    key(&mut runtime, Key::Text("j".into()));
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Change {
+            step: spot(RUN, "changes"),
+            entry: "c-cons".into(),
+            micro: None,
+        }),
+        "j lands on the visible filtered Change, never a hidden swimlane"
+    );
+    key(&mut runtime, Key::Text("k".into()));
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Step(spot(RUN, "changes")))
+    );
+}
+
+#[test]
+fn going_back_from_a_historical_run_clears_the_return_to_current() {
+    let harness = Harness::new();
+    let mut runtime = flow_scene(
+        &harness,
+        RUN,
+        history_flow(RUN, "build"),
+        history_runs(),
+        changes_empty(),
+        (1600.0, 1000.0),
+    );
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    press(&mut runtime, "flow-history-r-old");
+    harness.fake.push(
+        "runDetail",
+        Ok(detail("r-old", history_flow("r-old", "old-step"))),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.flow_return.as_deref(),
+        Some(RUN),
+        "opening a historical run remembers the current one"
+    );
+    press(&mut runtime, "back");
+    harness
+        .fake
+        .push("runDetail", Ok(detail(RUN, history_flow(RUN, "build"))));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, RUN);
+    assert_eq!(
+        runtime.state.flow_return, None,
+        "Back clears the history return marker"
+    );
+    assert!(
+        node_at(&runtime, "flow-return-current").is_none(),
+        "the active Run is not left with a stale Return to current Run button"
+    );
+    assert!(
+        node_at(&runtime, &format!("flow-run-menu-{RUN}")).is_some(),
+        "the returned-to Run keeps its Run actions menu"
+    );
+}
+
+#[test]
+fn choosing_the_current_run_from_history_clears_the_return_marker() {
+    let harness = Harness::new();
+    let mut runtime = flow_scene(
+        &harness,
+        RUN,
+        history_flow(RUN, "build"),
+        history_runs(),
+        changes_empty(),
+        (1600.0, 1000.0),
+    );
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    press(&mut runtime, "flow-history-r-old");
+    harness.fake.push(
+        "runDetail",
+        Ok(detail("r-old", history_flow("r-old", "old-step"))),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.flow_return.as_deref(), Some(RUN));
+    assert!(node_at(&runtime, &format!("flow-history-{RUN}")).is_some());
+    press(&mut runtime, &format!("flow-history-{RUN}"));
+    harness
+        .fake
+        .push("runDetail", Ok(detail(RUN, history_flow(RUN, "build"))));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, RUN);
+    assert_eq!(
+        runtime.state.flow_return, None,
+        "choosing the remembered current Run clears the return marker"
+    );
+    assert!(node_at(&runtime, "flow-return-current").is_none());
+}
+
+#[test]
+fn a_superseded_link_from_a_historical_run_clears_the_return_marker() {
+    let harness = Harness::new();
+    let mut runtime = flow_scene(
+        &harness,
+        RUN,
+        history_flow(RUN, "build"),
+        history_runs(),
+        changes_empty(),
+        (1600.0, 1000.0),
+    );
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    press(&mut runtime, "flow-history-r-old");
+    harness.fake.push(
+        "runDetail",
+        Ok(detail("r-old", history_flow("r-old", "old-step"))),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.flow_return.as_deref(), Some(RUN));
+    assert!(node_at(&runtime, "flow-current-marks").is_some());
+    press(&mut runtime, &format!("flow-current-marks/mark-{RUN}"));
+    harness
+        .fake
+        .push("runDetail", Ok(detail(RUN, history_flow(RUN, "build"))));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, RUN);
+    assert_eq!(
+        runtime.state.flow_return, None,
+        "following a superseded-by link clears the return marker"
+    );
+    assert!(node_at(&runtime, "flow-return-current").is_none());
+}
+
+#[test]
 fn release_rows_render_below_the_phases_and_open_in_the_inspector() {
     let harness = Harness::new();
     let mut runtime = flow_scene(
@@ -965,7 +1219,10 @@ fn release_rows_render_below_the_phases_and_open_in_the_inspector() {
 fn change_lanes_show_elapsed_time_and_armed_checkpoint_badges() {
     let harness = Harness::new();
     let mut flow = parallel_flow();
-    flow["lanes"][0]["nodes"][0]["pause"] = json!({"by": "mk", "at": "2026-12-18T09:05:00Z"});
+    let pause = json!({"by": "mk", "at": "2026-12-18T09:05:00Z"});
+    flow["lanes"][0]["nodes"][0]["pause"] = pause.clone();
+    flow["lanes"][0]["nodes"][1]["pause"] = pause.clone();
+    flow["lanes"][0]["nodes"][1]["runs"][1]["pause"] = pause;
     let runtime = flow_scene(
         &harness,
         RUN,
@@ -985,6 +1242,30 @@ fn change_lanes_show_elapsed_time_and_armed_checkpoint_badges() {
         "an armed checkpoint is marked on the phase: {graph}"
     );
     assert!(node_at(&runtime, "flow-pause-r-impl-plan").is_some());
+    assert!(node_at(&runtime, "flow-pause-r-impl-changes").is_some());
+    assert!(
+        node_at(&runtime, "flow-pause-change-r-impl-changes-c-rust").is_some(),
+        "an armed pause on a Change run marks its swimlane"
+    );
+    assert!(
+        said_in(&runtime, "flow-change-c-rust").contains("pause armed by mk"),
+        "{}",
+        said_in(&runtime, "flow-change-c-rust")
+    );
+    assert!(
+        node_at(&runtime, "flow-pause-wave-r-impl-changes-2").is_some(),
+        "the queued Wave header marks the workflow Step's armed pause checkpoint"
+    );
+    assert!(
+        node_at(&runtime, "flow-wave-r-impl-changes-2").unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .contains("pause armed by mk")
+    );
+    assert!(
+        node_at(&runtime, "flow-pause-wave-r-impl-changes-1").is_none(),
+        "a Wave that already started does not carry the queued boundary pause"
+    );
 }
 
 #[test]

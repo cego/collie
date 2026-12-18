@@ -1917,17 +1917,21 @@ Task's Release rows beneath them. A workflow Step that started parallel Change r
 each Wave in place under it (**Wave 1 — N parallel**, **Wave 2 — queued · depends on Wave
 1**): its Change swimlanes have a clean name, state, branch, model, one-line heartbeat, merge
 request, elapsed time and armed pause badge, and clickable micro-steps for that Change's own
-Steps joined by `›`. Selecting a Change or micro-step keeps the parent graph in place and
-loads that Change's summary and record in the Inspector, with a breadcrumb back through Wave
-and Step.
+Steps joined by `›`. A queued Wave header also carries the workflow Step's armed pause badge
+when a checkpoint holds before it. Selecting a Change or micro-step keeps the parent graph
+in place and loads that Change's summary and record in the Inspector, with a breadcrumb back
+through Wave and Step.
 
 Genuine earlier standalone Runs collapse into an expandable history rail above the graph:
 **N earlier runs**, with **· Superseded** when any was superseded. Opening it lists them
 newest first, each with its number, Workflow, state, when it started, its Machine, what it
 did to each merge request (**opened !609**, **pushed 3 heads to !609**, **no change to
 !609**, or **pushes to !609 not recorded** for a Run from before its host kept the push
-ledger), its Disposition and any hand-over links; **Older Runs** pages in the rest. Pressing
-one opens it on Flow read-only, with **Return to current Run** in the control bar to go back.
+ledger), its Disposition and any hand-over links; **Older Runs** pages in the rest. An
+earlier standalone Run shows its overflow menu beside it when the Task has a later Run.
+Pressing one opens it on Flow read-only for its Steps and lane controls, with **Return to
+current Run** in the control bar to go back; opening it does not hide the Run menu that can
+mark it superseded.
 A superseded Run is greyed but keeps its own status: a failed Run still reads **failed**,
 followed by **superseded by Run 8**, which opens Run 8, or **superseded by Run … on
 <Machine>** when its successor is on another Machine, which opens that Run on its Machine.
@@ -1937,17 +1941,17 @@ Runs. A host older than these facts draws the lines without the merge request wo
 Disposition, and a record opened outside a Task shows its Flow alone. Parallel child Change
 runs never appear in the history rail.
 
-The open standalone Run's overflow menu (**⋯**) offers **Mark superseded by…** when the Task
-has a later Run: a picker of the Task's Runs admitted after it, the newest picked, which
-records `superseded` naming the Run you pick. It is never shown for a child Change run. The
-Run's own status stays as it is; what it owes moves to the Run picked. The Task's latest Run,
-while it is parked or failed and its host offers the follow-up that takes over its directory,
-also offers **Take over in a new Run…** in the same menu: one confirmation starts that
-follow-up and then marks the Run superseded by the Run it started. Should the second step
-fail, the record says the new Run started but the old one was not marked, and **Mark
-superseded by…** is still there to do it. A card's **Mark superseded**, for a Task with a Run
-later than the card's, opens the same picker on the Task's Flow; with none, it is recorded as
-before.
+A standalone Run's overflow menu (**⋯**), in the control bar or on its line in the history
+rail, offers **Mark superseded by…** when the Task has a later Run: a picker of the Task's
+Runs admitted after it, the newest picked, which records `superseded` naming the Run you
+pick. It is never shown for a child Change run. The Run's own status stays as it is; what it
+owes moves to the Run picked. The Task's latest Run, while it is parked or failed and its
+host offers the follow-up that takes over its directory, also offers **Take over in a new
+Run…** in the same menu: one confirmation starts that follow-up and then marks the Run
+superseded by the Run it started. Should the second step fail, the record says the new Run
+started but the old one was not marked, and **Mark superseded by…** is still there to do it.
+A card's **Mark superseded**, for a Task with a Run later than the card's, opens the same
+picker on the Task's Flow; with none, it is recorded as before.
 
 Selecting a Step shows its name, status and time, its actions, what the Step is for, then its
 role, agent, model, start and end, later attempts and answers, and its Slices, rounds and Repo

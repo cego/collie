@@ -5,6 +5,8 @@ use crate::support;
 
 use collie_desktop_board::App;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::flow::Spot;
+use collie_desktop_board::flow::model::Target;
 use collie_desktop_board::view;
 use collie_desktop_protocol::generated::TerminalPayload;
 use collie_desktop_terminal::view::Tab;
@@ -2066,18 +2068,31 @@ fn a_successor_in_another_task_opens_with_that_tasks_own_runs() {
     );
     press(&mut runtime, "flow-history-toggle");
     runtime.frame(1.0);
-    press(&mut runtime, "flow-history-line-r7/mark-x1");
+    press(&mut runtime, "flow-history-r7");
+    harness.fake.push("runDetail", Ok(own_flow("r7")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r7");
+    assert!(
+        node(&runtime, "flow-return-current").is_some(),
+        "opening Run 7 from history remembers Run 11"
+    );
+    press(&mut runtime, "flow-current-marks/mark-x1");
     harness.fake.push("runDetail", Ok(own_flow("x1")));
     settle(&harness, &mut runtime);
 
     let record = runtime.state.record.open.as_ref().unwrap();
     assert_eq!(record.run, "x1");
     assert_eq!(record.task.as_deref(), Some("t8"));
+    assert_eq!(runtime.state.flow_return, None);
     assert_eq!(
         harness.fake.asked_of("taskRuns").last().unwrap()["task"],
         "t8"
     );
     assert!(node(&runtime, "flow-x1-build").is_some());
+    assert!(
+        node(&runtime, "flow-return-current").is_none(),
+        "following a hand-over to another Task clears the return marker"
+    );
     assert!(
         node(&runtime, "flow-history-toggle").is_none(),
         "no earlier Run of the Task left"
@@ -2389,6 +2404,60 @@ fn the_picker_for_a_run_lists_the_tasks_later_runs_with_the_newest_preselected()
         said_in(&runtime, "flow-form")
     );
     assert!(acts(&harness).is_empty(), "nothing is sent before its yes");
+}
+
+#[test]
+fn a_run_level_form_renders_while_a_child_change_is_selected() {
+    let harness = Harness::new();
+    let lanes = json!([flow_lane(
+        "r5",
+        "Implement",
+        json!([flow_workflow_node(
+            "change-runs",
+            "Change runs",
+            "running",
+            json!([change_run_entry(
+                "c1",
+                1,
+                "child",
+                change_link(
+                    "c1",
+                    "running",
+                    json!({
+                        "name": "child-one",
+                        "steps": [{"id": "build", "label": "Build", "state": "running"}]
+                    })
+                )
+            )])
+        )]),
+        Value::Null
+    )]);
+    let mut runtime =
+        oxlint_flow_with(&harness, "r5", with_flow("r5", lanes), eight_runs(), vec![]);
+    press(&mut runtime, "flow-micro-c1-build");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Change {
+            step: Spot {
+                run: "r5".into(),
+                node: "change-runs".into(),
+            },
+            entry: "c1".into(),
+            micro: Some("build".into()),
+        })
+    );
+    assert!(node(&runtime, "inspector").is_some());
+    press(&mut runtime, "flow-run-menu-r5");
+    runtime.frame(1.0);
+    press(&mut runtime, "flow-supersede-r5");
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "flow-form").is_some(),
+        "the supersede form renders beside the selected child Change"
+    );
+    assert!(node(&runtime, "supersede-pick-r8").is_some());
+    assert!(said_in(&runtime, "flow-form").contains("Run 5 stays succeeded"));
 }
 
 #[test]

@@ -75,6 +75,7 @@ pub struct Change {
     pub heartbeat: Option<String>,
     pub attention: Option<String>,
     pub mr: Option<FlowLinkMr>,
+    pub pause: Option<String>,
     pub steps: Vec<MicroStep>,
     pub started: Option<f64>,
     pub ended: Option<f64>,
@@ -245,6 +246,7 @@ pub fn change_of(entry: &NodeRun) -> Change {
         heartbeat: link.heartbeat,
         attention: link.attention,
         mr,
+        pause: entry.pause.clone().flatten().map(|pause| pause.by),
         steps: link
             .steps
             .unwrap_or_default()

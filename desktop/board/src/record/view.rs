@@ -1614,7 +1614,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El {
     let target = app.flow_target();
     let bar = flow_bar(app, record, map, rollup, k, layer);
     let strip = (!attention.is_empty()).then(|| flow_attention(&attention, k));
-    let history_el = flow_history(app, record, map, k);
+    let history_el = flow_history(app, record, map, k, layer);
     let now = app.board.now();
     let graph_el = flow_graph(app, map, &filtered, target.as_ref(), history_el, now, k);
     let wide =
@@ -1633,16 +1633,15 @@ fn flow_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El {
                 .key("flow-split")
                 .label("Resize Execution Graph and Inspector")
                 .min_sizes(240.0, 260.0)
+                .on_change(|app: &mut App, ratio| app.flow_split_set(ratio))
         } else {
-            let stacked = (record.flow_split - 0.18).clamp(0.30, 0.50);
-            SplitPane::vertical(stacked, graph_el, second)
+            SplitPane::vertical(record.flow_split_stacked, graph_el, second)
                 .key("flow-split")
                 .label("Resize Execution Graph and Inspector")
                 .min_sizes(140.0, 140.0)
+                .on_change(|app: &mut App, ratio| app.flow_split_stacked_set(ratio))
         };
-        pane.tab_stop(true)
-            .on_change(|app: &mut App, ratio| app.flow_split_set(ratio))
-            .build(k)
+        pane.tab_stop(true).build(k)
     } else {
         col()
             .key("flow-split")
@@ -1895,7 +1894,7 @@ fn flow_bar(
             .build(k)
             .key("flow-return-current")
     });
-    let menu = flow_run_menu(app, record, map, read, acting, k, layer);
+    let menu = flow_run_menu(app, record, map, read, &record.run, k, layer);
     let mut bar = row()
         .key("flow-bar")
         .role("group")
@@ -1989,7 +1988,13 @@ fn flow_attention(items: &[model::Attention], k: &Kit) -> El {
         )
 }
 
-fn flow_history(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> Option<El> {
+fn flow_history(
+    app: &App,
+    record: &Record,
+    map: &flow::FlowMap,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> Option<El> {
     let read = match &record.runs {
         Some(Ok(Some(read))) if record.task.is_some() && !read.runs.is_empty() => read,
         _ => return None,
@@ -2053,6 +2058,7 @@ fn flow_history(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> Opt
                 .key(format!("flow-history-{}", line.run))
                 .opacity(if line.greyed { 0.55 } else { 1.0 });
             let marks = run_marks(line, k);
+            let menu = flow_run_menu(app, record, map, Some(read), &line.run, k, layer);
             body = body.child(
                 col()
                     .key(format!("flow-history-line-{}", line.run))
@@ -2067,7 +2073,8 @@ fn flow_history(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> Opt
                             .wrap()
                             .w_full()
                             .child(words)
-                            .children(marks),
+                            .children(marks)
+                            .children(menu),
                     ),
             );
         }
@@ -2091,20 +2098,20 @@ fn flow_run_menu(
     record: &Record,
     map: &flow::FlowMap,
     read: Option<&TaskRunsSuccess>,
-    acting: bool,
+    run: &str,
     k: &Kit,
     layer: &mut Vec<El>,
 ) -> Option<El> {
-    if !acting {
+    if app.record_archived().is_some() {
         return None;
     }
     let read = read?;
-    let run = record.run.clone();
-    let later = later_runs(read, &run, Some(&map.flow));
-    let take = take_over(read, &run, app.task_of_record()).is_some();
+    let later = later_runs(read, run, Some(&map.flow));
+    let take = take_over(read, run, app.task_of_record()).is_some();
     if later.is_empty() && !take {
         return None;
     }
+    let run = run.to_string();
     let open = record.flow_run_menu.as_deref() == Some(run.as_str());
     let toggle_run = run.clone();
     let trigger = IconButton::new(&icons::MORE)
@@ -2194,6 +2201,18 @@ fn micro_button(
                 .font(k.ty.text_xsmall)
                 .color(colors.fg),
         )
+}
+
+fn armed_pause_badge(key: String, by: &str, k: &Kit) -> El {
+    text("PAUSE")
+        .key(key)
+        .label(format!("pause armed by {by}"))
+        .font(k.ty.text_xsmall_medium)
+        .color(k.c.warning.fg)
+        .px(4.0)
+        .py(1.0)
+        .radius(k.radius.sm)
+        .fill(k.c.warning.bg)
 }
 
 fn change_lane(
@@ -2306,6 +2325,16 @@ fn change_lane(
                         .truncate(),
                 );
             }
+            if let Some(by) = &change.pause {
+                header = header.child(armed_pause_badge(
+                    format!(
+                        "flow-pause-change-{}-{}-{}",
+                        phase.spot.run, phase.spot.node, change.entry
+                    ),
+                    by,
+                    k,
+                ));
+            }
             let elapsed = match (change.started, change.ended) {
                 (Some(start), Some(end)) => Some(end - start),
                 (Some(start), None) if change.shown != model::Shown::Queued => Some(now - start),
@@ -2385,6 +2414,16 @@ fn change_lane(
                             })
                             .truncate(),
                     )
+                    .children(change.pause.as_ref().map(|by| {
+                        armed_pause_badge(
+                            format!(
+                                "flow-pause-change-{}-{}-{}",
+                                phase.spot.run, phase.spot.node, change.entry
+                            ),
+                            by,
+                            k,
+                        )
+                    }))
                     .child(rune::spacer())
                     .child(micros()),
             ),
@@ -2510,6 +2549,15 @@ fn phase_block(
         .w_full()
         .child(step_row);
     if !phase.waves.is_empty() {
+        let queued_boundary = phase
+            .waves
+            .iter()
+            .find(|wave| {
+                wave.changes
+                    .iter()
+                    .all(|change| change.shown == model::Shown::Queued)
+            })
+            .map(|wave| wave.n);
         let mut waves = col().gap(8.0).w_full().pl(24.0);
         for wave in &phase.waves {
             let all_queued = wave
@@ -2526,20 +2574,40 @@ fn phase_block(
                     if wave.changes.len() == 1 { "" } else { "s" }
                 )
             };
+            let wave_pause = if Some(wave.n) == queued_boundary {
+                phase.pause.as_deref()
+            } else {
+                None
+            };
+            let wave_name = match wave_pause {
+                Some(by) => format!("{wave_label}, pause armed by {by}"),
+                None => wave_label.clone(),
+            };
+            let mut header = row().gap(6.0).center_y().child(
+                text(wave_label)
+                    .font(k.ty.text_xsmall_medium)
+                    .color(k.c.text_muted),
+            );
+            if let Some(by) = wave_pause {
+                header = header.child(armed_pause_badge(
+                    format!(
+                        "flow-pause-wave-{}-{}-{}",
+                        phase.spot.run, phase.spot.node, wave.n
+                    ),
+                    by,
+                    k,
+                ));
+            }
             let mut wave_col = col()
                 .key(format!(
                     "flow-wave-{}-{}-{}",
                     phase.spot.run, phase.spot.node, wave.n
                 ))
                 .role("group")
-                .label(wave_label.clone())
+                .label(wave_name)
                 .gap(6.0)
                 .w_full()
-                .child(
-                    text(wave_label)
-                        .font(k.ty.text_xsmall_medium)
-                        .color(k.c.text_muted),
-                );
+                .child(header);
             for change in &wave.changes {
                 wave_col = wave_col.child(change_lane(phase, change, target, density, now, k));
             }
@@ -2580,7 +2648,7 @@ fn flow_graph(
             let (Some(map), Some(record)) = (app.flow.as_ref(), app.record.open.as_ref()) else {
                 return false;
             };
-            let graph = model::graph(&map.flow, &record.run);
+            let graph = model::filtered(&model::graph(&map.flow, &record.run), record.flow_filter);
             model::pressed(&graph, app.flow_target().as_ref(), &ev.key, false)
         };
         match press {
@@ -3075,6 +3143,7 @@ fn child_inspector_view(app: &App, target: &model::Target, k: &Kit) -> Option<El
                 .color(k.c.text_muted),
         )
     });
+    let form = form_view(app, record, k);
     let body = col()
         .key("inspector-work")
         .role("region")
@@ -3084,6 +3153,7 @@ fn child_inspector_view(app: &App, target: &model::Target, k: &Kit) -> Option<El
         .min_h(0.0)
         .min_w(0.0)
         .w_full()
+        .children(form)
         .child(
             col()
                 .key("inspector-context")
@@ -3251,7 +3321,7 @@ pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let form = record
         .form
         .as_ref()
-        .filter(|_| app.record_archived().is_none() && app.flow_return.is_none())?;
+        .filter(|_| app.record_archived().is_none())?;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(|app: &mut App| {

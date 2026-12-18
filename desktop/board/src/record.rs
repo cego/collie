@@ -219,8 +219,10 @@ pub struct Record {
     pub flow_density: flow::model::Density,
     /// Whether Flow's earlier-Runs history rail is open.
     pub flow_history_open: bool,
-    /// The Master–Detail split ratio: the graph's share beside or above the inspector.
+    /// The Master–Detail wide split ratio: the graph's share beside the inspector.
     pub flow_split: f32,
+    /// The Master–Detail stacked split ratio: the graph's share above the inspector.
+    pub flow_split_stacked: f32,
     /// The standalone Run whose overflow menu is open on Flow, by id.
     pub flow_run_menu: Option<String>,
     /// The height Review & test's stacked parts scroll in, which a diff below its rail fills.
@@ -306,6 +308,7 @@ impl Record {
             flow_density: flow::model::Density::Detailed,
             flow_history_open: false,
             flow_split: 0.56,
+            flow_split_stacked: 0.38,
             flow_run_menu: None,
             review_height: 0.0,
             at_active: false,
@@ -474,6 +477,7 @@ pub struct Kept {
     pub flow_density: flow::model::Density,
     pub flow_history_open: bool,
     pub flow_split: Option<f32>,
+    pub flow_split_stacked: Option<f32>,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -612,6 +616,7 @@ impl App {
                 flow_density: record.flow_density,
                 flow_history_open: record.flow_history_open,
                 flow_split: Some(record.flow_split),
+                flow_split_stacked: Some(record.flow_split_stacked),
             },
         };
         let said = (
@@ -675,6 +680,7 @@ impl App {
             .as_ref()
             .filter(|r| r.task.as_ref() == Some(&left.task))
             .map_or(left.kept.raw, |r| r.raw);
+        self.flow_return = None;
         self.open_record_in(
             left.installation,
             left.run,
@@ -772,6 +778,7 @@ impl App {
         record.flow_density = kept.flow_density;
         record.flow_history_open = kept.flow_history_open;
         record.flow_split = kept.flow_split.unwrap_or(0.56);
+        record.flow_split_stacked = kept.flow_split_stacked.unwrap_or(0.38);
         if let Some(fold) = opening
             .and_then(|o| o.fold)
             .filter(|f| !record.folds.contains(f))
@@ -952,17 +959,51 @@ impl App {
         if !self.current(opened) {
             return;
         }
-        let map = match &mut self.flow {
-            Some(map) => {
-                map.set(read);
-                map
+        match &mut self.flow {
+            Some(map) => map.set(read),
+            None => {
+                self.flow = Some(flow::FlowMap::new(read));
             }
-            None => self.flow.insert(flow::FlowMap::new(read)),
-        };
+        }
         if let Some(record) = self.record.open.as_mut().filter(|r| r.at_active) {
             record.at_active = false;
             record.part = None;
-            map.open_active();
+        }
+        if self.record_tab() == "flow" {
+            let (target, has_selection, consistent) = {
+                let Some(record) = self.record.open.as_ref() else {
+                    return;
+                };
+                let Some(map) = self.flow.as_ref() else {
+                    return;
+                };
+                let graph = flow::model::graph(&map.flow, &record.run);
+                let selected = if map.selected.is_some() {
+                    flow_target_of(record, map)
+                } else {
+                    None
+                };
+                let target = flow::model::refocus(&graph, selected.as_ref());
+                let consistent = target.as_ref().is_some_and(|target| match target {
+                    flow::model::Target::Step(_) => {
+                        record.entry.is_none() && record.micro.is_none()
+                    }
+                    flow::model::Target::Change { entry, micro, .. } => {
+                        record.entry.as_deref() == Some(entry.as_str())
+                            && record.micro.as_ref() == micro.as_ref()
+                    }
+                });
+                (target, map.selected.is_some(), consistent)
+            };
+            if let Some(target) = target {
+                let current = self.flow_target();
+                if !has_selection || !consistent || current.as_ref() != Some(&target) {
+                    self.select(target);
+                    if let Some(map) = &mut self.flow {
+                        map.reveal = map.selected.clone();
+                    }
+                }
+            }
         }
         self.follow_child();
     }
@@ -2204,6 +2245,24 @@ pub(crate) fn flow_of(board: &mut App) -> Option<&mut flow::FlowMap> {
     board.flow.as_mut()
 }
 
+fn flow_target_of(record: &Record, map: &flow::FlowMap) -> Option<flow::model::Target> {
+    let spot = map.inspected()?;
+    let node = flow::node_at(&map.flow, &spot)?;
+    let linked = record.entry.as_ref().filter(|entry| {
+        node.runs
+            .iter()
+            .any(|one| &one.id == *entry && one.link.clone().flatten().is_some())
+    });
+    Some(match linked {
+        Some(entry) => flow::model::Target::Change {
+            step: spot,
+            entry: entry.clone(),
+            micro: record.micro.clone(),
+        },
+        None => flow::model::Target::Step(spot),
+    })
+}
+
 /// What ran `agent`, as its Run's record says: "harness · model", "default" for the harness's own.
 fn runs_said(launches: &[DetailAgent], agent: Option<&str>) -> Option<String> {
     let ran = launches
@@ -2237,7 +2296,9 @@ impl App {
         if self.record.open.as_ref().is_some_and(|r| r.run == run) {
             return;
         }
-        if self.flow_return.is_none() {
+        if self.flow_return.as_deref() == Some(run.as_str()) {
+            self.flow_return = None;
+        } else if self.flow_return.is_none() {
             self.flow_return = self.record.open.as_ref().map(|r| r.run.clone());
         }
         self.choose_run(run);
@@ -2290,25 +2351,15 @@ impl App {
         }
     }
 
+    pub fn flow_split_stacked_set(&mut self, ratio: f32) {
+        if let Some(record) = &mut self.record.open {
+            record.flow_split_stacked = ratio.clamp(0.0, 1.0);
+        }
+    }
+
     /// The chosen Step, or the Change run of it and the micro-step chosen.
     pub fn flow_target(&self) -> Option<flow::model::Target> {
-        let record = self.record.open.as_ref()?;
-        let map = self.flow.as_ref()?;
-        let spot = map.inspected()?;
-        let node = flow::node_at(&map.flow, &spot)?;
-        let linked = record.entry.as_ref().filter(|entry| {
-            node.runs
-                .iter()
-                .any(|one| &one.id == *entry && one.link.clone().flatten().is_some())
-        });
-        Some(match linked {
-            Some(entry) => flow::model::Target::Change {
-                step: spot,
-                entry: entry.clone(),
-                micro: record.micro.clone(),
-            },
-            None => flow::model::Target::Step(spot),
-        })
+        flow_target_of(self.record.open.as_ref()?, self.flow.as_ref()?)
     }
 
     /// Chooses `target` on Flow, reading the record of the Change run it is in, if any.

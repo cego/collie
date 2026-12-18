@@ -534,6 +534,7 @@ impl App {
         let Some(record) = self.record.open.as_ref() else {
             return;
         };
+        self.flow_return = None;
         let listed = matches!(&record.runs, Some(Ok(Some(page)))
             if on.is_none() && page.runs.iter().any(|one| one.run == run));
         if listed {
