@@ -16,6 +16,8 @@ import * as Str from "effect/String";
 import * as Workflow from "effect/workflow/Workflow";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { TestClock } from "effect/testing";
+import { agentStartRefusal } from "../src/agent-start";
+import { readIssues } from "../src/backlog";
 import { writeConfigValue } from "../src/config";
 import { makeConnectionHealth } from "../src/connection-health";
 import { connectionRefresh } from "../src/connection-refresh";
@@ -185,6 +187,123 @@ test("ForgeHttp reports missing token after a previously ready login", () =>
       expect(failures[0]?.forge).toBe("gitlab");
       expect(failures[0]?.host).toBe("gitlab.example.com");
       expect(failures[0]?.fix).toContain("glab auth login");
+    }).pipe(Effect.scoped),
+  ));
+
+test("backlog readIssues and agentStartRefusal inherit the host ForgeHttp auth-failure hook", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Effect.acquireRelease(Rig.make(), (r) => r.close().pipe(Effect.orDie));
+      const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/bin`), (b) => b.restore());
+      const gitlab = yield* forgeOnPath(bin, "gitlab", {
+        installed: true,
+        loggedIn: [FORGE_HOST.gitlab],
+        login: "mk",
+        revoked: true,
+        mrs: [],
+      });
+      const github = yield* forgeOnPath(bin, "github", {
+        installed: true,
+        loggedIn: [FORGE_HOST.github],
+        login: "mk",
+        revoked: true,
+        mrs: [],
+      });
+      const api = yield* serveForges(gitlab, github);
+      const env = rig.pluginEnv();
+      const health = yield* makeConnectionHealth({
+        stateDir: rig.stateDir,
+        userDir: rig.userDir,
+        probe: (id) =>
+          Effect.succeed({
+            state: "ok" as const,
+            account: "mk",
+            detail: `${id} cached ok`,
+          }),
+      });
+
+      const layer = foundationLayer({
+        dir: rig.stateDir,
+        userDir: rig.userDir,
+        placing: { herdr: new Herdr(env), env },
+        onConnectionReading: (id, reading, runId) =>
+          health.observe(id, reading, { source: "read", runId }).pipe(Effect.asVoid),
+        onConnectionFailure: (id, reason, opts) =>
+          health.reportFailure(id, reason, opts).pipe(Effect.asVoid),
+      }).pipe(
+        Layer.provide(
+          ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ COLLIE_FORGE_API: api })),
+        ),
+      );
+
+      const read = yield* readIssues(env, `${FORGE_HOST.gitlab}/owner/repo`, [1]).pipe(
+        Effect.provide(layer),
+      );
+      expect(read.ok).toBe(false);
+
+      const glAlert = Option.getOrUndefined(
+        Arr.findFirst(yield* health.alerts, (a) => a.id === "gitlab"),
+      );
+      expect(glAlert).toBeDefined();
+      expect(glAlert?.state).toBe("broken");
+      expect(glAlert?.detail).toContain(FORGE_HOST.gitlab);
+      expect(glAlert?.fix).toContain("glab auth login");
+
+      yield* exec(["git", "init", "--quiet", rig.projectDir]);
+      yield* exec(["git", "-C", rig.projectDir, "config", "user.email", "mk@cego.dk"]);
+      yield* exec(["git", "-C", rig.projectDir, "config", "user.name", "MK"]);
+      yield* exec([
+        "git",
+        "-C",
+        rig.projectDir,
+        "commit",
+        "--allow-empty",
+        "-m",
+        "init",
+        "--quiet",
+      ]);
+      yield* exec([
+        "git",
+        "-C",
+        rig.projectDir,
+        "remote",
+        "add",
+        "origin",
+        `https://${FORGE_HOST.github}/owner/repo.git`,
+      ]);
+
+      const refusal = yield* agentStartRefusal(
+        env,
+        {
+          id: "review",
+          title: "Review",
+          description: "Review a change",
+          layer: "shipped",
+          path: `${rig.projectDir}/review.workflow.ts`,
+          revision: "rev-1",
+          outcome: null,
+          inputs: [
+            {
+              name: "target",
+              required: true,
+              strategy: "diff-target",
+              schema: { type: "string" },
+              limits: [],
+            },
+          ],
+        },
+        { text: {}, json: {} },
+        { named: rig.projectDir, fix: "" },
+      ).pipe(Effect.provide(layer));
+      expect(refusal).not.toBeNull();
+
+      const ghAlert = Option.getOrUndefined(
+        Arr.findFirst(yield* health.alerts, (a) => a.id === "github"),
+      );
+      expect(ghAlert).toBeDefined();
+      expect(ghAlert?.state).toBe("broken");
+      expect(ghAlert?.detail).toContain(FORGE_HOST.github);
+      expect(ghAlert?.fix).toContain("gh auth login");
     }).pipe(Effect.scoped),
   ));
 
@@ -709,206 +828,211 @@ test("host.verify raises a docker ConnectionAlert on container registry auth err
     }).pipe(Effect.scoped),
   ));
 
-test("delivering gate checks park immediately with login-missing on container registry auth errors (zero fix rounds, no Heal Run) while ordinary failures enter fix rounds", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const rig = yield* Effect.acquireRelease(Rig.make(), (r) => r.close().pipe(Effect.orDie));
-      const fs = yield* FileSystem.FileSystem;
-      const env = rig.pluginEnv();
+const runDeliverCheckCase = (runId: string, script: string) =>
+  Effect.gen(function* () {
+    const rig = yield* Effect.acquireRelease(Rig.make(), (r) => r.close().pipe(Effect.orDie));
+    const fs = yield* FileSystem.FileSystem;
+    const env = rig.pluginEnv();
 
-      yield* exec(["git", "init", "--quiet", rig.projectDir]);
-      yield* exec(["git", "-C", rig.projectDir, "config", "user.email", "mk@cego.dk"]);
-      yield* exec(["git", "-C", rig.projectDir, "config", "user.name", "MK"]);
-      yield* fs.writeFileString(`${rig.projectDir}/README.md`, "hello\n");
-      yield* exec(["git", "-C", rig.projectDir, "add", "."]);
-      yield* exec(["git", "-C", rig.projectDir, "commit", "-m", "init", "--quiet"]);
+    yield* exec(["git", "init", "--quiet", rig.projectDir]);
+    yield* exec(["git", "-C", rig.projectDir, "config", "user.email", "mk@cego.dk"]);
+    yield* exec(["git", "-C", rig.projectDir, "config", "user.name", "MK"]);
+    yield* fs.writeFileString(`${rig.projectDir}/README.md`, "hello\n");
+    yield* exec(["git", "-C", rig.projectDir, "add", "."]);
+    yield* exec(["git", "-C", rig.projectDir, "commit", "-m", "init", "--quiet"]);
 
-      const deliverContent = contentOf("## fix\nFix it.\n\n## cifix\nFix CI.\n\n## mr\nOpen MR.\n");
-      const deliverFields = Schema.Struct({
-        inputs: Schema.Struct({ outcome: Schema.String }),
-        verify: Schema.String,
-        iteration: Schema.String,
-        max_iterations: Schema.String,
-        findings: Schema.String,
-        outcome: Schema.String,
-        evidence: Schema.String,
-        unreviewed: Schema.String,
-        unsettled: Schema.String,
-        mr: Schema.Struct({
-          forge: Schema.String,
-          noun: Schema.String,
-          assignee: Schema.String,
-          template: Schema.String,
-          issues: Schema.String,
-          existing: Schema.String,
-          publish: Schema.String,
-        }),
-        target_repo: Schema.String,
-      }).fields;
-      const runDeliverCase = (runId: string, script: string) =>
-        Effect.gen(function* () {
-          const launched: Array<string> = [];
-          const stateDir = `${rig.stateDir}/${runId}`;
-          yield* fs.makeDirectory(stateDir, { recursive: true });
-          const layer = foundationLayer({
-            dir: stateDir,
-            userDir: rig.userDir,
-            placing: { herdr: new Herdr(env), env },
-          });
-          const realAgents = agentsLayer({
-            dir: stateDir,
-            env,
-            herdr: new Herdr(env),
-            harness: "claude",
-            model: "opus",
-            permissions: "auto",
-            compactAtTokens: 0,
-            help: () => Effect.succeed(""),
-          }).pipe(Layer.provide(layer));
-          const agentsStub = Layer.effect(
-            Agents,
-            Effect.map(Agents, (real) => ({
-              ...real,
-              launch: (asked) =>
-                Effect.sync(() => {
-                  launched.push(asked.operation);
-                }).pipe(Effect.andThen(Effect.die(new Error(`fix-entered:${asked.operation}`)))),
-            })),
-          ).pipe(Layer.provide(realAgents));
+    const deliverContent = contentOf("## fix\nFix it.\n\n## cifix\nFix CI.\n\n## mr\nOpen MR.\n");
+    const deliverFields = Schema.Struct({
+      inputs: Schema.Struct({ outcome: Schema.String }),
+      verify: Schema.String,
+      iteration: Schema.String,
+      max_iterations: Schema.String,
+      findings: Schema.String,
+      outcome: Schema.String,
+      evidence: Schema.String,
+      unreviewed: Schema.String,
+      unsettled: Schema.String,
+      mr: Schema.Struct({
+        forge: Schema.String,
+        noun: Schema.String,
+        assignee: Schema.String,
+        template: Schema.String,
+        issues: Schema.String,
+        existing: Schema.String,
+        publish: Schema.String,
+      }),
+      target_repo: Schema.String,
+    }).fields;
+    const runDeliverCase = (runId: string, script: string) =>
+      Effect.gen(function* () {
+        const launched: Array<string> = [];
+        const stateDir = `${rig.stateDir}/${runId}`;
+        yield* fs.makeDirectory(stateDir, { recursive: true });
+        const layer = foundationLayer({
+          dir: stateDir,
+          userDir: rig.userDir,
+          placing: { herdr: new Herdr(env), env },
+        });
+        const realAgents = agentsLayer({
+          dir: stateDir,
+          env,
+          herdr: new Herdr(env),
+          harness: "claude",
+          model: "opus",
+          permissions: "auto",
+          compactAtTokens: 0,
+          help: () => Effect.succeed(""),
+        }).pipe(Layer.provide(layer));
+        const agentsStub = Layer.effect(
+          Agents,
+          Effect.map(Agents, (real) => ({
+            ...real,
+            launch: (asked) =>
+              Effect.sync(() => {
+                launched.push(asked.operation);
+              }).pipe(Effect.andThen(Effect.die(new Error(`fix-entered:${asked.operation}`)))),
+          })),
+        ).pipe(Layer.provide(realAgents));
 
-          const wf = Workflow.make(`deliver-test-${runId}`, {
-            payload: { runId: Schema.String },
-            success: Schema.Void,
-            error: WorkflowError,
-            idempotencyKey: ({ runId: id }) => id,
-          });
-          const wfLayer = wf.toLayer(() =>
-            Effect.gen(function* () {
-              const host = yield* Host;
-              const { final } = yield* host.evidence(runId, rig.projectDir);
-              yield* deliver({
-                cwd: rig.projectDir,
-                source: { value: "test", kind: "work" },
-                agent: "builder",
-                role: "builder",
-                input: { inputs: { outcome: "feature" }, verify: "" },
-                checksNow: Effect.succeed(""),
-                prompts: {
-                  fix: deliverContent.template("fix", deliverFields),
-                  ciFix: deliverContent.template("cifix", deliverFields),
-                  mr: deliverContent.template("mr", deliverFields),
+        const wf = Workflow.make(`deliver-test-${runId}`, {
+          payload: { runId: Schema.String },
+          success: Schema.Void,
+          error: WorkflowError,
+          idempotencyKey: ({ runId: id }) => id,
+        });
+        const wfLayer = wf.toLayer(() =>
+          Effect.gen(function* () {
+            const host = yield* Host;
+            const { final } = yield* host.evidence(runId, rig.projectDir);
+            yield* deliver({
+              cwd: rig.projectDir,
+              source: { value: "test", kind: "work" },
+              agent: "builder",
+              role: "builder",
+              input: { inputs: { outcome: "feature" }, verify: "" },
+              checksNow: Effect.succeed(""),
+              prompts: {
+                fix: deliverContent.template("fix", deliverFields),
+                ciFix: deliverContent.template("cifix", deliverFields),
+                mr: deliverContent.template("mr", deliverFields),
+              },
+              opened: Schema.Struct({
+                verdict: Schema.Literals(["clean", "findings"]),
+                pushed: Schema.Boolean,
+                mr_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+              }),
+              outcome: Effect.succeed("feature"),
+              outcomeJournaled: Effect.succeed("feature"),
+              outputs: () => ({}),
+              roots: [rig.projectDir],
+              rallied: {
+                on: final,
+                reviewed: {
+                  findings: [],
+                  disputed: [],
+                  dropped: [],
+                  fixed: [],
+                  summary: "clean",
+                  verdict: "clean",
                 },
-                opened: Schema.Struct({
-                  verdict: Schema.Literals(["clean", "findings"]),
-                  pushed: Schema.Boolean,
-                  mr_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+                unreviewed: "",
+                unsettled: [],
+                disputes: [],
+              },
+              integrate: () => Effect.void,
+              review: Effect.succeed(() =>
+                Effect.succeed({
+                  findings: [],
+                  disputed: [],
+                  dropped: [],
+                  fixed: [],
+                  summary: "clean",
+                  verdict: "clean" as const,
                 }),
-                outcome: Effect.succeed("feature"),
-                outcomeJournaled: Effect.succeed("feature"),
-                outputs: () => ({}),
-                roots: [rig.projectDir],
-                rallied: {
-                  on: final,
-                  reviewed: {
-                    findings: [],
-                    disputed: [],
-                    dropped: [],
-                    fixed: [],
-                    summary: "clean",
-                    verdict: "clean",
-                  },
-                  unreviewed: "",
-                  unsettled: [],
-                  disputes: [],
-                },
-                integrate: () => Effect.void,
-                review: Effect.succeed(() =>
-                  Effect.succeed({
-                    findings: [],
-                    disputed: [],
-                    dropped: [],
-                    fixed: [],
-                    summary: "clean",
-                    verdict: "clean" as const,
+              ),
+            });
+          }).pipe(Effect.provideService(Run, { id: runId, workflow: "implement" })),
+        );
+
+        return yield* Effect.gen(function* () {
+          const store = yield* Store;
+          const records = yield* RunRecords;
+          const host = yield* Host;
+          const { dir: rDir } = yield* host.place(runId);
+          yield* fs.makeDirectory(rDir, { recursive: true });
+          yield* store.admit({
+            request: `req-${runId}`,
+            run: runId,
+            workflow: "implement",
+            project: rig.projectDir,
+            input: {},
+            provenance: {},
+            options: { cwd: rig.projectDir },
+            generation: "g",
+            execution: `exec-${runId}`,
+            task: null,
+            parent: null,
+            placing: encodeJson({ from: rig.projectDir, taskLabel: null }),
+          });
+          yield* records.put(
+            runId,
+            "evidence/approved.json",
+            encodeJson([
+              {
+                name: "docker-check",
+                executable: "sh",
+                argv: ["-c", script],
+                cwd: rig.projectDir,
+              },
+            ]),
+          );
+          const engine = yield* WorkflowEngine.WorkflowEngine;
+          let done = false;
+          const fiber = yield* Effect.forkScoped(
+            engine
+              .execute(wf, {
+                executionId: runId,
+                payload: { runId },
+              })
+              .pipe(
+                Effect.exit,
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    done = true;
                   }),
                 ),
-              });
-            }).pipe(Effect.provideService(Run, { id: runId, workflow: "implement" })),
+              ),
           );
-
-          return yield* Effect.gen(function* () {
-            const store = yield* Store;
-            const records = yield* RunRecords;
-            const host = yield* Host;
-            const { dir: rDir } = yield* host.place(runId);
-            yield* fs.makeDirectory(rDir, { recursive: true });
-            yield* store.admit({
-              request: `req-${runId}`,
-              run: runId,
-              workflow: "implement",
-              project: rig.projectDir,
-              input: {},
-              provenance: {},
-              options: { cwd: rig.projectDir },
-              generation: "g",
-              execution: `exec-${runId}`,
-              task: null,
-              parent: null,
-              placing: encodeJson({ from: rig.projectDir, taskLabel: null }),
-            });
-            yield* records.put(
-              runId,
-              "evidence/approved.json",
-              encodeJson([
-                {
-                  name: "docker-check",
-                  executable: "sh",
-                  argv: ["-c", script],
-                  cwd: rig.projectDir,
-                },
-              ]),
-            );
-            const engine = yield* WorkflowEngine.WorkflowEngine;
-            let done = false;
-            const fiber = yield* Effect.forkScoped(
-              engine
-                .execute(wf, {
-                  executionId: runId,
-                  payload: { runId },
-                })
-                .pipe(
-                  Effect.exit,
-                  Effect.ensuring(
-                    Effect.sync(() => {
-                      done = true;
-                    }),
-                  ),
-                ),
-            );
-            for (let i = 0; i < 400; i += 1) {
-              const park = yield* records.control(PARKED, runId);
-              if (park !== null || done) {
-                yield* Fiber.interrupt(fiber);
-                return {
-                  park,
-                  cause: yield* records.control(PARK_CAUSE, runId),
-                  launched,
-                };
-              }
-              yield* Effect.sleep("25 millis");
+          for (let i = 0; i < 400; i += 1) {
+            const park = yield* records.control(PARKED, runId);
+            if (park !== null || done) {
+              yield* Fiber.interrupt(fiber);
+              return {
+                park,
+                cause: yield* records.control(PARK_CAUSE, runId),
+                launched,
+              };
             }
-            yield* Fiber.interrupt(fiber);
-            return {
-              park: yield* records.control(PARKED, runId),
-              cause: yield* records.control(PARK_CAUSE, runId),
-              launched,
-            };
-          }).pipe(
-            Effect.provide(wfLayer.pipe(Layer.provideMerge(agentsStub), Layer.provideMerge(layer))),
-          );
-        });
+            yield* Effect.sleep("25 millis");
+          }
+          yield* Fiber.interrupt(fiber);
+          return {
+            park: yield* records.control(PARKED, runId),
+            cause: yield* records.control(PARK_CAUSE, runId),
+            launched,
+          };
+        }).pipe(
+          Effect.provide(wfLayer.pipe(Layer.provideMerge(agentsStub), Layer.provideMerge(layer))),
+        );
+      });
 
-      const authCase = yield* runDeliverCase(
+    return yield* runDeliverCase(runId, script);
+  }).pipe(Effect.scoped);
+
+test("delivering gate checks park immediately with login-missing on container registry auth errors (zero fix rounds, no Heal Run)", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const authCase = yield* runDeliverCheckCase(
         "run-deliver-docker-auth",
         "echo 'docker: Error response from daemon: Head \"https://registry.cego.dk/v2/cego/app/manifests/latest\": unknown: Go to https://registry.cego.dk to get your CLI password' >&2; exit 125",
       );
@@ -925,250 +1049,258 @@ test("delivering gate checks park immediately with login-missing on container re
           recoveries: [],
         }),
       ).not.toBeNull();
+    }),
+  ));
 
-      const ordinaryCase = yield* runDeliverCase(
+test("delivering gate checks enter fix rounds on ordinary check failures", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const ordinaryCase = yield* runDeliverCheckCase(
         "run-deliver-ordinary",
         'echo "FAIL test/unit.test.ts: expected 1 to be 2" >&2; exit 1',
       );
       expect(ordinaryCase.launched.length).toBeGreaterThanOrEqual(1);
       expect(ordinaryCase.park).toBeNull();
-    }).pipe(Effect.scoped),
+    }),
   ));
 
-test("release checksAt parks immediately with login-missing on container registry auth errors (zero fix rounds) while ordinary failures enter fix rounds", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const rig = yield* Effect.acquireRelease(Rig.make(), (r) => r.close().pipe(Effect.orDie));
-      const fs = yield* FileSystem.FileSystem;
-      const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/bin`), (b) => b.restore());
-      const env = rig.pluginEnv();
+const runReleaseCheckCase = (runId: string, script: string) =>
+  Effect.gen(function* () {
+    const rig = yield* Effect.acquireRelease(Rig.make(), (r) => r.close().pipe(Effect.orDie));
+    const fs = yield* FileSystem.FileSystem;
+    const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/bin`), (b) => b.restore());
+    const env = rig.pluginEnv();
 
-      yield* exec(["git", "init", "--quiet", "-b", "main", rig.projectDir]);
-      yield* exec(["git", "-C", rig.projectDir, "config", "user.email", "mk@cego.dk"]);
-      yield* exec(["git", "-C", rig.projectDir, "config", "user.name", "MK"]);
-      yield* fs.writeFileString(`${rig.projectDir}/README.md`, "hello\n");
-      yield* exec(["git", "-C", rig.projectDir, "add", "."]);
-      yield* exec(["git", "-C", rig.projectDir, "commit", "-m", "init", "--quiet"]);
-      const originDir = `${rig.root}/origin.git`;
-      yield* exec(["git", "init", "--bare", "--quiet", originDir]);
-      yield* exec(["git", "-C", rig.projectDir, "remote", "add", "origin", originDir]);
-      yield* exec(["git", "-C", rig.projectDir, "push", "-u", "origin", "main", "--quiet"]);
-      yield* exec(["git", "-C", rig.projectDir, "checkout", "-b", "feature", "--quiet"]);
-      yield* fs.writeFileString(`${rig.projectDir}/feat.txt`, "feat\n");
-      yield* exec(["git", "-C", rig.projectDir, "add", "."]);
-      yield* exec(["git", "-C", rig.projectDir, "commit", "-m", "feat", "--quiet"]);
-      yield* exec(["git", "-C", rig.projectDir, "push", "-u", "origin", "feature", "--quiet"]);
-      const head = Str.trim(
-        (yield* exec(["git", "-C", rig.projectDir, "rev-parse", "HEAD"])).stdout,
-      );
-      yield* exec([
-        "git",
-        "-C",
-        rig.projectDir,
-        "remote",
-        "add",
-        "upstream",
-        `https://${FORGE_HOST.gitlab}/owner/repo.git`,
-      ]);
+    yield* exec(["git", "init", "--quiet", "-b", "main", rig.projectDir]);
+    yield* exec(["git", "-C", rig.projectDir, "config", "user.email", "mk@cego.dk"]);
+    yield* exec(["git", "-C", rig.projectDir, "config", "user.name", "MK"]);
+    yield* fs.writeFileString(`${rig.projectDir}/README.md`, "hello\n");
+    yield* exec(["git", "-C", rig.projectDir, "add", "."]);
+    yield* exec(["git", "-C", rig.projectDir, "commit", "-m", "init", "--quiet"]);
+    const originDir = `${rig.root}/origin.git`;
+    yield* exec(["git", "init", "--bare", "--quiet", originDir]);
+    yield* exec(["git", "-C", rig.projectDir, "remote", "add", "origin", originDir]);
+    yield* exec(["git", "-C", rig.projectDir, "push", "-u", "origin", "main", "--quiet"]);
+    yield* exec(["git", "-C", rig.projectDir, "checkout", "-b", "feature", "--quiet"]);
+    yield* fs.writeFileString(`${rig.projectDir}/feat.txt`, "feat\n");
+    yield* exec(["git", "-C", rig.projectDir, "add", "."]);
+    yield* exec(["git", "-C", rig.projectDir, "commit", "-m", "feat", "--quiet"]);
+    yield* exec(["git", "-C", rig.projectDir, "push", "-u", "origin", "feature", "--quiet"]);
+    const head = Str.trim((yield* exec(["git", "-C", rig.projectDir, "rev-parse", "HEAD"])).stdout);
+    yield* exec([
+      "git",
+      "-C",
+      rig.projectDir,
+      "remote",
+      "add",
+      "upstream",
+      `https://${FORGE_HOST.gitlab}/owner/repo.git`,
+    ]);
 
-      const gitlab = yield* forgeOnPath(bin, "gitlab", {
-        installed: true,
-        loggedIn: [FORGE_HOST.gitlab, "gitlab.cego.dk"],
-        login: "mk",
-        mrs: [
-          {
-            project: `${FORGE_HOST.gitlab}/owner/repo`,
-            iid: "30",
-            state: "open",
-            head,
-            sourceBranch: "feature",
-            targetBranch: "main",
-            approved: true,
-            mergeable: "yes",
-          },
-        ],
-      });
-      const api = yield* serveForges(gitlab);
-      const helleServer = yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          Bun.serve({
-            port: 0,
-            fetch: (request) => {
-              const url = new URL(request.url);
-              if (url.pathname === "/api/v1/me") {
-                return Response.json({ user_id: "mk" });
-              }
-              if (url.pathname === "/api/v1/projects") {
-                return Response.json([]);
-              }
-              return new Response("not found", { status: 404 });
-            },
-          }),
-        ),
-        (s) => Effect.promise(() => s.stop(true)),
-      );
-      const helleEnvFile = `${rig.root}/.config/helle/env`;
-      yield* fs.makeDirectory(`${rig.root}/.config/helle`, { recursive: true });
-      yield* fs.writeFileString(helleEnvFile, "HELLE_API_TOKEN=ok\n");
-      const releaseEnv = {
-        ...env,
-        raw: {
-          ...env.raw,
-          HELLE_ENV_FILE: helleEnvFile,
-          COLLIE_HELLE_URL: `http://127.0.0.1:${helleServer.port}`,
+    const gitlab = yield* forgeOnPath(bin, "gitlab", {
+      installed: true,
+      loggedIn: [FORGE_HOST.gitlab, "gitlab.cego.dk"],
+      login: "mk",
+      mrs: [
+        {
+          project: `${FORGE_HOST.gitlab}/owner/repo`,
+          iid: "30",
+          state: "open",
+          head,
+          sourceBranch: "feature",
+          targetBranch: "main",
+          approved: true,
+          mergeable: "yes",
         },
-      };
+      ],
+    });
+    const api = yield* serveForges(gitlab);
+    const helleServer = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: (request) => {
+            const url = new URL(request.url);
+            if (url.pathname === "/api/v1/me") {
+              return Response.json({ user_id: "mk" });
+            }
+            if (url.pathname === "/api/v1/projects") {
+              return Response.json([]);
+            }
+            return new Response("not found", { status: 404 });
+          },
+        }),
+      ),
+      (s) => Effect.promise(() => s.stop(true)),
+    );
+    const helleEnvFile = `${rig.root}/.config/helle/env`;
+    yield* fs.makeDirectory(`${rig.root}/.config/helle`, { recursive: true });
+    yield* fs.writeFileString(helleEnvFile, "HELLE_API_TOKEN=ok\n");
+    const releaseEnv = {
+      ...env,
+      raw: {
+        ...env.raw,
+        HELLE_ENV_FILE: helleEnvFile,
+        COLLIE_HELLE_URL: `http://127.0.0.1:${helleServer.port}`,
+      },
+    };
 
-      const runReleaseCase = (runId: string, script: string) =>
-        Effect.gen(function* () {
-          const launched: Array<string> = [];
-          const stateDir = `${rig.stateDir}/${runId}`;
-          yield* fs.makeDirectory(stateDir, { recursive: true });
-          const baseLayer = foundationLayer({
-            dir: stateDir,
-            userDir: rig.userDir,
-            placing: { herdr: new Herdr(releaseEnv), env: releaseEnv },
-          }).pipe(
-            Layer.provide(
-              ConfigProvider.layerAdd(
-                ConfigProvider.fromUnknown({
-                  COLLIE_FORGE_API: api,
-                  HELLE_ENV_FILE: helleEnvFile,
-                  COLLIE_HELLE_URL: `http://127.0.0.1:${helleServer.port}`,
+    const runReleaseCase = (runId: string, script: string) =>
+      Effect.gen(function* () {
+        const launched: Array<string> = [];
+        const stateDir = `${rig.stateDir}/${runId}`;
+        yield* fs.makeDirectory(stateDir, { recursive: true });
+        const baseLayer = foundationLayer({
+          dir: stateDir,
+          userDir: rig.userDir,
+          placing: { herdr: new Herdr(releaseEnv), env: releaseEnv },
+        }).pipe(
+          Layer.provide(
+            ConfigProvider.layerAdd(
+              ConfigProvider.fromUnknown({
+                COLLIE_FORGE_API: api,
+                HELLE_ENV_FILE: helleEnvFile,
+                COLLIE_HELLE_URL: `http://127.0.0.1:${helleServer.port}`,
+              }),
+            ),
+          ),
+        );
+        const realAgents = agentsLayer({
+          dir: stateDir,
+          env: releaseEnv,
+          herdr: new Herdr(releaseEnv),
+          harness: "claude",
+          model: "opus",
+          permissions: "auto",
+          compactAtTokens: 0,
+          help: () => Effect.succeed(""),
+        }).pipe(Layer.provide(baseLayer));
+        const agentsStub = Layer.effect(
+          Agents,
+          Effect.map(Agents, (real) => ({
+            ...real,
+            launch: (asked) =>
+              Effect.sync(() => {
+                launched.push(asked.operation);
+              }).pipe(
+                Effect.andThen(
+                  asked.operation === "assess"
+                    ? Effect.succeed({
+                        agent: "assess-agent",
+                        output: `${stateDir}/assess.out`,
+                        reused: false,
+                        runId,
+                        operation: asked.operation,
+                        role: asked.role,
+                        workflow: asked.workflow,
+                        harness: "claude",
+                        model: "opus",
+                      })
+                    : Effect.die(new Error(`fix-entered:${asked.operation}`)),
+                ),
+              ),
+            collectedDuring: (_launched, waiting) => waiting,
+            collect: () =>
+              Effect.succeed(
+                encodeJson({
+                  verdict: "clean",
+                  is_package: true,
+                  kind_evidence: "a publish job on tags, and no deploy",
                 }),
               ),
-            ),
-          );
-          const realAgents = agentsLayer({
-            dir: stateDir,
-            env: releaseEnv,
-            herdr: new Herdr(releaseEnv),
-            harness: "claude",
-            model: "opus",
-            permissions: "auto",
-            compactAtTokens: 0,
-            help: () => Effect.succeed(""),
-          }).pipe(Layer.provide(baseLayer));
-          const agentsStub = Layer.effect(
-            Agents,
-            Effect.map(Agents, (real) => ({
-              ...real,
-              launch: (asked) =>
-                Effect.sync(() => {
-                  launched.push(asked.operation);
-                }).pipe(
-                  Effect.andThen(
-                    asked.operation === "assess"
-                      ? Effect.succeed({
-                          agent: "assess-agent",
-                          output: `${stateDir}/assess.out`,
-                          reused: false,
-                          runId,
-                          operation: asked.operation,
-                          role: asked.role,
-                          workflow: asked.workflow,
-                          harness: "claude",
-                          model: "opus",
-                        })
-                      : Effect.die(new Error(`fix-entered:${asked.operation}`)),
-                  ),
-                ),
-              collectedDuring: (_launched, waiting) => waiting,
-              collect: () =>
-                Effect.succeed(
-                  encodeJson({
-                    verdict: "clean",
-                    is_package: true,
-                    kind_evidence: "a publish job on tags, and no deploy",
-                  }),
-                ),
-              peekOutput: () => Effect.succeed(null),
-              accepted: () => Effect.void,
-              closeAccepted: () => Effect.void,
-              usageWaiting: () => Effect.void,
-              usageIncident: () => Effect.succeed(null),
-              account: () => Effect.void,
-            })),
-          ).pipe(Layer.provide(realAgents));
-          const regLayer = registryLayer(stateDir, {
-            userDir: rig.userDir,
-            placing: { herdr: new Herdr(releaseEnv), env: releaseEnv },
-          }).pipe(Layer.provideMerge(agentsStub), Layer.provideMerge(baseLayer));
+            peekOutput: () => Effect.succeed(null),
+            accepted: () => Effect.void,
+            closeAccepted: () => Effect.void,
+            usageWaiting: () => Effect.void,
+            usageIncident: () => Effect.succeed(null),
+            account: () => Effect.void,
+          })),
+        ).pipe(Layer.provide(realAgents));
+        const regLayer = registryLayer(stateDir, {
+          userDir: rig.userDir,
+          placing: { herdr: new Herdr(releaseEnv), env: releaseEnv },
+        }).pipe(Layer.provideMerge(agentsStub), Layer.provideMerge(baseLayer));
 
-          return yield* Effect.gen(function* () {
-            const { Registry } = yield* Effect.promise(() => import("../src/engine"));
-            const registry = yield* Registry;
-            const store = yield* Store;
-            const records = yield* RunRecords;
-            const host = yield* Host;
-            const { dir: rDir } = yield* host.place(runId);
-            yield* fs.makeDirectory(rDir, { recursive: true });
-            yield* records.put(
-              runId,
-              "evidence/approved.json",
-              encodeJson([
-                {
-                  name: "docker-check",
-                  executable: "sh",
-                  argv: ["-c", script],
-                  cwd: rig.projectDir,
-                },
-              ]),
-            );
-            const loaded = yield* registry.load(
-              new URL("../workflows/release.workflow.ts", import.meta.url).pathname,
-            );
-            const started = yield* registry.start({
-              generation: loaded,
-              request: `req-${runId}`,
-              runId,
-              project: rig.projectDir,
-              input: {
-                mr: `https://${FORGE_HOST.gitlab}/owner/repo/-/merge_requests/30`,
-                ship: "merge",
+        return yield* Effect.gen(function* () {
+          const { Registry } = yield* Effect.promise(() => import("../src/engine"));
+          const registry = yield* Registry;
+          const store = yield* Store;
+          const records = yield* RunRecords;
+          const host = yield* Host;
+          const { dir: rDir } = yield* host.place(runId);
+          yield* fs.makeDirectory(rDir, { recursive: true });
+          yield* records.put(
+            runId,
+            "evidence/approved.json",
+            encodeJson([
+              {
+                name: "docker-check",
+                executable: "sh",
+                argv: ["-c", script],
+                cwd: rig.projectDir,
               },
-              text: {},
-              task: null,
-            });
-            for (let i = 0; i < 200; i += 1) {
-              const asked = yield* store.asked(started.runId);
-              const go = Option.getOrUndefined(
-                Arr.findFirst(asked, (q) => q.decision === "go-1" && q.answer === null),
-              );
-              if (go !== undefined) {
-                yield* registry.answer({
-                  runId: started.runId,
-                  decision: go.decision,
-                  value: "yes",
-                  request: `ans-${runId}-${i}`,
-                });
-              }
-              const park = yield* records.control(PARKED, started.runId);
-              const status = yield* registry.status(started.runId);
-              if (
-                (park !== null && status.status === "suspended") ||
-                status.status === "failed" ||
-                status.status === "complete"
-              ) {
-                return {
-                  park,
-                  cause: yield* records.control(PARK_CAUSE, started.runId),
-                  status,
-                  launched,
-                };
-              }
-              yield* Effect.sleep("50 millis");
+            ]),
+          );
+          const loaded = yield* registry.load(
+            new URL("../workflows/release.workflow.ts", import.meta.url).pathname,
+          );
+          const started = yield* registry.start({
+            generation: loaded,
+            request: `req-${runId}`,
+            runId,
+            project: rig.projectDir,
+            input: {
+              mr: `https://${FORGE_HOST.gitlab}/owner/repo/-/merge_requests/30`,
+              ship: "merge",
+            },
+            text: {},
+            task: null,
+          });
+          for (let i = 0; i < 200; i += 1) {
+            const asked = yield* store.asked(started.runId);
+            const go = Option.getOrUndefined(
+              Arr.findFirst(asked, (q) => q.decision === "go-1" && q.answer === null),
+            );
+            if (go !== undefined) {
+              yield* registry.answer({
+                runId: started.runId,
+                decision: go.decision,
+                value: "yes",
+                request: `ans-${runId}-${i}`,
+              });
             }
-            return {
-              park: yield* records.control(PARKED, started.runId),
-              cause: yield* records.control(PARK_CAUSE, started.runId),
-              status: yield* registry.status(started.runId),
-              launched,
-            };
-          }).pipe(Effect.provide(regLayer));
-        });
+            const park = yield* records.control(PARKED, started.runId);
+            const status = yield* registry.status(started.runId);
+            if (
+              (park !== null && status.status === "suspended") ||
+              status.status === "failed" ||
+              status.status === "complete"
+            ) {
+              return {
+                park,
+                cause: yield* records.control(PARK_CAUSE, started.runId),
+                status,
+                launched,
+              };
+            }
+            yield* Effect.sleep("50 millis");
+          }
+          return {
+            park: yield* records.control(PARKED, started.runId),
+            cause: yield* records.control(PARK_CAUSE, started.runId),
+            status: yield* registry.status(started.runId),
+            launched,
+          };
+        }).pipe(Effect.provide(regLayer));
+      });
 
-      const authCase = yield* runReleaseCase(
+    return yield* runReleaseCase(runId, script);
+  }).pipe(Effect.scoped);
+
+test("release checksAt parks immediately with login-missing on container registry auth errors (zero fix rounds)", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const authCase = yield* runReleaseCheckCase(
         "run-release-docker-auth",
         "echo 'docker: Error response from daemon: Head \"https://registry.cego.dk/v2/cego/app/manifests/latest\": unknown: Go to https://registry.cego.dk to get your CLI password' >&2; exit 125",
       );
@@ -1176,11 +1308,16 @@ test("release checksAt parks immediately with login-missing on container registr
       expect(authCase.status).toMatchObject({ status: "suspended" });
       expect(authCase.cause).toBe("login-missing");
       expect(authCase.park).toContain("docker login registry.cego.dk");
+    }),
+  ));
 
-      const ordinaryCase = yield* runReleaseCase(
+test("release checksAt enters fix rounds on ordinary check failures", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const ordinaryCase = yield* runReleaseCheckCase(
         "run-release-ordinary",
         'echo "FAIL test/unit.test.ts: expected 1 to be 2" >&2; exit 1',
       );
       expect(Arr.some(ordinaryCase.launched, Str.startsWith("fix-"))).toBe(true);
-    }).pipe(Effect.scoped),
+    }),
   ));

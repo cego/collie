@@ -577,6 +577,13 @@ export const forgeHttpLayerWith = (options?: {
 
 export const forgeHttpLayer = forgeHttpLayerWith();
 
+export const withForgeHttp = <A, E, R>(effect: Effect.Effect<A, E, R | ForgeHttp>) =>
+  Effect.flatMap(Effect.serviceOption(ForgeHttp), (existing) =>
+    Option.isSome(existing)
+      ? Effect.provideService(effect, ForgeHttp, existing.value)
+      : Effect.provide(effect, forgeHttpLayer),
+  );
+
 export const forgeHttpTest = (
   run: Runner,
   fetch?: FetchLike,

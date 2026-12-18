@@ -8,7 +8,7 @@ import { gitlabHostOf } from "./config";
 import type { Found } from "./discovery";
 import type { Given } from "./engine";
 import type { PluginEnv } from "./env";
-import { forgeHttpLayer } from "./forge/http";
+import { withForgeHttp } from "./forge/http";
 import { inferInput, shell } from "./inputs";
 import { err } from "./operations";
 import type { Failure } from "./operations";
@@ -91,7 +91,7 @@ export const agentStartRefusal = Effect.fn("AgentStart.refusal")(function* (
         cwd: checkout.named ?? env.cwd,
         gitlabHost: yield* gitlabHostOf(env).pipe(Effect.orElseSucceed(() => undefined)),
       }).pipe(
-        Effect.provide(forgeHttpLayer),
+        withForgeHttp,
         Effect.orElseSucceed(() => null),
       );
       if (inferred !== null && !inferred.needsAsking && inferred.value !== "") {
