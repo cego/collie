@@ -36,6 +36,13 @@ test("rows_read or build_p99_ms above the absolute ceilings fails the gate", () 
   ]);
 });
 
+test("build_p95_ms governs the build ceiling when present so a single p99 outlier does not fail the gate", () => {
+  expect(judged(at(1000), at(10_000, { build_p95_ms: 40, build_p99_ms: 1622 }))).toEqual([]);
+  expect(judged(at(1000), at(10_000, { build_p95_ms: 600, build_p99_ms: 1622 }))).toEqual([
+    "build_p95_ms exceeded ceiling at 10000: 600 > 500",
+  ]);
+});
+
 test("more derivations of the same cards, as a slower build coalesces fewer moves, is not growth", () =>
   expect(judged(at(1000, { derivations: 119 }), at(10_000, { derivations: 154 }))).toEqual([]));
 
