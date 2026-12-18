@@ -102,11 +102,11 @@ export const isBunTestCommand = (executable: string, argv: ReadonlyArray<string>
 };
 
 const positionalAfterTest = (argv: ReadonlyArray<string>) => {
-  const testAt = argv.findIndex((word) => !pipe(word, Str.startsWith("-")));
-  if (testAt < 0) {
+  const testAt = Arr.findFirstIndex(argv, (word) => !pipe(word, Str.startsWith("-")));
+  if (testAt._tag === "None") {
     return [];
   }
-  return Arr.filter(argv.slice(testAt + 1), (word) => !pipe(word, Str.startsWith("-")));
+  return Arr.filter(argv.slice(testAt.value + 1), (word) => !pipe(word, Str.startsWith("-")));
 };
 
 const sameAskedCommand = (a: Verification, b: Verification) =>
@@ -125,7 +125,7 @@ const isGenuineRedRecord = (v: Verification, final: Snapshot) =>
   ((v.failed !== undefined && v.failed.length > 0) ||
     isGenuineBunTestFailure(`${v.tail.stdout}\n${v.tail.stderr}`));
 
-export function redBeforeGreenGap(input: RedBeforeGreenInput): string | null {
+export function redBeforeGreenGap(input: RedBeforeGreenInput) {
   const changedTests = Arr.filter(input.changedPaths, isBunTestFile);
   if (changedTests.length === 0 && input.claimsNewTests !== true) {
     return null;

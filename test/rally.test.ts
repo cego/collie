@@ -592,69 +592,66 @@ const bunRecord = (
   id: string,
   tree: { readonly head_sha: string; readonly fingerprint: string },
   over: Partial<Verification> = {},
-): Verification => ({
-  id,
-  run: runId,
-  name: "bun test",
-  executable: "/usr/bin/bun",
-  asked: "bun",
-  argv: ["test", "test/feature.test.ts"],
-  cwd: rig.projectDir,
-  start: tree,
-  end: tree,
-  exit: 0,
-  seconds: 0.1,
-  tail: { stdout: "", stderr: "1 pass\n0 fail\nRan 1 test across 1 file." },
-  expect: "pass",
-  result: "pass",
-  at: "2026-12-18T15:00:00Z",
-  by: "agent",
-  ...over,
-});
+) =>
+  ({
+    id,
+    run: runId,
+    name: "bun test",
+    executable: "/usr/bin/bun",
+    asked: "bun",
+    argv: ["test", "test/feature.test.ts"],
+    cwd: rig.projectDir,
+    start: tree,
+    end: tree,
+    exit: 0,
+    seconds: 0.1,
+    tail: { stdout: "", stderr: "1 pass\n0 fail\nRan 1 test across 1 file." },
+    expect: "pass",
+    result: "pass",
+    at: "2026-12-18T15:00:00Z",
+    by: "agent",
+    ...over,
+  }) satisfies Verification;
 
-test(
-  "pre-review hands back to the builder when a bun test file has only an ENOENT prior failure, and never launches reviewers",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const earlier = yield* fingerprint(rig.projectDir);
-        yield* fs.makeDirectory(`${rig.projectDir}/test`, { recursive: true });
-        yield* fs.writeFileString(
-          `${rig.projectDir}/test/feature.test.ts`,
-          `import { expect, test } from "bun:test";\ntest("works", () => expect(1).toBe(1));\n`,
-        );
-        const final = yield* fingerprint(rig.projectDir);
-        yield* rig.queueOutputs([NOT_FIXED, NOT_FIXED, NOT_FIXED, NOT_FIXED]);
-        yield* preReviewWith(
-          "r-rbg-enoent",
-          [
-            bunRecord("r-rbg-enoent", "v-enoent", earlier, {
-              exit: 1,
-              expect: "fail",
-              result: "pass",
-              at: "2026-12-18T14:59:00Z",
-              tail: {
-                stdout: "",
-                stderr:
-                  "error: ENOENT: No such file or directory: test/feature.test.ts\n0 pass\n0 fail\nRan 0 tests across 0 files.",
-              },
-            }),
-            bunRecord("r-rbg-enoent", "v-green", final),
-          ],
-          (ran) =>
-            Effect.gen(function* () {
-              expect(ran.said).toContain("before_review_failed");
-              const fix = yield* ran.prompt("before-review-1-fix-1");
-              expect(fix).toContain("Red-before-green proof is missing");
-              expect(fix).toContain("ENOENT");
-              expect(yield* ran.asked("review-1")).toBe(false);
-            }),
-        );
-      }),
-    ),
-  20_000,
-);
+test("pre-review hands back to the builder when a bun test file has only an ENOENT prior failure, and never launches reviewers", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const earlier = yield* fingerprint(rig.projectDir);
+      yield* fs.makeDirectory(`${rig.projectDir}/test`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.projectDir}/test/feature.test.ts`,
+        `import { expect, test } from "bun:test";\ntest("works", () => expect(1).toBe(1));\n`,
+      );
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED, NOT_FIXED, NOT_FIXED, NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-enoent",
+        [
+          bunRecord("r-rbg-enoent", "v-enoent", earlier, {
+            exit: 1,
+            expect: "fail",
+            result: "pass",
+            at: "2026-12-18T14:59:00Z",
+            tail: {
+              stdout: "",
+              stderr:
+                "error: ENOENT: No such file or directory: test/feature.test.ts\n0 pass\n0 fail\nRan 0 tests across 0 files.",
+            },
+          }),
+          bunRecord("r-rbg-enoent", "v-green", final),
+        ],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toContain("before_review_failed");
+            const fix = yield* ran.prompt("before-review-1-fix-1");
+            expect(fix).toContain("Red-before-green proof is missing");
+            expect(fix).toContain("ENOENT");
+            expect(yield* ran.asked("review-1")).toBe(false);
+          }),
+      );
+    }),
+  ));
 
 test("pre-review proceeds to review when a genuine earlier-tree bun test failure precedes the green pass", () =>
   runEffect(

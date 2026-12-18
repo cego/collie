@@ -50,25 +50,26 @@ test("a test whose name only holds a string shorter than 16 characters, or that 
 const FINAL = { head_sha: "final-sha", fingerprint: "tree-final" };
 const EARLIER = { head_sha: "earlier-sha", fingerprint: "tree-earlier" };
 
-const record = (over: Partial<Verification> = {}): Verification => ({
-  id: "v1",
-  run: "r1",
-  name: "bun test",
-  executable: "/usr/bin/bun",
-  asked: "bun",
-  argv: ["test", "test/new-thing.test.ts"],
-  cwd: "/repo",
-  start: FINAL,
-  end: FINAL,
-  exit: 0,
-  seconds: 0.2,
-  tail: { stdout: "", stderr: "1 pass\n0 fail\nRan 1 test across 1 file." },
-  expect: "pass",
-  result: "pass",
-  at: "2026-12-18T15:00:00Z",
-  by: "agent",
-  ...over,
-});
+const record = (over: Partial<Verification> = {}) =>
+  ({
+    id: "v1",
+    run: "r1",
+    name: "bun test",
+    executable: "/usr/bin/bun",
+    asked: "bun",
+    argv: ["test", "test/new-thing.test.ts"],
+    cwd: "/repo",
+    start: FINAL,
+    end: FINAL,
+    exit: 0,
+    seconds: 0.2,
+    tail: { stdout: "", stderr: "1 pass\n0 fail\nRan 1 test across 1 file." },
+    expect: "pass",
+    result: "pass",
+    at: "2026-12-18T15:00:00Z",
+    by: "agent",
+    ...over,
+  }) satisfies Verification;
 
 const GENUINE_FAIL_STDERR = `test/new-thing.test.ts:
 (fail) new thing works [1.00ms]

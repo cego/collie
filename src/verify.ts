@@ -464,7 +464,7 @@ const BENIGN_CACHE_FILES: ReadonlySet<string> = new Set([
 
 const BENIGN_CACHE_SUFFIXES = [".tsbuildinfo", ".pyc", ".pyo", ".tmp", ".log"] as const;
 
-export const isBenignSideEffect = (moved: MovedPath): boolean => {
+export const isBenignSideEffect = (moved: MovedPath) => {
   if (moved.class === "lockfile") {
     return true;
   }
@@ -480,7 +480,7 @@ export const isBenignSideEffect = (moved: MovedPath): boolean => {
   );
 };
 
-export const onlyBenignSideEffects = (moved: ReadonlyArray<MovedPath> | undefined): boolean =>
+export const onlyBenignSideEffects = (moved: ReadonlyArray<MovedPath> | undefined) =>
   moved !== undefined && moved.length > 0 && Arr.every(moved, isBenignSideEffect);
 
 const TOOLCHAIN_VARIABLES = ["PATH", "NODE_ENV", "NODE_OPTIONS"] as const;
