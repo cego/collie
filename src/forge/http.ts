@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
@@ -93,6 +94,13 @@ interface Slot {
   token: string | null;
   expires: number | null;
 }
+
+interface RequestContext {
+  readonly token: string;
+  readonly spend: Asked | undefined;
+}
+
+const requestContext = new AsyncLocalStorage<RequestContext>();
 
 // WARNING: the forge client's own reading of a refusal, restated here: a body names limits its headers cannot.
 const SECONDARY_LIMIT_RE = /secondary rate limit|abuse detection|submitted too quickly/i;
@@ -244,9 +252,30 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
       return slot;
     };
 
-    const built = (login: ForgeLogin, slot: Slot, transport: FetchLike | undefined) =>
+    // WARNING: the library retries a 429 by itself, so only the transport sees every request a call made.
+    const carried: FetchLike = (input, init) => (fetch ?? globalThis.fetch)(input, init);
+    const transport: FetchLike = (input, init) => {
+      const spend = requestContext.getStore()?.spend;
+      if (spend === undefined) {
+        return carried(input, init);
+      }
+      spend.attempts += 1;
+      return carried(input, init).then((response) =>
+        refusedByLimit(response).then((refused) => {
+          if (refused) {
+            spend.limited += 1;
+          }
+          return response;
+        }),
+      );
+    };
+
+    const built = (login: ForgeLogin) =>
       library().then(({ github, gitlab }) => {
-        const auth = { type: "token" as const, token: () => slot.token ?? "" };
+        const auth = {
+          type: "token" as const,
+          token: () => requestContext.getStore()?.token ?? "",
+        };
         if (login.forge === "github") {
           return github({
             auth,
@@ -261,47 +290,38 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
         });
       });
 
-    const providerOf = (login: ForgeLogin, slot: Slot) =>
-      (slot.provider ??= built(login, slot, fetch));
+    const providerOf = (login: ForgeLogin, slot: Slot) => (slot.provider ??= built(login));
 
-    // WARNING: the library retries a 429 by itself, so only the transport sees every request a call made.
-    const counted = (spend: Asked) => {
-      const carried: FetchLike = (input, init) => (fetch ?? globalThis.fetch)(input, init);
-      const transport: FetchLike = (input, init) => {
-        spend.attempts += 1;
-        return carried(input, init).then((response) =>
-          refusedByLimit(response).then((refused) => {
-            if (refused) {
-              spend.limited += 1;
-            }
-            return response;
-          }),
-        );
-      };
-      return transport;
-    };
-
-    const tokenOf = (login: ForgeLogin, cwd: string, slot: Slot) =>
+    const tokenOf = (login: ForgeLogin, cwd: string, slot: Slot, stale?: string) =>
       lockOf(login.host).withPermits(1)(
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
-          if (slot.token !== null && (slot.expires === null || now < slot.expires)) {
+          if (
+            slot.token !== null &&
+            slot.token !== stale &&
+            (slot.expires === null || now < slot.expires)
+          ) {
             return slot.token;
           }
-          const cached = slot.token !== null;
-          slot.token = null;
+          const cached = slot.token !== null && slot.token !== stale;
           let expires = cached ? slot.expires : yield* login.expiry(run, cwd);
           if (expires !== null && expires <= now) {
             if (!(yield* login.refresh(run, cwd))) {
+              slot.token = null;
+              slot.expires = null;
               return null;
             }
             expires = yield* login.expiry(run, cwd);
             if (expires !== null && expires <= (yield* Clock.currentTimeMillis)) {
+              slot.token = null;
+              slot.expires = null;
               return null;
             }
           }
           const token = yield* login.token(run, cwd);
           if (token === null) {
+            slot.token = null;
+            slot.expires = null;
             return null;
           }
           slot.token = token;
@@ -321,10 +341,9 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
         const once = (token: string) =>
           Effect.tryPromise({
             try: (signal) =>
-              (spend === undefined
-                ? providerOf(login, slot)
-                : built(login, slot, counted(spend))
-              ).then((provider) => call(provider, signal)),
+              providerOf(login, slot).then((provider) =>
+                requestContext.run({ token, spend }, () => call(provider, signal)),
+              ),
             catch: (error) => new Cause.UnknownError(error),
           }).pipe(
             Effect.map((value) => {
@@ -336,10 +355,6 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
                 const error =
                   failed.cause instanceof Error ? failed.cause : new Error(String(failed.cause));
                 const refused = error instanceof forges.ForgeApiError && error.status === 401;
-                // WARNING: Another call may have read a new token since this one sent its own.
-                if (refused && slot.token === token) {
-                  slot.token = null;
-                }
                 const reason = reasonOf(forges, login.display, error);
                 const transient =
                   error instanceof forges.RateLimitedError ||
@@ -373,13 +388,16 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
         if (!sent.refused) {
           return sent.sent;
         }
-        const second = yield* tokenOf(login, cwd, slot);
+        const second = yield* tokenOf(login, cwd, slot, first);
         if (second === null) {
           return notReady;
         }
         const resent = yield* send(second);
         if (!resent.refused) {
           return resent.sent;
+        }
+        if (slot.token === second) {
+          slot.token = null;
         }
         return {
           ok: false,

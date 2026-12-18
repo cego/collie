@@ -1329,6 +1329,8 @@ const DEQUEUE = `mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { c
 const Mutated = Schema.Struct({});
 const QUEUE_POLL = Duration.seconds(30);
 const QUEUE_BOUND = Duration.hours(2);
+const QUEUE_READ_FAILURES = 10;
+const QUEUE_DEQUEUE_FAILURES = 10;
 type Merged = typeof MergedPull.Type;
 
 // WARNING: a merge at the same head may or may not clear this failure.
@@ -1365,7 +1367,12 @@ const readMergedPull = (ref: MrRef, cwd: string) => {
       name,
       number: Number(ref.iid),
     }),
-    (said) => (said.ok ? (said.value.repository?.pullRequest ?? null) : null),
+    (said) => {
+      const returned: Answered<Merged | null> = said.ok
+        ? { ok: true, value: said.value.repository?.pullRequest ?? null }
+        : said;
+      return returned;
+    },
   );
 };
 
@@ -1402,7 +1409,8 @@ const mergeQueued: (
     (pull.headRefOid ?? "") === head
       ? undefined
       : { _tag: "HeadMoved", head: pull.headRefOid ?? "" };
-  const before = yield* read;
+  const beforeRead = yield* read;
+  const before = beforeRead.ok ? beforeRead.value : null;
   if (before?.state === "MERGED") {
     return mergedPull(before, expectedTarget);
   }
@@ -1418,7 +1426,8 @@ const mergeQueued: (
       head,
     });
     if (!enqueued.ok) {
-      const after = yield* read;
+      const afterRead = yield* read;
+      const after = afterRead.ok ? afterRead.value : null;
       if (after?.state === "MERGED") {
         return mergedPull(after, expectedTarget);
       }
@@ -1430,21 +1439,45 @@ const mergeQueued: (
   }
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(QUEUE_BOUND);
   let tookOut = false;
+  let readFailures = 0;
+  let dequeueFailures = 0;
   while (true) {
     yield* Effect.sleep(QUEUE_POLL);
-    const pull = yield* read;
-    if (pull?.state === "MERGED") {
+    const polled = yield* read;
+    if (!polled.ok) {
+      readFailures += 1;
+      if (readFailures >= QUEUE_READ_FAILURES) {
+        return {
+          _tag: "Transient",
+          reason: `could not read ${where} from GitHub's merge queue: ${polled.reason}`,
+        };
+      }
+      continue;
+    }
+    const pull = polled.value;
+    if (pull === null) {
+      readFailures += 1;
+      if (readFailures >= QUEUE_READ_FAILURES) {
+        return {
+          _tag: "Transient",
+          reason: `GitHub returned no pull request for ${where} while waiting on the merge queue`,
+        };
+      }
+      continue;
+    }
+    readFailures = 0;
+    if (pull.state === "MERGED") {
       return mergedPull(
         pull,
         expectedTarget,
         pull.headRefOid === head && QUEUE_MERGERS.has(pull.mergedBy?.login ?? ""),
       );
     }
-    const movedNow = pull === null ? undefined : moved(pull);
+    const movedNow = moved(pull);
     if (movedNow !== undefined) {
       return movedNow;
     }
-    if (pull !== null && pull.mergeQueueEntry == null) {
+    if (pull.mergeQueueEntry == null) {
       return {
         _tag: "Refused",
         ...(Str.toLowerCase(mrPath(ref)) === "cego/collie" && { integration: true }),
@@ -1454,7 +1487,19 @@ const mergeQueued: (
       };
     }
     if ((yield* Clock.currentTimeMillis) >= deadline) {
-      tookOut = (yield* graphqlAs(Mutated, LOGIN, cwd, DEQUEUE, { id })).ok || tookOut;
+      const dequeued = yield* graphqlAs(Mutated, LOGIN, cwd, DEQUEUE, { id });
+      if (dequeued.ok) {
+        tookOut = true;
+        dequeueFailures = 0;
+      } else {
+        dequeueFailures += 1;
+        if (dequeueFailures >= QUEUE_DEQUEUE_FAILURES) {
+          return {
+            _tag: "Transient",
+            reason: `could not dequeue ${where} after 2 hours: ${dequeued.reason}`,
+          };
+        }
+      }
     }
   }
 });
@@ -1513,7 +1558,12 @@ function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expect
     }
     const read = readMergedPull(ref, cwd);
     if (expectedTarget !== undefined) {
-      const moved = targetChange(expectedTarget, (yield* read)?.baseRefName, where);
+      const checked = yield* read;
+      const moved = targetChange(
+        expectedTarget,
+        checked.ok ? checked.value?.baseRefName : undefined,
+        where,
+      );
       if (moved) {
         return moved;
       }
@@ -1522,7 +1572,8 @@ function merge<R>(ref: MrRef, head: string, cwd: string, _run: Runner<R>, expect
       sha: head,
       merge_method: Str.toLowerCase(method.value.repository.viewerDefaultMergeMethod),
     });
-    const pull = yield* read;
+    const readPull = yield* read;
+    const pull = readPull.ok ? readPull.value : null;
     if (pull?.state === "MERGED") {
       return mergedPull(pull, expectedTarget, merging.ok && pull.headRefOid === head);
     }
