@@ -39,6 +39,7 @@ import type { WorktreeRecord } from "./run";
 // WARNING: type-only: a value import would cycle through the host.
 import type { RunFacts } from "./runs";
 import { slugify } from "./template";
+import { hasControlOrWhitespace } from "./schema";
 import { changeBranch } from "./plan";
 import { unlistedServers } from "./compaction";
 import type { CompactionPorts } from "./compaction";
@@ -139,18 +140,6 @@ export function branchListed(checkout: CheckoutKind, inputs: Record<string, stri
 export const TASK_INPUT = "task";
 
 const SLUG_MAX = 40;
-
-const hasControlOrWhitespace = (value: string) => {
-  if (/\s/.test(value)) {
-    return true;
-  }
-  for (let i = 0; i < value.length; i++) {
-    if (Option.exists(Str.charCodeAt(i)(value), (code) => code <= 0x1f || code === 0x7f)) {
-      return true;
-    }
-  }
-  return false;
-};
 
 const validateBranchName = Effect.fn("worktree.validateBranchName")(function* (
   branch: string,

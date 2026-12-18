@@ -7,6 +7,7 @@ import { verifiedRunner as sharedVerifiedRunner } from "../../../src/releases";
 import { ActionFailed, SETTLED } from "../shared/flock";
 import type { OnboardRun, OnboardStep, Skippable } from "../shared/flock";
 import { riderArgv } from "../../../src/ssh-argv";
+import { hasControlOrWhitespace } from "../../../src/schema";
 import { collieSaid, machineConnect, spawned } from "./machine";
 import type { Route, RouteFailure, ShellRoute } from "./machine";
 import { CHILD_CWD, childEnv } from "./login-env";
@@ -490,18 +491,6 @@ export const addedOnceTested = <E, R>(
 // WARNING: via rides the SSH connection onboarding opened; the release placed there must carry hc.
 export const addToCore = (collie: ReadonlyArray<string>, label: string, target: string) =>
   collieSaid(collie, ["machine", "add", `--target=${target}`, "--", label]).pipe(Effect.asVoid);
-
-const hasControlOrWhitespace = (value: string) => {
-  if (/\s/.test(value)) {
-    return true;
-  }
-  for (let i = 0; i < value.length; i++) {
-    if (Option.exists(Str.charCodeAt(i)(value), (code) => code <= 0x1f || code === 0x7f)) {
-      return true;
-    }
-  }
-  return false;
-};
 
 const invalidMachineField = (value: string) =>
   value === "" || Str.startsWith("-")(value) || hasControlOrWhitespace(value);

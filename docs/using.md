@@ -2400,7 +2400,9 @@ connection, or an older Collie refusing it — is said on the page in its own wo
 core's — with how it stands, and is where Machines join the Flock. Each joins the same way:
 
 - **Add Machine** takes an SSH target and a name, filled in with the first `Host` in
-  `~/.ssh/config` that has no wildcard and is not a Machine yet. It first tests the
+  `~/.ssh/config` that has no wildcard and is not a Machine yet. It refuses a name or
+  target that is empty, starts with `-`, or contains whitespace or a control character (for
+  example, `my laptop`). It first tests the
   connection: ssh reaches the target in batch mode, and `uname` names a platform Collie has
   a runner for. A failed test is shown with its reason, and nothing is saved or routed. Once
   both pass, it opens the Machine's shared SSH

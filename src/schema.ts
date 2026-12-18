@@ -9,3 +9,5 @@ export const isBoolean = Schema.is(Schema.Boolean);
 
 export type JsonObject = { readonly [key: string]: Schema.Json };
 export const isJsonObject = Schema.is(Schema.Record(Schema.String, Schema.Json));
+
+export const hasControlOrWhitespace = (value: string) => /[\s\p{Cc}]/u.test(value);

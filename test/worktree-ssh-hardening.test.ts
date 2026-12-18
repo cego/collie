@@ -46,6 +46,7 @@ test("branchFor rejects verbatim branches with leading dash, dot segments, white
         { branch: "feat branch", checkRefCode: 0 },
         { branch: "feat\nbranch", checkRefCode: 0 },
         { branch: "feat\u0000branch", checkRefCode: 0 },
+        { branch: "feat\u009bbranch", checkRefCode: 0 },
         { branch: "feat~invalid", checkRefCode: 1 },
       ];
 
@@ -324,6 +325,8 @@ test("handlers.addMachine rejects empty, leading-dash, whitespace, and control-c
         { target: "mk@vm\u0000", label: "vm" },
         { target: "mk@vm", label: "vm\u001b" },
         { target: "mk@vm", label: "vm\u007f" },
+        { target: "mk@vm\u009b", label: "vm" },
+        { target: "mk@vm", label: "vm\u009b" },
       ];
 
       for (const input of invalidInputs) {
