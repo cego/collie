@@ -493,10 +493,11 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
 ]);
 
 export const STEP_SAMPLES = 10;
-export const MAX_STEP_SAMPLE_MS = 2 * 60 * 60 * 1000;
 
 export const stepSamplesOf = (run: string | null) => `WITH leaves AS (
-    SELECT l.run, l.key, json_extract(l.line, '$.at') AS at, r.workflow,
+    SELECT l.run, l.key, json_extract(l.line, '$.at') AS at,
+      coalesce(json_extract(l.line, '$.waited'), 0) AS waited,
+      r.workflow,
       row_number() OVER (PARTITION BY l.run, l.key ORDER BY json_extract(l.line, '$.at') DESC) AS nth
     FROM collie_run_lines l JOIN collie_runs r ON r.run = l.run
     WHERE l.journal = '${STEPS}' AND l.kind = 'leave' ${run === null ? "" : "AND l.run = ?1"}
@@ -505,12 +506,13 @@ export const stepSamplesOf = (run: string | null) => `WITH leaves AS (
     WHERE journal = '${STEPS}' AND kind = 'enter' ${run === null ? "" : "AND run = ?1"} GROUP BY run, key
   ), timed AS (
     SELECT leaves.run, leaves.key, leaves.workflow, json_extract(e.line, '$.step.id') AS step, leaves.at,
+      leaves.waited,
       CAST(round((julianday(leaves.at) - julianday(json_extract(e.line, '$.at'))) * 86400000) AS INTEGER) AS ms
     FROM leaves
     JOIN entered ON entered.run = leaves.run AND entered.key = leaves.key
     JOIN collie_run_lines e ON e.run = entered.run AND e.journal = '${STEPS}' AND e.seq = entered.seq
     WHERE leaves.nth = 1
-  ), samples AS (SELECT run, key, workflow, step, at, ms FROM timed WHERE ms >= 0 AND ms <= ${MAX_STEP_SAMPLE_MS})`;
+  ), samples AS (SELECT run, key, workflow, step, at, ms FROM timed WHERE ms >= 0 AND waited = 0)`;
 
 export const readAhead: (records: RunRecordsApi, runs: ReadonlyArray<string>) => RunRecordsApi = (
   records,

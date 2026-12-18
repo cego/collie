@@ -50,13 +50,22 @@ export const StepLine = Schema.Union([
     place: Schema.NullOr(StepPlace),
     log: Schema.optional(Schema.Int),
   }),
-  Line({ kind: Schema.Literal("leave"), key: Schema.String }),
+  Line({
+    kind: Schema.Literal("leave"),
+    key: Schema.String,
+    waited: Schema.optional(Schema.Boolean),
+  }),
   Line({ kind: Schema.Literal("fail"), key: Schema.String, why: Schema.String }),
   Line({
     kind: Schema.Literal("entry"),
     cause: Schema.NullOr(Schema.Literals(["restarted", "resumed"])),
   }),
   Line({ kind: Schema.Literal("question"), key: Schema.String, name: Schema.String }),
+  Line({
+    kind: Schema.Literal("wait"),
+    cause: Schema.Literals(["hold", "park", "wait"]),
+    key: Schema.optional(Schema.String),
+  }),
   Line({ kind: Schema.Literal("child"), key: Schema.String, run: Schema.String }),
   Line({ kind: Schema.Literal("check"), key: Schema.String, name: Schema.String }),
 ]);
@@ -90,3 +99,25 @@ export const readStepLines = Effect.fn("Steps.read")(function* (runDir: string) 
 
 export const appendStepLine = (runDir: string, line: StepLine) =>
   RunRecords.use((records) => records.append(runOfDir(runDir), STEPS_FILE, [encodeLine(line)]));
+
+export const stepWaited = (lines: ReadonlyArray<StepLine>, key: string) => {
+  let entered = false;
+  for (const line of lines) {
+    if (!entered) {
+      if (line.kind === "enter" && line.key === key) {
+        entered = true;
+      }
+      continue;
+    }
+    if (line.kind === "wait" && (line.key === undefined || line.key === key)) {
+      return true;
+    }
+    if (line.kind === "question" && line.key === key) {
+      return true;
+    }
+    if (line.kind === "entry" && (line.cause === "resumed" || line.cause === "restarted")) {
+      return true;
+    }
+  }
+  return false;
+};

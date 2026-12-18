@@ -206,6 +206,7 @@ export function laneOf(facts: LaneFacts) {
         childIn.set(line.run, line.key);
         break;
       case "check":
+      case "wait":
         break;
     }
   }
