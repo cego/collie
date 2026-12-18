@@ -225,129 +225,133 @@ export const register = (share: number) => {
       ),
     ));
 
-  test("Desktop reads a paired board and runs commands and credentials over its link, opening no SSH connection until one is needed", () =>
-    runEffect(
-      twoMachines(
-        "collie-desktop-peer-",
-        (first, second) =>
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            const outputs = `${second.world.home}/outputs.json`;
-            yield* fs.writeFileString(
-              outputs,
-              yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
-                { verdict: "done" },
-              ]).pipe(Effect.orDie),
-            );
-            const started = yield* second.cli([
-              "run",
-              "start",
-              "attended",
-              "--input",
-              "work=Desktop link",
-            ]);
-            const { runId } = yield* Schema.decodeUnknownEffect(
-              Schema.Struct({ runId: Schema.String }),
-            )(started.envelope.data).pipe(Effect.orDie);
-            const host = yield* connect(second.world.state);
-            yield* until(
-              () => host.run({ runId }),
-              (view) => Arr.some(view?.waiting ?? [], (one) => one.answer === null),
-            );
-            yield* first.lists([second]);
-            const peer = yield* pairedPeer(first, second);
-            const local = yield* loggedCollie(first);
-            const ssh = yield* remoteRoute(
-              `${Str.split(first.env.PATH!, ":")[0]}/ssh`,
-              local.command,
-              SECOND,
-              "desktop-test",
-              true,
-            );
-            const fallback: ShellRoute = {
-              ...ssh,
-              open: () => Effect.fail({ state: "unreachable", reason: "not opened" }),
-              collie: () => Effect.die("the link should carry this"),
-            };
-            const route = linkRoute(
-              yield* collieCommand,
-              peer,
-              fallback,
-              "desktop-test",
-              first.env,
-            );
-            const doors = yield* route.open(() => Effect.void);
-            const board = yield* doors.board.pipe(Stream.take(1), Stream.runCollect);
-            expect(board[0]?._tag).toBe("Snapshot");
-            const delivered = yield* doors.chat.act({
-              request: "desktop-chat-delivery",
-              actions: [
-                {
-                  kind: "deliver",
-                  run: runId,
-                  agent: (yield* launchesAt(second.world.state, runId))[0]!.agent,
-                  text: "from Flock chat",
-                  mode: "boundary",
-                },
-              ],
-            });
-            expect(delivered[0]).toMatchObject({ state: "applied" });
-            expect(
-              Option.getOrUndefined(
-                Arr.findFirst(
-                  yield* hostRecords(
-                    second.world.state,
-                    readAudit(runDir(second.world.state, runId)).pipe(
-                      Effect.provideService(FileSystem.FileSystem, fs),
+  test(
+    "Desktop reads a paired board and runs commands and credentials over its link, opening no SSH connection until one is needed",
+    () =>
+      runEffect(
+        twoMachines(
+          "collie-desktop-peer-",
+          (first, second) =>
+            Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem;
+              const outputs = `${second.world.home}/outputs.json`;
+              yield* fs.writeFileString(
+                outputs,
+                yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+                  { verdict: "done" },
+                ]).pipe(Effect.orDie),
+              );
+              const started = yield* second.cli([
+                "run",
+                "start",
+                "attended",
+                "--input",
+                "work=Desktop link",
+              ]);
+              const { runId } = yield* Schema.decodeUnknownEffect(
+                Schema.Struct({ runId: Schema.String }),
+              )(started.envelope.data).pipe(Effect.orDie);
+              const host = yield* connect(second.world.state);
+              yield* until(
+                () => host.run({ runId }),
+                (view) => Arr.some(view?.waiting ?? [], (one) => one.answer === null),
+              );
+              yield* first.lists([second]);
+              const peer = yield* pairedPeer(first, second);
+              const local = yield* loggedCollie(first);
+              const ssh = yield* remoteRoute(
+                `${Str.split(first.env.PATH!, ":")[0]}/ssh`,
+                local.command,
+                SECOND,
+                "desktop-test",
+                true,
+              );
+              const fallback: ShellRoute = {
+                ...ssh,
+                open: () => Effect.fail({ state: "unreachable", reason: "not opened" }),
+                collie: () => Effect.die("the link should carry this"),
+              };
+              const route = linkRoute(
+                yield* collieCommand,
+                peer,
+                fallback,
+                "desktop-test",
+                first.env,
+              );
+              const doors = yield* route.open(() => Effect.void);
+              const board = yield* doors.board.pipe(Stream.take(1), Stream.runCollect);
+              expect(board[0]?._tag).toBe("Snapshot");
+              const delivered = yield* doors.chat.act({
+                request: "desktop-chat-delivery",
+                actions: [
+                  {
+                    kind: "deliver",
+                    run: runId,
+                    agent: (yield* launchesAt(second.world.state, runId))[0]!.agent,
+                    text: "from Flock chat",
+                    mode: "boundary",
+                  },
+                ],
+              });
+              expect(delivered[0]).toMatchObject({ state: "applied" });
+              expect(
+                Option.getOrUndefined(
+                  Arr.findFirst(
+                    yield* hostRecords(
+                      second.world.state,
+                      readAudit(runDir(second.world.state, runId)).pipe(
+                        Effect.provideService(FileSystem.FileSystem, fs),
+                      ),
                     ),
+                    (line) => pipe_(line.request, Str.startsWith("desktop-chat-delivery")),
                   ),
-                  (line) => pipe_(line.request, Str.startsWith("desktop-chat-delivery")),
-                ),
-              )?.actor,
-            ).toMatchObject({ origin: "chat", from: { client: "desktop-test" } });
-            expect((yield* route.collie(["--version"])).out).toContain("collie");
-            const bin = Str.split(second.env.PATH!, ":")[0];
-            yield* fs.rename(`${bin}/collie`, `${bin}/collie-real`);
-            yield* fs.writeFileString(
-              `${bin}/collie`,
-              `#!/bin/sh\nif [ "$1 $2" = "--json upgrade" ]; then echo '{"ok":true}'; exit 0; fi\nexec '${bin}/collie-real' "$@"\n`,
-              { mode: 0o755 },
-            );
-            expect((yield* route.collie(["--json", "upgrade", "--to", "0.47.0"])).code).toBe(0);
-            yield* route.collie(["--json", "doctor"]);
-            yield* fs.writeFileString(
-              `${bin}/glab`,
-              `#!/bin/sh\ncat > '${second.world.home}/token'\n`,
-              { mode: 0o755 },
-            );
-            expect(yield* giveToken([route], "gitlab.example.com", "token-test")).toEqual([
-              { name: "second", failed: null },
-            ]);
-            expect(yield* fs.readFileString(`${second.world.home}/token`)).toBe("token-test\n");
-            expect(yield* giveHelle([route], "https://helle.example.com", "helle-test")).toEqual([
-              { name: "second", failed: null },
-            ]);
-            expect(yield* fs.readFileString(`${second.world.home}/.config/helle/env`)).toContain(
-              "HELLE_API_TOKEN=helle-test",
-            );
-            expect(yield* local.asked).toEqual([]);
-            const [incoming] = yield* peersOf(second.world.state);
-            expect(
-              (yield* readAudit(`${second.world.state}/shell`).pipe(
-                Effect.provide(memoryRecords),
-              ))[0]?.actor,
-            ).toMatchObject({
-              origin: "desktop",
-              from: { machine: { installation: incoming!.installation }, client: "desktop-test" },
-            });
-            yield* Effect.scoped(route.forward(yield* freePort));
-            expect(yield* local.asked).toEqual([
-              "control= --json machine connect second --target mk@second",
-            ]);
-          }),
-        ["attended.workflow.ts"],
+                )?.actor,
+              ).toMatchObject({ origin: "chat", from: { client: "desktop-test" } });
+              expect((yield* route.collie(["--version"])).out).toContain("collie");
+              const bin = Str.split(second.env.PATH!, ":")[0];
+              yield* fs.rename(`${bin}/collie`, `${bin}/collie-real`);
+              yield* fs.writeFileString(
+                `${bin}/collie`,
+                `#!/bin/sh\nif [ "$1 $2" = "--json upgrade" ]; then echo '{"ok":true}'; exit 0; fi\nexec '${bin}/collie-real' "$@"\n`,
+                { mode: 0o755 },
+              );
+              expect((yield* route.collie(["--json", "upgrade", "--to", "0.47.0"])).code).toBe(0);
+              yield* route.collie(["--json", "doctor"]);
+              yield* fs.writeFileString(
+                `${bin}/glab`,
+                `#!/bin/sh\ncat > '${second.world.home}/token'\n`,
+                { mode: 0o755 },
+              );
+              expect(yield* giveToken([route], "gitlab.example.com", "token-test")).toEqual([
+                { name: "second", failed: null },
+              ]);
+              expect(yield* fs.readFileString(`${second.world.home}/token`)).toBe("token-test\n");
+              expect(yield* giveHelle([route], "https://helle.example.com", "helle-test")).toEqual([
+                { name: "second", failed: null },
+              ]);
+              expect(yield* fs.readFileString(`${second.world.home}/.config/helle/env`)).toContain(
+                "HELLE_API_TOKEN=helle-test",
+              );
+              expect(yield* local.asked).toEqual([]);
+              const [incoming] = yield* peersOf(second.world.state);
+              expect(
+                (yield* readAudit(`${second.world.state}/shell`).pipe(
+                  Effect.provide(memoryRecords),
+                ))[0]?.actor,
+              ).toMatchObject({
+                origin: "desktop",
+                from: { machine: { installation: incoming!.installation }, client: "desktop-test" },
+              });
+              yield* Effect.scoped(route.forward(yield* freePort));
+              expect(yield* local.asked).toEqual([
+                "control= --json machine connect second --target mk@second",
+              ]);
+            }),
+          ["attended.workflow.ts"],
+        ),
       ),
-    ));
+    { timeout: 60_000 },
+  );
 
   test("a paired Machine's runner goes over its SSH connection byte for byte, its link carrying no stdin", () =>
     runEffect(

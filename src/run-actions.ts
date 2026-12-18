@@ -4583,7 +4583,7 @@ const staleUndo = Effect.fn("runActions.staleUndo")(function* (
 // WARNING: a destination belongs to the Machine that made it, so its existence is asked there.
 const projectAt = (env: PluginEnv, ref: ProjectRef) =>
   Effect.gen(function* () {
-    const here = yield* hostInstallation(env.stateDir);
+    const here = (yield* hostInstallation(env.stateDir)) ?? "";
     if (ref.installation === here) {
       const project = yield* readProject(ref.id);
       return project === null ? null : { installation: here, project };
