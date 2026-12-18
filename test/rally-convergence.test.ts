@@ -1,19 +1,24 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, FileSystem, Layer } from "effect";
+import { Effect, FileSystem, Layer, Result, Schema, flow } from "effect";
 import { Herdr } from "../src/herdr";
-import { foundationLayer, loadEntry } from "../src/engine";
+import { Registry, foundationLayer, loadEntry } from "../src/engine";
+import { Store } from "../src/store";
 import { agentsLayer } from "../src/agents";
 import type { AgentHost } from "../src/agents";
-import { Children } from "../src/sdk";
+import { Children, Host } from "../src/sdk";
 import { settleRound } from "../src/output";
 import type { Finding, SeenRound } from "../src/output";
 import { told } from "../workflows/reviewing.ts";
 import { Rig } from "./support/recorder";
 import { exec } from "./support/command";
 import { fixtures } from "./support/host";
-import { runEffect as runShared } from "./support/effect";
+import { fastForward, runEffect as runShared } from "./support/effect";
 import { overHost } from "./support/records";
+import { installFakeSkills } from "./support/defs";
+import { FORGE_HOST, PROJECT } from "./support/forge";
+import { commit, git, repo } from "./support/target-branch.fixture";
+import { ROOT, until, watching } from "./support/watching";
 
 const finding = (title: string, file = "src/thing.ts", severity: Finding["severity"] = "major") =>
   ({
@@ -135,8 +140,37 @@ test("settleRound settles cleanly on late-round minor-only findings", () => {
   expect(r3).toEqual({ go: "clean", remaining: [minor] });
 });
 
-test("fresh Slice reviewer receives compact prior-round settled and disputed finding ledger", () => {
-  const inputs = told(
+test("fresh Slice reviewer receives compact prior-round ledger in its own slot only from round 2 on", () => {
+  const sampleLedger = [
+    { round: 1, status: "settled" as const, file: "src/a.ts", title: "missing null guard" },
+    {
+      round: 1,
+      status: "disputed" as const,
+      file: "src/b.ts",
+      title: "keep legacy name",
+      reason: "the user ruled for the builder",
+    },
+  ];
+  const round1 = told(
+    {
+      alone: true,
+      target: "",
+      plan: "/plan",
+      proves: "feature",
+      previous: "",
+      answered: "",
+      risks: "",
+      at: 1,
+      of: 5,
+      disputed: [],
+      priorLedger: sampleLedger,
+    },
+    { dir: "/run", id: "r-slice" },
+  );
+  expect(round1.previous.review).toBe("");
+  expect(round1.prior_ledger).toBe("");
+
+  const round2 = told(
     {
       alone: true,
       target: "",
@@ -148,23 +182,15 @@ test("fresh Slice reviewer receives compact prior-round settled and disputed fin
       at: 2,
       of: 5,
       disputed: [],
-      priorLedger: [
-        { round: 1, status: "settled", file: "src/a.ts", title: "missing null guard" },
-        {
-          round: 1,
-          status: "disputed",
-          file: "src/b.ts",
-          title: "keep legacy name",
-          reason: "the user ruled for the builder",
-        },
-      ],
+      priorLedger: sampleLedger,
     },
     { dir: "/run", id: "r-slice" },
   );
-  expect(inputs.previous.review).toContain("Prior-round finding ledger");
-  expect(inputs.previous.review).toContain("[R1 settled] src/a.ts — missing null guard");
-  expect(inputs.previous.review).toContain("[R1 disputed] src/b.ts — keep legacy name");
-  expect(inputs.previous.review).toContain("the user ruled for the builder");
+  expect(round2.previous.review).toBe("");
+  expect(round2.prior_ledger).toContain("Prior-round finding ledger");
+  expect(round2.prior_ledger).toContain("[R1 settled] src/a.ts — missing null guard");
+  expect(round2.prior_ledger).toContain("[R1 disputed] src/b.ts — keep legacy name");
+  expect(round2.prior_ledger).toContain("the user ruled for the builder");
 });
 
 let rig: Rig;
@@ -259,4 +285,389 @@ test("a hosted rally halts on A -> B -> A oscillation at round 3 instead of chur
       }
       expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.send")).toHaveLength(5);
     }),
+  ));
+
+test("shipped rally() in workflows/reviewing.ts halts on A -> B -> A oscillation at round 3", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-shipped-rally-osc";
+      yield* rig.queueOutputs([
+        {
+          verdict: "findings",
+          summary: "issue A",
+          findings: [
+            { title: "issue A", file: "src/a.ts", severity: "blocker", detail: "issue A" },
+          ],
+          fixed: [],
+          disputed: [],
+          dropped: [],
+        },
+        {
+          verdict: "clean",
+          findings: [],
+          fixed: [{ title: "issue A", note: "fixed A" }],
+          disputed: [],
+          checks: [],
+        },
+        {
+          verdict: "findings",
+          summary: "issue B",
+          findings: [
+            { title: "issue B", file: "src/b.ts", severity: "blocker", detail: "issue B" },
+          ],
+          fixed: [],
+          disputed: [],
+          dropped: [],
+        },
+        {
+          verdict: "clean",
+          findings: [],
+          fixed: [{ title: "issue B", note: "fixed B" }],
+          disputed: [],
+          checks: [],
+        },
+        {
+          verdict: "findings",
+          summary: "issue A again",
+          findings: [
+            { title: "issue A", file: "src/a.ts", severity: "blocker", detail: "issue A" },
+          ],
+          fixed: [],
+          disputed: [],
+          dropped: [],
+        },
+      ]);
+
+      const ran = yield* Effect.gen(function* () {
+        yield* (yield* Store).admit({
+          request: `req-${runId}`,
+          run: runId,
+          workflow: "static-rally",
+          project: rig.projectDir,
+          input: {},
+          provenance: {},
+          options: {},
+          generation: "static-rally@1",
+          execution: `execution-${runId}`,
+          task: null,
+          parent: null,
+        });
+        const entry = yield* loadEntry(`${fixtures}/static-rally.workflow.ts`);
+        const made = entry.make(`static-rally@${runId}`);
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Loaded workflows erase the author-declared error schema; this test inspects the captured result.
+        const result = yield* made.workflow
+          .execute({ runId, input: { cwd: rig.projectDir, fixes: false } })
+          .pipe(Effect.provide(made.layer), Effect.result);
+        return { result };
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            agentsLayer(hostOf()),
+            Layer.succeed(Children)(Children.of({ start: nothing, result: nothing })),
+          ).pipe(Layer.provideMerge(foundationLayer({ dir, userDir: rig.userDir }))),
+        ),
+        Effect.scoped,
+        Effect.orDie,
+      );
+
+      expect(ran.result._tag).toBe("Success");
+      if (ran.result._tag === "Success") {
+        expect(ran.result.success).toContain("no_progress");
+        expect(ran.result.success).toContain("oscillated back");
+      }
+      expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.send")).toHaveLength(5);
+    }),
+  ));
+
+test("shipped review.workflow.ts Fix findings loop halts on A -> B -> A oscillation at round 3", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* exec(["git", "branch", "-M", "master"], { cwd: rig.projectDir });
+      yield* exec(["git", "update-ref", "refs/remotes/origin/master", "HEAD"], {
+        cwd: rig.projectDir,
+      });
+      yield* exec(["git", "checkout", "-qb", "feature/osc"], { cwd: rig.projectDir });
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(`${rig.projectDir}/thing.ts`, "export const one = 2;\n");
+      yield* exec(["git", "add", "-A"], { cwd: rig.projectDir });
+      yield* exec(["git", "commit", "-qm", "change thing"], { cwd: rig.projectDir });
+
+      const runId = "r-review-wf-osc";
+      yield* rig.queueOutputs([
+        {
+          verdict: "findings",
+          summary: "issue A",
+          findings: [
+            { title: "issue A", file: "src/a.ts", severity: "blocker", detail: "issue A" },
+          ],
+          fixed: [],
+          disputed: [],
+          dropped: [],
+        },
+        {
+          verdict: "clean",
+          findings: [],
+          fixed: [{ title: "issue A", note: "fixed A" }],
+          disputed: [],
+          checks: [],
+        },
+        {
+          verdict: "findings",
+          summary: "issue B",
+          findings: [
+            { title: "issue B", file: "src/b.ts", severity: "blocker", detail: "issue B" },
+          ],
+          fixed: [],
+          disputed: [],
+          dropped: [],
+        },
+        {
+          verdict: "clean",
+          findings: [],
+          fixed: [{ title: "issue B", note: "fixed B" }],
+          disputed: [],
+          checks: [],
+        },
+        {
+          verdict: "findings",
+          summary: "issue A again",
+          findings: [
+            { title: "issue A", file: "src/a.ts", severity: "blocker", detail: "issue A" },
+          ],
+          fixed: [],
+          disputed: [],
+          dropped: [],
+        },
+      ]);
+
+      const reviewEntry = new URL("../workflows/review.workflow.ts", import.meta.url).pathname;
+      const prompts: Array<string> = [];
+      yield* Effect.gen(function* () {
+        yield* (yield* Store).admit({
+          request: `req-${runId}`,
+          run: runId,
+          workflow: "review",
+          project: rig.projectDir,
+          input: { target: "branch" },
+          provenance: {},
+          options: {},
+          generation: "review@1",
+          execution: `execution-${runId}`,
+          task: null,
+          parent: null,
+        });
+        const entry = yield* loadEntry(reviewEntry);
+        const made = entry.make(`review@${runId}`);
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Loaded workflows erase the author-declared error schema; this test inspects the captured result.
+        yield* made.workflow
+          .execute({ runId, input: { target: "branch" } })
+          .pipe(Effect.provide(made.layer), Effect.result);
+      }).pipe(
+        Effect.provide(
+          Layer.effect(Host)(
+            Effect.map(Host, (baseHost) =>
+              Host.of({
+                ...baseHost,
+                checkoutReviewed: () =>
+                  Effect.succeed({ cwd: rig.projectDir, branch: "feature/osc" }),
+                asking: (_id, question) => {
+                  prompts.push(question.prompt);
+                  return Effect.succeed(question.name === "post-1" ? "Fix findings" : "Don't post");
+                },
+              }),
+            ),
+          ).pipe(
+            Layer.provideMerge(agentsLayer(hostOf())),
+            Layer.provideMerge(
+              Layer.succeed(Children)(Children.of({ start: nothing, result: nothing })),
+            ),
+            Layer.provideMerge(foundationLayer({ dir, userDir: rig.userDir })),
+          ),
+        ),
+        Effect.scoped,
+        Effect.orDie,
+      );
+
+      expect(Arr.join(prompts, "\n")).toContain("oscillated back");
+      expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.send")).toHaveLength(5);
+    }),
+  ));
+
+const encodeJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Json)), Result.getOrThrow);
+const OWED = { writes: [], output: null, owed: true };
+
+const waitForPrompt = (hostDir: string, run: string, step: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const file = `${hostDir}/agents/${run}/${step}.prompt.md`;
+    return yield* until(
+      () => fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")),
+      (text) => text !== "",
+    );
+  });
+
+const writeStepOutput = (hostDir: string, run: string, step: string, output: Schema.Json) =>
+  Effect.gen(function* () {
+    yield* (yield* FileSystem.FileSystem).writeFileString(
+      `${hostDir}/agents/${run}/${step}.json`,
+      encodeJson(output),
+    );
+  });
+
+test("shipped implement Slice reviews accumulate prior-round ledger for round 2+ fresh reviewers", () =>
+  runShared(
+    fastForward(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sliceRig = yield* Rig.scoped();
+          const host = watching(sliceRig, undefined, {}, false, "20 millis");
+          yield* sliceRig.startCore();
+          yield* installFakeSkills(sliceRig.root);
+          yield* repo(sliceRig, false, false);
+          const forge = yield* host.gitlab({
+            installed: true,
+            loggedIn: [FORGE_HOST.gitlab, "gitlab.cego.dk"],
+            login: "tester",
+            defaultBranch: "master",
+            mrs: [],
+          });
+          yield* sliceRig.queueOutputs([
+            OWED,
+            {
+              verdict: "findings",
+              summary: "Two issues in round 1.",
+              findings: [
+                { severity: "major", file: "src/a.ts", title: "issue A", detail: "needs A" },
+                { severity: "major", file: "src/b.ts", title: "issue B", detail: "needs B" },
+              ],
+              fixed: [],
+              disputed: [],
+              dropped: [],
+              scope_met: false,
+            },
+            OWED,
+            {
+              verdict: "findings",
+              summary: "A fixed, B dropped, D disputed, C raised.",
+              findings: [
+                { severity: "major", file: "src/c.ts", title: "issue C", detail: "needs C" },
+              ],
+              fixed: [{ file: "src/a.ts", title: "issue A", note: "verified fixed" }],
+              dropped: [
+                {
+                  severity: "minor",
+                  file: "src/b.ts",
+                  title: "issue B",
+                  reason: "not required by spec",
+                },
+              ],
+              disputed: [
+                {
+                  severity: "major",
+                  file: "src/d.ts",
+                  title: "issue D",
+                  detail: "legacy name",
+                  reason: "builder kept legacy name",
+                },
+              ],
+              scope_met: false,
+            },
+            OWED,
+            {
+              verdict: "clean",
+              summary: "All settled.",
+              findings: [],
+              fixed: [{ file: "src/c.ts", title: "issue C", note: "verified fixed" }],
+              disputed: [],
+              dropped: [],
+              scope_met: true,
+            },
+            OWED,
+          ]);
+
+          return yield* host.session(
+            forge,
+            Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem;
+              const registry = yield* Registry;
+              yield* registry.load(`${ROOT}workflows/implement.workflow.ts`);
+              yield* registry.load(`${ROOT}workflows/release.workflow.ts`);
+              yield* registry.load(`${ROOT}workflows/stage.workflow.ts`);
+              const door = yield* host.door;
+              yield* door.declare({ frontDoor: "desktop" });
+              const hostDir = host.dir();
+              const [createdProject] = yield* door.act({
+                actions: [{ kind: "project_create", name: "Collie", repository: PROJECT.gitlab }],
+                request: "proj-ledger",
+              });
+              const [createdTask] = yield* door.act({
+                actions: [
+                  {
+                    kind: "create_task",
+                    instruction: "Build widget",
+                    project: createdProject?.project ?? "",
+                  },
+                ],
+                request: "task-ledger",
+              });
+              const plan = `${sliceRig.root}/plan`;
+              yield* fs.makeDirectory(`${plan}/issues`, { recursive: true });
+              yield* fs.writeFileString(`${plan}/SPEC.md`, "# Build a widget\n");
+              yield* fs.writeFileString(
+                `${plan}/issues/01-first.md`,
+                "# Build the widget\n\n**Domain:** backend\n",
+              );
+
+              const { runId } = yield* door.start({
+                project: sliceRig.projectDir,
+                id: "implement",
+                request: "start-impl-ledger",
+                task: createdTask?.task ?? "",
+                input: { plan },
+              });
+
+              const commitAndReport = (step: string, file: string, content: string, req: string) =>
+                Effect.gen(function* () {
+                  yield* waitForPrompt(hostDir, runId, step);
+                  const view = (yield* registry.view(runId))!;
+                  yield* fs.writeFileString(`${view.cwd}/${file}`, content);
+                  yield* git(view.cwd, "add", file);
+                  yield* commit(view.cwd, `Update widget ${req}`);
+                  const head = yield* git(view.cwd, "rev-parse", "HEAD");
+                  yield* door.publish({
+                    runId,
+                    pushOnly: true,
+                    file: "",
+                    title: "",
+                    request: req,
+                  });
+                  yield* writeStepOutput(hostDir, runId, step, {
+                    changed: `Updated ${file}`,
+                    fixed_on_the_way: [],
+                    assumed: [],
+                    head,
+                  });
+                });
+
+              yield* commitAndReport("01-first.md", "widget.txt", "v1\n", "push-1");
+              const r1Prompt = yield* waitForPrompt(hostDir, runId, "01-first.review-1");
+              expect(r1Prompt).not.toContain("Prior-round finding ledger");
+
+              yield* commitAndReport("01-first.round-2", "widget.txt", "v2\n", "push-2");
+              const r2Prompt = yield* waitForPrompt(hostDir, runId, "01-first.review-2-1");
+              expect(r2Prompt).not.toContain("Prior-round finding ledger");
+
+              yield* commitAndReport("01-first.round-3", "widget.txt", "v3\n", "push-3");
+              const r3Prompt = yield* waitForPrompt(hostDir, runId, "01-first.review-3-1");
+              expect(r3Prompt).toContain("Prior-round finding ledger");
+              expect(r3Prompt).toContain("[R2 settled] src/a.ts — issue A");
+              expect(r3Prompt).toContain("[R2 settled] src/b.ts — issue B (not required by spec)");
+              expect(r3Prompt).toContain(
+                "[R2 disputed] src/d.ts — issue D (builder kept legacy name)",
+              );
+            }),
+          );
+        }),
+      ),
+    ),
   ));

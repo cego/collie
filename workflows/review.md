@@ -109,6 +109,8 @@ dispute. A finding still in `findings` or `disputed` remains unresolved even if 
 list it as dropped or fixed, unless its ledger status is `fixed` or `obsolete`.
 With a ledger, retain withdrawals as `obsolete` with their reason and verified corrections as `fixed`.
 
+{{prior_ledger}}
+
 The checks already recorded for this Run, the latest of each — `by collie` is one Collie
 ran itself, `by agent` one an agent ran through the collector:
 

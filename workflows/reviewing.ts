@@ -64,6 +64,7 @@ export const REVIEW = content.template("review", {
   ...change,
   run: Schema.Struct({ dir: text, id: text }),
   previous: Schema.Struct({ review: text, fix: text }),
+  prior_ledger: text,
   ledger: text,
   changes: text,
   iteration: text,
@@ -196,12 +197,10 @@ export const told = (ask: ReviewAsk, run: { readonly dir: string; readonly id: s
   },
   run,
   previous: {
-    review: Arr.join(
-      Arr.filter([ask.previous, formatPriorLedger(ask.priorLedger)], (part) => part !== ""),
-      "\n\n",
-    ),
+    review: ask.previous,
     fix: ask.answered,
   },
+  prior_ledger: ask.at > 1 ? formatPriorLedger(ask.priorLedger) : "",
   ledger:
     ask.ledger === undefined
       ? ""

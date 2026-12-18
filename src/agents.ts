@@ -1062,10 +1062,7 @@ export const agentWork: <
                 : Effect.gen(function* () {
                     const { stop } = state;
                     const behind = stop.at + 1 - (yield* Clock.currentTimeMillis);
-                    const backoffMs = Math.min(
-                      TRANSIENT_STOP_MAX_BACKOFF_MS,
-                      Math.max(behind, agents.pollMs * 2 * attempt),
-                    );
+                    const backoffMs = transientStopBackoffMs(agents.pollMs, attempt, behind);
                     if (backoffMs > 0) {
                       yield* Effect.sleep(Duration.millis(backoffMs));
                     }
@@ -6340,6 +6337,9 @@ const REMINDER_DELIVERY_ATTEMPTS = 3;
 const TRANSIENT_STOP_RETRIES = 2;
 
 const TRANSIENT_STOP_MAX_BACKOFF_MS = 10_000;
+
+export const transientStopBackoffMs = (pollMs: number, attempt: number, behind: number) =>
+  Math.min(TRANSIENT_STOP_MAX_BACKOFF_MS, Math.max(behind, pollMs * 2 * attempt));
 
 const REPAIRS = 3;
 

@@ -6,7 +6,12 @@ import { Herdr, HerdrError } from "../src/herdr";
 import { isString } from "../src/schema";
 import { foundationLayer, PARKED } from "../src/engine";
 import { RunRecords } from "../src/run-records";
-import { agentWork, agentsLayer, isTransientProviderStop } from "../src/agents";
+import {
+  agentWork,
+  agentsLayer,
+  isTransientProviderStop,
+  transientStopBackoffMs,
+} from "../src/agents";
 import type { AgentHost } from "../src/agents";
 import { writeConfigValue } from "../src/config";
 import { Rig } from "./support/recorder";
@@ -79,29 +84,38 @@ test("isTransientProviderStop matches 5xx/overload errors and excludes 403/auth 
   }
 });
 
+test("transientStopBackoffMs scales with pollMs and attempt and caps at 10_000ms", () => {
+  expect(transientStopBackoffMs(50, 1, 0)).toBe(100);
+  expect(transientStopBackoffMs(50, 2, 0)).toBe(200);
+  expect(transientStopBackoffMs(50, 1, 500)).toBe(500);
+  expect(transientStopBackoffMs(10_000, 1, 0)).toBe(10_000);
+  expect(transientStopBackoffMs(50, 1, 50_000)).toBe(10_000);
+});
+
 test("transient reminder delivery failure is retried before parking output-absent", () =>
   runEffect(
     Effect.gen(function* () {
       yield* rig.queueOutputs([null, { verdict: "clean", note: "recovered after retry" }]);
-      let promptSent = false;
-      let failedOnce = false;
+      let reminderAttempts = 0;
       class FlakyReminderHerdr extends Herdr {
         override agentPrompt(
           target: string,
           text: string,
           handing?: Parameters<Herdr["agentPrompt"]>[2],
         ) {
-          promptSent = true;
-          return super.agentPrompt(target, text, handing);
-        }
-        override agentList() {
-          if (promptSent && !failedOnce) {
-            failedOnce = true;
-            return Effect.fail(
-              new HerdrError({ message: "transient transport glitch", detail: "socket reset" }),
-            );
+          if (Str.includes("Your turn ended without writing")(text)) {
+            reminderAttempts += 1;
+            if (reminderAttempts === 1) {
+              return Effect.fail(
+                new HerdrError({
+                  message: "transient refusal",
+                  detail: "terminal momentarily busy",
+                  answered: true,
+                }),
+              );
+            }
           }
-          return super.agentList();
+          return super.agentPrompt(target, text, handing);
         }
       }
       const wf = enveloped({ name: "retry-reminder", input: {}, success: Verdict });
@@ -121,7 +135,7 @@ test("transient reminder delivery failure is retried before parking output-absen
         .execute({ runId: "r-remind-retry", input: {} })
         .pipe(Effect.provide(layer), Effect.scoped);
 
-      expect(failedOnce).toBe(true);
+      expect(reminderAttempts).toBe(2);
       expect(result).toEqual({ verdict: "clean", note: "recovered after retry" });
       const parked = yield* RunRecords.use((records) =>
         records.control(PARKED, "r-remind-retry"),
@@ -143,6 +157,8 @@ test("consecutive transient 5xx/overload stops apply bounded backoff and rotate 
       ];
       let claudeTurns = 0;
       const seenStops: Array<{ readonly why: string; readonly at: number }> = [];
+      const stopEmittedAt: Array<number> = [];
+      const carryOnSentAt: Array<number> = [];
       class CountingClaudeHerdr extends Herdr {
         override agentPrompt(
           target: string,
@@ -162,7 +178,7 @@ test("consecutive transient 5xx/overload stops apply bounded backoff and rotate 
         hostOf({
           harness: "claude",
           model: "opus",
-          pollMs: 15,
+          pollMs: 60,
           herdr: new CountingClaudeHerdr(rig.pluginEnv()),
         }),
       );
@@ -173,6 +189,11 @@ test("consecutive transient 5xx/overload stops apply bounded backoff and rotate 
           const real = yield* Agents;
           return {
             ...real,
+            carryOn: (launched, why, collection, hint, attempt) =>
+              Effect.gen(function* () {
+                carryOnSentAt.push(yield* Clock.currentTimeMillis);
+                return yield* real.carryOn(launched, why, collection, hint, attempt);
+              }),
             stopped: (launched, since = 0, skip = 0) =>
               Effect.gen(function* () {
                 if (launched.model !== "opus") {
@@ -184,6 +205,7 @@ test("consecutive transient 5xx/overload stops apply bounded backoff and rotate 
                     why: stopReasons[seenStops.length]!,
                     at: Math.max(now, since + 1),
                   });
+                  stopEmittedAt.push(now);
                   stopCalls += 1;
                 }
                 const matching = Arr.filter(seenStops, (e) => e.at >= since);
@@ -212,6 +234,11 @@ test("consecutive transient 5xx/overload stops apply bounded backoff and rotate 
 
       expect(stopCalls).toBeGreaterThanOrEqual(3);
       expect(result).toEqual({ verdict: "clean", note: "fallback succeeded" });
+      expect(carryOnSentAt.length).toBeGreaterThanOrEqual(2);
+      const firstDelay = carryOnSentAt[0]! - stopEmittedAt[0]!;
+      const secondDelay = carryOnSentAt[1]! - stopEmittedAt[1]!;
+      expect(firstDelay).toBeGreaterThanOrEqual(100);
+      expect(secondDelay).toBeGreaterThanOrEqual(200);
       const sends = Arr.filter(yield* rig.calls(), (c) => c.cmd === "terminal.send");
       const carryOnSends = Arr.filter(
         sends,

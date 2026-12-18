@@ -813,9 +813,6 @@ const provenBy = <R, RS, ES>(ask: {
           plan: told.inputs.plan,
           proves: r.kind,
           previous: "",
-          priorLedger: Arr.map(ask.overruled, (one) =>
-            priorEntry(Math.max(1, r.at - 1), "disputed", one.title, one.file, one.reason),
-          ),
           answered: r.answered === "" ? "" : agents.outputFor(runId, r.answered),
           risks: "",
           at: r.at,
@@ -1832,11 +1829,6 @@ export const slicePath = (ask: {
             // WARNING: dropping a finding is progress no diff shows; one handed back again is not.
             rounds = [];
           }
-          for (const one of overruled) {
-            rememberPrior(
-              priorEntry(Math.max(1, reviews), "disputed", one.title, one.file, one.reason),
-            );
-          }
           const previousHanded = handed;
           handed = ruled?.again ?? [];
           const now = yield* checked(`${stem}.round-${n}.checks`, since, base, built);
@@ -1854,18 +1846,25 @@ export const slicePath = (ask: {
               notes,
               answered: last,
               overruled,
-              priorLedger: [...priorLedger],
+              priorLedger: reviews > 1 ? [...priorLedger] : [],
               peerAgent: agent,
             });
+            const overruledKeys = new Set(Arr.map(overruled, findingKey));
             for (const one of review.report.fixed) {
               rememberPrior(priorEntry(reviews, "settled", one.title, one.file));
             }
             for (const one of review.report.dropped) {
               rememberPrior(priorEntry(reviews, "settled", one.title, one.file, one.reason));
             }
+            for (const one of review.report.disputed) {
+              if (!overruledKeys.has(findingKey(one))) {
+                rememberPrior(priorEntry(reviews, "disputed", one.title, one.file, one.reason));
+              }
+            }
             const raisedKeys = new Set(Arr.map(review.handed, (h) => findingKey(h.finding)));
             for (const prev of previousHanded) {
-              if (!raisedKeys.has(findingKey(prev.finding))) {
+              const key = findingKey(prev.finding);
+              if (!raisedKeys.has(key) && !overruledKeys.has(key)) {
                 rememberPrior(
                   priorEntry(reviews, "settled", prev.finding.title, prev.finding.file),
                 );

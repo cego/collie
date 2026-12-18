@@ -365,8 +365,9 @@ const verdict =
   under `file`) and include a compact summary of the required Output fields (or plain-text
   instructions for non-JSON steps). The tool is offered when an agent is launched, so an
   agent a later step reuses is told the way it was launched with, whatever the setting is by
-  then. Pi has no Collie MCP server, so it falls back to `file` (and can also reach the tool
-  through `collie tools call collie_submit`). An Output that decodes is never proof of the
+  then. Pi reaches the tool through its Collie extension (or `collie tools call collie_submit`),
+  so all built-in harnesses default to `tool`; a harness whose adapter declares `mcpTools: false`
+  (or an unknown harness) falls back to `file`. An Output that decodes is never proof of the
   work: the gate still reads the Run's journal ([proving it](#proving-it-rather-than-saying-so)).
 - **One unusable Output buys one repair**, sent back to the agent that wrote it, with the
   schema's own issues. A rewrite the schema still refuses is judged once the agent's turn
@@ -1727,8 +1728,8 @@ rally converges, stands on a dispute and runs out of rounds where these decide.
   with the blocking set (and its sorted `files`) that drives it, `clean` when nothing
   blocking is left (including late rounds with only minor findings), or `halt` when a dispute
   stands unanswered, the same blocking findings came back unchanged, or full-round `history`
-  shows `A → B → A` oscillation or non-shrinking same-file finding sets across consecutive
-  rounds. `seen` is the previous round's entry and `history` carries all prior rounds;
+  shows `A → B → A` oscillation or non-shrinking same-file finding sets across rounds
+  (three rounds touching the same files without the blocking count shrinking). `seen` is the previous round's entry and `history` carries all prior rounds;
   without them nothing can notice a rally going round or oscillating.
 - **`settleFinalFix(live, fix, evidence)`** — the last round has no review after it, so the
   fix's own account is what is left. Every blocking finding needs a disposition, and every
@@ -1749,9 +1750,11 @@ through `followUp`: that round's head, the commits and files changed since it as
 `host.reviewChanges` lists them for the checkout, leaving out what the default branch merged
 in between rounds brought, with the git command that shows them rather than the diff itself
 (or that the head has not moved), and the findings still open after the
-fix beside those disputed. Fresh Slice reviewers also receive a compact prior-round ledger
-(`priorLedger`) listing previously settled (`fixed`, `dropped`, `overruled`) and disputed
-findings so they do not re-litigate closed points. The reviewer checks each of those findings
+fix beside those disputed. From round 2 on, fresh Slice reviewers also receive a compact
+prior-round ledger (`priorLedger`) listing previously settled (`fixed`, `dropped`, or
+no-longer-raised) and unresolved disputed findings from earlier rounds of that Slice (while
+human-overruled disputes continue to pass under `disputed`) so they do not re-litigate closed
+points. The reviewer checks each of those findings
 against the change and reads the changed files in full, going further only where the change
 reaches into code it did not touch or the round's criteria require it. Round 1 still reads
 the whole change against its base. The
