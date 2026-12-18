@@ -336,7 +336,7 @@ export const giveSlackGrantToHost = (
     const legacy = () =>
       giveSlackUser([route], text).pipe(Effect.map((all) => all[0]?.failed ?? null));
     if (door === undefined) {
-      return yield* legacy();
+      return "it isn't connected; it is synced when it connects";
     }
     const record: SlackGrantRecord = decodeGrantRecord(text) ?? {
       kind: "signed_out",

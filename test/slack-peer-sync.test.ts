@@ -127,6 +127,11 @@ test("slackGrant and setSlackGrant refuse agent, chat, cli, and board actors whi
               .pipe(Effect.flip))._tag,
           ).toBe("HostRefused");
 
+          const spoofedHostDoor = yield* frontDoor(socketOf(first.world.state));
+          expect(
+            (yield* spoofedHostDoor.declare({ frontDoor: "host" }).pipe(Effect.flip))._tag,
+          ).toBe("HostRefused");
+
           const desktopDoor = yield* frontDoor(socketOf(first.world.state));
           yield* desktopDoor.declare({ frontDoor: "desktop", from: { client: "test-desktop" } });
           expect(yield* desktopDoor.slackGrant()).toBeNull();
@@ -134,6 +139,30 @@ test("slackGrant and setSlackGrant refuse agent, chat, cli, and board actors whi
             yield* desktopDoor.setSlackGrant({ record: grant, request: "desktop-grant-1" }),
           ).toEqual(grant);
           expect(yield* desktopDoor.slackGrant()).toEqual(grant);
+
+          const secondEnv = makeEnv(second.world.home);
+          const syncedToSecond = yield* until(
+            () => readSlackGrantRecord(secondEnv),
+            (rec) => rec !== null && rec.kind === "grant" && rec.sessionId === grant.sessionId,
+          );
+          expect(syncedToSecond).toEqual(grant);
+
+          const secondAuditDir = `${second.world.state}/slack-grant`;
+          const secondAuditLines = yield* until(
+            () => readAudit(secondAuditDir).pipe(Effect.provide(memoryRecords)),
+            (lines) =>
+              Arr.some(
+                lines,
+                (line) => line.operation === "slack_grant" && line.actor.origin === "host",
+              ) &&
+              Arr.some(
+                lines,
+                (line) => line.operation === "set_slack_grant" && line.actor.origin === "host",
+              ),
+          );
+          const secondAuditJson = asJson(secondAuditLines);
+          expect(secondAuditJson).not.toContain(grant.accessToken);
+          expect(secondAuditJson).not.toContain(grant.refreshToken);
 
           const connections = yield* desktopDoor.connections();
           const connectionsJson = asJson(connections);
@@ -730,6 +759,99 @@ test("Desktop sends new grants via setSlackGrant with legacy fallback, has no co
           const channels = yield* session.channels;
           expect(channels).toHaveLength(2);
           expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toEqual([]);
+        }),
+      [],
+    ),
+  ));
+
+test("Desktop does not fall back to legacy slack-user.env when a host door is not open yet and delivers via setSlackGrant once connected", () =>
+  runEffect(
+    twoMachines(
+      "collie-slack-unopen-",
+      (first) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* first.cli(["board"]);
+          const hostEnv = makeEnv(first.world.home);
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-desktop-unopen-" });
+          const fake = fakeSlack();
+          const keyring = credentialsFile(`${dir}/desktop`, `${dir}/no-keyring`);
+          const hostDoor = yield* frontDoor(socketOf(first.world.state));
+          yield* hostDoor.declare({ frontDoor: "desktop", from: { client: "test-desktop" } });
+
+          const pushedToHost: Array<SlackGrantRecord> = [];
+          const trackedDoor = {
+            slackGrant: hostDoor.slackGrant(),
+            setSlackGrant: (asked: {
+              readonly record: SlackGrantRecord;
+              readonly request: string;
+            }) =>
+              Effect.tap(hostDoor.setSlackGrant(asked), () =>
+                Effect.sync(() => {
+                  pushedToHost.push(asked.record);
+                }),
+              ),
+          };
+
+          const hostRoute = {
+            ...localRoute([], "host"),
+            machine: { profile: "host", name: "host" },
+            execute: (script: string, stdin?: Uint8Array) =>
+              ranWith(
+                ["env", `HOME=${first.world.home}`, "XDG_CONFIG_HOME=", "sh", "-c", script],
+                stdin,
+              ),
+          };
+          let doorOpen = false;
+          let reqSeq = 0;
+          const nextReq = Effect.sync(() => `desk-unopen-${++reqSeq}`);
+          const given = yield* givenCredentials({
+            dir: `${dir}/given`,
+            keyring,
+            skipped: () => Effect.succeed([]),
+            tell: () => Effect.void,
+            give: {
+              gitlab: () => Effect.succeed(null),
+              helle: () => Effect.succeed(null),
+              linear: () => Effect.succeed(null),
+              slack: (route, text) =>
+                giveSlackGrantToHost(route, text, doorOpen ? trackedDoor : undefined, nextReq),
+            },
+          });
+
+          const session = yield* slackUserSession({
+            callbackPort: 0,
+            keyring,
+            give: (text) => given.giveEvery([hostRoute], "slack", text),
+            pullFromHosts: Effect.succeed([]),
+            retireBot: keyring.forgetSlackBot,
+            open: (url) => {
+              const authorize = new URL(url);
+              return HttpClient.get(
+                `${authorize.searchParams.get("redirect_uri")!}?${new URLSearchParams([
+                  ["code", "the-code"],
+                  ["state", authorize.searchParams.get("state")!],
+                ]).toString()}`,
+              ).pipe(Effect.provide(FetchHttpClient.layer), Effect.orDie, Effect.asVoid);
+            },
+            client: fake.client,
+          });
+
+          const signed = yield* session.signIn;
+          expect(signed.given[0]?.failed).not.toBeNull();
+          expect(yield* fs.exists(slackUserEnvPath(hostEnv))).toBe(false);
+          expect(yield* readSlackGrantRecord(hostEnv)).toBeNull();
+
+          doorOpen = true;
+          yield* given.giveLacking(hostRoute);
+          expect(pushedToHost).toHaveLength(1);
+          const onHost = yield* readSlackGrantRecord(hostEnv);
+          expect(onHost?.kind).toBe("grant");
+          expect(onHost?.kind === "grant" ? onHost.generation : 0).toBe(1);
+          expect(yield* fs.exists(slackUserEnvPath(hostEnv))).toBe(true);
+
+          yield* given.giveLacking(hostRoute);
+          expect(pushedToHost).toHaveLength(1);
         }),
       [],
     ),
