@@ -583,25 +583,53 @@ test("more than NEWS_BATCH queued News items drain strictly oldest-first across 
     [],
   ));
 
-test("check-in, resume, and rotation requests arriving while busy are held until the active turn finishes", () =>
+test("resume arriving while busy is held during the turn and delivered once the turn finishes", () =>
   proves(
-    "collie-manager-busy-defer-",
+    "collie-manager-busy-resume-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, projectWhen } = yield* managed(world, core, {
+          open: true,
+          status: "working",
+        });
+        yield* projectWhen((one) => one?.manager?.state === "working", project);
+
+        yield* act(world, { kind: "manager_set", project, paused: true }, "pause-1");
+        yield* act(world, { kind: "manager_set", project, paused: false }, "resume-1");
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+
+        yield* core.report(terminal, "idle");
+        const [woke] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(woke).toContain("Nothing new is held for you");
+        const door = yield* frontDoor(socketOf(world.state));
+        const report = yield* until(
+          () => door.manager({ project }),
+          (said) => said.wakes.length === 1,
+        );
+        expect(report.wakes[0]?.by).toBe("resume");
+      }),
+    [],
+  ));
+
+test("check-in arriving while busy is held during the turn and delivered once the turn finishes", () =>
+  proves(
+    "collie-manager-busy-checkin-",
     (world, core) =>
       Effect.gen(function* () {
         const fast = {
           COLLIE_HOST_SCHEDULE_SECONDS: "1",
           COLLIE_MANAGER_CHECK_IN_CRON: "*/2 * * * * *",
         };
-        const { project, terminal } = yield* managed(
+        const { project, terminal, projectWhen } = yield* managed(
           world,
           core,
           { open: true, status: "working" },
           fast,
         );
-
-        yield* act(world, { kind: "manager_set", project, paused: true }, "pause-1");
-        yield* act(world, { kind: "manager_set", project, paused: false }, "resume-1");
-        expect(yield* sendsTo(core, terminal)).toEqual([]);
+        yield* projectWhen((one) => one?.manager?.state === "working", project);
 
         yield* act(world, { kind: "manager_set", project, wake: { checkIn: "30m" } }, "ci-1");
         const listed = () =>
@@ -619,6 +647,33 @@ test("check-in, resume, and rotation requests arriving while busy are held until
         expect(yield* sendsTo(core, terminal)).toEqual([]);
 
         yield* act(world, { kind: "manager_set", project, wake: { checkIn: "off" } }, "ci-off");
+        yield* core.report(terminal, "idle");
+        const [woke] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(woke).toContain("Nothing new is held for you");
+        const door = yield* frontDoor(socketOf(world.state));
+        const report = yield* until(
+          () => door.manager({ project }),
+          (said) => said.wakes.length === 1,
+        );
+        expect(report.wakes[0]?.by).toBe("check-in");
+      }),
+    [],
+  ));
+
+test("a fallback-only setting edit while busy does not block a mid-turn tell, and rotation waits until the turn finishes", () =>
+  proves(
+    "collie-manager-busy-defer-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal, projectWhen } = yield* managed(world, core, {
+          open: true,
+          status: "working",
+        });
+        yield* projectWhen((one) => one?.manager?.state === "working", project);
+
         yield* act(
           world,
           { kind: "manager_set", project, agent: "claude/opus", fallbacks: ["codex"] },
@@ -636,7 +691,17 @@ test("check-in, resume, and rotation requests arriving while busy are held until
             },
           }),
         );
-        yield* act(world, { kind: "manager_tell", project, words: "Keep going." }, "tell-busy");
+        const told = yield* act(
+          world,
+          { kind: "manager_tell", project, words: "Keep going." },
+          "tell-busy",
+        );
+        expect(told?.state).toBe("applied");
+        const [midTurn] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        expect(midTurn).toContain("Keep going.");
         const killsMidTurn = Arr.filter(yield* calls(core), (call) => call.cmd === "terminal.kill");
         expect(killsMidTurn).toEqual([]);
 
