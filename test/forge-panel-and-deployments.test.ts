@@ -772,6 +772,9 @@ describe("GitHub bounded newest-first deployment pagination", () => {
                 : [],
             );
           }
+          if (env === "customer-live") {
+            return jsonResponse(page === 1 ? [customDeployment] : []);
+          }
           if (env !== null) {
             return jsonResponse([]);
           }
@@ -805,6 +808,110 @@ describe("GitHub bounded newest-first deployment pagination", () => {
               ),
             ),
         ).toBe("production");
+      }),
+    );
+  });
+
+  test("productionWait and liveTier stop early when idle or stale non-production environments are listed alongside production", () => {
+    const runScenario = () => {
+      const envPages = new Map<string, Array<number>>();
+      const globalPages: Array<number> = [];
+      const http = forgeHttpTest(okRun("gh-token\n"), (input) => {
+        const url = new URL(input);
+        if (pipe(url.pathname, Str.endsWith("/environments"))) {
+          return jsonResponse({
+            environments: [
+              { name: "production" },
+              { name: "preview" },
+              { name: "github-pages" },
+              { name: "docs" },
+            ],
+          });
+        }
+        if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+          const env = url.searchParams.get("environment");
+          const page = Number(url.searchParams.get("page") ?? "1");
+          if (env !== null) {
+            const seen = envPages.get(env) ?? [];
+            seen.push(page);
+            envPages.set(env, seen);
+            if (env === "production") {
+              return jsonResponse(
+                page === 1
+                  ? [
+                      {
+                        id: 5,
+                        sha: OTHER_SHA,
+                        environment: "production",
+                        production_environment: true,
+                      },
+                    ]
+                  : [],
+              );
+            }
+            if (env === "docs") {
+              return jsonResponse(
+                page === 1
+                  ? [
+                      {
+                        id: 3,
+                        sha: OTHER_SHA,
+                        environment: "docs",
+                        production_environment: false,
+                      },
+                    ]
+                  : [],
+              );
+            }
+            return jsonResponse([]);
+          }
+          globalPages.push(page);
+          if (page > 15) {
+            return jsonResponse([]);
+          }
+          return jsonResponse(
+            Array.from({ length: 100 }, (_, idx) => ({
+              id: 10_000 + (page - 1) * 100 + idx + 1,
+              sha: OTHER_SHA,
+              environment: page === 1 && idx === 0 ? "production" : "preview",
+              production_environment: page === 1 && idx === 0,
+            })),
+          );
+        }
+        if (pipe(url.pathname, Str.endsWith("/statuses"))) {
+          return jsonResponse([{ state: "success" }]);
+        }
+        if (pipe(url.pathname, Str.includes("/compare/"))) {
+          return jsonResponse({ status: "behind" });
+        }
+        return jsonResponse({}, 404);
+      });
+      return { http, envPages, globalPages };
+    };
+
+    return runEffect(
+      Effect.gen(function* () {
+        const wait = runScenario();
+        expect(
+          yield* FORGES.github
+            .productionWait(githubRef(), UNDEPLOYED_SHA, "/w", okRun("gh-token\n"))
+            .pipe(Effect.provide(wait.http)),
+        ).toBe("listed");
+        expect(wait.globalPages).toEqual([1]);
+        expect(wait.envPages.get("github-pages")).toEqual([1]);
+        expect(wait.envPages.get("docs")).toEqual([1]);
+        expect(wait.envPages.get("preview")).toBeUndefined();
+
+        const live = runScenario();
+        expect(
+          yield* FORGES.github
+            .liveTier(githubRef(), UNDEPLOYED_SHA, "/w", okRun("gh-token\n"))
+            .pipe(Effect.provide(live.http)),
+        ).toBe(null);
+        expect(live.globalPages).toEqual([1]);
+        expect(live.envPages.get("github-pages")).toEqual([1]);
+        expect(live.envPages.get("docs")).toEqual([1]);
+        expect(live.envPages.get("preview")).toBeUndefined();
       }),
     );
   });

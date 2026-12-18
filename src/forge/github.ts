@@ -1865,6 +1865,43 @@ function latestSuccessfulFor(
   });
 }
 
+function settleUnclassified(
+  repo: string,
+  names: ReadonlySet<string>,
+  checked: Set<string>,
+  isLive: (env: string) => boolean,
+  isTargetTier: (environment: string, production: boolean) => boolean,
+  cwd: string,
+) {
+  return Effect.gen(function* () {
+    let sawProduction = false;
+    for (const name of names) {
+      if (checked.has(name) || isLive(name) || isTargetTier(name, false)) {
+        continue;
+      }
+      const listed = yield* rest(
+        Deployments,
+        cwd,
+        `${repo}/deployments?environment=${encodeURIComponent(name)}&per_page=${PAGE}&page=1`,
+      );
+      if (!listed.ok) {
+        continue;
+      }
+      if (Arr.some(listed.value, (deployment) => deployment.production_environment === true)) {
+        sawProduction = true;
+      }
+      if (
+        !Arr.some(listed.value, (deployment) =>
+          isTargetTier(deployment.environment, deployment.production_environment === true),
+        )
+      ) {
+        checked.add(name);
+      }
+    }
+    return sawProduction;
+  });
+}
+
 function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
   return Effect.gen(function* () {
     if (mergedSha === "" || ref.project === null) {
@@ -1896,6 +1933,7 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
         }
       }
     }
+    let probed = false;
     for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
       const listed = yield* rest(
         Deployments,
@@ -1929,11 +1967,24 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
           }
         }
       }
-      if (
-        listed.value.length < PAGE ||
-        (names.size > 0 && Arr.every([...names], (env) => checked.has(env) || live.has(env)))
-      ) {
+      if (listed.value.length < PAGE) {
         break;
+      }
+      if (names.size > 0) {
+        if (!probed) {
+          probed = true;
+          yield* settleUnclassified(
+            repo,
+            names,
+            checked,
+            (env) => live.has(env),
+            (environment, production) => tierOf(environment, production) !== null,
+            cwd,
+          );
+        }
+        if (Arr.every([...names], (env) => checked.has(env) || live.has(env))) {
+          break;
+        }
       }
     }
     for (const one of live.values()) {
@@ -2036,6 +2087,7 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
     }
     if (!complete || names.size === 0 || Arr.some([...names], (name) => !checked.has(name))) {
       const live = new Set<string>();
+      let probed = false;
       for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
         const listed = yield* rest(
           Deployments,
@@ -2075,11 +2127,28 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
             }
           }
         }
-        if (
-          listed.value.length < PAGE ||
-          (names.size > 0 && Arr.every([...names], (env) => checked.has(env) || live.has(env)))
-        ) {
+        if (listed.value.length < PAGE) {
           break;
+        }
+        if (names.size > 0) {
+          if (!probed) {
+            probed = true;
+            if (
+              yield* settleUnclassified(
+                repo,
+                names,
+                checked,
+                (env) => live.has(env),
+                (environment, production) => tierOf(environment, production) === "production",
+                cwd,
+              )
+            ) {
+              sawProduction = true;
+            }
+          }
+          if (Arr.every([...names], (env) => checked.has(env) || live.has(env))) {
+            break;
+          }
         }
       }
     }
