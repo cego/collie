@@ -4,6 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
+import { LruMap } from "./lru";
 import {
   Clock,
   Data,
@@ -5021,8 +5022,9 @@ export const createSuggested = Effect.fn("runActions.createSuggested")(function*
   }
 });
 
-const openingChats = new Map<string, Semaphore.Semaphore>();
-const openingChat = (task: string) => {
+const OPENING_CHATS_MAX = 256;
+const openingChats = new LruMap<string, Semaphore.Semaphore>(OPENING_CHATS_MAX);
+export const openingChat = (task: string) => {
   const known = openingChats.get(task);
   if (known !== undefined) {
     return known;
@@ -5035,13 +5037,14 @@ const openingChat = (task: string) => {
 const sourceFile = (stateDir: string, task: string) =>
   Effect.map(Path.Path, (path) => path.join(stateDir, "task-chats", task, "source"));
 
-const sourcesKept = new Map<string, number>();
+const SOURCES_KEPT_MAX = 512;
+const sourcesKept = new LruMap<string, number>(SOURCES_KEPT_MAX);
 
 // WARNING: a board's cached readiness is read again for a Task whose planning checkout this host cut since.
 export const sourceMarkOf = (stateDir: string, task: string) =>
   sourcesKept.get(`${stateDir}/${task}`) ?? 0;
 
-const sourceMoved = (stateDir: string, task: string) =>
+export const sourceMoved = (stateDir: string, task: string) =>
   sourcesKept.set(`${stateDir}/${task}`, sourceMarkOf(stateDir, task) + 1);
 
 export const planningSource = Effect.fn("RunActions.planningSource")(function* (

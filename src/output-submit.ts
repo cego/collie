@@ -1,13 +1,25 @@
+import * as Str from "effect/String";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Effect, FileSystem, flow, Result, Schema } from "effect";
+import { sha256Hex } from "./attachments";
+import { LruMap } from "./lru";
 import { isString } from "./schema";
 
-interface Awaited {
-  readonly output: string;
-  readonly problem: (text: string) => string | null;
-  readonly collected?: string;
-}
+type Awaited =
+  | {
+      readonly _tag: "Waiting";
+      readonly output: string;
+      readonly problem: (text: string) => string | null;
+    }
+  | {
+      readonly _tag: "Collected";
+      readonly output: string;
+      readonly digest: string;
+    };
 
-const awaiting = new Map<string, Awaited>();
+export const OUTPUT_SUBMIT_MAX = 512;
+
+const awaiting = new LruMap<string, Awaited>(OUTPUT_SUBMIT_MAX);
 const keyOf = (runId: string, agent: string) => `${runId}\n${agent}`;
 
 export const awaitOutput = (
@@ -15,13 +27,29 @@ export const awaitOutput = (
   agent: string,
   output: string,
   problem: (text: string) => string | null,
-) => Effect.sync(() => void awaiting.set(keyOf(runId, agent), { output, problem }));
+) =>
+  Effect.sync(() => void awaiting.set(keyOf(runId, agent), { _tag: "Waiting", output, problem }));
 
 export const outputCollected = (runId: string, agent: string, text: string) =>
   Effect.sync(() => {
-    const entry = awaiting.get(keyOf(runId, agent));
+    const key = keyOf(runId, agent);
+    const entry = awaiting.get(key);
     if (entry !== undefined) {
-      awaiting.set(keyOf(runId, agent), { ...entry, collected: text });
+      awaiting.set(key, {
+        _tag: "Collected",
+        output: entry.output,
+        digest: sha256Hex(text),
+      });
+    }
+  });
+
+export const evictRunOutputs = (runId: string) =>
+  Effect.sync(() => {
+    const prefix = `${runId}\n`;
+    for (const key of awaiting.keys()) {
+      if (Str.startsWith(prefix)(key)) {
+        awaiting.delete(key);
+      }
     }
   });
 
@@ -37,8 +65,8 @@ export const submitOutput = Effect.fn("OutputSubmit.submit")(function* (
     return `No step of ${runId} is waiting for ${agent}'s Output. Nothing was written.`;
   }
   const text = isString(output) ? output : asText(output);
-  if (entry.collected !== undefined) {
-    return entry.collected === text
+  if (entry._tag === "Collected") {
+    return sha256Hex(text) === entry.digest
       ? "accepted"
       : `${entry.output} was already collected, and this Output differs from it. Nothing was written.`;
   }
@@ -47,7 +75,11 @@ export const submitOutput = Effect.fn("OutputSubmit.submit")(function* (
     return `Your Output is not usable: ${problem}\n\nNothing was written. Correct it and submit it again.`;
   }
   const fs = yield* FileSystem.FileSystem;
-  yield* fs.writeFileString(`${entry.output}.submitted`, text);
-  yield* fs.rename(`${entry.output}.submitted`, entry.output);
+  const nonce = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  const staged = `${entry.output}.${nonce}.submitted`;
+  yield* fs.writeFileString(staged, text).pipe(
+    Effect.andThen(fs.rename(staged, entry.output)),
+    Effect.onError(() => fs.remove(staged).pipe(Effect.ignore)),
+  );
   return "accepted";
 });

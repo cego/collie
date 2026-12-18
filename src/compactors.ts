@@ -23,6 +23,7 @@ import {
 } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import type { Source } from "./usage-ledger-model";
+import { LruMap } from "./lru";
 import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
@@ -770,10 +771,11 @@ export const postUnrepaired = Effect.fn("Compactors.postUnrepaired")(function* (
   return asked;
 });
 
-const questionsRead = new Map<
+const QUESTIONS_READ_CACHE_MAX = 512;
+const questionsRead = new LruMap<
   string,
   { readonly stamp: string; readonly calls: ReadonlyArray<AskedCall> }
->();
+>(QUESTIONS_READ_CACHE_MAX);
 
 interface LastQuestionPoll {
   readonly at: number;

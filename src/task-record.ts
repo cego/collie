@@ -12,7 +12,6 @@ import { runOfDir } from "./run-records";
 import { factsOfView, newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { Registry } from "./engine";
-import type { RunView } from "./engine";
 import { HostRefused } from "./board-model";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
@@ -86,6 +85,8 @@ const postView = (post: TaskPost) => {
   return returned;
 };
 
+const CHECKLIST_HISTORY_BATCH = 50;
+
 export const checklistTickets = Effect.fn("TaskContext.checklistTickets")(function* (
   stateDir: string,
   task: string,
@@ -100,26 +101,25 @@ export const checklistTickets = Effect.fn("TaskContext.checklistTickets")(functi
   }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  let after: { readonly admitted: string; readonly run: string } | null = null;
-  for (;;) {
-    const [run]: ReadonlyArray<RunView> = yield* registry.value.history(after, 1, { task });
-    if (run === undefined) {
-      return null;
-    }
-    const plan = yield* planDirOf(factsOfView(stateDir, run)).pipe(
-      Effect.orElseSucceed(() => null),
-    );
-    if (
-      plan !== null &&
-      (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false)))
-    ) {
-      return Arr.map(yield* orderedTicketsOf(plan), ({ number, criteria }) => ({
-        id: number,
-        criteria,
-      }));
-    }
-    after = { admitted: run.created, run: run.runId };
-  }
+  return yield* registry.value.findHistory(CHECKLIST_HISTORY_BATCH, { task }, (run) =>
+    Effect.gen(function* () {
+      const plan = yield* planDirOf(factsOfView(stateDir, run)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (
+        plan !== null &&
+        (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false)))
+      ) {
+        return Option.some(
+          Arr.map(yield* orderedTicketsOf(plan), ({ number, criteria }) => ({
+            id: number,
+            criteria,
+          })),
+        );
+      }
+      return Option.none();
+    }),
+  );
 });
 
 const criterionRef = (ticket: string, key: string) => stringifyJson([ticket, key]);

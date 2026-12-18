@@ -21,6 +21,7 @@ import { Stream } from "effect";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's file info has no ctime.
 import { lstat } from "node:fs/promises";
 import { baseTree } from "./base-tree";
+import { LruMap } from "./lru";
 import { CheckProcesses } from "./check-processes";
 import type { CheckOf } from "./check-processes";
 import { logged } from "./check-supervisor";
@@ -222,10 +223,11 @@ const unstagedPaths = (entries: string) => {
   return found;
 };
 
-const places = new Map<
+const PLACES_CACHE_MAX = 256;
+const places = new LruMap<
   string,
   { readonly index: string; readonly root: string; readonly dotGit: string }
->();
+>(PLACES_CACHE_MAX);
 
 const dotGitOf = Effect.fn("Verify.dotGitOf")(
   function* (root: string) {
@@ -417,7 +419,11 @@ const INSTALLED_LOCKFILES = [
   "node_modules/.package-lock.json",
 ] as const;
 
-const digests = new Map<string, string>();
+const DIGESTS_CACHE_MAX = 512;
+const PACKAGE_ROOTS_CACHE_MAX = 256;
+const INSTALLED_CACHE_MAX = 256;
+
+const digests = new LruMap<string, string>(DIGESTS_CACHE_MAX);
 
 interface PackageRootsCacheEntry {
   readonly indexStamp: string;
@@ -432,9 +438,9 @@ interface InstalledCacheEntry {
   readonly expiresAt: number;
 }
 
-const packageRootsCache = new Map<string, PackageRootsCacheEntry>();
+const packageRootsCache = new LruMap<string, PackageRootsCacheEntry>(PACKAGE_ROOTS_CACHE_MAX);
 const packageRootsInFlight = new Map<string, Deferred.Deferred<ReadonlyArray<string>>>();
-const installedCache = new Map<string, InstalledCacheEntry>();
+const installedCache = new LruMap<string, InstalledCacheEntry>(INSTALLED_CACHE_MAX);
 const installedInFlight = new Map<
   string,
   Deferred.Deferred<string, PlatformError.PlatformError | Cause.UnknownError>
@@ -442,6 +448,8 @@ const installedInFlight = new Map<
 const environmentInFlight = new Map<string, Deferred.Deferred<string | null>>();
 
 export const clearVerifyCache = () => {
+  places.clear();
+  digests.clear();
   packageRootsCache.clear();
   packageRootsInFlight.clear();
   installedCache.clear();

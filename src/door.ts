@@ -315,6 +315,7 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
     const warmed = yield* Deferred.make<{ readonly runs: number; readonly ms: number }>();
     const slow = yield* Queue.unbounded<{ readonly rpc: string; readonly ms: number }>();
     const clients = new Set<number>();
+    const onGone = new Set<(conn: number) => void>();
     let model: EngineModel | undefined;
     port.listen((message) => {
       switch (message._tag) {
@@ -325,6 +326,9 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
           return Queue.offerUnsafe(requests, message);
         case "Gone":
           clients.delete(message.conn);
+          for (const listener of onGone) {
+            listener(message.conn);
+          }
           return Queue.offerUnsafe(disconnects, message.conn);
         case "Touched":
           return model?.heard(message.run, message.seq, message.facts, message.topic);
@@ -399,6 +403,13 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
       warmed: Deferred.await(warmed),
       slow,
       post: port.post,
+      onGone: (listener: (conn: number) => void) => {
+        onGone.add(listener);
+        return () => {
+          onGone.delete(listener);
+        };
+      },
+      isConnected: (conn: number) => clients.has(conn),
     };
   });
 

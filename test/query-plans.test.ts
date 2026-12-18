@@ -374,10 +374,43 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
 
         const readinessPostsPlan = yield* explain(
           sql,
-          `SELECT task, record FROM collie_task_posts WHERE task IN (?, ?)`,
+          `SELECT task, id, kind, CASE WHEN kind = 'resolution' THEN record ELSE NULL END AS record
+           FROM collie_task_posts INDEXED BY collie_task_posts_kind
+           WHERE task IN (?, ?) AND kind IN ('challenge', 'resolution')`,
           ["task-1", "task-2"],
         );
-        assertIndexed("TaskContext.readinessOf(posts)", readinessPostsPlan);
+        assertIndexed("TaskContext.readinessOf(posts)", readinessPostsPlan, {
+          requireSubstrings: ["collie_task_posts_kind"],
+        });
+
+        const activityTaggedPlan = yield* explain(
+          sql,
+          `SELECT seq, id, kind, CASE WHEN kind = 'resolution' THEN record ELSE NULL END AS record
+           FROM collie_task_posts INDEXED BY collie_task_posts_kind
+           WHERE task = ? AND kind IN ('decision', 'challenge', 'resolution')`,
+          ["task-1"],
+        );
+        assertIndexed("TaskContext.activity(tagged)", activityTaggedPlan, {
+          requireSubstrings: ["collie_task_posts_kind"],
+        });
+
+        const activityOlderPlan = yield* explain(
+          sql,
+          `SELECT COUNT(*) AS count FROM collie_task_posts INDEXED BY collie_task_posts_kind WHERE task = ? AND seq < ?`,
+          ["task-1", 50],
+        );
+        assertIndexed("TaskContext.activity(older)", activityOlderPlan, {
+          requireSubstrings: ["COVERING INDEX collie_task_posts_kind"],
+        });
+
+        const requestedEndingPlan = yield* explain(
+          sql,
+          `SELECT run FROM collie_runs WHERE request_rev >= ? AND request_rev < ? LIMIT 1`,
+          ["xiffus:", "xiffus;"],
+        );
+        assertIndexed("Store.requestedEnding", requestedEndingPlan, {
+          requireSubstrings: ["collie_runs_request_rev"],
+        });
 
         const latestTicksPlan = yield* explain(
           sql,

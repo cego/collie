@@ -224,6 +224,32 @@ export const heldFor = Effect.fn("ManagerWake.held")(function* (env: PluginEnv, 
   return { files, items: oldestFirst };
 });
 
+export const pendingOwnRunsFor = Effect.fn("ManagerWake.pendingOwnRunsFor")(function* (
+  env: PluginEnv,
+  ownerOfRun: ReadonlyMap<string, string>,
+) {
+  const kept = new Set<string>();
+  const projects = new Set(ownerOfRun.values());
+  if (projects.size === 0) {
+    return kept;
+  }
+  const herd = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
+  if (herd === null) {
+    return kept;
+  }
+  const lines = yield* readNews(yield* newsPath(env.stateDir, herd));
+  for (const project of projects) {
+    const conversation = conversationOf(project);
+    const doubted = new Set(uncertain(lines, conversation));
+    for (const item of pending(lines, conversation, Number.POSITIVE_INFINITY).items) {
+      if (!doubted.has(item.key) && ownerOfRun.get(item.run) === project) {
+        kept.add(item.run);
+      }
+    }
+  }
+  return kept;
+});
+
 const warmFor = Config.Duration("COLLIE_MANAGER_WARM").pipe(
   Config.withDefault(Duration.minutes(5)),
   Effect.orDie,
@@ -777,9 +803,12 @@ export const managersHear = Effect.fn("ManagerWake.hear")(function* (
   env: PluginEnv,
   runs: ReadonlyArray<{ readonly id: string; readonly project: string | null }>,
   heard: ReadonlyArray<string>,
+  active?: ReadonlySet<string>,
 ) {
   const owners = new Set<string>();
+  const seen = new Set<string>();
   for (const run of runs) {
+    seen.add(run.id);
     if (run.project !== null && projectOfRun.get(run.id) !== run.project) {
       owners.add(run.project);
     }
@@ -791,8 +820,27 @@ export const managersHear = Effect.fn("ManagerWake.hear")(function* (
       owners.add(owner);
     }
   }
+  const gone = new Set<string>();
   for (const project of owners) {
-    yield* wakeManager(env, project, "news");
+    const outcome = yield* wakeManager(env, project, "news");
+    if (outcome === "gone") {
+      gone.add(project);
+    }
+  }
+  const keep = active ?? (runs.length > 0 || heard.length === 0 ? seen : undefined);
+  if (keep !== undefined) {
+    const candidates = new Map<string, string>();
+    for (const [id, project] of projectOfRun) {
+      if (!keep.has(id) && project !== null && !gone.has(project)) {
+        candidates.set(id, project);
+      }
+    }
+    const stillHeld = yield* pendingOwnRunsFor(env, candidates);
+    for (const [id, project] of projectOfRun) {
+      if (!keep.has(id) && (project === null || gone.has(project) || !stillHeld.has(id))) {
+        projectOfRun.delete(id);
+      }
+    }
   }
 });
 
