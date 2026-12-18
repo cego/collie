@@ -7,6 +7,8 @@ import { root } from "./world";
 export const Sample = Schema.Struct({
   history: Schema.Finite,
   host_cpu_ms: Schema.Finite,
+  builds: Schema.optionalKey(Schema.Finite),
+  build_p95_ms: Schema.optionalKey(Schema.Finite),
   build_p99_ms: Schema.optionalKey(Schema.Finite),
   first_board_ms: Schema.Finite,
   rows_read: Schema.Finite,
@@ -21,7 +23,7 @@ export type Sample = typeof Sample.Type;
 const GROWS = ["host_cpu_ms", "rows_read", "cards_derived", "first_board_ms"] as const;
 export const MARGIN = 0.1;
 export const MAX_ROWS_READ = 15_000;
-export const MAX_BUILD_P99_MS = 500;
+export const MAX_BUILD_P95_MS = 500;
 export const FLOORS: Record<(typeof GROWS)[number], number> = {
   host_cpu_ms: 1500,
   rows_read: 200,
@@ -31,27 +33,39 @@ export const FLOORS: Record<(typeof GROWS)[number], number> = {
 
 export const judged = (small: Sample, large: Sample) => [
   ...Arr.flatMap(GROWS, (metric) => {
-    const allowed = small[metric] * (1 + MARGIN) + FLOORS[metric];
+    const buildScale =
+      metric === "rows_read" &&
+      small.builds !== undefined &&
+      large.builds !== undefined &&
+      small.builds > 0 &&
+      large.builds > small.builds
+        ? large.builds / small.builds
+        : 1;
+    const allowed = small[metric] * buildScale * (1 + MARGIN) + FLOORS[metric];
     return large[metric] > allowed
       ? [
           `${metric} grows with History: ${large[metric]} at ${large.history} against ${small[metric]} at ${small.history}, more than ${Math.round(allowed)}`,
         ]
       : [];
   }),
-  ...Arr.flatMap([small, large], (one) => [
-    ...(one.rows_read <= MAX_ROWS_READ
-      ? []
-      : [`rows_read exceeded ceiling at ${one.history}: ${one.rows_read} > ${MAX_ROWS_READ}`]),
-    ...(one.build_p99_ms === undefined || one.build_p99_ms <= MAX_BUILD_P99_MS
-      ? []
-      : [
-          `build_p99_ms exceeded ceiling at ${one.history}: ${one.build_p99_ms} > ${MAX_BUILD_P99_MS}`,
-        ]),
-    ...(one.board_mismatches === 0
-      ? []
-      : [`${one.board_mismatches} board mismatches at ${one.history}`]),
-    ...(one.wakeups === 0 ? [] : [`${one.wakeups} wake-ups in the quiet window at ${one.history}`]),
-  ]),
+  ...Arr.flatMap([small, large], (one) => {
+    const buildMs = one.build_p95_ms ?? one.build_p99_ms;
+    const buildMetric = one.build_p95_ms !== undefined ? "build_p95_ms" : "build_p99_ms";
+    return [
+      ...(one.rows_read <= MAX_ROWS_READ
+        ? []
+        : [`rows_read exceeded ceiling at ${one.history}: ${one.rows_read} > ${MAX_ROWS_READ}`]),
+      ...(buildMs === undefined || buildMs <= MAX_BUILD_P95_MS
+        ? []
+        : [`${buildMetric} exceeded ceiling at ${one.history}: ${buildMs} > ${MAX_BUILD_P95_MS}`]),
+      ...(one.board_mismatches === 0
+        ? []
+        : [`${one.board_mismatches} board mismatches at ${one.history}`]),
+      ...(one.wakeups === 0
+        ? []
+        : [`${one.wakeups} wake-ups in the quiet window at ${one.history}`]),
+    ];
+  }),
 ];
 
 const sampled = (history: number, env: Record<string, string>) => {

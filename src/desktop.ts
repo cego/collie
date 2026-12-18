@@ -7,6 +7,8 @@ import * as HttpClient from "effect/http/HttpClient";
 import { RELEASE_TAG } from "./release";
 import { epochMs } from "./time";
 import { appliedSignatureOf, RELEASE_PUBLIC_KEY, verifyRelease } from "./signing";
+import type { ZstdBounds } from "./zstd";
+import { decompressHttpResponse } from "./zstd";
 
 const IDENTIFIER = "dk.cego.collie.desktop";
 const RELEASED_FOR = "linux-x64";
@@ -79,6 +81,7 @@ export interface DesktopUpdateOptions {
   readonly key?: string;
   readonly platform?: string;
   readonly running?: (app: string) => Effect.Effect<boolean, never, FileSystem.FileSystem>;
+  readonly bounds?: ZstdBounds;
 }
 
 const fetched = (url: string) =>
@@ -127,6 +130,7 @@ export const updateDesktop = Effect.fn("desktop.update")(function* (
     key = RELEASE_PUBLIC_KEY,
     platform = `${process.platform}-${process.arch}`,
     running = runningFrom,
+    bounds,
   }: DesktopUpdateOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -177,11 +181,14 @@ export const updateDesktop = Effect.fn("desktop.update")(function* (
     if (manifest.version !== to) {
       return yield* Effect.fail(`release ${to} offers Desktop ${manifest.version}`);
     }
-    const archive = yield* bodyOf(`${release}/${manifest.artifact.file}`);
-    const tar = yield* Effect.tryPromise({
-      try: () => Bun.zstdDecompress(archive),
-      catch: () => `${manifest.artifact.file} is not a zstd archive`,
-    });
+    const archiveUrl = `${release}/${manifest.artifact.file}`;
+    const tar = yield* fetched(archiveUrl).pipe(
+      Effect.flatMap((response) =>
+        response.status === 200
+          ? decompressHttpResponse(response, { ...bounds, label: manifest.artifact.file })
+          : Effect.fail(`${archiveUrl} answered HTTP ${response.status}`),
+      ),
+    );
     const signature = yield* signatureAt(
       `${release}/${appliedSignatureOf(manifest.artifact.file)}`,
     );

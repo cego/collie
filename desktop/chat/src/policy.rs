@@ -164,7 +164,7 @@ pub fn confined_chat_keeping(src: &str, kept: fn(&str) -> bool) -> String {
 fn confine(src: &str, jumps: bool, kept: fn(&str) -> bool) -> String {
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    let mut open: Option<Open> = None;
+    let mut open: Vec<Open> = Vec::new();
     let (mut in_code_block, mut in_image) = (false, 0);
     for (event, range) in Parser::new_ext(src, opts).into_offset_iter() {
         match event {
@@ -178,16 +178,14 @@ fn confine(src: &str, jumps: bool, kept: fn(&str) -> bool) -> String {
                 link_type,
                 dest_url,
                 ..
-            }) => {
-                open = Some(Open {
-                    range,
-                    url: dest_url.into_string(),
-                    kind: link_type,
-                    text: String::new(),
-                })
-            }
+            }) => open.push(Open {
+                range,
+                url: dest_url.into_string(),
+                kind: link_type,
+                text: String::new(),
+            }),
             Event::End(TagEnd::Link) => {
-                let Some(link_open) = open.take() else {
+                let Some(link_open) = open.pop() else {
                     continue;
                 };
                 let Open {
@@ -196,16 +194,21 @@ fn confine(src: &str, jumps: bool, kept: fn(&str) -> bool) -> String {
                     kind,
                     text,
                 } = link_open;
+                let nested = !open.is_empty();
+                if let Some(parent) = open.last_mut() {
+                    parent.text.push_str(&text);
+                }
                 if scripted(&url) && !kept(&url) {
                     edits.push((range, escaped(&text)));
-                } else if WEB_URL.is_match(&url)
+                } else if !nested
+                    && WEB_URL.is_match(&url)
                     && (text == url || text == decoded(&url) || kind == LinkType::Autolink)
                 {
                     edits.push((range, link(&escaped(&short_url(&text)), &url)));
                 }
             }
-            Event::Text(text) | Event::Code(text) if open.is_some() => {
-                open.as_mut().unwrap().text.push_str(&text)
+            Event::Text(text) | Event::Code(text) if !open.is_empty() => {
+                open.last_mut().unwrap().text.push_str(&text)
             }
             Event::Code(code) if in_image == 0 => {
                 if jumps
@@ -234,7 +237,15 @@ fn confine(src: &str, jumps: bool, kept: fn(&str) -> bool) -> String {
             _ => {}
         }
     }
-    edits.sort_by_key(|(range, _)| range.start);
+    edits.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+    let mut last_kept_end = 0;
+    edits.retain(|(range, _)| {
+        if range.start < last_kept_end {
+            return false;
+        }
+        last_kept_end = range.end;
+        true
+    });
     let mut out = src.to_string();
     for (range, with) in edits.into_iter().rev() {
         out.replace_range(range, &with);

@@ -149,6 +149,59 @@ fn invalid_mouse_event_tags_do_not_poison_the_next_valid_report() {
 }
 
 #[test]
+fn vt_lifecycle_writes_resizes_renders_and_drops_cleanly() {
+    for _ in 0..32 {
+        let mut vt = Vt::new(20, 4, &GHOSTTY);
+        vt.write(b"hello\r\nworld");
+        assert_eq!(vt.frame().rows.len(), 4);
+
+        vt.resize(40, 10, 8, 16);
+        let frame = vt.frame();
+        assert_eq!((vt.cols, vt.rows), (40, 10));
+        assert_eq!(frame.rows.len(), 10);
+        assert!(frame.rows.iter().all(|row| row.len() == 40));
+        assert_eq!(frame.line(0), "hello");
+        assert_eq!(frame.line(1), "world");
+
+        vt.write(b"\x1b[18t");
+        assert_eq!(vt.take_replies(), b"\x1b[8;10;40t");
+        vt.write(b"\x1b[16t");
+        assert_eq!(vt.take_replies(), b"\x1b[6;16;8t");
+
+        vt.write(b"\x1b[3;1H");
+        vt.frame();
+        vt.write(b"\x1b[?2026h");
+        vt.write(b"held");
+        let held = vt.frame();
+        assert_eq!(held.line(2), "");
+        vt.write(b"\x1b[?2026l");
+        assert_eq!(vt.frame().line(2), "held");
+        drop(vt);
+    }
+}
+
+#[test]
+fn flooding_pty_queries_caps_replies_while_interactive_queries_stay_complete() {
+    let mut vt = Vt::new(80, 24, &GHOSTTY);
+    vt.write(b"\x1b[2;3H\x1b[6n");
+    assert_eq!(vt.take_replies(), b"\x1b[2;3R");
+
+    vt.write(b"\x1b[c");
+    let da = vt.take_replies();
+    assert!(da.starts_with(b"\x1b[?"));
+    assert!(da.ends_with(b"c"));
+
+    for _ in 0..20_000 {
+        vt.write(b"\x1b[6n");
+    }
+    let flooded = vt.take_replies();
+    assert_eq!(flooded.len(), 64 * 1024);
+
+    vt.write(b"\x1b[4;5H\x1b[6n");
+    assert_eq!(vt.take_replies(), b"\x1b[4;5R");
+}
+
+#[test]
 fn word_and_line_selection_preserve_utf8_and_reject_points_outside_the_grid() {
     let mut vt = Vt::new(20, 4, &GHOSTTY);
     assert_eq!(vt.selection_text(), None);

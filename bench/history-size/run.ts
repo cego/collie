@@ -363,6 +363,8 @@ const sample = Effect.gen(function* () {
     history: manifest.history,
     host_cpu_ms: Math.round(cpuWorked - cpuBefore),
     idle_cpu_ms: Math.round(quietTo.cpu - cpuWorked),
+    builds: builds.length,
+    build_p95_ms: Math.round(nearest(builds, 0.95)),
     build_p99_ms: Math.round(nearest(builds, 0.99)),
     first_board_ms: firstBoardMs,
     rows_read: costsWorked.rows_read - costsBefore.rows_read,

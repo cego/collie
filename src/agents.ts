@@ -4119,7 +4119,9 @@ const makeAgents: (
           if (refreshed !== undefined) {
             deliveredTurn = refreshed;
             working = true;
+            return true;
           }
+          return false;
         };
         // WARNING: confirmed with core itself: the events view can lag a send that started a turn.
         const settled = Effect.flatMap(statusNow, (seen) =>
@@ -4154,6 +4156,9 @@ const makeAgents: (
             (yield* absent) &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
             (yield* settled) &&
+            // WARNING: re-check stop/hold after `settled` confirms a turn ended, and abort if a carry-on refreshed the baseline meanwhile.
+            (yield* may) &&
+            !refreshBaseline() &&
             // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
             (yield* absent)
           ) {

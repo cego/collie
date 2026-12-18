@@ -7,6 +7,7 @@ import { Effect, FileSystem, Schema } from "effect";
 import { bundleUpdater } from "../desktop/src/bun/bundle-updater";
 import { restartToUpdate, updatesOf } from "../desktop/src/bun/updates";
 import { runEffect } from "./support/effect";
+import { compressWithoutFrameContentSize, repeatFrame } from "./support/zstd";
 
 const FIXTURES = new URL("../desktop/fixtures/update/", import.meta.url).pathname;
 const OS = process.platform === "darwin" ? "macos" : "linux";
@@ -19,6 +20,8 @@ let signature = await Bun.file(`${FIXTURES}bundle.tar.sig`).text();
 let hash = "new0131";
 let published = "0.131.0";
 let signatureStatus = 200;
+let archiveBody: Uint8Array | null = null;
+let signatureAsked = false;
 const responseOf = (url: URL) => {
   const path = Str.replace(/^\/cego\/collie\/releases/, "")(url.pathname);
   if (path === `/latest/download/stable-${PLATFORM}-update.json`) {
@@ -34,9 +37,10 @@ const responseOf = (url: URL) => {
     });
   }
   if (path === `/latest/download/${ARCHIVE}`) {
-    return new Response(Bun.zstdCompressSync(TAR));
+    return new Response(archiveBody ?? Bun.zstdCompressSync(TAR));
   }
   if (path === `/download/0.131.0/stable-${PLATFORM}-collie-desktop.tar.sig`) {
+    signatureAsked = true;
     return new Response(signature, { status: signatureStatus });
   }
   return new Response("not found", { status: 404 });
@@ -227,5 +231,112 @@ test("a release published without a signature is refused as unsigned and nothing
         reason: "the download is unsigned, so it was refused",
       });
       expect(yield* fs.exists(`${install}/.update`)).toBe(false);
+    }),
+  ));
+
+test("Desktop Core rejects a 600 MiB zstd bomb without Frame_Content_Size without allocating the full payload and cleans up partial files", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const frame = yield* compressWithoutFrameContentSize(1024 * 1024);
+      expect((frame[4] ?? 0xff) & 0xe0).toBe(0);
+      const bomb = repeatFrame(frame, 600);
+      expect(bomb.byteLength).toBeLessThan(64 * 1024);
+
+      yield* fs.remove(`${install}/.update`, { recursive: true, force: true });
+      yield* fs.remove(`${install}/data`, { recursive: true, force: true });
+      yield* releasedAt("https://github.com/cego/collie/releases/latest/download");
+      hash = "bomb0131";
+      signature = yield* fs.readFileString(`${FIXTURES}bundle.tar.sig`);
+      archiveBody = bomb;
+      signatureAsked = false;
+
+      const port = yield* bundleUpdater(standIn.updaterOf({ maxUncompressedBytes: 256 * 1024 }));
+      const updates = yield* updatesOf(port, "0.130.0", KEY);
+      const rssBefore = process.memoryUsage.rss();
+      const news = yield* updates.check.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            archiveBody = null;
+            hash = "new0131";
+          }),
+        ),
+      );
+      const rssAfter = process.memoryUsage.rss();
+
+      expect(news).toMatchObject({ _tag: "Failed" });
+      expect(news._tag === "Failed" && news.reason).toContain("exceeds");
+      expect(rssAfter - rssBefore).toBeLessThan(64 * 1024 * 1024);
+      expect(signatureAsked).toBe(false);
+      expect(yield* fs.exists(`${install}/data/self-extraction/bomb0131.tar`)).toBe(false);
+      expect(yield* fs.exists(`${install}/data/self-extraction/bomb0131.tar.partial`)).toBe(false);
+      expect(
+        yield* fs.exists(`${install}/data/self-extraction/.electrobun-prepared-update.json`),
+      ).toBe(false);
+      expect(yield* fs.exists(`${install}/.update`)).toBe(false);
+    }),
+  ));
+
+test("Desktop Core rejects a compressed archive exceeding the compressed cap before signature verification", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.remove(`${install}/.update`, { recursive: true, force: true });
+      yield* fs.remove(`${install}/data`, { recursive: true, force: true });
+      yield* releasedAt("https://github.com/cego/collie/releases/latest/download");
+      const random = new Uint8Array(64 * 1024);
+      crypto.getRandomValues(random);
+      archiveBody = Bun.zstdCompressSync(random);
+      expect(archiveBody.byteLength).toBeGreaterThan(32 * 1024);
+      hash = "comp0131";
+      signatureAsked = false;
+
+      const port = yield* bundleUpdater(
+        standIn.updaterOf({ maxCompressedBytes: 16 * 1024, maxUncompressedBytes: 256 * 1024 }),
+      );
+      const updates = yield* updatesOf(port, "0.130.0", KEY);
+      const news = yield* updates.check.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            archiveBody = null;
+            hash = "new0131";
+          }),
+        ),
+      );
+
+      expect(news).toMatchObject({ _tag: "Failed" });
+      expect(news._tag === "Failed" && news.reason).toContain("exceeds");
+      expect(signatureAsked).toBe(false);
+      expect(yield* fs.exists(`${install}/data/self-extraction/comp0131.tar`)).toBe(false);
+      expect(yield* fs.exists(`${install}/data/self-extraction/comp0131.tar.partial`)).toBe(false);
+    }),
+  ));
+
+test("Desktop Core writes a valid archive atomically with no leftover partial file", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.remove(`${install}/.update`, { recursive: true, force: true });
+      yield* fs.remove(`${install}/data`, { recursive: true, force: true });
+      yield* releasedAt("https://github.com/cego/collie/releases/latest/download");
+      hash = "atom0131";
+      signature = yield* fs.readFileString(`${FIXTURES}bundle.tar.sig`);
+      archiveBody = null;
+
+      const port = yield* bundleUpdater(
+        standIn.updaterOf({ maxUncompressedBytes: TAR.byteLength }),
+      );
+      const updates = yield* updatesOf(port, "0.130.0", KEY);
+      const news = yield* updates.check.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            hash = "new0131";
+          }),
+        ),
+      );
+
+      expect(news).toEqual({ _tag: "Ready", version: "0.131.0" });
+      expect(yield* fs.readFile(`${install}/data/self-extraction/atom0131.tar`)).toEqual(TAR);
+      expect(yield* fs.exists(`${install}/data/self-extraction/atom0131.tar.partial`)).toBe(false);
     }),
   ));

@@ -92,7 +92,33 @@ fn nothing_staged_leaves_the_installed_bundle_alone() {
         apply_staged(install.path(), BUNDLE, &key()),
         Applied::Nothing
     );
+    assert!(
+        !install.path().join(".collie-update.lock").exists(),
+        "nothing staged must not create a lock file"
+    );
     assert_eq!(launched(install.path()), "0.130.0");
+}
+
+struct RestoreMode<'a>(&'a Path, u32);
+
+impl Drop for RestoreMode<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(self.1));
+    }
+}
+
+#[test]
+fn nothing_staged_on_a_readonly_install_returns_nothing_without_locking() {
+    let install = installed();
+    fs::set_permissions(install.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    let _restore = RestoreMode(install.path(), 0o755);
+
+    assert_eq!(
+        apply_staged(install.path(), BUNDLE, &key()),
+        Applied::Nothing
+    );
+    assert!(!install.path().join(".collie-update.lock").exists());
+    assert_eq!(leftovers(install.path()), [BUNDLE]);
 }
 
 #[test]
@@ -336,4 +362,42 @@ fn a_launcher_moved_by_another_update_restarts_beside_the_installed_core() {
             .status
             .success()
     );
+}
+
+#[test]
+fn an_unreadable_staged_archive_is_refused_and_cleaned_up_instead_of_relaunching() {
+    let install = installed();
+    stage(
+        install.path(),
+        &fixture("bundle.tar"),
+        Some(&fixture("bundle.tar.sig")),
+    );
+    let archive = install.path().join(".update").join(format!("{BUNDLE}.tar"));
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestoreMode(&archive, 0o644);
+
+    let outcome = apply_staged(install.path(), BUNDLE, &key());
+    assert!(
+        matches!(outcome, Applied::Refused(_)),
+        "expected Refused for unreadable archive, got {outcome:?}"
+    );
+    assert!(!install.path().join(".update").exists());
+    assert_eq!(launched(install.path()), "0.130.0");
+    assert_eq!(leftovers(install.path()), [".collie-update.lock", BUNDLE]);
+}
+
+#[test]
+fn a_directory_at_the_staged_archive_path_is_refused_and_cleaned_up() {
+    let install = installed();
+    let archive = install.path().join(".update").join(format!("{BUNDLE}.tar"));
+    fs::create_dir_all(&archive).unwrap();
+
+    let outcome = apply_staged(install.path(), BUNDLE, &key());
+    assert!(
+        matches!(outcome, Applied::Refused(_)),
+        "expected Refused for directory at archive path, got {outcome:?}"
+    );
+    assert!(!install.path().join(".update").exists());
+    assert_eq!(launched(install.path()), "0.130.0");
+    assert_eq!(leftovers(install.path()), [".collie-update.lock", BUNDLE]);
 }

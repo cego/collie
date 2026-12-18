@@ -1,4 +1,5 @@
-import { Effect, Schema } from "effect";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Layer, Schema } from "effect";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { rename, rm } from "node:fs/promises";
@@ -7,6 +8,8 @@ import { downloadRelease } from "../../desktop/src/bun/release-download";
 import { PreparedRecord, preparedRecordOf, releaseOf } from "../../src/desktop";
 import { appliedSignatureOf } from "../../src/signing";
 import { stringifyJson } from "../../src/json";
+import type { ZstdBounds } from "../../src/zstd";
+import { decompressHttpResponseToFile } from "../../src/zstd";
 
 type Frame = FrameSchema["messages"]["frame"];
 interface Rpc {
@@ -138,7 +141,7 @@ const fetched = (url: string, within: `${number} minute${"" | "s"}` = "1 minute"
         duration: within,
         orElse: () => Effect.fail(`${url} had no answer in ${within}`),
       }),
-      Effect.provide(FetchHttpClient.layer),
+      Effect.provide(Layer.merge(FetchHttpClient.layer, BunServices.layer)),
     ),
   );
 
@@ -151,75 +154,100 @@ const latest = async () =>
     ),
   );
 
-let downloadFailed = "";
-let status: ReadonlyArray<{ message: string; restarting?: boolean }> = [];
+const downloadArchiveTo = (
+  url: string,
+  targetPath: string,
+  label: string,
+  bounds?: ZstdBounds,
+  within: `${number} minute${"" | "s"}` = "30 minutes",
+) =>
+  Effect.runPromise(
+    downloadRelease(url).pipe(
+      Effect.flatMap((response) =>
+        decompressHttpResponseToFile(response, targetPath, { ...bounds, label }),
+      ),
+      Effect.timeoutOrElse({
+        duration: within,
+        orElse: () => Effect.fail(`${url} had no answer in ${within}`),
+      }),
+      Effect.provide(Layer.merge(FetchHttpClient.layer, BunServices.layer)),
+    ),
+  );
 
-export const Updater = {
-  getLocalInfo: local,
-  appDataFolder: () => Promise.resolve(userData),
-  checkForUpdate: async () => {
-    try {
-      const [info, found] = await Promise.all([local(), latest()]);
-      const newer = found.hash !== info.hash && Bun.semver.order(found.version, info.version) > 0;
-      return { error: "", updateAvailable: newer, version: found.version };
-    } catch (error) {
-      return { error: String(error), updateAvailable: false, version: "" };
-    }
-  },
-  downloadUpdate: async () => {
-    downloadFailed = "";
-    try {
-      const found = await latest();
-      const archive = new Uint8Array(
-        await fetched(`${(await local()).baseUrl}/${found.artifact.file}`, "30 minutes"),
+export const updaterOf = (bounds?: ZstdBounds) => {
+  let downloadFailed = "";
+  let status: ReadonlyArray<{ message: string; restarting?: boolean }> = [];
+  return {
+    getLocalInfo: local,
+    appDataFolder: () => Promise.resolve(userData),
+    checkForUpdate: async () => {
+      try {
+        const [info, found] = await Promise.all([local(), latest()]);
+        const newer = found.hash !== info.hash && Bun.semver.order(found.version, info.version) > 0;
+        return { error: "", updateAvailable: newer, version: found.version };
+      } catch (error) {
+        return { error: String(error), updateAvailable: false, version: "" };
+      }
+    },
+    downloadUpdate: async () => {
+      downloadFailed = "";
+      try {
+        const found = await latest();
+        const retained = `${userData}/self-extraction/${found.hash}.tar`;
+        await downloadArchiveTo(
+          `${(await local()).baseUrl}/${found.artifact.file}`,
+          retained,
+          found.artifact.file,
+          bounds,
+        );
+        await Bun.write(
+          preparedRecordOf(userData),
+          await Effect.runPromise(
+            Schema.encodeEffect(PreparedRecord)({
+              schema_version: 1,
+              identifier: found.identifier,
+              channel: found.channel,
+              version: found.version,
+              hash: found.hash,
+              platform: found.platform,
+              arch: found.arch,
+              retained_tar_path: retained,
+              artifact_file: found.artifact.file,
+            }),
+          ),
+        );
+      } catch (error) {
+        downloadFailed = String(error);
+      }
+    },
+    updateInfo: () => ({ error: downloadFailed }),
+    applyUpdate: async () => {
+      const staged = Bun.env.COLLIE_RUNE_STAGED;
+      if (staged === undefined) {
+        status = [{ message: "this core runs from a checkout, so no shell installs updates" }];
+        return;
+      }
+      const prepared = await Effect.runPromise(
+        Schema.decodeEffect(PreparedRecord)(await Bun.file(preparedRecordOf(userData)).text()),
       );
-      const retained = `${userData}/self-extraction/${found.hash}.tar`;
-      await Bun.write(retained, Bun.zstdDecompressSync(archive));
-      await Bun.write(
-        preparedRecordOf(userData),
-        await Effect.runPromise(
-          Schema.encodeEffect(PreparedRecord)({
-            schema_version: 1,
-            identifier: found.identifier,
-            channel: found.channel,
-            version: found.version,
-            hash: found.hash,
-            platform: found.platform,
-            arch: found.arch,
-            retained_tar_path: retained,
-            artifact_file: found.artifact.file,
-          }),
-        ),
+      const named = appliedSignatureOf(prepared.artifact_file);
+      const signature = new TextDecoder().decode(
+        await fetched(`${releaseOf((await local()).baseUrl, prepared.version)}/${named}`),
       );
-    } catch (error) {
-      downloadFailed = String(error);
-    }
-  },
-  updateInfo: () => ({ error: downloadFailed }),
-  applyUpdate: async () => {
-    const staged = Bun.env.COLLIE_RUNE_STAGED;
-    if (staged === undefined) {
-      status = [{ message: "this core runs from a checkout, so no shell installs updates" }];
-      return;
-    }
-    const prepared = await Effect.runPromise(
-      Schema.decodeEffect(PreparedRecord)(await Bun.file(preparedRecordOf(userData)).text()),
-    );
-    const named = appliedSignatureOf(prepared.artifact_file);
-    const signature = new TextDecoder().decode(
-      await fetched(`${releaseOf((await local()).baseUrl, prepared.version)}/${named}`),
-    );
-    await Bun.write(`${staged}.sig`, signature);
-    await Bun.write(`${staged}.json`, stringifyJson(prepared));
-    await Bun.write(`${staged}.partial`, Bun.file(prepared.retained_tar_path));
-    await rename(`${staged}.partial`, staged);
-    process.stdout.write(`${stringifyJson({ _tag: "Restart" })}\n`);
-    status = [
-      { message: `Collie ${prepared.version} is installed as Collie restarts`, restarting: true },
-    ];
-  },
-  getStatusHistory: () => status,
+      await Bun.write(`${staged}.sig`, signature);
+      await Bun.write(`${staged}.json`, stringifyJson(prepared));
+      await Bun.write(`${staged}.partial`, Bun.file(prepared.retained_tar_path));
+      await rename(`${staged}.partial`, staged);
+      process.stdout.write(`${stringifyJson({ _tag: "Restart" })}\n`);
+      status = [
+        { message: `Collie ${prepared.version} is installed as Collie restarts`, restarting: true },
+      ];
+    },
+    getStatusHistory: () => status,
+  };
 };
+
+export const Updater = updaterOf();
 
 export interface ApplicationMenuItemConfig {
   readonly role?: string;

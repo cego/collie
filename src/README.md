@@ -124,6 +124,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `take-up.ts`            | The host's Resume: take a stopped Run up again unless its merge request landed                                                        |
 | `signing.ts`            | The release key: signing a runner or Desktop's update in CI, and the check before either is installed                                 |
 | `desktop.ts`            | `collie upgrade`'s Desktop step: a verified Desktop update, staged in the old updater's format                                        |
+| `zstd.ts`               | Bounded streaming zstd decompression for Desktop update archives, capping compressed and uncompressed bytes with atomic file writes   |
 | `sdk.ts`                | `collie`: what a module exports, declares, waits on, and starts as a child, and what it refuses                                       |
 | `agents.ts`             | What a workflow does with an agent: one launch, one collection, one repair                                                            |
 | `automode.ts`           | The `autoMode` block a Claude agent is launched with: what its Run authorises                                                         |

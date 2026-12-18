@@ -218,26 +218,35 @@ export const register = (share: number) => {
             yield* first.lists([second]);
             expect((yield* first.cli(["run", "show", successor])).envelope.ok).toBe(true);
             const door = yield* frontDoor(socketOf(first.world.state)).pipe(Effect.orDie);
-            const initial = yield* Stream.runHead(door.board()).pipe(Effect.orDie);
-            if (Option.isNone(initial) || initial.value._tag !== "Snapshot") {
-              return yield* Effect.die("no initial board");
-            }
-            const before = initial.value;
-            const card = Option.getOrThrow(
-              Arr.findFirst(before.tasks, (one) => one.runs.includes(runId)),
-            );
-            expect(card.landed).toBe(false);
+            const firstInstallation = Str.trim(yield* read(`${first.world.state}/installation`));
+            const machine = { installation: firstInstallation, profile: "local", name: "first" };
+            const initial = yield* Deferred.make<TaskView>();
             const visible = yield* door.board().pipe(
-              Stream.filter(
-                (message) =>
-                  message._tag === "Upsert" &&
-                  message.task.runs.includes(runId) &&
-                  message.task.landed,
+              Stream.scan(
+                () => EMPTY_FLOCK,
+                (flock, message) => applyItem(flock, { machine, message }),
               ),
+              Stream.tap((flock) => {
+                const firstCard = Option.getOrUndefined(
+                  Arr.findFirst(flockCards(flock).tasks, (one) => one.runs.includes(runId)),
+                );
+                return firstCard === undefined ? Effect.void : Deferred.succeed(initial, firstCard);
+              }),
+              Stream.filter((flock) => {
+                const matches = Arr.filter(flockCards(flock).tasks, (one) =>
+                  one.runs.includes(runId),
+                );
+                return matches.length === 1 && matches[0]!.landed;
+              }),
               Stream.runHead,
               Effect.timeout("20 seconds"),
               Effect.forkScoped,
             );
+            const card = yield* Deferred.await(initial).pipe(
+              Effect.timeout("20 seconds"),
+              Effect.orDie,
+            );
+            expect(card.landed).toBe(false);
             const args = [
               "run",
               "disposition",
@@ -262,24 +271,14 @@ export const register = (share: number) => {
               },
             });
             const changed = yield* Fiber.join(visible).pipe(Effect.orDie);
-            if (Option.isNone(changed) || changed.value._tag !== "Upsert") {
+            if (Option.isNone(changed)) {
               return yield* Effect.die("handoff never became visible");
             }
-            expect(sectionOf(changed.value.task)).toBe("finished");
-            const machine = {
-              installation: before.installation,
-              profile: "local",
-              name: "first",
-            };
-            const flock = applyItem(applyItem(EMPTY_FLOCK, { machine, message: before }), {
-              machine,
-              message: changed.value,
-            });
-            expect(
-              Option.getOrUndefined(
-                Arr.findFirst(flockCards(flock).tasks, (one) => one.runs.includes(runId)),
-              )?.landed,
-            ).toBe(true);
+            const settled = Option.getOrThrow(
+              Arr.findFirst(flockCards(changed.value).tasks, (one) => one.runs.includes(runId)),
+            );
+            expect(sectionOf(settled)).toBe("finished");
+            expect(settled.landed).toBe(true);
             const printed = yield* first.cli(["board"]);
             const tasks = yield* Schema.decodeUnknownEffect(
               Schema.Struct({ tasks: Schema.Array(TaskView) }),

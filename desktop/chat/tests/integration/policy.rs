@@ -191,6 +191,87 @@ fn a_link_is_its_own_url_however_the_parser_encoded_its_address() {
 }
 
 #[test]
+fn nested_autolink_inside_a_scripted_link_keeps_its_visible_text() {
+    assert_eq!(
+        confined("[<https://example.com>](javascript:alert(1))"),
+        "https://example.com"
+    );
+    assert_eq!(
+        drawn("[<https://example.com>](javascript:alert(1))"),
+        [linked(
+            "https://example.com",
+            &[(0, 19, "https://example.com")]
+        )]
+    );
+}
+
+#[test]
+fn nested_autolink_inside_a_self_url_link_shortens_the_outer_link() {
+    assert_eq!(
+        confined("[<https://example.com>](https://example.com)"),
+        "[example.com](<https://example.com>)"
+    );
+    assert_eq!(
+        drawn("[<https://example.com>](https://example.com)"),
+        [linked("example.com", &[(0, 11, "https://example.com")])]
+    );
+}
+
+#[test]
+fn nested_autolink_inside_an_ordinary_link_is_not_rewritten() {
+    assert_eq!(
+        confined("[<https://example.com>](https://other.dk)"),
+        "[<https://example.com>](https://other.dk)"
+    );
+}
+
+#[test]
+fn nested_inline_html_inside_a_scripted_link_is_stripped_with_the_link() {
+    assert_eq!(drawn("[<span>x</span>](javascript:alert(1))"), [para("x")]);
+}
+
+#[test]
+fn nested_inline_html_inside_an_auto_shortened_link_is_rewritten_with_it() {
+    assert_eq!(
+        drawn("[<b>https://example.com</b>](https://example.com)"),
+        [linked("example.com", &[(0, 11, "https://example.com")])]
+    );
+}
+
+#[test]
+fn nested_tags_and_images_inside_links_do_not_panic() {
+    assert_eq!(
+        drawn("[<img src=\"x\" alt=\"pic\"><span>go</span>](javascript:alert(1))"),
+        [para("go")]
+    );
+    assert_eq!(
+        drawn("[<span><b>https://example.com</b></span>](https://example.com)"),
+        [linked("example.com", &[(0, 11, "https://example.com")])]
+    );
+    assert_eq!(
+        drawn("[<button>go</button><img src=\"x\">](https://a.dk/)"),
+        [linked("go", &[(0, 2, "https://a.dk/")])]
+    );
+}
+
+#[test]
+fn markdown_images_with_inline_html_inside_scripted_links_are_bare_text() {
+    let src = "[![<span>alt</span>](https://example.com/x.png)](javascript:alert(1))";
+    assert_eq!(confined(src), "alt");
+    assert_eq!(drawn(src), [para("alt")]);
+}
+
+#[test]
+fn markdown_images_with_inline_html_inside_ordinary_links_strip_only_the_tags() {
+    let src = "[![<button>alt</button>](https://example.com/x.png)](https://a.dk/)";
+    assert_eq!(
+        confined(src),
+        "[![alt](https://example.com/x.png)](https://a.dk/)"
+    );
+    assert_eq!(drawn(src), [linked("alt", &[(0, 3, "https://a.dk/")])]);
+}
+
+#[test]
 fn raw_html_keeps_its_words_and_a_details_block_its_summary() {
     assert_eq!(
         drawn("<details><summary>Which</summary>\n\nThe sweep and the bump.\n\n</details>\n"),
