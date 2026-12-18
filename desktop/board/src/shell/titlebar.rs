@@ -1223,12 +1223,12 @@ mod tests {
     fn closed_bell_and_status_popovers_build_no_body() {
         let k = collie_desktop_theme::kit(true);
         let mut app = App::default();
-        let fit = Fit::of(&app, &k, 1280.0, false);
-        assert!(bell_body(&app, &k).is_none());
-        assert!(status_body(&app, &k, &fit).is_none());
+        let fit = Fit::of(&app, k, 1280.0, false);
+        assert!(bell_body(&app, k).is_none());
+        assert!(status_body(&app, k, &fit).is_none());
         app.nav.bell.open = true;
-        assert!(bell_body(&app, &k).is_some());
+        assert!(bell_body(&app, k).is_some());
         app.nav.status_open = true;
-        assert!(status_body(&app, &k, &fit).is_some());
+        assert!(status_body(&app, k, &fit).is_some());
     }
 }

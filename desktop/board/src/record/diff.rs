@@ -290,6 +290,8 @@ pub fn row_facts(file: &File, drafts: &[String]) -> RowFacts {
     facts_with_drafts(file, drafts.iter().filter(|p| **p == file.path).count())
 }
 
+type TreeMemo = (u64, String, Rc<Vec<TreeNode>>);
+
 /// The Diff tab's own state; the drafts are the Run's, in `Records`.
 pub struct DiffTab {
     pub state: DiffState,
@@ -327,7 +329,7 @@ pub struct DiffTab {
     parsed: HashMap<String, Vec<FileDiff>>,
     unread: HashSet<String>,
     files_version: u64,
-    tree_memo: RefCell<Option<(u64, String, Rc<Vec<TreeNode>>)>>,
+    tree_memo: RefCell<Option<TreeMemo>>,
     /// Why the forge shows a file's diff no further, by path.
     pub omitted: HashMap<String, String>,
     /// What is said of the whole diff: it is being read, could not be, or is cut short.
@@ -873,15 +875,14 @@ impl App {
                         _ => None,
                     },
                 };
-                let parsed = match patch {
+                match patch {
                     Some(patch) => {
                         let parsed = parse(&patch);
                         tab.parsed.insert(file.path.clone(), parsed.clone());
                         parsed
                     }
                     None => Vec::new(),
-                };
-                parsed
+                }
             };
             if parsed.is_empty() {
                 tab.unread.insert(file.path.clone());
