@@ -24,7 +24,7 @@ export const MAX_ROWS_READ = 15_000;
 export const MAX_BUILD_P99_MS = 500;
 export const FLOORS: Record<(typeof GROWS)[number], number> = {
   host_cpu_ms: 1500,
-  rows_read: 200,
+  rows_read: 1500,
   cards_derived: 20,
   first_board_ms: 150,
 };
