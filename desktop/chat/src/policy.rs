@@ -194,9 +194,14 @@ fn confine(src: &str, jumps: bool, kept: fn(&str) -> bool) -> String {
                     kind,
                     text,
                 } = link_open;
+                let nested = !open.is_empty();
+                if let Some(parent) = open.last_mut() {
+                    parent.text.push_str(&text);
+                }
                 if scripted(&url) && !kept(&url) {
                     edits.push((range, escaped(&text)));
-                } else if WEB_URL.is_match(&url)
+                } else if !nested
+                    && WEB_URL.is_match(&url)
                     && (text == url || text == decoded(&url) || kind == LinkType::Autolink)
                 {
                     edits.push((range, link(&escaped(&short_url(&text)), &url)));
