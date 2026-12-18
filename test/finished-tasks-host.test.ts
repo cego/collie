@@ -371,6 +371,10 @@ for (const [by, nextState] of [
             yield* CardRows.use((rows) => rows.write([], [], [{ task, at: 1000 }])).pipe(
               Effect.provide(recordsAt(world.state)),
             );
+            yield* door.setSettings({
+              settings: [{ key: "board.done_days", value: 1, at: "2026-12-18T18:00:00.000Z" }],
+              request: `archive-${by}-${nextState}`,
+            });
           }
           yield* until(boardIds, (ids) => !ids.includes(task));
           expect(Arr.map((yield* door.finishedTasks({})).tasks, (one) => one.task)).toContain(task);
