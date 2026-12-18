@@ -34,8 +34,6 @@ pub struct Message {
     pub parts: Vec<Part>,
     /// The board's card the human sent it about.
     pub about: Option<About>,
-    /// The Project the main window showed when the human sent it.
-    pub open: Option<ProjectId>,
 }
 
 impl Message {
@@ -45,7 +43,6 @@ impl Message {
             role: Role::User,
             parts,
             about,
-            open: None,
         }
     }
 
@@ -76,6 +73,8 @@ pub struct Transcript {
     /// Why the last turn failed, until the next is said.
     pub error: Option<String>,
     pub running: bool,
+    /// The Open Project of the last message said here, kept when the host replaces the messages.
+    last_open: Option<ProjectId>,
     /// Counts the messages said here, for their ids.
     said: u64,
 }
@@ -106,7 +105,6 @@ fn parts_of(item: TranscriptSuccessItem) -> Message {
         },
         parts,
         about: item.metadata.and_then(|m| m.about),
-        open: None,
     }
 }
 
@@ -129,21 +127,22 @@ impl Transcript {
         about: Option<About>,
         open: Option<ProjectId>,
     ) {
+        self.last_open = open;
         self.said += 1;
         let mut parts: Vec<Part> = Vec::new();
         if !text.is_empty() {
             parts.push(Part::Text(text.into()));
         }
         parts.extend(files.into_iter().map(Part::Attached));
-        self.messages.push(Message {
-            id: format!("said-{}", self.said),
-            role: Role::User,
-            parts,
-            about,
-            open,
-        });
+        self.messages
+            .push(Message::user(format!("said-{}", self.said), parts, about));
         self.error = None;
         self.running = true;
+    }
+
+    /// The Open Project the last message the human sent carried.
+    pub fn last_open(&self) -> Option<&ProjectId> {
+        self.last_open.as_ref()
     }
 
     /// The turn's reply, begun by the first part it says.
@@ -159,7 +158,6 @@ impl Transcript {
                 role: Role::Assistant,
                 parts: Vec::new(),
                 about: None,
-                open: None,
             });
         }
         &mut self.messages.last_mut().unwrap().parts

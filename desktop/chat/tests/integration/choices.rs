@@ -8,7 +8,7 @@ use collie_desktop_chat::choices::{
     stop_draft, typed_entry,
 };
 use collie_desktop_protocol::generated::{
-    About, ChatChoicesSuccess, From as Resolved, Harnesse, Offered, SetSettingsPayload,
+    About, ChatChoicesSuccess, From as Resolved, Harnesse, Offered, ProjectId, SetSettingsPayload,
     SettingsSuccess,
 };
 use serde::de::DeserializeOwned;
@@ -422,6 +422,21 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
             open: None,
         }
     );
+}
+
+#[test]
+fn stop_keeps_the_drafts_open_project_not_a_queued_messages() {
+    let queued = Queued {
+        id: 1,
+        text: "Queued".into(),
+        files: vec![],
+        about: None,
+        open: Some(ProjectId {
+            installation: "i-vm".into(),
+            id: "pay".into(),
+        }),
+    };
+    assert_eq!(stop_draft(&[queued], Draft::default()).open, None);
 }
 
 #[test]

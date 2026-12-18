@@ -127,9 +127,9 @@ pub struct Chat {
     /// Gives the chat's own window what the status line counts.
     pub tell_background: Option<Box<dyn Fn(Background)>>,
     /// The Project the main window shows, raw from its `nav.scope`; a message carries it as sent.
-    pub open: Option<ProjectId>,
+    pub open_project: Option<ProjectId>,
     /// Gives the chat's own window the Project the main window shows.
-    pub tell_open: Option<Box<dyn Fn(Option<ProjectId>)>>,
+    pub tell_open_project: Option<Box<dyn Fn(Option<ProjectId>)>>,
     /// Every other scope's conversation, by `scope_key`, kept as it was left.
     parked: HashMap<String, Scoped>,
     pub transcript: Transcript,
@@ -307,12 +307,12 @@ impl Chat {
     }
 
     /// Shows which Project the main window has open, and tells the chat's own window.
-    pub fn set_open(&mut self, open: Option<ProjectId>) {
-        if self.open == open {
+    pub fn set_open_project(&mut self, open: Option<ProjectId>) {
+        if self.open_project == open {
             return;
         }
-        self.open = open.clone();
-        if let Some(tell) = &self.tell_open {
+        self.open_project = open.clone();
+        if let Some(tell) = &self.tell_open_project {
             tell(open);
         }
     }
@@ -361,7 +361,7 @@ impl Chat {
             text: self.composer.text.trim().to_string(),
             files: self.attached.clone(),
             about: self.about.clone(),
-            open: self.open.clone(),
+            open: self.open_project.clone(),
         }
     }
 
@@ -891,12 +891,13 @@ pub fn retry<S: Host>(s: &mut S) {
             _ => None,
         })
         .collect();
+    let open = chat.transcript.last_open().cloned();
     let begun = chat.begin(
         Draft {
             text: last.text(),
             files,
             about: last.about.clone(),
-            open: last.open.clone(),
+            open,
         },
         false,
     );
@@ -1702,8 +1703,8 @@ pub fn pop<S: Host>(s: &mut S, out: bool) {
     if let (true, Some(tell)) = (out, &chat.tell_background) {
         tell(chat.background.clone());
     }
-    if let (true, Some(tell)) = (out, &chat.tell_open) {
-        tell(chat.open.clone());
+    if let (true, Some(tell)) = (out, &chat.tell_open_project) {
+        tell(chat.open_project.clone());
     }
     if let Some(pop) = &chat.pop {
         pop(out);

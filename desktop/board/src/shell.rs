@@ -265,12 +265,12 @@ impl App {
         if self.nav.scope != scope {
             self.forget_ask();
         }
-        let open = scope.as_ref().map(|scope| ProjectId {
+        let open_project = scope.as_ref().map(|scope| ProjectId {
             installation: scope.installation.clone(),
             id: scope.id.clone(),
         });
         self.nav.scope = scope;
-        self.chat.set_open(open);
+        self.chat.set_open_project(open_project);
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
         self.nav.chat.set_open(self.view_of().chat_open);

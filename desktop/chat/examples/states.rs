@@ -16,7 +16,6 @@ fn reply(id: &str, parts: Vec<Part>) -> Message {
         role: Role::Assistant,
         parts,
         about: None,
-        open: None,
     }
 }
 

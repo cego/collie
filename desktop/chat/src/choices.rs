@@ -535,7 +535,6 @@ pub fn stop_draft(queue: &[Queued], draft: Draft) -> Draft {
     let mut words = Vec::new();
     let mut files: Vec<Attached> = Vec::new();
     let mut about = draft.about;
-    let mut open = draft.open;
     for queued in queue {
         if !queued.text.is_empty() {
             words.push(queued.text.clone());
@@ -543,9 +542,6 @@ pub fn stop_draft(queue: &[Queued], draft: Draft) -> Draft {
         files.extend(queued.files.iter().cloned());
         if about.is_none() {
             about = queued.about.clone();
-        }
-        if open.is_none() {
-            open = queued.open.clone();
         }
     }
     if !draft.text.is_empty() {
@@ -562,6 +558,6 @@ pub fn stop_draft(queue: &[Queued], draft: Draft) -> Draft {
         text: words.join("\n\n"),
         files,
         about,
-        open,
+        open: draft.open,
     }
 }

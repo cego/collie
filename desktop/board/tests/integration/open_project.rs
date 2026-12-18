@@ -10,7 +10,7 @@ use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::shell::Page;
 use collie_desktop_chat::chat;
 use collie_desktop_chat::window::{self as chat_window, Alone};
-use collie_desktop_protocol::generated::FlockItem;
+use collie_desktop_protocol::generated::{FlockItem, ProjectId};
 use rune::Runtime;
 use rune::edit::TextEdit;
 use serde_json::{Value, json};
@@ -103,6 +103,7 @@ fn a_message_sent_from_a_projects_manager_or_task_record_carries_that_project() 
     send(&mut runtime, "from the manager");
     played(&harness, &mut runtime, "say-text");
 
+    runtime.update(|app, _| app.open_page(Page::Board));
     runtime.update(|app, _| app.open_record("i-vm".into(), "r-1".into(), "vm".into(), None));
     send(&mut runtime, "from the record");
 
@@ -156,12 +157,21 @@ fn a_queued_message_keeps_the_project_it_was_written_in() {
 }
 
 #[test]
-fn a_failed_message_sent_again_keeps_the_project_it_was_written_in() {
+fn a_failed_message_sent_again_keeps_the_project_it_was_written_in_after_the_transcript_reloads() {
     let harness = Harness::<App>::new();
     let mut runtime = served(&harness);
     enter(&mut runtime, Some("pay"));
     send(&mut runtime, "will fail");
     played(&harness, &mut runtime, "say-error");
+    harness.fake.will_answer(
+        "transcript",
+        Ok(json!([{
+            "id": "u1", "role": "user",
+            "parts": [{ "type": "text", "content": "will fail" }],
+        }])),
+    );
+    runtime.update(|app, _| chat::reload(app));
+    settle(&harness, &mut runtime);
     enter(&mut runtime, Some("ops"));
     runtime.update(|app, _| chat::retry(app));
     let said = said(&harness);
@@ -213,8 +223,6 @@ fn a_message_sent_from_the_popped_out_chat_carries_the_main_windows_project() {
             )
         }));
     }
-    let told = alone.clone();
-    runtime.state.chat.tell_open = Some(Box::new(move |open| told.borrow_mut().chat.open = open));
     let popped = alone.clone();
     runtime.state.chat.pop = Some(Box::new(move |out| {
         if out {
@@ -223,7 +231,18 @@ fn a_message_sent_from_the_popped_out_chat_carries_the_main_windows_project() {
     }));
 
     enter(&mut runtime, Some("pay"));
+    let told = alone.clone();
+    runtime.state.chat.tell_open_project = Some(Box::new(move |open| {
+        told.borrow_mut().chat.open_project = open
+    }));
     runtime.update(|app, _| chat::pop(app, true));
+    assert_eq!(
+        alone.borrow().chat.open_project,
+        Some(ProjectId {
+            installation: "i-vm".into(),
+            id: "pay".into(),
+        })
+    );
     {
         let mut window = alone.borrow_mut();
         window.chat.composer = TextEdit::new("from its own window");
