@@ -1,5 +1,7 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { Data, flow, Result, Schema } from "effect";
+import type { SpecComparison } from "./task-spec";
 
 export const THREAD_WAIT = "waiting_on_thread";
 export const MAX_INLINE_WAIT_SECONDS = 120;
@@ -296,6 +298,103 @@ export const EscalateResult = Schema.Struct({
 });
 export type EscalateResult = typeof EscalateResult.Type;
 
+export const ReplyDecisionInput = Schema.Union([
+  Schema.String,
+  Schema.Struct({
+    text: Schema.String.annotate({
+      description: "The durable Task Decision text to record atomically with this reply",
+    }),
+    about: Schema.optionalKey(
+      Schema.Array(Schema.String).annotate({
+        description: "Optional Task post or Decision ids this Decision relates to",
+      }),
+    ),
+  }),
+]);
+export type ReplyDecisionInput = typeof ReplyDecisionInput.Type;
+
+export const ReplySpecRevisionInput = Schema.Struct({
+  text: Schema.String.annotate({
+    description: "Full updated Task Spec markdown (SPEC.md) for the new revision",
+  }),
+  expected: Schema.optionalKey(
+    Schema.Int.annotate({
+      description: "Expected current Task Spec revision for optimistic concurrency",
+    }),
+  ),
+  rationale: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Short rationale explaining why the Task Spec is being amended",
+    }),
+  ),
+});
+export type ReplySpecRevisionInput = typeof ReplySpecRevisionInput.Type;
+
+export const SpecDiffSummary = Schema.Struct({
+  from: Schema.Int,
+  to: Schema.Int,
+  rationale: Schema.NullOr(Schema.String),
+  sectionsChanged: Schema.Array(Schema.String),
+  addedTickets: Schema.Array(Schema.String),
+  removedTickets: Schema.Array(Schema.String),
+  changedTickets: Schema.Array(Schema.String),
+  summary: Schema.String,
+});
+export type SpecDiffSummary = typeof SpecDiffSummary.Type;
+
+const padTicketId = (id: string) => Str.padStart(2, "0")(id);
+
+export const summarizeSpecDiff = (comparison: SpecComparison) => {
+  const sectionsChanged = Arr.map(comparison.sections, (s) => s.heading || "(preamble)");
+  const addedTickets = Arr.map(comparison.addedTickets, (t) => padTicketId(t.id));
+  const removedTickets = Arr.map(comparison.removedTickets, (t) => padTicketId(t.id));
+  const changedTickets = Arr.map(comparison.changedTickets, (t) => padTicketId(t.id));
+  const lines: Array<string> = [
+    `Spec amended r${comparison.from} -> r${comparison.to}${comparison.rationale === null || comparison.rationale === "" ? "" : ` (${comparison.rationale})`}:`,
+  ];
+  if (sectionsChanged.length > 0) {
+    lines.push(`- Sections changed: ${Arr.join(sectionsChanged, ", ")}`);
+  }
+  if (addedTickets.length > 0) {
+    lines.push(
+      `- Added tickets: ${Arr.join(
+        Arr.map(comparison.addedTickets, (t) => `${padTicketId(t.id)} ${t.title}`),
+        ", ",
+      )}`,
+    );
+  }
+  if (removedTickets.length > 0) {
+    lines.push(
+      `- Removed tickets: ${Arr.join(
+        Arr.map(comparison.removedTickets, (t) => `${padTicketId(t.id)} ${t.title}`),
+        ", ",
+      )}`,
+    );
+  }
+  if (changedTickets.length > 0) {
+    lines.push(
+      `- Changed tickets: ${Arr.join(
+        Arr.map(
+          comparison.changedTickets,
+          (t) => `${padTicketId(t.id)} ${t.title} (+${t.added.length}/-${t.removed.length})`,
+        ),
+        ", ",
+      )}`,
+    );
+  }
+  const returned: SpecDiffSummary = {
+    from: comparison.from,
+    to: comparison.to,
+    rationale: comparison.rationale,
+    sectionsChanged,
+    addedTickets,
+    removedTickets,
+    changedTickets,
+    summary: Arr.join(lines, "\n"),
+  };
+  return returned;
+};
+
 export const ReplyInput = Schema.Struct({
   thread: Schema.String.annotate({
     description: "The Thread id to answer",
@@ -303,6 +402,17 @@ export const ReplyInput = Schema.Struct({
   answer: Schema.String.annotate({
     description: "Your answer to the open inquiry on this Thread",
   }),
+  decision: Schema.optionalKey(
+    ReplyDecisionInput.annotate({
+      description: "Optional durable Task Decision to record atomically with this reply",
+    }),
+  ),
+  spec_revision: Schema.optionalKey(
+    ReplySpecRevisionInput.annotate({
+      description:
+        "Optional updated Task Spec revision to persist atomically, diff via compareSpecs, and sync to unread upcoming tickets",
+    }),
+  ),
   request_id: Schema.optionalKey(Schema.String),
 });
 export type ReplyInput = typeof ReplyInput.Type;
@@ -313,8 +423,53 @@ export const ReplyResult = Schema.Struct({
   seq: Schema.Int,
   turn: Schema.Int,
   woke: Schema.Boolean,
+  decision: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  specRevision: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  specDiff: Schema.optionalKey(Schema.NullOr(SpecDiffSummary)),
 });
 export type ReplyResult = typeof ReplyResult.Type;
+
+export const NotifyInput = Schema.Struct({
+  to: Schema.String.annotate({
+    description:
+      "Target to notify: task, pm, human, run:<run id>, agent:<agent name>, or a live Run id",
+  }),
+  message: Schema.String.annotate({
+    description: "Non-blocking notification message to append to the Thread / Task Room",
+  }),
+  thread: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Existing Thread id to append this notification to",
+    }),
+  ),
+  subject: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Short subject line when opening a new notification Thread",
+    }),
+  ),
+  task: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "Task id this notification belongs to; inferred from the calling Run when omitted",
+    }),
+  ),
+  project: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "Project id this notification belongs to; inferred from the calling Run when omitted",
+    }),
+  ),
+  request_id: Schema.optionalKey(Schema.String),
+});
+export type NotifyInput = typeof NotifyInput.Type;
+
+export const NotifyResult = Schema.Struct({
+  status: Schema.Literal("notified"),
+  thread: Schema.String,
+  seq: Schema.Int,
+  queued: Schema.Boolean,
+});
+export type NotifyResult = typeof NotifyResult.Type;
 
 export const ThreadsInput = Schema.Struct({
   thread: Schema.optionalKey(
@@ -361,6 +516,74 @@ export const ThreadsResult = Schema.Struct({
 });
 export type ThreadsResult = typeof ThreadsResult.Type;
 
+export const DEFAULT_TASK_ROOM_LIMIT = 100;
+
+export const TaskRoomInput = Schema.Struct({
+  task: Schema.String.annotate({
+    description: "Task id whose unified Task Room timeline to read",
+  }),
+  lastSeq: Schema.optionalKey(
+    Schema.Int.annotate({
+      description: "Return only Task Room entries with seq > lastSeq (incremental delta read)",
+    }),
+  ),
+  limit: Schema.optionalKey(
+    Schema.Int.annotate({
+      description: `Maximum number of entries to return (default ${DEFAULT_TASK_ROOM_LIMIT})`,
+    }),
+  ),
+});
+export type TaskRoomInput = typeof TaskRoomInput.Type;
+
+export const TaskRoomEntry = Schema.Union([
+  Schema.TaggedStruct("ThreadMessage", {
+    seq: Schema.Int,
+    task: Schema.String,
+    at: Schema.String,
+    thread: ThreadRecord,
+    message: ThreadMessage,
+  }),
+  Schema.TaggedStruct("Decision", {
+    seq: Schema.Int,
+    task: Schema.String,
+    at: Schema.String,
+    id: Schema.String,
+    text: Schema.String,
+    actor: Schema.Struct({
+      by: Schema.String,
+      kind: Schema.Literals(["human", "agent", "host"]),
+    }),
+    about: Schema.Array(Schema.String),
+    thread: Schema.NullOr(Schema.String),
+  }),
+  Schema.TaggedStruct("SpecRevision", {
+    seq: Schema.Int,
+    task: Schema.String,
+    at: Schema.String,
+    revision: Schema.Int,
+    actor: Schema.String,
+    rationale: Schema.NullOr(Schema.String),
+    ticketCount: Schema.Int,
+  }),
+  Schema.TaggedStruct("RunMilestone", {
+    seq: Schema.Int,
+    task: Schema.String,
+    at: Schema.String,
+    id: Schema.String,
+    kind: Schema.Literals(["run_started", "run_ended"]),
+    run: Schema.NullOr(Schema.String),
+    text: Schema.String,
+  }),
+]);
+export type TaskRoomEntry = typeof TaskRoomEntry.Type;
+
+export const TaskRoomResult = Schema.Struct({
+  task: Schema.String,
+  entries: Schema.Array(TaskRoomEntry),
+  lastSeq: Schema.Int,
+});
+export type TaskRoomResult = typeof TaskRoomResult.Type;
+
 export const ThreadWaitControl = Schema.Struct({
   thread: Schema.String,
   waitingOn: Schema.String,
@@ -375,6 +598,7 @@ export const encodeThreadWait = flow(Schema.encodeResult(ThreadWaitJson), Result
 const AskResultJson = Schema.fromJsonString(AskResult);
 const ReplyResultJson = Schema.fromJsonString(ReplyResult);
 const EscalateResultJson = Schema.fromJsonString(EscalateResult);
+const NotifyResultJson = Schema.fromJsonString(NotifyResult);
 const ThreadsResultJson = Schema.fromJsonString(ThreadsResult);
 
 export const encodeAskResult = flow(Schema.encodeResult(AskResultJson), Result.getOrThrow);
@@ -383,6 +607,7 @@ export const encodeEscalateResult = flow(
   Schema.encodeResult(EscalateResultJson),
   Result.getOrThrow,
 );
+export const encodeNotifyResult = flow(Schema.encodeResult(NotifyResultJson), Result.getOrThrow);
 export const encodeThreadsResult = flow(Schema.encodeResult(ThreadsResultJson), Result.getOrThrow);
 
 export const formatThreadsHuman = (result: ThreadsResult) => {

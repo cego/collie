@@ -1,21 +1,23 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, Option, Result, Schema } from "effect";
+import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import {
   AskInput,
   EscalateInput,
+  NotifyInput,
   ReplyInput,
   ThreadsInput,
   formatThreadsHuman,
 } from "../collaboration-model";
-import { askThread, escalateThread, listThreads, replyThread } from "../lifecycle";
+import { askThread, escalateThread, listThreads, notifyThread, replyThread } from "../lifecycle";
 import { err, newRequestId } from "../operations";
 import { answering, cliDoor, requestIdFlag } from "./shared";
 
 const decodeAsk = Schema.decodeUnknownResult(AskInput);
 const decodeReply = Schema.decodeUnknownResult(ReplyInput);
 const decodeEscalate = Schema.decodeUnknownResult(EscalateInput);
+const decodeNotify = Schema.decodeUnknownResult(NotifyInput);
 const decodeThreads = Schema.decodeUnknownResult(ThreadsInput);
 
 export const ask = Command.make(
@@ -94,12 +96,58 @@ export const reply = Command.make(
   {
     thread: Argument.String("thread").pipe(Argument.withDescription("The Thread id to answer")),
     answer: Argument.String("answer").pipe(Argument.withDescription("Your answer")),
+    decision: Flag.String("decision").pipe(
+      Flag.withDescription("Optional durable Task Decision to record atomically with this reply"),
+      Flag.optional,
+    ),
+    specFile: Flag.String("spec-file").pipe(
+      Flag.withDescription(
+        "Optional path to updated Task Spec markdown to persist with this reply",
+      ),
+      Flag.optional,
+    ),
+    specExpected: Flag.Int("spec-expected").pipe(
+      Flag.withDescription("Expected current Task Spec revision when using --spec-file"),
+      Flag.optional,
+    ),
+    specRationale: Flag.String("spec-rationale").pipe(
+      Flag.withDescription("Short rationale for the Task Spec revision when using --spec-file"),
+      Flag.optional,
+    ),
     requestId: requestIdFlag,
   },
-  ({ thread, answer, requestId }) =>
+  ({ thread, answer, decision, specFile, specExpected, specRationale, requestId }) =>
     answering((env) =>
       Effect.gen(function* () {
-        const decoded = decodeReply({ thread, answer });
+        let spec_revision:
+          | {
+              readonly text: string;
+              readonly expected?: number;
+              readonly rationale?: string;
+            }
+          | undefined = undefined;
+        if (Option.isSome(specFile)) {
+          const fs = yield* FileSystem.FileSystem;
+          const text = yield* fs.readFileString(specFile.value).pipe(
+            Effect.mapError(() => `could not read spec file ${specFile.value}`),
+            Effect.result,
+          );
+          if (Result.isFailure(text)) {
+            return err("invalid_input", text.failure);
+          }
+          spec_revision = {
+            text: text.success,
+            ...(Option.isSome(specExpected) && { expected: specExpected.value }),
+            ...(Option.isSome(specRationale) && { rationale: specRationale.value }),
+          };
+        }
+        const candidate = {
+          thread,
+          answer,
+          ...(Option.isSome(decision) && { decision: decision.value }),
+          ...(spec_revision !== undefined && { spec_revision }),
+        };
+        const decoded = decodeReply(candidate);
         if (Result.isFailure(decoded)) {
           return err("invalid_input", decoded.failure.message);
         }
@@ -116,7 +164,7 @@ export const reply = Command.make(
         return {
           ok: true as const,
           data,
-          human: `${data.thread} answered (turn ${data.turn}, seq ${data.seq})${data.woke ? "; asker woken" : ""}.`,
+          human: `${data.thread} answered (turn ${data.turn}, seq ${data.seq})${data.decision ? `; decision ${data.decision}` : ""}${data.specRevision ? `; spec r${data.specRevision}` : ""}${data.woke ? "; asker woken" : ""}.`,
         };
       }),
     ),
@@ -159,6 +207,67 @@ export const escalate = Command.make(
       }),
     ),
 ).pipe(Command.withDescription("Escalate an open Collaboration Thread up the authority ladder"));
+
+export const notify = Command.make(
+  "notify",
+  {
+    to: Argument.String("to").pipe(
+      Argument.withDescription("Target to notify: task, pm, human, run:<id>, or agent:<name>"),
+    ),
+    message: Argument.String("message").pipe(
+      Argument.withDescription("Non-blocking notification message"),
+    ),
+    thread: Flag.String("thread").pipe(
+      Flag.withDescription("Existing Thread id to append this notification to"),
+      Flag.optional,
+    ),
+    subject: Flag.String("subject").pipe(
+      Flag.withDescription("Short subject line when opening a new notification Thread"),
+      Flag.optional,
+    ),
+    task: Flag.String("task").pipe(
+      Flag.withDescription("Task id this notification belongs to"),
+      Flag.optional,
+    ),
+    project: Flag.String("project").pipe(
+      Flag.withDescription("Project id this notification belongs to"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ to, message, thread, subject, task, project, requestId }) =>
+    answering((env) =>
+      Effect.gen(function* () {
+        const candidate = {
+          to,
+          message,
+          ...(Option.isSome(thread) && { thread: thread.value }),
+          ...(Option.isSome(subject) && { subject: subject.value }),
+          ...(Option.isSome(task) && { task: task.value }),
+          ...(Option.isSome(project) && { project: project.value }),
+        };
+        const decoded = decodeNotify(candidate);
+        if (Result.isFailure(decoded)) {
+          return err("invalid_input", decoded.failure.message);
+        }
+        const request = Option.isSome(requestId) ? requestId.value : yield* newRequestId();
+        const res = yield* notifyThread(env, {
+          ...decoded.success,
+          door: yield* cliDoor(env),
+          request,
+        });
+        if (!res.ok) {
+          return res;
+        }
+        const data = res.value;
+        return {
+          ok: true as const,
+          data,
+          human: `${data.thread} notified (seq ${data.seq})${data.queued ? "; queued for warm delivery" : ""}.`,
+        };
+      }),
+    ),
+).pipe(Command.withDescription("Send a non-blocking Collaboration Thread notification"));
 
 export const threads = Command.make(
   "threads",

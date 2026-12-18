@@ -63,12 +63,14 @@ import {
   asksArtefactOwner,
   askThread,
   escalateThread,
+  notifyThread,
   replyThread,
   listThreads,
 } from "./lifecycle";
 import {
   encodeAskResult,
   encodeEscalateResult,
+  encodeNotifyResult,
   encodeReplyResult,
   encodeThreadsResult,
 } from "./collaboration-model";
@@ -635,6 +637,18 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             request,
           });
           return result.ok ? encodeEscalateResult(result.value) : result.error.message;
+        }),
+      ),
+    collie_notify: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const request = input.request_id ?? (yield* newRequestId());
+          const result = yield* notifyThread(env, {
+            ...input,
+            door: yield* toolDoor(env),
+            request,
+          });
+          return result.ok ? encodeNotifyResult(result.value) : result.error.message;
         }),
       ),
     collie_threads: (input) =>

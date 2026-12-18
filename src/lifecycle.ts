@@ -89,8 +89,12 @@ import type {
   CollaborationError,
   EscalateInput,
   EscalateResult,
+  NotifyInput,
+  NotifyResult,
   ReplyInput,
   ReplyResult,
+  TaskRoomInput,
+  TaskRoomResult,
   ThreadsInput,
   ThreadsResult,
 } from "./collaboration-model";
@@ -1904,6 +1908,14 @@ export const escalateThread: (
   Client
 > = (env, { door, ...payload }) => asks(env, (client) => client.threadEscalate(payload), door);
 
+export const notifyThread: (
+  env: PluginEnv,
+  options: NotifyInput & { readonly door: Door; readonly request: string },
+) => Effect.Effect<{ readonly ok: true; readonly value: NotifyResult } | Failure, never, Client> = (
+  env,
+  { door, ...payload },
+) => asks(env, (client) => client.threadNotify(payload), door);
+
 export const listThreads: (
   env: PluginEnv,
   options: ThreadsInput & { readonly door?: Door },
@@ -1912,6 +1924,15 @@ export const listThreads: (
   never,
   Client
 > = (env, { door, ...payload }) => asks(env, (client) => client.threadList(payload), door ?? "cli");
+
+export const readTaskRoom: (
+  env: PluginEnv,
+  options: TaskRoomInput & { readonly door?: Door },
+) => Effect.Effect<
+  { readonly ok: true; readonly value: TaskRoomResult } | Failure,
+  never,
+  Client
+> = (env, { door, ...payload }) => asks(env, (client) => client.taskRoom(payload), door ?? "cli");
 
 export const setSharedSetting = (
   env: PluginEnv,

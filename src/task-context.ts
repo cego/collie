@@ -200,10 +200,20 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           Effect.orDie,
         ),
       append: (spec) =>
-        sql`
-          INSERT INTO collie_task_specs (task, revision, record, at)
-          VALUES (${spec.task}, ${spec.revision}, ${encodeSpec(spec)}, ${spec.at})
-        `.pipe(Effect.andThen(changed(spec.task)), Effect.as(spec), Effect.orDie),
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* sql`
+                INSERT INTO collie_task_specs (task, revision, record, at)
+                VALUES (${spec.task}, ${spec.revision}, ${encodeSpec(spec)}, ${spec.at})
+              `;
+              yield* sql`
+                INSERT INTO collie_task_room_events (task, kind, ref_id, ref_seq, at)
+                VALUES (${spec.task}, ${"spec_revision"}, ${spec.task}, ${spec.revision}, ${spec.at})
+              `;
+            }),
+          )
+          .pipe(Effect.andThen(changed(spec.task)), Effect.as(spec), Effect.orDie),
       pin: (pin) =>
         sql`
           INSERT INTO collie_task_pins (run, task, revision, record)
@@ -229,17 +239,38 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           Effect.orDie,
         ),
       add: (post) =>
-        sql`
-          INSERT INTO collie_task_posts (task, seq, id, at, record)
-          VALUES (${post.task}, ${post.seq}, ${post.id}, ${post.at}, ${encodePost(post)})
-          ON CONFLICT (task, id) DO NOTHING
-          RETURNING id
-        `.pipe(
-          Effect.flatMap((written) =>
-            Effect.as(changed(post.task), written.length > 0 ? post : null),
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const written = yield* sql`
+                INSERT INTO collie_task_posts (task, seq, id, at, record)
+                VALUES (${post.task}, ${post.seq}, ${post.id}, ${post.at}, ${encodePost(post)})
+                ON CONFLICT (task, id) DO NOTHING
+                RETURNING id
+              `;
+              if (written.length > 0) {
+                const roomKind =
+                  post.kind === "decision"
+                    ? "decision"
+                    : post.kind === "run_started" || post.kind === "run_ended"
+                      ? "run_milestone"
+                      : null;
+                if (roomKind !== null) {
+                  yield* sql`
+                    INSERT INTO collie_task_room_events (task, kind, ref_id, ref_seq, at)
+                    VALUES (${post.task}, ${roomKind}, ${post.id}, ${post.seq}, ${post.at})
+                  `;
+                }
+              }
+              return written;
+            }),
+          )
+          .pipe(
+            Effect.flatMap((written) =>
+              Effect.as(changed(post.task), written.length > 0 ? post : null),
+            ),
+            Effect.orDie,
           ),
-          Effect.orDie,
-        ),
       ticks: (task) =>
         sql<CriterionTickRow>`
           SELECT ticket, key, ticked, name, origin, at FROM collie_criterion_ticks

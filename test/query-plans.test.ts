@@ -23,6 +23,7 @@ import { Tasks, tasksLayer, writeTask } from "../src/task";
 import { projectsLayer, writeProject } from "../src/project";
 import { applyInverse, claimActs, logManagerAct } from "../src/run-actions";
 import { Collaboration, collaborationLayer } from "../src/collaboration";
+import { appendEvent, editSpec, taskContextLayer } from "../src/task-context";
 import { readEnv } from "../src/env";
 
 interface PlanRow {
@@ -1228,6 +1229,140 @@ test("Collaboration.threads reads multiple threads and incremental deltas with b
         expect(delta.value.threads).toHaveLength(1);
         expect(delta.value.threads[0]!.messages).toHaveLength(1);
         expect(delta.statements).toBe(2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("collie_task_room_events and Collaboration.taskRoom use indexed plans and batched SQL without N+1", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer = {
+        deliver: (opts: { readonly target: string }) =>
+          Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      };
+      const base = Layer.mergeAll(runRecordsLayer, taskContextLayer).pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provide(Reactivity.layer),
+      );
+      const layer = collaborationLayer(deliverer).pipe(Layer.provideMerge(base));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const collab = yield* Collaboration;
+
+        assertIndexed(
+          "TaskRoom.eventsByTaskSeq",
+          yield* explain(
+            sql,
+            `SELECT seq, task, kind, ref_id, ref_seq, at
+             FROM collie_task_room_events
+             WHERE task = ? AND seq > ?
+             ORDER BY seq ASC
+             LIMIT ?`,
+            ["task-tr", 0, 100],
+          ),
+          { requireSubstrings: ["collie_task_room_events_task_seq"] },
+        );
+        assertIndexed(
+          "TaskRoom.threadsBatched",
+          yield* explain(
+            sql,
+            `SELECT id, task, project, subject, status, delivery_state, owner,
+                    owner_rung, owner_agent, reminded_turn, decision, grant_kind,
+                    requester_origin, requester_name, requester_run, requester_agent,
+                    waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                    created_at, updated_at
+             FROM collie_threads
+             WHERE id IN (?, ?)`,
+            ["thread-1", "thread-2"],
+          ),
+        );
+        assertIndexed(
+          "TaskRoom.messagesBatched",
+          yield* explain(
+            sql,
+            `SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                    to_target, body, request, decision, spec_revision, at
+             FROM collie_thread_messages
+             WHERE seq IN (?, ?)`,
+            [1, 2],
+          ),
+        );
+        assertIndexed(
+          "TaskRoom.postsBatched",
+          yield* explain(
+            sql,
+            `SELECT seq, record
+             FROM collie_task_posts
+             WHERE task = ? AND seq IN (?, ?)`,
+            ["task-tr", 1, 2],
+          ),
+        );
+        assertIndexed(
+          "TaskRoom.specsBatched",
+          yield* explain(
+            sql,
+            `SELECT revision, record
+             FROM collie_task_specs
+             WHERE task = ? AND revision IN (?, ?)`,
+            ["task-tr", 1, 2],
+          ),
+        );
+
+        const task = "task-tr";
+        yield* appendEvent({
+          task,
+          id: "run:run-1",
+          kind: "run_started",
+          text: "Run run-1 started",
+          source: { kind: "run", run: "run-1" },
+        });
+        yield* appendEvent({
+          task,
+          id: "run:run-2",
+          kind: "run_started",
+          text: "Run run-2 started",
+          source: { kind: "run", run: "run-2" },
+        });
+        yield* editSpec({
+          task,
+          text: "# Spec\n\n## Tickets\n\n### 01: One\n**Repo:** .\n**Domain:** backend\n- [ ] One",
+          actor: "planner",
+          expected: 0,
+        });
+        const t1 = yield* collab.ask(
+          { to: "run:run-2", question: "Q1", task, waitSeconds: 0 },
+          { request: "tr-qp-1", actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" } },
+        );
+        const t2 = yield* collab.ask(
+          { to: "run:run-2", question: "Q2", task, waitSeconds: 0 },
+          { request: "tr-qp-2", actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" } },
+        );
+        yield* collab.reply(
+          {
+            thread: t1.thread,
+            answer: "A1",
+            decision: "Decision 1",
+            spec_revision: {
+              text: "# Spec\n\n## Tickets\n\n### 01: One\n**Repo:** .\n**Domain:** backend\n- [ ] One v2",
+              expected: 1,
+            },
+          },
+          { request: "tr-qp-3", actor: { origin: "agent", name: "a2", run: "run-2", agent: "a2" } },
+        );
+        yield* collab.reply(
+          { thread: t2.thread, answer: "A2", decision: "Decision 2" },
+          { request: "tr-qp-4", actor: { origin: "agent", name: "a2", run: "run-2", agent: "a2" } },
+        );
+
+        const full = yield* issued(collab.taskRoom({ task, lastSeq: 0 }));
+        expect(full.value.entries.length).toBe(10);
+        expect(full.statements).toBe(5);
+
+        const empty = yield* issued(collab.taskRoom({ task, lastSeq: full.value.lastSeq }));
+        expect(empty.value.entries).toHaveLength(0);
+        expect(empty.statements).toBe(1);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

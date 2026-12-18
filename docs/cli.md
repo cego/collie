@@ -4452,18 +4452,20 @@ See [Inspecting a Run's material](artefacts.md) for native presentation and trac
 
 ## Collaboration Threads
 
-`collie ask`, `collie reply`, `collie escalate`, and `collie threads` run agent-to-agent and
-human-to-agent questions through host-owned Collaboration Threads in `host.db`. The same
-operations are exposed over MCP as `collie_ask`, `collie_reply`, `collie_escalate`, and
-`collie_threads`.
+`collie ask`, `collie reply`, `collie escalate`, `collie notify`, and `collie threads` run
+agent-to-agent and human-to-agent questions through host-owned Collaboration Threads in `host.db`.
+The same operations are exposed over MCP as `collie_ask`, `collie_reply`, `collie_escalate`,
+`collie_notify`, and `collie_threads`.
 
 ```sh
 collie ask task "Which migration owns this table?" --wait-seconds 60 --request-id ask-1
 collie ask pm "Should we split this PR?" --request-id ask-pm
 collie ask human "Approve production cutover?" --request-id ask-human
 collie ask run:<id> "Follow-up question" --thread thread-<id> --request-id ask-2
-collie reply thread-<id> "Migration 68 on main." --request-id reply-1
+collie reply thread-<id> "Migration 68 on main." --decision "Keep thread tables in migration 68." --request-id reply-1
+collie reply thread-<id> "Amended spec." --spec-file SPEC.md --spec-expected 1 --spec-rationale "Drop XML" --request-id reply-2
 collie escalate thread-<id> pm "Needs project-wide decision" --request-id esc-1
+collie notify pm "Heads up: slice 3 ready" --task <task> --request-id notify-1
 collie threads --task <task> --status open,waiting --last-seq 0 --limit 50
 ```
 
@@ -4483,8 +4485,17 @@ and 2 hops (auto-escalating breaches to `human` with full Thread context) and ke
 human-only grants (`merge_default`, `release`, `stage`) restricted to human approval.
 
 `collie reply` settles an `open`, `waiting`, or `escalated` Thread turn, clears
-`waiting_on_thread`, and wakes the asking agent inline or via Delivery. Answering a `thread:*`
-Collie Decision via `collie run answer` settles its linked Thread the same way.
+`waiting_on_thread`, and wakes the asking agent inline or via Delivery. Passing `--decision`
+(or MCP `decision`) atomically records a durable Task Decision in the same SQLite transaction and
+links its id on the Thread message. Passing `--spec-file` / `--spec-expected` / `--spec-rationale`
+(or MCP `spec_revision`) validates and persists the new Task Spec revision, embeds the `compareSpecs`
+diff summary in the delivered reply, and re-syncs unread upcoming tickets on any live Run of that
+Task without mutating already-started tickets. Answering a `thread:*` Collie Decision via
+`collie run answer` settles its linked Thread the same way.
+
+`collie notify` appends a non-blocking notification to an existing Thread or Task Room and enqueues
+it on an Effect `Queue` for warm-batched delivery without blocking the caller or forcing a cold
+wake on sleeping targets.
 
 `collie escalate` transfers an open Thread up the authority ladder (`task` → `pm` → `human`),
 increments its hop count, and opens a standard Collie Decision when escalated to `human`. When

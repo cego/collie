@@ -486,6 +486,10 @@ import {
   readLaunches,
   runAgents,
 } from "./launches";
+import { readCheckpoints } from "./cards";
+import { planDirOf } from "./run-detail";
+import { syncPlanDirTickets } from "./task-hand-over";
+import type { TaskSpec } from "./task-context";
 import { factsOfView, newestFirst, settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { migrate, RUNS, Store } from "./store";
@@ -4344,6 +4348,7 @@ export const frontDoorHandlers = (
           requesterAgent,
           isReminder,
           allowFallback,
+          warmOnly,
         }) =>
           Effect.gen(function* () {
             const herdr = new Herdr(env);
@@ -4360,6 +4365,16 @@ export const frontDoorHandlers = (
                 : { origin: "host" };
 
             const deliverHuman = Effect.gen(function* () {
+              if (warmOnly === true) {
+                const out: DeliveryOutcome = {
+                  delivered: false,
+                  resolvedTarget: "human",
+                  ownerRung: "human",
+                  ownerAgent: null,
+                  why: "human target does not accept warm background notifications",
+                };
+                return out;
+              }
               let decisionRun = requesterRun ?? actor.run;
               if (decisionRun === null && task !== null && task !== undefined) {
                 const taskRuns = yield* hostStore.runs;
@@ -4421,6 +4436,31 @@ export const frontDoorHandlers = (
                   return yield* deliverHuman;
                 }
                 const terminal = managerTerminal(projectId);
+                if (warmOnly === true) {
+                  const live = yield* herdr
+                    .manager(projectId)
+                    .pipe(Effect.orElseSucceed(() => undefined));
+                  if (live === undefined) {
+                    const out: DeliveryOutcome = {
+                      delivered: false,
+                      resolvedTarget: `pm:${projectId}`,
+                      ownerRung: "pm",
+                      why: `Project Manager for ${projectId} is sleeping.`,
+                    };
+                    return out;
+                  }
+                  const sent = yield* promptManager(herdr, live.terminal, text, request).pipe(
+                    Effect.result,
+                  );
+                  const out: DeliveryOutcome = {
+                    delivered: Result.isSuccess(sent),
+                    resolvedTarget: `pm:${projectId}`,
+                    ownerRung: "pm",
+                    ownerAgent: live.terminal,
+                    ...(Result.isFailure(sent) && { why: reason(sent.failure) }),
+                  };
+                  return out;
+                }
                 if (isReminder === true) {
                   const sent = yield* promptManager(herdr, terminal, text, request).pipe(
                     Effect.result,
@@ -4525,6 +4565,15 @@ export const frontDoorHandlers = (
                         return out;
                       }
                     }
+                  }
+                  if (warmOnly === true) {
+                    const out: DeliveryOutcome = {
+                      delivered: false,
+                      resolvedTarget: `task:${resolvedTask}`,
+                      ownerRung: "task",
+                      why: `Task chat for ${resolvedTask} is sleeping.`,
+                    };
+                    return out;
                   }
                   const fs = yield* FileSystem.FileSystem;
                   const path = yield* Path.Path;
@@ -4681,10 +4730,48 @@ export const frontDoorHandlers = (
             ),
           ),
       };
+      const syncTaskSpec = (task: string, spec: TaskSpec) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const liveRuns = Arr.filter(yield* hostStore.live, (one) => one.task === task);
+          const syncedDirs = new Set<string>();
+          for (const one of liveRuns) {
+            const view = yield* registry.view(one.run);
+            if (view === null || terminalStatus(view.status)) {
+              continue;
+            }
+            const planDir = yield* planDirOf(factsOfView(env.stateDir, view)).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (planDir === null || syncedDirs.has(planDir)) {
+              continue;
+            }
+            const hasIssues = yield* fs
+              .exists(path.join(planDir, "issues"))
+              .pipe(Effect.orElseSucceed(() => false));
+            if (!hasIssues) {
+              continue;
+            }
+            syncedDirs.add(planDir);
+            const checkpoints = yield* readCheckpoints(runDir(env.stateDir, one.run)).pipe(
+              Effect.orElseSucceed(() => []),
+            );
+            const launches = yield* readLaunches(one.run).pipe(Effect.orElseSucceed(() => []));
+            const started = new Set<string>([
+              ...Arr.map(checkpoints, (c) => c.checkpoint.ticket),
+              ...Arr.filterMap(launches, (l) =>
+                /^\d+/.test(l.operation) ? Result.succeed(l.operation) : Result.failVoid,
+              ),
+            ]);
+            yield* syncPlanDirTickets(planDir, spec, started).pipe(Effect.ignore);
+          }
+        }).pipe(Effect.provideContext(hosted), Effect.provideContext(platform));
       const collaboration = Context.get(
-        yield* Layer.buildWithScope(collaborationLayer(threadDeliverer), layerScope).pipe(
-          Effect.provideContext(hosted),
-        ),
+        yield* Layer.buildWithScope(
+          collaborationLayer(threadDeliverer, { syncTaskSpec }),
+          layerScope,
+        ).pipe(Effect.provideContext(hosted)),
         Collaboration,
       );
       const idleHerdr = new Herdr(env);
@@ -6820,7 +6907,96 @@ export const frontDoorHandlers = (
           ),
         threadEscalate: ({ request, ...input }, { client }) =>
           collaboration.escalate(input, { request, actor: threadActorOf(client) }),
+        threadNotify: ({ request, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            let task = input.task;
+            let project = input.project;
+            if (actor.run !== null) {
+              const view = yield* registry.view(actor.run);
+              const callerTask = view?.task ?? null;
+              const callerProject =
+                callerTask !== null
+                  ? yield* projectIdOfTask(callerTask).pipe(Effect.provideContext(hosted))
+                  : "";
+              if (project !== undefined && project !== "" && project !== callerProject) {
+                return yield* new ThreadCrossProject({
+                  fromProject: callerProject || "unsorted",
+                  targetProject: project,
+                  target: input.to,
+                  reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                });
+              }
+              if (task !== undefined && task !== "") {
+                const suppliedTaskProject = yield* projectIdOfTask(task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (suppliedTaskProject !== callerProject) {
+                  return yield* new ThreadCrossProject({
+                    fromProject: callerProject || "unsorted",
+                    targetProject: suppliedTaskProject || "unsorted",
+                    target: input.to,
+                    reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot notify under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                  });
+                }
+              } else if (callerTask !== null) {
+                task = callerTask;
+              }
+              if (project === undefined && callerProject !== "") {
+                project = callerProject;
+              }
+            } else if (project === undefined && task !== undefined) {
+              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
+              if (taskProject !== "") {
+                project = taskProject;
+              }
+            }
+            const fromProject = project ?? "";
+            let peerRunId: string | null = null;
+            if (Str.startsWith("run:")(input.to)) {
+              const rest = Str.slice(4)(input.to);
+              const colon = Str.indexOf(":")(rest);
+              peerRunId = Option.isSome(colon) ? Str.slice(0, colon.value)(rest) : rest;
+            } else if (Str.startsWith("agent:")(input.to)) {
+              const wanted = Str.slice(6)(input.to);
+              const found = (yield* registeredNamed([wanted]).pipe(
+                Effect.provideContext(hosted),
+              )).at(-1);
+              peerRunId = found?.runId ?? null;
+            } else if (Str.startsWith("run-")(input.to)) {
+              peerRunId = input.to;
+            }
+            if (peerRunId !== null) {
+              const targetView = yield* registry.view(peerRunId);
+              if (targetView !== null) {
+                const targetProject = yield* projectIdOfTask(targetView.task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (
+                  (actor.origin === "agent" || fromProject !== "") &&
+                  (fromProject !== "" || targetProject !== "") &&
+                  fromProject !== targetProject
+                ) {
+                  return yield* new ThreadCrossProject({
+                    fromProject: fromProject || "unsorted",
+                    targetProject: targetProject || "unsorted",
+                    target: input.to,
+                    reason: `Cross-Project notification refused: Project "${fromProject || "unsorted"}" cannot notify target in Project "${targetProject || "unsorted"}".`,
+                  });
+                }
+              }
+            }
+            return yield* collaboration.notify(
+              {
+                ...input,
+                ...(task !== undefined && { task }),
+                ...(project !== undefined && { project }),
+              },
+              { request, actor },
+            );
+          }),
         threadList: (input) => collaboration.threads(input),
+        taskRoom: (input) => collaboration.taskRoom(input),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {

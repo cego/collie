@@ -8,18 +8,23 @@ import {
   Effect,
   Layer,
   Option,
+  Predicate,
   PubSub,
+  Queue,
   Ref,
   Result,
   Schema,
   Semaphore,
   Stream,
   SynchronizedRef,
+  flow,
 } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   AuthorityRung,
   DEFAULT_INLINE_WAIT_SECONDS,
+  DEFAULT_TASK_ROOM_LIMIT,
   DEFAULT_THREADS_LIMIT,
   DeliveryState,
   MAX_INLINE_WAIT_SECONDS,
@@ -37,6 +42,7 @@ import {
   encodeThreadWait,
   nextRungUp,
   rungRank,
+  summarizeSpecDiff,
 } from "./collaboration-model";
 import type {
   AskInput,
@@ -45,8 +51,14 @@ import type {
   EscalateInput,
   EscalateResult,
   EscalateTarget,
+  NotifyInput,
+  NotifyResult,
   ReplyInput,
   ReplyResult,
+  SpecDiffSummary,
+  TaskRoomEntry,
+  TaskRoomInput,
+  TaskRoomResult,
   ThreadActor,
   ThreadCrossProject,
   ThreadEvent,
@@ -57,8 +69,15 @@ import type {
   ThreadsInput,
   ThreadsResult,
 } from "./collaboration-model";
+import { sha256Hex } from "./attachments";
 import { isLocked } from "./project";
 import { RunRecords } from "./run-records";
+import { TaskWrites } from "./store-writes";
+import { TASKS } from "./task";
+import { TASK_CONTEXT, TaskPostSchema, TaskSpecSchema } from "./task-context";
+import type { TaskPost, TaskSpec } from "./task-context";
+import { compareSpecs, ticketsInSpec } from "./task-spec";
+import type { SpecComparison, SpecRevision, SpecTicket } from "./task-spec";
 import { nowIso } from "./time";
 
 interface RawThreadRow {
@@ -108,6 +127,28 @@ const decodeStatus = Schema.decodeUnknownResult(ThreadStatus);
 const decodeDeliveryState = Schema.decodeUnknownResult(DeliveryState);
 const decodeMessageKind = Schema.decodeUnknownResult(ThreadMessageKind);
 const decodeAuthorityRung = Schema.decodeUnknownResult(AuthorityRung);
+const TaskPostJson = Schema.fromJsonString(TaskPostSchema);
+const encodeTaskPost = flow(Schema.encodeResult(TaskPostJson), Result.getOrThrow);
+const decodeTaskPost = Schema.decodeOption(TaskPostJson);
+const TaskSpecJson = Schema.fromJsonString(TaskSpecSchema);
+const encodeTaskSpec = flow(Schema.encodeResult(TaskSpecJson), Result.getOrThrow);
+const decodeTaskSpec = Schema.decodeOption(TaskSpecJson);
+
+const specDigestOf = (text: string, tickets: ReadonlyArray<SpecTicket>) =>
+  sha256Hex(Arr.join([text, ...Arr.map(tickets, (ticket) => `${ticket.id}:${ticket.text}`)], "\n"));
+
+const emptySpecRevision = (task: string) => {
+  const returned: SpecRevision = {
+    task,
+    revision: 0,
+    at: "",
+    actor: "",
+    rationale: null,
+    text: "",
+    tickets: [],
+  };
+  return returned;
+};
 
 const defaultWaitDuration = Config.Duration("COLLIE_ASK_WAIT").pipe(
   Config.withDefault(Duration.seconds(DEFAULT_INLINE_WAIT_SECONDS)),
@@ -179,6 +220,15 @@ const newThreadId = Effect.sync(() => {
   const bytes = new Uint8Array(4);
   crypto.getRandomValues(bytes);
   return `thread-${Arr.join(
+    Arr.map(Array.from(bytes), (b) => Str.padStart(2, "0")(b.toString(16))),
+    "",
+  )}`;
+});
+
+const newDecisionPostId = Effect.sync(() => {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  return `post-${Arr.join(
     Arr.map(Array.from(bytes), (b) => Str.padStart(2, "0")(b.toString(16))),
     "",
   )}`;
@@ -256,6 +306,7 @@ export interface ThreadDeliverer {
     readonly requesterAgent?: string | null;
     readonly isReminder?: boolean;
     readonly allowFallback?: boolean;
+    readonly warmOnly?: boolean;
   }) => Effect.Effect<
     DeliveryOutcome,
     ThreadCrossProject | ThreadTargetSettled | ThreadTargetUnavailable
@@ -279,6 +330,11 @@ export interface EscalateContext {
   readonly actor: ThreadActor;
 }
 
+export interface NotifyContext {
+  readonly request: string;
+  readonly actor: ThreadActor;
+}
+
 export interface CollaborationApi {
   readonly ask: (input: AskInput, ctx: AskContext) => Effect.Effect<AskResult, CollaborationError>;
   readonly reply: (
@@ -289,7 +345,13 @@ export interface CollaborationApi {
     input: EscalateInput,
     ctx: EscalateContext,
   ) => Effect.Effect<EscalateResult, CollaborationError>;
+  readonly notify: (
+    input: NotifyInput,
+    ctx: NotifyContext,
+  ) => Effect.Effect<NotifyResult, CollaborationError>;
+  readonly flushNotifications: Effect.Effect<void>;
   readonly threads: (input: ThreadsInput) => Effect.Effect<ThreadsResult, CollaborationError>;
+  readonly taskRoom: (input: TaskRoomInput) => Effect.Effect<TaskRoomResult, CollaborationError>;
   readonly onAgentIdle: (agent: string) => Effect.Effect<void>;
   readonly events: Stream.Stream<ThreadEvent>;
 }
@@ -321,15 +383,127 @@ const clampWait = (configured: Duration.Duration, requested?: number) => {
   return Duration.seconds(clamped);
 };
 
-export const collaborationLayer = (deliverer: ThreadDeliverer) =>
+export interface CollaborationHooks {
+  readonly syncTaskSpec?: (
+    task: string,
+    spec: TaskSpec,
+    comparison: SpecComparison,
+  ) => Effect.Effect<void>;
+}
+
+export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: CollaborationHooks) =>
   Layer.effect(Collaboration)(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const runRecords = yield* RunRecords;
+      const reactivity = Option.getOrUndefined(yield* Effect.serviceOption(Reactivity.Reactivity));
+      const taskWrites = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
+      const notifyTaskChanged = (task: string) =>
+        Effect.andThen(
+          Effect.sync(() => taskWrites?.([task])),
+          reactivity === undefined ? Effect.void : reactivity.invalidate([TASK_CONTEXT, TASKS]),
+        );
+
+      const recordTaskRoomEvent = (
+        task: string | null,
+        kind: "thread_message" | "decision" | "spec_revision" | "run_milestone",
+        refId: string,
+        refSeq: number,
+        at: string,
+      ) =>
+        task === null
+          ? Effect.void
+          : sql`
+              INSERT INTO collie_task_room_events (task, kind, ref_id, ref_seq, at)
+              VALUES (${task}, ${kind}, ${refId}, ${refSeq}, ${at})
+            `.pipe(Effect.asVoid);
       const configuredWait = yield* defaultWaitDuration;
       const bus = yield* PubSub.unbounded<ThreadEvent>();
       const waiters = yield* Ref.make(new Map<string, Deferred.Deferred<InlineResolution>>());
       const threadLocks = yield* SynchronizedRef.make(new Map<string, Semaphore.Semaphore>());
+
+      interface QueuedNotification {
+        readonly target: string;
+        readonly thread: string;
+        readonly seq: number;
+        readonly message: string;
+        readonly request: string;
+        readonly actor: ThreadActor;
+        readonly task: string | null;
+        readonly project: string | null;
+      }
+
+      const notifyQueue = yield* Queue.unbounded<QueuedNotification>();
+      const notifyDrainLock = yield* Semaphore.make(1);
+
+      const deliverNotificationBatch = Effect.fn("Collaboration.deliverNotificationBatch")(
+        function* (batch: ReadonlyArray<QueuedNotification>) {
+          if (batch.length === 0) {
+            return;
+          }
+          const groups = new Map<string, Array<QueuedNotification>>();
+          for (const item of batch) {
+            const key = `${item.target}\0${item.task ?? ""}\0${item.project ?? ""}`;
+            const list = groups.get(key);
+            if (list === undefined) {
+              groups.set(key, [item]);
+            } else {
+              list.push(item);
+            }
+          }
+          for (const items of groups.values()) {
+            const first = items[0]!;
+            const last = items.at(-1)!;
+            const text =
+              items.length === 1
+                ? `[Collie Notify · Thread ${first.thread} #${first.seq}] ${first.actor.name}: ${first.message}`
+                : Arr.join(
+                    [
+                      `[Collie Notify · ${items.length} updates]`,
+                      ...Arr.map(
+                        items,
+                        (one) =>
+                          `- [Thread ${one.thread} #${one.seq}] ${one.actor.name}: ${one.message}`,
+                      ),
+                    ],
+                    "\n",
+                  );
+            yield* deliverer
+              .deliver({
+                target: first.target,
+                text,
+                request: `notify:${last.request}`,
+                actor: last.actor,
+                thread: last.thread,
+                task: first.task,
+                project: first.project,
+                warmOnly: true,
+              })
+              .pipe(Effect.ignore);
+          }
+        },
+      );
+
+      yield* Effect.forever(
+        Effect.gen(function* () {
+          const batch = yield* Queue.takeAll(notifyQueue);
+          yield* notifyDrainLock.withPermits(1)(
+            Effect.gen(function* () {
+              const more = yield* Queue.clear(notifyQueue);
+              yield* deliverNotificationBatch([...batch, ...more]);
+            }),
+          );
+        }),
+      ).pipe(Effect.forkScoped);
+
+      const flushNotifications = notifyDrainLock.withPermits(1)(
+        Effect.gen(function* () {
+          const pending = yield* Queue.clear(notifyQueue);
+          if (pending.length > 0) {
+            yield* deliverNotificationBatch(pending);
+          }
+        }),
+      );
 
       const withThreadLock = <A, E, R>(threadId: string, effect: Effect.Effect<A, E, R>) =>
         SynchronizedRef.modifyEffect(threadLocks, (map) => {
@@ -554,6 +728,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                           to_target, body, request, decision, spec_revision, at
               `.pipe(Effect.orDie);
               const msg = toThreadMessage(inserted[0]!);
+              yield* recordTaskRoomEvent(task, "thread_message", createdId, msg.seq, now).pipe(
+                Effect.orDie,
+              );
               if (existing === null) {
                 yield* sql`
                   INSERT INTO collie_threads (
@@ -681,6 +858,13 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                           updated_at = ${escalatedAt}
                       WHERE id = ${existing.id}
                     `;
+                    yield* recordTaskRoomEvent(
+                      existing.task,
+                      "thread_message",
+                      existing.id,
+                      inserted[0]!.seq,
+                      escalatedAt,
+                    );
                     return toThreadMessage(inserted[0]!);
                   }),
                 )
@@ -758,6 +942,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                   yield* sql
                     .withTransaction(
                       Effect.gen(function* () {
+                        yield* sql`DELETE FROM collie_task_room_events WHERE kind = 'thread_message' AND ref_id = ${recorded.thread.id}`;
                         yield* sql`DELETE FROM collie_thread_messages WHERE thread = ${recorded.thread.id}`;
                         yield* sql`DELETE FROM collie_threads WHERE id = ${recorded.thread.id}`;
                       }),
@@ -1001,10 +1186,54 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         if (answer === "") {
           return yield* new ThreadInvalidInput({ reason: "`answer` must not be empty." });
         }
+        const emptyAbout: ReadonlyArray<string> = [];
+        const decisionDraft =
+          input.decision === undefined
+            ? null
+            : Predicate.isString(input.decision)
+              ? { text: Str.trim(input.decision), about: emptyAbout }
+              : {
+                  text: Str.trim(input.decision.text),
+                  about: input.decision.about ?? emptyAbout,
+                };
+        if (decisionDraft !== null && decisionDraft.text === "") {
+          return yield* new ThreadInvalidInput({
+            reason: "`decision` text must not be empty.",
+          });
+        }
+        const specDraft =
+          input.spec_revision === undefined
+            ? null
+            : {
+                text: Str.trim(input.spec_revision.text),
+                expected: input.spec_revision.expected,
+                rationale:
+                  input.spec_revision.rationale === undefined
+                    ? null
+                    : Str.trim(input.spec_revision.rationale) || null,
+              };
+        if (specDraft !== null && specDraft.text === "") {
+          return yield* new ThreadInvalidInput({
+            reason: "`spec_revision.text` must not be empty.",
+          });
+        }
+        if (specDraft !== null) {
+          const parsedTickets = ticketsInSpec(specDraft.text);
+          const seenIds = new Set<string>();
+          for (const ticket of parsedTickets) {
+            if (seenIds.has(ticket.id)) {
+              return yield* new ThreadInvalidInput({
+                reason: `Duplicate ticket id "${ticket.id}" in spec_revision.`,
+              });
+            }
+            seenIds.add(ticket.id);
+          }
+        }
         return yield* withThreadLock(
           threadId,
           Effect.gen(function* () {
             const now = yield* nowIso;
+            const candidateDecisionId = decisionDraft === null ? null : yield* newDecisionPostId;
             const settled = yield* sql
               .withTransaction(
                 Effect.gen(function* () {
@@ -1034,18 +1263,26 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                     const sameArgs =
                       prior[0].kind === "reply" &&
                       sameActor(prior[0], ctx.actor) &&
-                      prior[0].body === answer;
+                      (prior[0].body === answer || Str.startsWith(`${answer}\n\n`)(prior[0].body));
                     if (!sameArgs) {
                       return {
                         _tag: "conflict" as const,
                         reason: `Request ${ctx.request} was already used on thread ${threadId} with different arguments.`,
                       };
                     }
+                    const noSpec: TaskSpec | null = null;
+                    const noComparison: SpecComparison | null = null;
+                    const noDiff: SpecDiffSummary | null = null;
                     return {
                       _tag: "ok" as const,
                       duplicate: true,
                       previousWaitingRun: existing.waitingRun,
                       previousWaitingAgent: existing.waitingAgent,
+                      recordedDecision: prior[0].decision,
+                      recordedSpec: noSpec,
+                      specComparison: noComparison,
+                      specDiff: noDiff,
+                      recordedSpecRevision: prior[0].spec_revision,
                       thread: existing,
                       message: toThreadMessage(prior[0]),
                     };
@@ -1080,6 +1317,129 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                       reason: `Thread ${threadId} is no longer waiting on decision ${ctx.expectedDecision}.`,
                     };
                   }
+                  if ((decisionDraft !== null || specDraft !== null) && existing.task === null) {
+                    return {
+                      _tag: "invalid_input" as const,
+                      reason: `Thread ${threadId} does not belong to a Task, so a Task Decision or Spec revision cannot be recorded on it.`,
+                    };
+                  }
+                  let recordedSpec: TaskSpec | null = null;
+                  let specComparison: SpecComparison | null = null;
+                  let specDiff: SpecDiffSummary | null = null;
+                  if (specDraft !== null && existing.task !== null) {
+                    const latestRows = yield* sql<{ readonly record: string }>`
+                      SELECT record
+                      FROM collie_task_specs
+                      WHERE task = ${existing.task}
+                      ORDER BY revision DESC
+                      LIMIT 1
+                    `;
+                    const baseSpec =
+                      latestRows[0] === undefined
+                        ? null
+                        : Option.getOrNull(decodeTaskSpec(latestRows[0].record));
+                    const currentRevision = baseSpec?.revision ?? 0;
+                    if (
+                      specDraft.expected !== undefined &&
+                      currentRevision !== specDraft.expected
+                    ) {
+                      return {
+                        _tag: "conflict" as const,
+                        reason: `Spec revision conflict on Task ${existing.task}: expected revision ${specDraft.expected}, current is ${currentRevision}.`,
+                      };
+                    }
+                    const parsed = ticketsInSpec(specDraft.text);
+                    const tickets = parsed.length > 0 ? parsed : (baseSpec?.tickets ?? []);
+                    const nextRevision = currentRevision + 1;
+                    const nextSpec: TaskSpec = {
+                      task: existing.task,
+                      revision: nextRevision,
+                      at: now,
+                      actor: ctx.actor.name,
+                      rationale: specDraft.rationale,
+                      text: specDraft.text,
+                      tickets,
+                      source: {
+                        kind: "edit",
+                        run: ctx.actor.run,
+                        machine: null,
+                        plan: null,
+                        planDigest: null,
+                        from: baseSpec?.revision ?? null,
+                      },
+                      digest: specDigestOf(specDraft.text, tickets),
+                    };
+                    yield* sql`
+                      INSERT INTO collie_task_specs (task, revision, record, at)
+                      VALUES (${nextSpec.task}, ${nextSpec.revision}, ${encodeTaskSpec(nextSpec)}, ${nextSpec.at})
+                    `;
+                    yield* recordTaskRoomEvent(
+                      nextSpec.task,
+                      "spec_revision",
+                      nextSpec.task,
+                      nextSpec.revision,
+                      nextSpec.at,
+                    );
+                    recordedSpec = nextSpec;
+                    specComparison = compareSpecs(
+                      baseSpec ?? emptySpecRevision(existing.task),
+                      nextSpec,
+                    );
+                    specDiff = summarizeSpecDiff(specComparison);
+                  }
+                  let recordedDecision: string | null = null;
+                  if (
+                    decisionDraft !== null &&
+                    existing.task !== null &&
+                    candidateDecisionId !== null
+                  ) {
+                    const lastPost = yield* sql<{ readonly seq: number }>`
+                      SELECT COALESCE(MAX(seq), 0) AS seq
+                      FROM collie_task_posts
+                      WHERE task = ${existing.task}
+                    `;
+                    const nextPostSeq = (lastPost[0]?.seq ?? 0) + 1;
+                    const decisionPost: TaskPost = {
+                      task: existing.task,
+                      seq: nextPostSeq,
+                      id: candidateDecisionId,
+                      kind: "decision",
+                      at: now,
+                      actor: {
+                        by: ctx.actor.name,
+                        kind: isHumanReplyOrigin(ctx.actor.origin)
+                          ? "human"
+                          : ctx.actor.origin === "host"
+                            ? "host"
+                            : "agent",
+                      },
+                      text: decisionDraft.text,
+                      source: {
+                        kind: "decision",
+                        run: ctx.actor.run,
+                        agent: ctx.actor.agent,
+                        machine: null,
+                        revision: recordedSpec?.revision ?? null,
+                        decision: candidateDecisionId,
+                        report: null,
+                        ref: threadId,
+                      },
+                      about: [...decisionDraft.about],
+                      question: false,
+                    };
+                    yield* sql`
+                      INSERT INTO collie_task_posts (task, seq, id, at, record)
+                      VALUES (${decisionPost.task}, ${decisionPost.seq}, ${decisionPost.id}, ${decisionPost.at}, ${encodeTaskPost(decisionPost)})
+                    `;
+                    yield* recordTaskRoomEvent(
+                      decisionPost.task,
+                      "decision",
+                      decisionPost.id,
+                      decisionPost.seq,
+                      decisionPost.at,
+                    );
+                    recordedDecision = candidateDecisionId;
+                  }
                   const target =
                     existing.waitingRun !== null
                       ? `run:${existing.waitingRun}`
@@ -1087,6 +1447,10 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                         ? `run:${existing.requester.run}`
                         : existing.requester.name;
                   const seq = yield* nextSeq;
+                  const messageDecision = recordedDecision ?? existing.decision;
+                  const messageSpecRevision = recordedSpec?.revision ?? null;
+                  const deliveredBody =
+                    specDiff === null ? answer : `${answer}\n\n${specDiff.summary}`;
                   const inserted = yield* sql<RawMessageRow>`
                     INSERT INTO collie_thread_messages (
                       seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
@@ -1094,12 +1458,19 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                     ) VALUES (
                       ${seq}, ${threadId}, ${existing.turnCount}, ${"reply"},
                       ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
-                      ${target}, ${answer}, ${ctx.request}, ${existing.decision}, ${null}, ${now}
+                      ${target}, ${deliveredBody}, ${ctx.request}, ${messageDecision}, ${messageSpecRevision}, ${now}
                     )
                     RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
                               to_target, body, request, decision, spec_revision, at
                   `;
                   const msg = toThreadMessage(inserted[0]!);
+                  yield* recordTaskRoomEvent(
+                    existing.task,
+                    "thread_message",
+                    threadId,
+                    msg.seq,
+                    now,
+                  );
                   yield* sql`
                     UPDATE collie_threads
                     SET status = ${"answered"},
@@ -1117,6 +1488,11 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                     duplicate: false,
                     previousWaitingRun: existing.waitingRun,
                     previousWaitingAgent: existing.waitingAgent,
+                    recordedDecision,
+                    recordedSpec,
+                    specComparison,
+                    specDiff,
+                    recordedSpecRevision: messageSpecRevision,
                     thread: updated,
                     message: msg,
                   };
@@ -1127,6 +1503,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
             if (settled._tag === "not_found") {
               return yield* new ThreadNotFound({ thread: threadId });
             }
+            if (settled._tag === "invalid_input") {
+              return yield* new ThreadInvalidInput({ reason: settled.reason });
+            }
             if (settled._tag === "grant_locked") {
               return yield* new ThreadGrantLocked({
                 grant: settled.grant,
@@ -1136,6 +1515,25 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
             }
             if (settled._tag === "conflict") {
               return yield* new ThreadConflict({ thread: threadId, reason: settled.reason });
+            }
+
+            if (
+              !settled.duplicate &&
+              settled.thread.task !== null &&
+              (settled.recordedDecision !== null || settled.recordedSpec !== null)
+            ) {
+              yield* notifyTaskChanged(settled.thread.task);
+            }
+            if (
+              !settled.duplicate &&
+              settled.thread.task !== null &&
+              settled.recordedSpec !== null &&
+              settled.specComparison !== null &&
+              hooks?.syncTaskSpec !== undefined
+            ) {
+              yield* hooks
+                .syncTaskSpec(settled.thread.task, settled.recordedSpec, settled.specComparison)
+                .pipe(Effect.ignore);
             }
 
             if (settled.previousWaitingRun !== null) {
@@ -1184,6 +1582,11 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
               seq: settled.message.seq,
               turn: settled.message.turn,
               woke,
+              ...(settled.recordedDecision !== null && { decision: settled.recordedDecision }),
+              ...(settled.recordedSpecRevision !== null && {
+                specRevision: settled.recordedSpecRevision,
+              }),
+              ...(settled.specDiff !== null && { specDiff: settled.specDiff }),
             };
             return res;
           }),
@@ -1326,6 +1729,13 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                     updated_at = ${now}
                 WHERE id = ${threadId}
               `;
+              yield* recordTaskRoomEvent(
+                existing.task,
+                "thread_message",
+                threadId,
+                inserted[0]!.seq,
+                now,
+              );
               return toThreadMessage(inserted[0]!);
             }),
           )
@@ -1663,8 +2073,408 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
         return res;
       }, Effect.orDie);
 
+      const notify = Effect.fn("Collaboration.notify")(function* (
+        input: NotifyInput,
+        ctx: NotifyContext,
+      ) {
+        const to = Str.trim(input.to);
+        const message = Str.trim(input.message);
+        if (to === "") {
+          return yield* new ThreadInvalidInput({ reason: "`to` must not be empty." });
+        }
+        if (message === "") {
+          return yield* new ThreadInvalidInput({ reason: "`message` must not be empty." });
+        }
+        const suppliedThread = input.thread === undefined ? null : Str.trim(input.thread);
+        if (suppliedThread === "") {
+          return yield* new ThreadInvalidInput({ reason: "`thread` must not be empty." });
+        }
+        const newId = suppliedThread === null ? yield* newThreadId : null;
+        const lockKey = suppliedThread ?? newId!;
+        return yield* withThreadLock(
+          lockKey,
+          Effect.gen(function* () {
+            const now = yield* nowIso;
+            const recorded = yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  if (suppliedThread === null) {
+                    const existingReq = yield* sql<RawMessageRow>`
+                      SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                             to_target, body, request, decision, spec_revision, at
+                      FROM collie_thread_messages
+                      WHERE request = ${ctx.request}
+                        AND kind = 'notify'
+                        AND from_origin = ${ctx.actor.origin}
+                        AND from_name = ${ctx.actor.name}
+                        AND from_run IS ${ctx.actor.run}
+                        AND from_agent IS ${ctx.actor.agent}
+                      LIMIT 1
+                    `;
+                    if (existingReq[0] !== undefined) {
+                      const priorRow = existingReq[0];
+                      const existingThread = yield* readThread(priorRow.thread);
+                      if (existingThread !== null) {
+                        const sameArgs = priorRow.to_target === to && priorRow.body === message;
+                        if (!sameArgs) {
+                          return {
+                            _tag: "conflict" as const,
+                            thread: existingThread.id,
+                            reason: `Request ${ctx.request} was already used for notify with different arguments.`,
+                          };
+                        }
+                        return {
+                          _tag: "ok" as const,
+                          duplicate: true,
+                          opened: false,
+                          thread: existingThread,
+                          message: toThreadMessage(priorRow),
+                        };
+                      }
+                    }
+                    const threadId = newId!;
+                    const seq = yield* nextSeq;
+                    const task = input.task ?? null;
+                    const project = input.project ?? null;
+                    const subject = input.subject ?? null;
+                    const rung = inferRung(to);
+                    const inserted = yield* sql<RawMessageRow>`
+                      INSERT INTO collie_thread_messages (
+                        seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                        to_target, body, request, decision, spec_revision, at
+                      ) VALUES (
+                        ${seq}, ${threadId}, ${0}, ${"notify"},
+                        ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
+                        ${to}, ${message}, ${ctx.request}, ${null}, ${null}, ${now}
+                      )
+                      RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                                to_target, body, request, decision, spec_revision, at
+                    `;
+                    const msg = toThreadMessage(inserted[0]!);
+                    yield* recordTaskRoomEvent(task, "thread_message", threadId, msg.seq, now);
+                    yield* sql`
+                      INSERT INTO collie_threads (
+                        id, task, project, subject, status, delivery_state, owner,
+                        owner_rung, owner_agent, reminded_turn, decision, grant_kind,
+                        requester_origin, requester_name, requester_run, requester_agent,
+                        waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                        created_at, updated_at
+                      ) VALUES (
+                        ${threadId}, ${task}, ${project}, ${subject}, ${"closed"}, ${"queued"},
+                        ${to}, ${rung}, ${null}, ${0}, ${null}, ${null},
+                        ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
+                        ${null}, ${null}, ${0}, ${0}, ${msg.seq}, ${now}, ${now}
+                      )
+                    `;
+                    const thread = (yield* readThread(threadId))!;
+                    return {
+                      _tag: "ok" as const,
+                      duplicate: false,
+                      opened: true,
+                      thread,
+                      message: msg,
+                    };
+                  }
+
+                  const existing = yield* readThread(suppliedThread);
+                  if (existing === null) {
+                    return { _tag: "not_found" as const, thread: suppliedThread };
+                  }
+                  const prior = yield* sql<RawMessageRow>`
+                    SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                           to_target, body, request, decision, spec_revision, at
+                    FROM collie_thread_messages
+                    WHERE thread = ${suppliedThread} AND request = ${ctx.request}
+                    LIMIT 1
+                  `;
+                  if (prior[0] !== undefined) {
+                    const sameArgs =
+                      prior[0].kind === "notify" &&
+                      sameActor(prior[0], ctx.actor) &&
+                      prior[0].to_target === to &&
+                      prior[0].body === message;
+                    if (!sameArgs) {
+                      return {
+                        _tag: "conflict" as const,
+                        thread: suppliedThread,
+                        reason: `Request ${ctx.request} was already used on thread ${suppliedThread} with different arguments.`,
+                      };
+                    }
+                    return {
+                      _tag: "ok" as const,
+                      duplicate: true,
+                      opened: false,
+                      thread: existing,
+                      message: toThreadMessage(prior[0]),
+                    };
+                  }
+                  const seq = yield* nextSeq;
+                  const inserted = yield* sql<RawMessageRow>`
+                    INSERT INTO collie_thread_messages (
+                      seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                      to_target, body, request, decision, spec_revision, at
+                    ) VALUES (
+                      ${seq}, ${suppliedThread}, ${existing.turnCount}, ${"notify"},
+                      ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
+                      ${to}, ${message}, ${ctx.request}, ${null}, ${null}, ${now}
+                    )
+                    RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                              to_target, body, request, decision, spec_revision, at
+                  `;
+                  const msg = toThreadMessage(inserted[0]!);
+                  yield* recordTaskRoomEvent(
+                    existing.task,
+                    "thread_message",
+                    suppliedThread,
+                    msg.seq,
+                    now,
+                  );
+                  yield* sql`
+                    UPDATE collie_threads
+                    SET last_seq = ${msg.seq},
+                        updated_at = ${now}
+                    WHERE id = ${suppliedThread}
+                  `;
+                  const updated = (yield* readThread(suppliedThread))!;
+                  return {
+                    _tag: "ok" as const,
+                    duplicate: false,
+                    opened: false,
+                    thread: updated,
+                    message: msg,
+                  };
+                }),
+              )
+              .pipe(Effect.orDie);
+
+            if (recorded._tag === "not_found") {
+              return yield* new ThreadNotFound({ thread: recorded.thread });
+            }
+            if (recorded._tag === "conflict") {
+              return yield* new ThreadConflict({
+                thread: recorded.thread,
+                reason: recorded.reason,
+              });
+            }
+
+            const event: ThreadEvent = recorded.opened
+              ? { _tag: "Opened", thread: recorded.thread, message: recorded.message }
+              : { _tag: "Message", thread: recorded.thread, message: recorded.message };
+            if (!recorded.duplicate) {
+              yield* PubSub.publish(bus, event);
+              yield* Queue.offer(notifyQueue, {
+                target: to,
+                thread: recorded.thread.id,
+                seq: recorded.message.seq,
+                message,
+                request: ctx.request,
+                actor: ctx.actor,
+                task: recorded.thread.task,
+                project: recorded.thread.project,
+              });
+            }
+
+            const res: NotifyResult = {
+              status: "notified",
+              thread: recorded.thread.id,
+              seq: recorded.message.seq,
+              queued: !recorded.duplicate,
+            };
+            return res;
+          }),
+        );
+      });
+
+      const taskRoom = Effect.fn("Collaboration.taskRoom")(function* (input: TaskRoomInput) {
+        const task = Str.trim(input.task);
+        if (task === "") {
+          return yield* new ThreadInvalidInput({ reason: "`task` must not be empty." });
+        }
+        const lastSeq = input.lastSeq ?? 0;
+        const limit = Math.min(Math.max(1, input.limit ?? DEFAULT_TASK_ROOM_LIMIT), 500);
+        const rawEvents = yield* sql<{
+          readonly seq: number;
+          readonly task: string;
+          readonly kind: string;
+          readonly ref_id: string;
+          readonly ref_seq: number;
+          readonly at: string;
+        }>`
+          SELECT seq, task, kind, ref_id, ref_seq, at
+          FROM collie_task_room_events
+          WHERE task = ${task} AND seq > ${lastSeq}
+          ORDER BY seq ASC
+          LIMIT ${limit}
+        `.pipe(Effect.orDie);
+
+        if (rawEvents.length === 0) {
+          const empty: TaskRoomResult = { task, entries: [], lastSeq };
+          return empty;
+        }
+
+        const threadIds = Arr.dedupe(
+          Arr.filterMap(rawEvents, (e) =>
+            e.kind === "thread_message" ? Result.succeed(e.ref_id) : Result.failVoid,
+          ),
+        );
+        const messageSeqs = Arr.dedupe(
+          Arr.filterMap(rawEvents, (e) =>
+            e.kind === "thread_message" ? Result.succeed(e.ref_seq) : Result.failVoid,
+          ),
+        );
+        const postSeqs = Arr.dedupe(
+          Arr.filterMap(rawEvents, (e) =>
+            e.kind === "decision" || e.kind === "run_milestone"
+              ? Result.succeed(e.ref_seq)
+              : Result.failVoid,
+          ),
+        );
+        const specRevisions = Arr.dedupe(
+          Arr.filterMap(rawEvents, (e) =>
+            e.kind === "spec_revision" ? Result.succeed(e.ref_seq) : Result.failVoid,
+          ),
+        );
+
+        const threadMap = new Map<string, ThreadRecord>();
+        if (threadIds.length > 0) {
+          const rows = yield* sql<RawThreadRow>`
+            SELECT id, task, project, subject, status, delivery_state, owner,
+                   owner_rung, owner_agent, reminded_turn, decision, grant_kind,
+                   requester_origin, requester_name, requester_run, requester_agent,
+                   waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                   created_at, updated_at
+            FROM collie_threads
+            WHERE id IN ${sql.in(threadIds)}
+          `.pipe(Effect.orDie);
+          for (const row of rows) {
+            threadMap.set(row.id, toThreadRecord(row));
+          }
+        }
+
+        const messageMap = new Map<number, ThreadMessage>();
+        if (messageSeqs.length > 0) {
+          const rows = yield* sql<RawMessageRow>`
+            SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                   to_target, body, request, decision, spec_revision, at
+            FROM collie_thread_messages
+            WHERE seq IN ${sql.in(messageSeqs)}
+          `.pipe(Effect.orDie);
+          for (const row of rows) {
+            messageMap.set(row.seq, toThreadMessage(row));
+          }
+        }
+
+        const postMap = new Map<number, TaskPost>();
+        if (postSeqs.length > 0) {
+          const rows = yield* sql<{ readonly seq: number; readonly record: string }>`
+            SELECT seq, record
+            FROM collie_task_posts
+            WHERE task = ${task} AND seq IN ${sql.in(postSeqs)}
+          `.pipe(Effect.orDie);
+          for (const row of rows) {
+            const decoded = decodeTaskPost(row.record);
+            if (Option.isSome(decoded)) {
+              postMap.set(row.seq, decoded.value);
+            }
+          }
+        }
+
+        const specMap = new Map<number, TaskSpec>();
+        if (specRevisions.length > 0) {
+          const rows = yield* sql<{ readonly revision: number; readonly record: string }>`
+            SELECT revision, record
+            FROM collie_task_specs
+            WHERE task = ${task} AND revision IN ${sql.in(specRevisions)}
+          `.pipe(Effect.orDie);
+          for (const row of rows) {
+            const decoded = decodeTaskSpec(row.record);
+            if (Option.isSome(decoded)) {
+              specMap.set(row.revision, decoded.value);
+            }
+          }
+        }
+
+        const entries: Array<TaskRoomEntry> = [];
+        let maxSeq = lastSeq;
+        for (const event of rawEvents) {
+          if (event.seq > maxSeq) {
+            maxSeq = event.seq;
+          }
+          if (event.kind === "thread_message") {
+            const thread = threadMap.get(event.ref_id);
+            const message = messageMap.get(event.ref_seq);
+            if (thread !== undefined && message !== undefined) {
+              entries.push({
+                _tag: "ThreadMessage",
+                seq: event.seq,
+                task: event.task,
+                at: event.at,
+                thread,
+                message,
+              });
+            }
+          } else if (event.kind === "decision") {
+            const post = postMap.get(event.ref_seq);
+            if (post !== undefined && post.kind === "decision") {
+              entries.push({
+                _tag: "Decision",
+                seq: event.seq,
+                task: event.task,
+                at: event.at,
+                id: post.id,
+                text: post.text,
+                actor: { by: post.actor.by, kind: post.actor.kind },
+                about: [...post.about],
+                thread: post.source?.ref ?? null,
+              });
+            }
+          } else if (event.kind === "spec_revision") {
+            const spec = specMap.get(event.ref_seq);
+            if (spec !== undefined) {
+              entries.push({
+                _tag: "SpecRevision",
+                seq: event.seq,
+                task: event.task,
+                at: event.at,
+                revision: spec.revision,
+                actor: spec.actor,
+                rationale: spec.rationale,
+                ticketCount: spec.tickets.length,
+              });
+            }
+          } else if (event.kind === "run_milestone") {
+            const post = postMap.get(event.ref_seq);
+            if (post !== undefined && (post.kind === "run_started" || post.kind === "run_ended")) {
+              entries.push({
+                _tag: "RunMilestone",
+                seq: event.seq,
+                task: event.task,
+                at: event.at,
+                id: post.id,
+                kind: post.kind,
+                run: post.source?.run ?? null,
+                text: post.text,
+              });
+            }
+          }
+        }
+
+        const res: TaskRoomResult = { task, entries, lastSeq: maxSeq };
+        return res;
+      });
+
       const events = Stream.fromPubSub(bus);
 
-      return Collaboration.of({ ask, reply, escalate, threads, onAgentIdle, events });
+      return Collaboration.of({
+        ask,
+        reply,
+        escalate,
+        notify,
+        flushNotifications,
+        threads,
+        taskRoom,
+        onAgentIdle,
+        events,
+      });
     }),
   );

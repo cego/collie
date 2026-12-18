@@ -6,8 +6,12 @@ import {
   CollaborationError,
   EscalateInput,
   EscalateResult,
+  NotifyInput,
+  NotifyResult,
   ReplyInput,
   ReplyResult,
+  TaskRoomInput,
+  TaskRoomResult,
   ThreadsInput,
   ThreadsResult,
 } from "./collaboration-model";
@@ -2640,9 +2644,19 @@ export const FrontDoorRpcs = RpcGroup.make(
     success: EscalateResult,
     error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
   }),
+  Rpc.make("threadNotify", {
+    payload: { ...NotifyInput.fields, request: Schema.String },
+    success: NotifyResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
   Rpc.make("threadList", {
     payload: ThreadsInput.fields,
     success: ThreadsResult,
+    error: Schema.Union([HostRefused, CollaborationError]),
+  }),
+  Rpc.make("taskRoom", {
+    payload: TaskRoomInput.fields,
+    success: TaskRoomResult,
     error: Schema.Union([HostRefused, CollaborationError]),
   }),
   Rpc.make("focus", {

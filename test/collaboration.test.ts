@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
+import * as Str from "effect/String";
 import { Deferred, Duration, Effect, Fiber, Layer, Queue, Stream } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { runRecordsLayer } from "../src/run-records";
 import { storeLayer } from "../src/store";
+import { TaskContext, appendEvent, editSpec, taskContextLayer } from "../src/task-context";
 import {
   DeliveryPhase,
   MAX_THREAD_HOPS,
@@ -1424,6 +1427,537 @@ test("stale expectedTurn or expectedDecision cannot settle a later turn", () =>
         const listed = yield* collab.threads({ thread: turn1.thread });
         expect(listed.threads[0]!.thread.status).toBe("waiting");
         expect(listed.threads[0]!.thread.turnCount).toBe(2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("reply with decision atomically records a durable Task Decision and links it on the Thread message", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const base = Layer.mergeAll(runRecordsLayer, taskContextLayer).pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provide(Reactivity.layer),
+      );
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+            });
+            return { delivered: true, resolvedTarget: opts.target };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(Layer.provideMerge(base));
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const taskContext = yield* TaskContext;
+
+        const opened = yield* collab.ask(
+          {
+            to: "run:run-pm",
+            question: "Should we use ROWID tables for events?",
+            task: "task-dec-1",
+            waitSeconds: 0,
+          },
+          {
+            request: "dec-ask-1",
+            actor: { origin: "agent", name: "builder", run: "run-b", agent: "builder" },
+          },
+        );
+
+        const replied = yield* collab.reply(
+          {
+            thread: opened.thread,
+            answer: "Yes, use standard ROWID tables.",
+            decision: "Use standard ROWID tables for all multi-KB event tables.",
+          },
+          {
+            request: "dec-reply-1",
+            actor: { origin: "agent", name: "pm", run: "run-pm", agent: "pm" },
+          },
+        );
+        expect(replied.decision).toBeString();
+        expect(Str.startsWith("post-")(replied.decision!)).toBe(true);
+
+        const posts = yield* taskContext.posts("task-dec-1", 50, null);
+        expect(posts).toHaveLength(1);
+        expect(posts[0]!.id).toBe(replied.decision!);
+        expect(posts[0]!.kind).toBe("decision");
+        expect(posts[0]!.text).toBe("Use standard ROWID tables for all multi-KB event tables.");
+        expect(posts[0]!.source?.ref).toBe(opened.thread);
+
+        const listed = yield* collab.threads({ thread: opened.thread });
+        const replyMsg = listed.threads[0]!.messages[1]!;
+        expect(replyMsg.kind).toBe("reply");
+        expect(replyMsg.decision).toBe(replied.decision!);
+
+        const retry = yield* collab.reply(
+          {
+            thread: opened.thread,
+            answer: "Yes, use standard ROWID tables.",
+            decision: "Use standard ROWID tables for all multi-KB event tables.",
+          },
+          {
+            request: "dec-reply-1",
+            actor: { origin: "agent", name: "pm", run: "run-pm", agent: "pm" },
+          },
+        );
+        expect(retry.decision).toBe(replied.decision);
+        expect((yield* taskContext.posts("task-dec-1", 50, null)).length).toBe(1);
+
+        const conflict = yield* collab
+          .reply(
+            {
+              thread: opened.thread,
+              answer: "Second conflicting reply",
+              decision: "Should never be committed",
+            },
+            {
+              request: "dec-reply-conflict",
+              actor: { origin: "agent", name: "pm", run: "run-pm", agent: "pm" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(conflict._tag).toBe("ThreadConflict");
+        expect((yield* taskContext.posts("task-dec-1", 50, null)).length).toBe(1);
+
+        const noTask = yield* collab.ask(
+          { to: "run:run-pm", question: "No task thread", waitSeconds: 0 },
+          {
+            request: "dec-ask-notask",
+            actor: { origin: "agent", name: "builder", run: "run-b", agent: "builder" },
+          },
+        );
+        const refused = yield* collab
+          .reply(
+            {
+              thread: noTask.thread,
+              answer: "Trying decision without task",
+              decision: "Impossible without task",
+            },
+            {
+              request: "dec-reply-notask",
+              actor: { origin: "agent", name: "pm", run: "run-pm", agent: "pm" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(refused._tag).toBe("ThreadInvalidInput");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("reply with spec_revision persists revision, embeds compareSpecs diff, and syncs upcoming tickets", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const synced: Array<{ readonly task: string; readonly revision: number }> = [];
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const base = Layer.mergeAll(runRecordsLayer, taskContextLayer).pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provide(Reactivity.layer),
+      );
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+            });
+            return { delivered: true, resolvedTarget: opts.target };
+          }),
+      };
+      const layer = collaborationLayer(deliverer, {
+        syncTaskSpec: (task, spec) =>
+          Effect.sync(() => {
+            synced.push({ task, revision: spec.revision });
+          }),
+      }).pipe(Layer.provideMerge(base));
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const taskContext = yield* TaskContext;
+
+        const specV1 = Arr.join(
+          [
+            "# Feature Plan",
+            "",
+            "## Objective",
+            "Build widgets.",
+            "",
+            "## Tickets",
+            "",
+            "### 01: Core widget",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Build core widget",
+            "",
+            "### 02: Widget API",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Expose GET /widgets",
+            "",
+            "### 03: Legacy XML export",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Export XML",
+          ],
+          "\n",
+        );
+
+        const seeded = yield* editSpec({
+          task: "task-spec-1",
+          text: specV1,
+          actor: "planner",
+          expected: 0,
+        });
+        expect(seeded.applied).toBe(true);
+
+        const opened = yield* collab.ask(
+          {
+            to: "run:run-pm",
+            question: "Should we drop XML export and add CSV?",
+            task: "task-spec-1",
+            waitSeconds: 0,
+          },
+          {
+            request: "spec-ask-1",
+            actor: { origin: "agent", name: "builder", run: "run-b", agent: "builder" },
+          },
+        );
+
+        const specV2 = Arr.join(
+          [
+            "# Feature Plan",
+            "",
+            "## Objective",
+            "Build widgets with CSV export.",
+            "",
+            "## Tickets",
+            "",
+            "### 01: Core widget",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Build core widget (amended)",
+            "",
+            "### 02: Widget API",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Expose GET /widgets with pagination",
+            "",
+            "### 04: CSV export",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Export CSV",
+          ],
+          "\n",
+        );
+
+        const replied = yield* collab.reply(
+          {
+            thread: opened.thread,
+            answer: "Yes, drop XML and add CSV export.",
+            spec_revision: {
+              text: specV2,
+              expected: 1,
+              rationale: "Drop XML in favor of CSV and paginate API",
+            },
+          },
+          {
+            request: "spec-reply-1",
+            actor: { origin: "agent", name: "pm", run: "run-pm", agent: "pm" },
+          },
+        );
+
+        expect(replied.specRevision).toBe(2);
+        expect(replied.specDiff?.from).toBe(1);
+        expect(replied.specDiff?.to).toBe(2);
+        expect(replied.specDiff?.addedTickets).toEqual(["04"]);
+        expect(replied.specDiff?.removedTickets).toEqual(["03"]);
+        expect(replied.specDiff?.changedTickets).toContain("02");
+
+        const revisions = yield* taskContext.revisions("task-spec-1");
+        expect(revisions).toHaveLength(2);
+        expect(revisions[1]!.revision).toBe(2);
+        expect(revisions[1]!.rationale).toBe("Drop XML in favor of CSV and paginate API");
+
+        const wakeDelivery = Option.getOrUndefined(
+          Arr.findFirst(deliveries, (d) => Str.includes("spec-reply-1:wake:")(d.request)),
+        );
+        expect(wakeDelivery).toBeDefined();
+        expect(wakeDelivery!.text).toContain("Spec amended r1 -> r2");
+        expect(wakeDelivery!.text).toContain("04");
+        expect(wakeDelivery!.text).toContain("03");
+
+        const listed = yield* collab.threads({ thread: opened.thread });
+        expect(listed.threads[0]!.messages[1]!.specRevision).toBe(2);
+        expect(listed.threads[0]!.messages[1]!.body).toContain("Spec amended r1 -> r2");
+
+        expect(synced).toEqual([{ task: "task-spec-1", revision: 2 }]);
+
+        const turn2 = yield* collab.ask(
+          {
+            thread: opened.thread,
+            to: "run:run-pm",
+            question: "Another change?",
+            task: "task-spec-1",
+            waitSeconds: 0,
+          },
+          {
+            request: "spec-ask-2",
+            actor: { origin: "agent", name: "builder", run: "run-b", agent: "builder" },
+          },
+        );
+        const stale = yield* collab
+          .reply(
+            {
+              thread: turn2.thread,
+              answer: "Stale edit",
+              spec_revision: { text: specV2, expected: 1 },
+            },
+            {
+              request: "spec-reply-stale",
+              actor: { origin: "agent", name: "pm", run: "run-pm", agent: "pm" },
+            },
+          )
+          .pipe(Effect.flip);
+        expect(stale._tag).toBe("ThreadConflict");
+        expect((yield* taskContext.revisions("task-spec-1")).length).toBe(2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("notify appends non-blocking notification, preserves open Thread state, and warm-batches on an Effect Queue without cold wake", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery & { readonly warmOnly?: boolean }> = [];
+      let targetWarm = true;
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const base = Layer.mergeAll(runRecordsLayer, taskContextLayer).pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provide(Reactivity.layer),
+      );
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+              warmOnly: opts.warmOnly,
+            });
+            return {
+              delivered: targetWarm,
+              resolvedTarget: opts.target,
+              ...(!targetWarm && { why: "target sleeping" }),
+            };
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(Layer.provideMerge(base));
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+
+        const opened = yield* collab.ask(
+          { to: "run:run-2", question: "Open question", task: "task-n1", waitSeconds: 0 },
+          {
+            request: "notify-open-ask",
+            actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" },
+          },
+        );
+        expect(opened.status).toBe("waiting");
+
+        const n1 = yield* collab.notify(
+          {
+            to: "run:run-2",
+            message: "First FYI note",
+            thread: opened.thread,
+            task: "task-n1",
+          },
+          {
+            request: "notify-req-1",
+            actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" },
+          },
+        );
+        const n2 = yield* collab.notify(
+          {
+            to: "run:run-2",
+            message: "Second FYI note",
+            thread: opened.thread,
+            task: "task-n1",
+          },
+          {
+            request: "notify-req-2",
+            actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" },
+          },
+        );
+        expect(n1.status).toBe("notified");
+        expect(n1.queued).toBe(true);
+        expect(n2.status).toBe("notified");
+        expect(n2.thread).toBe(opened.thread);
+
+        yield* collab.flushNotifications;
+
+        const warmBatches = Arr.filter(deliveries, (d) => d.warmOnly === true);
+        expect(warmBatches.length).toBeGreaterThanOrEqual(1);
+        const combinedText = Arr.join(
+          Arr.map(warmBatches, (d) => d.text),
+          "\n",
+        );
+        expect(combinedText).toContain("First FYI note");
+        expect(combinedText).toContain("Second FYI note");
+
+        const afterOpen = yield* collab.threads({ thread: opened.thread });
+        expect(afterOpen.threads[0]!.thread.status).toBe("waiting");
+        expect(afterOpen.threads[0]!.thread.turnCount).toBe(1);
+        expect(afterOpen.threads[0]!.thread.waitingRun).toBe("run-1");
+        expect(Arr.map(afterOpen.threads[0]!.messages, (m) => m.kind)).toEqual([
+          "ask",
+          "notify",
+          "notify",
+        ]);
+
+        const retry = yield* collab.notify(
+          {
+            to: "run:run-2",
+            message: "First FYI note",
+            thread: opened.thread,
+            task: "task-n1",
+          },
+          {
+            request: "notify-req-1",
+            actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" },
+          },
+        );
+        expect(retry.seq).toBe(n1.seq);
+        expect(retry.queued).toBe(false);
+
+        targetWarm = false;
+        const sleeping = yield* collab.notify(
+          { to: "pm", message: "FYI while PM sleeps", task: "task-n1" },
+          {
+            request: "notify-sleep-1",
+            actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" },
+          },
+        );
+        expect(sleeping.status).toBe("notified");
+        expect(sleeping.queued).toBe(true);
+        yield* collab.flushNotifications;
+
+        const sleepThread = yield* collab.threads({ thread: sleeping.thread });
+        expect(sleepThread.threads[0]!.thread.status).toBe("closed");
+        expect(sleepThread.threads[0]!.messages[0]!.kind).toBe("notify");
+        expect(sleepThread.threads[0]!.messages[0]!.body).toBe("FYI while PM sleeps");
+        const pmAttempt = Option.getOrUndefined(
+          Arr.findFirst(deliveries, (d) => d.target === "pm"),
+        );
+        expect(pmAttempt?.warmOnly).toBe(true);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("taskRoom merges incremental seq > lastSeq deltas across Threads, Decisions, Spec revisions, and Run milestones", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const base = Layer.mergeAll(runRecordsLayer, taskContextLayer).pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provide(Reactivity.layer),
+      );
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) => Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(Layer.provideMerge(base));
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const task = "task-room-1";
+
+        yield* appendEvent({
+          task,
+          id: "run:run-impl-1",
+          kind: "run_started",
+          text: "Run run-impl-1 started",
+          source: { kind: "run", run: "run-impl-1" },
+        });
+        yield* editSpec({
+          task,
+          text: "# Plan\n\n## Tickets\n\n### 01: Init\n**Repo:** .\n**Domain:** backend\n- [ ] Init",
+          actor: "planner",
+          expected: 0,
+        });
+        const asked = yield* collab.ask(
+          { to: "run:run-pm", question: "Confirm retry policy?", task, waitSeconds: 0 },
+          {
+            request: "tr-ask-1",
+            actor: { origin: "agent", name: "builder", run: "run-impl-1", agent: "builder" },
+          },
+        );
+
+        const page1 = yield* collab.taskRoom({ task, lastSeq: 0 });
+        expect(Arr.map(page1.entries, (e) => e._tag)).toEqual([
+          "RunMilestone",
+          "SpecRevision",
+          "ThreadMessage",
+        ]);
+        expect(page1.lastSeq).toBeGreaterThan(0);
+        const seqs1 = Arr.map(page1.entries, (e) => e.seq);
+        expect(seqs1).toEqual([...seqs1].sort((a, b) => a - b));
+
+        yield* collab.reply(
+          {
+            thread: asked.thread,
+            answer: "Use exponential backoff.",
+            decision: "Retry transient errors with exponential backoff.",
+            spec_revision: {
+              text: "# Plan\n\n## Tickets\n\n### 01: Init\n**Repo:** .\n**Domain:** backend\n- [ ] Init with backoff",
+              expected: 1,
+              rationale: "Add retry policy",
+            },
+          },
+          {
+            request: "tr-reply-1",
+            actor: { origin: "agent", name: "pm", run: "run-pm", agent: "pm" },
+          },
+        );
+        yield* collab.notify(
+          { to: "run:run-impl-1", message: "Heads up: spec r2 live", task },
+          {
+            request: "tr-notify-1",
+            actor: { origin: "agent", name: "pm", run: "run-pm", agent: "pm" },
+          },
+        );
+        yield* appendEvent({
+          task,
+          id: "run-end:run-impl-1",
+          kind: "run_ended",
+          text: "Run run-impl-1 finished",
+          source: { kind: "run", run: "run-impl-1" },
+        });
+
+        const page2 = yield* collab.taskRoom({ task, lastSeq: page1.lastSeq });
+        const tags2 = Arr.map(page2.entries, (e) => e._tag);
+        expect(tags2).toContain("SpecRevision");
+        expect(tags2).toContain("Decision");
+        expect(tags2).toContain("ThreadMessage");
+        expect(tags2).toContain("RunMilestone");
+        for (const entry of page2.entries) {
+          expect(entry.seq).toBeGreaterThan(page1.lastSeq);
+        }
+        const seqs2 = Arr.map(page2.entries, (e) => e.seq);
+        expect(seqs2).toEqual([...seqs2].sort((a, b) => a - b));
+
+        const page3 = yield* collab.taskRoom({ task, lastSeq: page2.lastSeq });
+        expect(page3.entries).toHaveLength(0);
+        expect(page3.lastSeq).toBe(page2.lastSeq);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));

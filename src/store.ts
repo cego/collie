@@ -2039,6 +2039,23 @@ export const migrations = (imports: {
       WHERE owner_agent IS NOT NULL
     `;
   }),
+  "70_collaboration_task_room": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_task_room_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        task TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ref_id TEXT NOT NULL,
+        ref_seq INTEGER NOT NULL,
+        at TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_task_room_events_task_seq
+      ON collie_task_room_events (task, seq)
+    `;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>

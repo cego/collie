@@ -4,10 +4,17 @@ import * as Order from "effect/Order";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Clock, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
+import { Clock, Effect, Fiber, FileSystem, Layer, Path, Schema } from "effect";
 import { Agents, agentsLayer } from "../src/agents";
 import type { AgentHost, Launched } from "../src/agents";
-import { AskResult, EscalateResult, ReplyResult, ThreadsResult } from "../src/collaboration-model";
+import { writeCheckpoint } from "../src/cards";
+import {
+  AskResult,
+  EscalateResult,
+  NotifyResult,
+  ReplyResult,
+  ThreadsResult,
+} from "../src/collaboration-model";
 import { Collaboration, collaborationLayer, waitingOnThreadOf } from "../src/collaboration";
 import { foundationLayer } from "../src/engine";
 import type { PluginEnv } from "../src/env";
@@ -21,7 +28,7 @@ import { fastForward, runEffect } from "./support/effect";
 import type { FakeHc } from "./support/fake-hc";
 import { forgeHttpOnPath } from "./support/forge";
 import { until } from "./support/host";
-import { hostRecords, registeredAt } from "./support/records";
+import { hostRecords, recordsAt, registeredAt } from "./support/records";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 
@@ -37,12 +44,14 @@ const decodeStarted = Schema.decodeUnknownEffect(Started);
 const decodeAsk = Schema.decodeUnknownEffect(AskResult);
 const decodeReply = Schema.decodeUnknownEffect(ReplyResult);
 const decodeEscalate = Schema.decodeUnknownEffect(EscalateResult);
+const decodeNotify = Schema.decodeUnknownEffect(NotifyResult);
 const decodeThreads = Schema.decodeUnknownEffect(ThreadsResult);
 const decodeToolCall = Schema.decodeUnknownEffect(ToolCallData);
 const decodeToolInputSchema = Schema.decodeUnknownEffect(ToolInputSchema);
 const decodeAskJson = Schema.decodeUnknownEffect(Schema.fromJsonString(AskResult));
 const decodeReplyJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ReplyResult));
 const decodeEscalateJson = Schema.decodeUnknownEffect(Schema.fromJsonString(EscalateResult));
+const decodeNotifyJson = Schema.decodeUnknownEffect(Schema.fromJsonString(NotifyResult));
 const decodeThreadsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(ThreadsResult));
 
 const HOURS_MINUTES = new Intl.DateTimeFormat("en-GB", {
@@ -103,11 +112,11 @@ const startLiveAgent = Effect.fn("CollabHostTest.startLiveAgent")(function* (
   return { runId, agent: entry!.agent };
 });
 
-test("collie_ask, collie_reply, collie_escalate, and collie_threads expose static MCP schemas and role allowlists", () =>
+test("collie_ask, collie_reply, collie_escalate, collie_notify, and collie_threads expose static MCP schemas and role allowlists", () =>
   runEffect(
     Effect.gen(function* () {
       const expected: Record<
-        "collie_ask" | "collie_reply" | "collie_escalate" | "collie_threads",
+        "collie_ask" | "collie_reply" | "collie_escalate" | "collie_notify" | "collie_threads",
         {
           readonly required?: ReadonlyArray<string>;
           readonly properties: ReadonlyArray<string>;
@@ -129,11 +138,15 @@ test("collie_ask, collie_reply, collie_escalate, and collie_threads expose stati
         },
         collie_reply: {
           required: ["thread", "answer"],
-          properties: ["thread", "answer", "request_id"],
+          properties: ["thread", "answer", "decision", "spec_revision", "request_id"],
         },
         collie_escalate: {
           required: ["thread", "to", "reason"],
           properties: ["thread", "to", "reason", "request_id"],
+        },
+        collie_notify: {
+          required: ["to", "message"],
+          properties: ["to", "message", "thread", "subject", "task", "project", "request_id"],
         },
         collie_threads: {
           properties: ["thread", "task", "project", "run", "status", "lastSeq", "limit"],
@@ -143,6 +156,7 @@ test("collie_ask, collie_reply, collie_escalate, and collie_threads expose stati
         "collie_ask",
         "collie_reply",
         "collie_escalate",
+        "collie_notify",
         "collie_threads",
       ] as const) {
         const found = Option.getOrUndefined(Arr.findFirst(TOOLS, (t) => t.name === name));
@@ -1168,6 +1182,266 @@ test("locked human-only grant rejects non-TTY cli reply and stale turn-1 Decisio
           request: "stale-t2-peer-reply",
         });
         expect(t2Reply.status).toBe("answered");
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("live host proves atomic Decision, live Spec diff + upcoming-ticket re-sync, non-blocking collie_notify, and Task Room deltas", () =>
+  proves(
+    "collie-collab-slice3-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Slice 3 Project" }, "s3-proj"))
+            ?.project ?? "";
+        const task =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Slice 3 Task", project },
+            "s3-task",
+          ))?.task ?? "";
+        const builder = yield* startLiveAgentInTask(world, core, "builder", task);
+        const advisor = yield* startLiveAgentInTask(world, core, "advisor", task);
+        core.reportedOnly([builder.agent, advisor.agent]);
+        yield* core.report(builder.agent, "idle");
+        yield* core.report(advisor.agent, "idle");
+
+        const planDir = path.join(world.state, "runs", builder.runId, "plan");
+        const issuesDir = path.join(planDir, "issues");
+        yield* fs.makeDirectory(issuesDir, { recursive: true });
+        const specV1 = Arr.join(
+          [
+            "# Slice 3 Plan",
+            "",
+            "## Objective",
+            "Ship widgets.",
+            "",
+            "## Tickets",
+            "",
+            "### 01: Core widget",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Build core widget",
+            "",
+            "### 02: Widget API",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Expose GET /widgets",
+            "",
+            "### 03: Legacy XML",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Export XML",
+          ],
+          "\n",
+        );
+        const ticket01Original = "# 01: Core widget\n\nORIGINAL STARTED CONTENT\n";
+        yield* fs.writeFileString(path.join(planDir, "SPEC.md"), specV1);
+        yield* fs.writeFileString(path.join(issuesDir, "01-core-widget.md"), ticket01Original);
+        yield* fs.writeFileString(
+          path.join(issuesDir, "02-widget-api.md"),
+          "# 02: Widget API\n\nOld API\n",
+        );
+        yield* fs.writeFileString(
+          path.join(issuesDir, "03-legacy-xml.md"),
+          "# 03: Legacy XML\n\nOld XML\n",
+        );
+        yield* writeCheckpoint(path.join(world.state, "runs", builder.runId), {
+          ticket: "01-core-widget.md",
+          status: "started",
+          claims: [],
+          at: "2026-12-18T17:00:00.000Z",
+        }).pipe(Effect.provide(recordsAt(world.state)));
+
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.declare({ frontDoor: "cli-tty" });
+
+        const seedAsk = yield* collie(world, [
+          "ask",
+          `run:${advisor.runId}`,
+          "Confirm initial plan?",
+          "--task",
+          task,
+          "--wait-seconds",
+          "0",
+          "--request-id",
+          "s3-ask-0",
+        ]);
+        expect(seedAsk.envelope.ok).toBe(true);
+        const seedAskData = yield* decodeAsk(seedAsk.envelope.data).pipe(Effect.orDie);
+        const seeded = yield* door.threadReply({
+          thread: seedAskData.thread,
+          answer: "Initial spec approved.",
+          spec_revision: {
+            text: specV1,
+            expected: 0,
+            rationale: "Initial plan",
+          },
+          request: "s3-seed-spec",
+        });
+        expect(seeded.specRevision).toBe(1);
+
+        const asked = yield* collie(
+          world,
+          [
+            "ask",
+            `run:${advisor.runId}`,
+            "Should we swap XML for CSV?",
+            "--task",
+            task,
+            "--wait-seconds",
+            "0",
+            "--request-id",
+            "s3-ask-1",
+          ],
+          { COLLIE_RUN: builder.runId, COLLIE_AGENT: builder.agent },
+        );
+        expect(asked.envelope.ok).toBe(true);
+        const askData = yield* decodeAsk(asked.envelope.data).pipe(Effect.orDie);
+
+        const specV2 = Arr.join(
+          [
+            "# Slice 3 Plan",
+            "",
+            "## Objective",
+            "Ship widgets with CSV.",
+            "",
+            "## Tickets",
+            "",
+            "### 01: Core widget",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Build core widget (must not overwrite started file)",
+            "",
+            "### 02: Widget API",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Expose GET /widgets with cursor pagination",
+            "",
+            "### 04: CSV export",
+            "**Repo:** .",
+            "**Domain:** backend",
+            "- [ ] Export CSV",
+          ],
+          "\n",
+        );
+
+        const replied = yield* door.threadReply({
+          thread: askData.thread,
+          answer: "Yes, drop XML and add CSV export.",
+          decision: "Use CSV export instead of XML.",
+          spec_revision: {
+            text: specV2,
+            expected: 1,
+            rationale: "Replace XML with CSV and paginate API",
+          },
+          request: "s3-reply-1",
+        });
+        expect(replied.decision).toBeString();
+        expect(replied.specRevision).toBe(2);
+        expect(replied.specDiff?.addedTickets).toEqual(["04"]);
+        expect(replied.specDiff?.removedTickets).toEqual(["03"]);
+        expect(replied.specDiff?.changedTickets).toContain("02");
+
+        const builderSent = yield* until(
+          () => sendsTo(core, builder.agent),
+          (lines) =>
+            Arr.some(
+              lines,
+              (line) =>
+                Str.includes("Spec amended r1 -> r2")(line) ||
+                Str.includes("Their message is in ")(line),
+            ),
+        );
+        const deliveryLine = Option.getOrUndefined(
+          Arr.findLast(
+            builderSent,
+            (line) =>
+              Str.includes("Spec amended r1 -> r2")(line) ||
+              Str.includes("Their message is in ")(line),
+          ),
+        )!;
+        const fileMatch = /Their message is in (\S+)\. Read it whole/.exec(deliveryLine);
+        const deliveredReplyText =
+          fileMatch?.[1] === undefined ? deliveryLine : yield* fs.readFileString(fileMatch[1]);
+        expect(deliveredReplyText).toContain("Spec amended r1 -> r2");
+        expect(deliveredReplyText).toContain("04");
+        expect(deliveredReplyText).toContain("03");
+
+        expect(yield* fs.readFileString(path.join(issuesDir, "01-core-widget.md"))).toBe(
+          ticket01Original,
+        );
+        expect(yield* fs.readFileString(path.join(issuesDir, "02-widget-api.md"))).toContain(
+          "cursor pagination",
+        );
+        expect(yield* fs.exists(path.join(issuesDir, "03-legacy-xml.md"))).toBe(false);
+        expect(yield* fs.exists(path.join(issuesDir, "04-csv-export.md"))).toBe(true);
+
+        const cliNotified = yield* collie(world, [
+          "notify",
+          `run:${advisor.runId}`,
+          "CLI warm FYI",
+          "--task",
+          task,
+          "--thread",
+          askData.thread,
+          "--request-id",
+          "s3-notify-cli",
+        ]);
+        expect(cliNotified.envelope.ok).toBe(true);
+        const notifyData = yield* decodeNotify(cliNotified.envelope.data).pipe(Effect.orDie);
+        expect(notifyData.status).toBe("notified");
+        expect(notifyData.queued).toBe(true);
+
+        const mcpNotified = yield* collie(world, [
+          "tools",
+          "call",
+          "collie_notify",
+          "--input",
+          stringifyJson({
+            to: "pm",
+            message: "MCP FYI while PM sleeps",
+            task,
+            request_id: "s3-notify-mcp-pm",
+          }),
+        ]);
+        expect(mcpNotified.envelope.ok).toBe(true);
+        const mcpNotifyCall = yield* decodeToolCall(mcpNotified.envelope.data).pipe(Effect.orDie);
+        const mcpNotifyData = yield* decodeNotifyJson(mcpNotifyCall.text).pipe(Effect.orDie);
+        expect(mcpNotifyData.status).toBe("notified");
+
+        yield* until(
+          () => sendsTo(core, advisor.agent),
+          (lines) => Arr.some(lines, (line) => Str.includes("CLI warm FYI")(line)),
+        );
+
+        const pmSent = yield* sendsTo(core, `collie-manager-${project}`);
+        expect(pmSent).toHaveLength(0);
+
+        const room1 = yield* door.taskRoom({ task, lastSeq: 0 });
+        const tags = Arr.map(room1.entries, (e) => e._tag);
+        expect(tags).toContain("RunMilestone");
+        expect(tags).toContain("SpecRevision");
+        expect(tags).toContain("Decision");
+        expect(tags).toContain("ThreadMessage");
+        const seqs = Arr.map(room1.entries, (e) => e.seq);
+        expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+
+        const tailNotify = yield* door.threadNotify({
+          to: `run:${advisor.runId}`,
+          message: "Delta tail check",
+          task,
+          request: "s3-notify-delta",
+        });
+        expect(tailNotify.status).toBe("notified");
+
+        const room2 = yield* door.taskRoom({ task, lastSeq: room1.lastSeq });
+        expect(room2.entries).toHaveLength(1);
+        expect(room2.entries[0]!._tag).toBe("ThreadMessage");
+        expect(room2.entries[0]!.seq).toBeGreaterThan(room1.lastSeq);
       }),
     ["attended.workflow.ts"],
   ));
