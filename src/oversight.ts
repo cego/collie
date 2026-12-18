@@ -429,7 +429,7 @@ export interface Correcting {
     readonly harness: string;
     readonly terminalId?: string | undefined;
     readonly backend?: "core" | undefined;
-    readonly interactive?: boolean | undefined;
+    readonly unattributedTurn?: number | undefined;
   };
   readonly send: (correction: {
     readonly text: string;
@@ -455,24 +455,26 @@ const noticeOverride = Effect.fn("Oversight.noticeOverride")(function* (
   if (to.terminalId === undefined) {
     return;
   }
-  if (to.interactive === true) {
-    const existing = yield* readLedger(to.terminalId);
-    if (!overrideActive(existing)) {
+  const records = yield* RunRecords;
+  const run = runOfDir(at.runDir);
+  if (to.unattributedTurn !== undefined) {
+    const countedTurn = `steering/core-turns.${to.agent}`;
+    const beforeTurn = Number((yield* records.fact(run, countedTurn)) ?? "0");
+    if (to.unattributedTurn > beforeTurn) {
+      yield* records.put(run, countedTurn, String(to.unattributedTurn));
       yield* appendLine({
         kind: "manual_override",
         at: yield* nowIso,
         incarnation: to.terminalId,
-        by: "interactive_attachment",
+        by: "core:external_turn",
       }).pipe(Effect.ignore({ log: "Unhandled" }));
-      yield* said(at, `${to.agent}: manual_override — interactive attachment detected`);
+      yield* said(at, `${to.agent}: manual_override — someone typed into its core pane`);
     }
     return;
   }
-  const records = yield* RunRecords;
   const seen = yield* externalSubmissions(yield* controlDir(at.stateDir, to.agent)).pipe(
     Effect.orElseSucceed(() => 0),
   );
-  const run = runOfDir(at.runDir);
   const counted = `steering/externals.${to.agent}`;
   const before = Number((yield* records.fact(run, counted)) ?? "0");
   if (seen <= before) {
@@ -507,7 +509,7 @@ const correctDrift = Effect.fn("Oversight.correctDrift")(function* (
   const sentSoFar = correctionsSent(deliveries);
   const capabilities = capabilitiesOf(to.agent.harness);
   const decided = decideCorrections(intent, open, {
-    overridden: overrideActive(lines) || to.agent.interactive === true,
+    overridden: overrideActive(lines),
     attributable: boundaryAttributable(to.agent),
     held: at.held,
     sent: sentSoFar,

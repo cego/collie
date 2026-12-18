@@ -272,15 +272,21 @@ that turn ends — `submitted` with the note `unobserved`, exactly what the Disp
 records — so `now` is not something pi has been shown to do. Codex and opencode took the
 text but their own sandboxes and permission prompts stood between them and the ack file
 in the probe; a blocked agent is one herdr refuses to prompt at all, and that refusal is
-what the ledger shows (`deferred`, then `failed`, with the code `agent_blocked`). Attribution on Claude is
-unproven, and on Claude a correction still needs `exclusive_steering`. Its `UserPromptSubmit`
-hook used to record turns Claude injects itself, such as a task notification, as external,
-so oversight could read one as a manual override; it now records them as `harness`. The
-probe decides attribution from the hook's own record: its delivery is recorded as `collie`,
-and the agent's count of external submissions rises by exactly one while the line is typed.
-The hook runs from the installed binary, so the row can only be recorded against a release
-with that fix installed, and it is an operator who has to record it.
-`boundary` deliveries need none of this and work on every harness.
+what the ledger shows (`deferred`, then `failed`, with the code `agent_blocked`). The
+recorded live-probe `attribution` row on Claude and Antigravity is still `unproven` (their
+filtered `UserPromptSubmit` / `PreInvocation` hooks make them eligible for default
+**boundary** Drift Corrections without `exclusive_steering`, while non-core incarnations of
+harnesses without filtered hooks still need `exclusive_steering`). On `herdr-core`
+incarnations, focusing a pane interactively records `manual_override` immediately, and
+unattributed turns on non-hook harnesses (`codex`, `opencode`, `pi`) trigger
+`manual_override` as well. Claude's `UserPromptSubmit` hook used to record turns Claude
+injects itself, such as a task notification, as external, so oversight could read one as a
+manual override; it now records them as `harness`. The probe decides attribution from the
+hook's own record: its delivery is recorded as `collie`, and the agent's count of external
+submissions rises by exactly one while the line is typed. The hook runs from the installed
+binary, so the row can only be recorded against a release with that fix installed, and it is
+an operator who has to record it. `boundary` deliveries need none of the live-probe rows and
+work on every harness.
 
 The evaluator has been run against the installed `claude` 2.1.268, ten calls and one
 isolation call: every answer decoded against the schema it was given, and the isolation

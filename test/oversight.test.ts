@@ -1010,21 +1010,41 @@ test("human input or interactive attachment triggers Manual override and suppres
       expect(overrideActive(ledger)).toBe(true);
       expect(deliveries).toEqual([]);
 
-      const sent: Array<string> = [];
-      const attached: Correcting = {
-        agent: {
-          agent: "r2-build",
-          harness: "claude",
-          terminalId: "term-attached",
-          backend: "core",
-          interactive: true,
-        },
-        send: (correction) => Effect.sync(() => sent.push(correction.text)).pipe(Effect.as(true)),
-      };
-      const done = yield* checkDrift(watchedAt("r2"), "build-1", "none", null, attached);
-      expect(done).toEqual({ sent: [], escalated: [] });
-      expect(sent).toEqual([]);
-      expect(overrideActive(yield* readLedger("term-attached"))).toBe(true);
+      const core = yield* rig.startCore();
+      const codexTerminalId = yield* rig.addAgent("r2-build", dir, { run: "r2" });
+      yield* core.turnEnds("r2-build");
+      const codex = yield* session(
+        Effect.gen(function* () {
+          yield* registerAgent(scopeFor(dir), {
+            role: "implementer",
+            agent: "r2-build",
+            paneId: codexTerminalId,
+            workspaceId: null,
+            runId: "r2",
+            workflow: "implement",
+            at: "2026-12-18T10:00:00Z",
+            incarnation: { terminalId: codexTerminalId, agentSession: null, backend: "core" },
+          });
+          yield* recordLaunch({
+            agent: "r2-build",
+            output: `${dir}/agents/r2/build.json`,
+            reused: false,
+            runId: "r2",
+            operation: "build",
+            role: "implementer",
+            workflow: "implement",
+            harness: "codex",
+            terminalId: codexTerminalId,
+          });
+          yield* (yield* Oversight).drift("r2", "build-1", "boundary");
+          return {
+            ledger: yield* readLedger(codexTerminalId),
+            deliveries: yield* deliveriesOf("r2"),
+          };
+        }),
+      );
+      expect(overrideActive(codex.ledger)).toBe(true);
+      expect(codex.deliveries).toEqual([]);
     }),
   ));
 

@@ -718,12 +718,16 @@ export class Herdr {
           return "unobserved";
         }
         // WARNING: the text is already typed, so a refused Enter is unanswered: retrying it as a send would type a second copy.
-        yield* coreCall(socket, "terminal.keys", { terminal: target, keys: ["enter"] }).pipe(
+        const pressed = yield* coreCall(socket, "terminal.keys", {
+          terminal: target,
+          keys: ["enter"],
+        }).pipe(
           Effect.mapError(
             (cause) => new HerdrError({ message: cause.message, detail: cause.detail }),
           ),
           answeredWithin("terminal.keys"),
         );
+        promptedTurns.set(target, pressed.turn);
         return "pressed";
       }),
     );

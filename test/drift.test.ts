@@ -732,6 +732,23 @@ test("untracked non-secret files are included in semantic evidence while untrack
     }),
   ));
 
+test("untracked evidence bounds oversized files instead of reading them whole", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* checkout("hw-untracked-cap-");
+      const huge = Str.repeat(100_000)("x");
+      yield* fs.writeFileString(`${dir}/oversized.txt`, huge);
+      const evidence = yield* evidenceFor(dir, [], "HEAD");
+      const block = Option.getOrUndefined(
+        Arr.findFirst(evidence.blocks, (one) => one.path === "oversized.txt"),
+      );
+      expect(block).toBeDefined();
+      expect(block?.truncated).toBe(true);
+      expect(block?.diff.length ?? 0).toBeLessThan(80_000);
+    }),
+  ));
+
 test("a large diff at a work boundary judges a prioritized slice of constraint-scoped and newly changed files", () =>
   runEffect(
     Effect.gen(function* () {

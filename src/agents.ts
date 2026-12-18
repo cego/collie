@@ -190,7 +190,7 @@ import { WorkSlice } from "./work-slice";
 import type { AgentInfo, AgentStatus } from "./herdr";
 import { promptAsync } from "./opencode";
 import { isSuperseded, isUnanswered } from "./store";
-import { gate } from "./steering-caps";
+import { gate, hasFilteredExternalHook } from "./steering-caps";
 import { actorOf } from "./audit";
 import { keepQueued, readQueue } from "./delivery-queue";
 import type { Queued } from "./delivery-queue";
@@ -580,7 +580,7 @@ export interface AgentsApi {
   readonly atWork: (
     runId: string,
   ) => Effect.Effect<
-    (Launched & { readonly backend?: "core"; readonly interactive?: boolean }) | null
+    (Launched & { readonly backend?: "core"; readonly unattributedTurn?: number }) | null
   >;
   readonly correct: (
     runId: string,
@@ -2560,6 +2560,12 @@ const makeAgents: (
         );
       }
       const id = outcome.id;
+      if (outcome.turn !== undefined) {
+        expectedCoreTurn.set(
+          about.agent,
+          Math.max(expectedCoreTurn.get(about.agent) ?? 0, outcome.turn + 1),
+        );
+      }
       if (delivery.kind === "step" || delivery.kind === "repair") {
         if (outcome.submission === "observed" && outcome.turn !== undefined) {
           turnBaseline.set(about.agent, outcome.turn);
@@ -3482,6 +3488,7 @@ const makeAgents: (
             yield* orderLaunch(ask);
           }
           turnBaseline.set(launched.agent, 0);
+          expectedCoreTurn.set(launched.agent, 1);
           yield* write(sentPath(launched, "step"), pointer);
           yield* log(
             ask.runId,
@@ -4326,6 +4333,7 @@ const makeAgents: (
     { readonly terminal: string | undefined; readonly at: number; readonly quick: number }
   >();
   const turnBaseline = new Map<string, number>();
+  const expectedCoreTurn = new Map<string, number>();
   const resuming = Semaphore.makeUnsafe(1);
 
   const posting: (base: string, session: string, password: string | null) => DeliveringHerdr = (
@@ -4455,6 +4463,7 @@ const makeAgents: (
       const told = step === null || !resumed ? step : `${RESUMED}\n\n${step}`;
       if (atLaunch) {
         turnBaseline.set(agent, 0);
+        expectedCoreTurn.set(agent, 1);
       }
       const openedSession = opened?.session ?? session?.id ?? null;
       let now = latest;
@@ -5766,7 +5775,34 @@ const makeAgents: (
             return null;
           }
           const onCore = yield* registeredOnCore(runId, target.agent, target.terminalId);
-          return onCore ? { ...target, backend: "core" as const } : target;
+          if (!onCore) {
+            return target;
+          }
+          if (!hasFilteredExternalHook(target.harness) && target.terminalId !== undefined) {
+            const live = yield* host.herdr
+              .agentTurn(target.agent)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (live !== null) {
+              let expected = expectedCoreTurn.get(target.agent);
+              if (expected === undefined) {
+                const lines = yield* readLedger(target.terminalId);
+                const deliveries = [...newestById(lines).values()];
+                const sent = Arr.filter(deliveries, (one) => SENT_STATES.has(one.state)).length;
+                const hasStep = Arr.some(deliveries, (one) => one.cause.kind === "step");
+                const fs = yield* FileSystem.FileSystem;
+                const atLaunchStep =
+                  !hasStep &&
+                  (yield* fs
+                    .exists(sentPath(target, "step"))
+                    .pipe(Effect.orElseSucceed(() => false)));
+                expected = sent + (atLaunchStep ? 1 : 0);
+              }
+              if (live.turn > expected) {
+                return { ...target, backend: "core" as const, unattributedTurn: live.turn };
+              }
+            }
+          }
+          return { ...target, backend: "core" as const };
         }),
       ).pipe(Effect.orElseSucceed(() => null)),
     correct: (runId, correction) =>

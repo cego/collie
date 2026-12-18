@@ -332,6 +332,34 @@ const matchesConstraintPath = (pattern: string, filePath: string) => {
   return filePath === pattern || pipe(filePath, Str.startsWith(prefix));
 };
 
+const MAX_UNTRACKED_BYTES = 64 * 1024;
+
+const readBoundedText = (fs: FileSystem.FileSystem, filePath: string) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const handle = yield* fs.open(filePath, { flag: "r" });
+      const buffer = new Uint8Array(MAX_UNTRACKED_BYTES + 1);
+      let total = 0;
+      while (total < buffer.length) {
+        const read = yield* handle.read(buffer.subarray(total));
+        if (read === 0) {
+          break;
+        }
+        total += read;
+      }
+      const truncated = total > MAX_UNTRACKED_BYTES;
+      const slice = buffer.subarray(0, truncated ? MAX_UNTRACKED_BYTES : total);
+      if (slice.includes(0)) {
+        return { binary: true as const };
+      }
+      return {
+        binary: false as const,
+        text: new TextDecoder().decode(slice),
+        truncated,
+      };
+    }),
+  ).pipe(Effect.orElseSucceed(() => null));
+
 const untrackedBlocks = Effect.fn("Drift.untrackedBlocks")(function* (
   worktree: string,
   scope: ReadonlyArray<string>,
@@ -349,22 +377,20 @@ const untrackedBlocks = Effect.fn("Drift.untrackedBlocks")(function* (
     if (file === "" || seen.has(file) || looksSecret(file)) {
       continue;
     }
-    const content = yield* fs
-      .readFileString(path.join(worktree, file))
-      .pipe(Effect.orElseSucceed(() => null));
-    if (content === null) {
+    const read = yield* readBoundedText(fs, path.join(worktree, file));
+    if (read === null) {
       continue;
     }
-    if (pipe(content, Str.includes("\0"))) {
+    if (read.binary) {
       blocks.push({ path: file, diff: "Binary file", truncated: false });
       continue;
     }
-    const fileLines = Str.split(content, "\n");
+    const fileLines = Str.split(read.text, "\n");
     const added = Arr.map(fileLines.slice(0, MAX_LINES_PER_FILE), (line) => `+${line}`);
     blocks.push({
       path: file,
       diff: Arr.join(added, "\n"),
-      truncated: fileLines.length > MAX_LINES_PER_FILE,
+      truncated: read.truncated || fileLines.length > MAX_LINES_PER_FILE,
     });
   }
   return blocks;

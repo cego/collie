@@ -99,11 +99,7 @@ export function hasFilteredExternalHook(harness: string) {
 export function boundaryAttributable(agent: {
   readonly harness: string;
   readonly backend?: "core" | undefined;
-  readonly interactive?: boolean | undefined;
 }) {
-  if (agent.interactive === true) {
-    return false;
-  }
   if (rowFor(agent.harness)?.attribution.status === "proven") {
     return true;
   }
