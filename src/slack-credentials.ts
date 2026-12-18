@@ -13,6 +13,9 @@ import {
   renewSlackGrant,
   slackUserEnvFile,
 } from "./slack-grant";
+import type { RenewSlackOptions } from "./slack-grant";
+
+export type SlackPeerLookup = Pick<RenewSlackOptions, "queryPeers" | "pushToPeers">;
 
 const slackBotEnvPath = (env: Pick<PluginEnv, "home" | "raw">) =>
   `${collieConfigDir(env)}/slack.env`;
@@ -52,6 +55,7 @@ const signedInFromGrant = (
   api: typeof slackApi,
   oauth: SlackOAuth,
   record: NonNullable<Effect.Success<ReturnType<typeof readSlackGrantRecord>>>,
+  peers: SlackPeerLookup = {},
 ) =>
   Effect.gen(function* () {
     if (record.kind === "signed_out") {
@@ -69,6 +73,7 @@ const signedInFromGrant = (
         force: true,
         expectedRefreshToken: grant.refreshToken,
         oauth,
+        ...peers,
       });
       if (renewed === null) {
         return yield* Effect.fail<ConnectionReading>({
@@ -103,6 +108,7 @@ const signedInFromGrant = (
       force: true,
       expectedRefreshToken: grant.refreshToken,
       oauth,
+      ...peers,
     });
     if (renewed === null) {
       return yield* Effect.fail<ConnectionReading>({
@@ -124,11 +130,12 @@ const signedInAs = (
   env: Pick<PluginEnv, "home" | "raw">,
   api: typeof slackApi,
   oauth: SlackOAuth,
+  peers: SlackPeerLookup = {},
 ) =>
   Effect.gen(function* () {
     const record = yield* readSlackGrantRecord(env);
     if (record !== null) {
-      return yield* signedInFromGrant(env, api, oauth, record);
+      return yield* signedInFromGrant(env, api, oauth, record, peers);
     }
     const fs = yield* FileSystem.FileSystem;
     const file = slackUserEnvPath(env);
@@ -173,8 +180,9 @@ export const probeSlack = (
   env: Pick<PluginEnv, "home" | "raw">,
   api = slackApi,
   oauth: SlackOAuth = defaultOAuth,
+  peers: SlackPeerLookup = {},
 ) =>
-  signedInAs(env, api, oauth).pipe(
+  signedInAs(env, api, oauth, peers).pipe(
     Effect.map(({ owner, scopes }) => {
       const returned: ConnectionReading =
         missingSlackScopes(scopes).length > 0
@@ -193,8 +201,9 @@ export const slackUserToken = (
   env: Pick<PluginEnv, "home" | "raw">,
   api = slackApi,
   oauth: SlackOAuth = defaultOAuth,
+  peers: SlackPeerLookup = {},
 ) =>
-  signedInAs(env, api, oauth).pipe(
+  signedInAs(env, api, oauth, peers).pipe(
     Effect.map(({ token }) => token),
     Effect.mapError((reading) => reading.detail),
   );

@@ -6,10 +6,23 @@ import { glabLoginOn } from "./forge/gitlab-checks";
 import { shell } from "./mr";
 import type { Runner } from "./mr";
 import type { SlackOAuth } from "./slack";
-import { renewSlackGrant } from "./slack-grant";
+import {
+  SLACK_FALLBACK_RENEW_BEFORE_MS,
+  SLACK_RENEW_BEFORE_MS,
+  isSlackRenewalLeader,
+  renewSlackGrant,
+} from "./slack-grant";
+import type { SlackGrantRecord } from "./slack-grant";
 import { CONNECTION_REFRESH_EVERY, everyOnConnections } from "./syncers/connections";
 
 export const GITLAB_OAUTH_RENEW_BEFORE_MS = 30 * 60_000;
+
+export interface SlackPeerSync {
+  readonly installation: string;
+  readonly livePeerInstallations: Effect.Effect<ReadonlyArray<string>>;
+  readonly queryPeers: Effect.Effect<ReadonlyArray<SlackGrantRecord>>;
+  readonly pushToPeers: (record: SlackGrantRecord) => Effect.Effect<void>;
+}
 
 export const refreshGitlabOAuthOnce = (
   env: PluginEnv,
@@ -37,15 +50,34 @@ export interface ConnectionRefreshOptions {
   readonly run?: Runner<ChildProcessSpawner.ChildProcessSpawner>;
   readonly oauth?: SlackOAuth;
   readonly renewBeforeMs?: number;
+  readonly slackPeers?: SlackPeerSync;
 }
 
 export const connectionRefresh = (env: PluginEnv, options: ConnectionRefreshOptions = {}) => {
   const run = options.run ?? shell;
   const round = Effect.gen(function* () {
-    yield* renewSlackGrant(env, {
+    let renewBeforeMs = options.renewBeforeMs;
+    if (renewBeforeMs === undefined && options.slackPeers !== undefined) {
+      const live = yield* options.slackPeers.livePeerInstallations.pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      renewBeforeMs = isSlackRenewalLeader(options.slackPeers.installation, live)
+        ? SLACK_RENEW_BEFORE_MS
+        : SLACK_FALLBACK_RENEW_BEFORE_MS;
+    }
+    const refreshed = yield* renewSlackGrant(env, {
       oauth: options.oauth,
-      renewBeforeMs: options.renewBeforeMs,
-    }).pipe(Effect.catch((reason) => Effect.logWarning(`Slack token refresh failed: ${reason}`)));
+      renewBeforeMs,
+      queryPeers: options.slackPeers?.queryPeers,
+      pushToPeers: options.slackPeers?.pushToPeers,
+    }).pipe(
+      Effect.catch((reason) =>
+        Effect.logWarning(`Slack token refresh failed: ${reason}`).pipe(Effect.as(null)),
+      ),
+    );
+    if (refreshed !== null && (refreshed.renewed || refreshed.adopted)) {
+      clearConnectionProbeCache();
+    }
     yield* refreshGitlabOAuthOnce(env, run).pipe(
       Effect.catchCause((cause) => Effect.logWarning("GitLab OAuth2 refresh failed", cause)),
     );

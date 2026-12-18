@@ -68,6 +68,14 @@ import { byKey, latestEdits, takeFrom } from "./flock-settings";
 import type { SharedDefinition } from "./definitions-model";
 import { byPath, landed, sharedDefinitions, takeDefinitions } from "./shared-definitions";
 import { nowIso } from "./time";
+import { clearConnectionProbeCache } from "./connections";
+import type { PluginEnv } from "./env";
+import {
+  isNewerSlackGrantRecord,
+  readSlackGrantRecord,
+  writeSlackGrantRecord,
+} from "./slack-grant";
+import type { SlackGrantRecord } from "./slack-grant";
 import { RELEASE_TAG } from "./release";
 import type { HostUnavailable, HostVersionMismatch } from "./host";
 import type * as RpcClientError from "effect/rpc/RpcClientError";
@@ -308,12 +316,18 @@ export interface PeerClient {
     readonly definitions: ReadonlyArray<SharedDefinition>;
     readonly request: string;
   }) => Effect.Effect<ReadonlyArray<SharedDefinition>, PeerCallFailure>;
+  readonly slackGrant: Effect.Effect<SlackGrantRecord | null, PeerCallFailure>;
+  readonly setSlackGrant: (asked: {
+    readonly record: SlackGrantRecord;
+    readonly request: string;
+  }) => Effect.Effect<SlackGrantRecord, PeerCallFailure>;
 }
 
 export interface Link {
   readonly reconnected: Effect.Effect<void>;
   readonly dir: string;
   readonly userDir: string;
+  readonly slackEnv?: Pick<PluginEnv, "home" | "raw">;
   readonly build: string;
   readonly development?: string;
   readonly connect: (
@@ -398,6 +412,12 @@ export interface Peers {
   readonly list: Effect.Effect<ReadonlyArray<PeerView>>;
   readonly wake: (name: string) => Effect.Effect<void>;
   readonly live: (installation: string) => Effect.Effect<boolean>;
+  readonly liveInstallations: Effect.Effect<ReadonlyArray<string>>;
+  readonly pushSlackGrant: (
+    record: SlackGrantRecord,
+    excludeInstallation?: string,
+  ) => Effect.Effect<void>;
+  readonly querySlackGrants: Effect.Effect<ReadonlyArray<SlackGrantRecord>>;
   readonly userDirMoved: Effect.Effect<void>;
 }
 
@@ -618,6 +638,83 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
         Effect.provideContext(services),
       );
 
+  const syncSlackGrant = (peer: Peer) =>
+    link.slackEnv === undefined
+      ? Effect.void
+      : syncing
+          .withPermits(1)(
+            Effect.scoped(
+              Effect.gen(function* () {
+                const slackEnv = link.slackEnv!;
+                const door = yield* link.connect(peer);
+                const mine = yield* readSlackGrantRecord(slackEnv).pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                const theirs = yield* door.slackGrant;
+                if (theirs !== null && isNewerSlackGrantRecord(theirs, mine)) {
+                  const written = yield* writeSlackGrantRecord(slackEnv, theirs).pipe(
+                    Effect.orElseSucceed(() => null),
+                  );
+                  if (written?.applied) {
+                    clearConnectionProbeCache();
+                  }
+                } else if (mine !== null && isNewerSlackGrantRecord(mine, theirs)) {
+                  yield* door.setSlackGrant({
+                    record: mine,
+                    request: `sync-slack:${link.installation}:${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`,
+                  });
+                }
+              }),
+            ),
+          )
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning(`Slack grant not synced with ${peer.name}: ${reason(cause)}`),
+            ),
+            Effect.provideContext(services),
+          );
+
+  const pushSlackGrant = (record: SlackGrantRecord, excludeInstallation?: string) =>
+    Effect.forEach(
+      Arr.filter(
+        peers,
+        (peer) =>
+          standings.get(peer.installation)?.state === "live" &&
+          peer.installation !== excludeInstallation,
+      ),
+      (peer) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const door = yield* link.connect(peer);
+            yield* door.setSlackGrant({
+              record,
+              request: `push-slack:${link.installation}:${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`,
+            });
+          }),
+        ).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning(`Slack grant not pushed to ${peer.name}: ${reason(cause)}`),
+          ),
+        ),
+      { concurrency: "unbounded", discard: true },
+    ).pipe(Effect.provideContext(services));
+
+  const querySlackGrants = Effect.suspend(() =>
+    Effect.forEach(
+      Arr.filter(peers, (peer) => standings.get(peer.installation)?.state === "live"),
+      (peer) =>
+        Effect.scoped(link.connect(peer).pipe(Effect.flatMap((door) => door.slackGrant))).pipe(
+          Effect.orElseSucceed(() => null),
+        ),
+      { concurrency: "unbounded" },
+    ),
+  ).pipe(
+    Effect.map((records) =>
+      Arr.filter(records, (record): record is SlackGrantRecord => record !== null),
+    ),
+    Effect.provideContext(services),
+  );
+
   const level = (peer: Peer) =>
     levelPeer(link, peer).pipe(
       Effect.tap((build) => Effect.sync(() => builds.set(peer.installation, build))),
@@ -647,6 +744,7 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
                     Effect.andThen(level(peer)),
                     Effect.andThen(syncSettings(peer)),
                     Effect.andThen(syncDefinitions(peer)),
+                    Effect.andThen(syncSlackGrant(peer)),
                   )
               : Effect.void,
           ),
@@ -1307,6 +1405,14 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
       }).pipe(pairing.withPermits(1)),
     forget,
     live: (installation) => Effect.sync(() => standings.get(installation)?.state === "live"),
+    liveInstallations: Effect.sync(() =>
+      Arr.map(
+        Arr.filter(peers, (peer) => standings.get(peer.installation)?.state === "live"),
+        (peer) => peer.installation,
+      ),
+    ),
+    pushSlackGrant,
+    querySlackGrants,
     list: pairing
       .withPermits(1)(settle)
       .pipe(

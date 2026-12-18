@@ -346,6 +346,8 @@ test("a development checkout on either side neither upgrades nor is upgraded", (
           setSettings: ({ settings }) => Effect.succeed({ settings, flock: null }),
           sharedDefinitions: Effect.succeed([]),
           setSharedDefinitions: ({ definitions }) => Effect.succeed(definitions),
+          slackGrant: Effect.succeed(null),
+          setSlackGrant: ({ record }) => Effect.succeed(record),
         };
         const link: Link = {
           reconnected: Effect.void,

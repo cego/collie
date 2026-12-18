@@ -16,7 +16,14 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Base64Url from "effect/encoding/Base64Url";
 import { slackApi, slackOAuth, missingSlackScopes } from "../../../src/slack";
 import type { SlackOAuthAnswer } from "../../../src/slack";
-import { slackUserLines } from "../../../src/slack-grant";
+import {
+  GrantRecordJson,
+  compareSlackGrantRecords,
+  decodeSlackGrantRecord,
+  isNewerSlackGrantRecord,
+  slackUserLines,
+} from "../../../src/slack-grant-model";
+import type { SlackGrant, SlackGrantRecord } from "../../../src/slack-grant-model";
 import { redact } from "../../../src/redact";
 import {
   slackRedirectUrl,
@@ -41,11 +48,40 @@ export const SlackUserGrant = Schema.Struct({
   scopes: Schema.String,
 });
 export type SlackUserGrant = typeof SlackUserGrant.Type;
-const GrantJson = Schema.fromJsonString(SlackUserGrant);
+const LegacyGrantJson = Schema.fromJsonString(SlackUserGrant);
+const decodeLegacyGrant = Schema.decodeOption(LegacyGrantJson);
+const encodeGrantRecord = Schema.encodeEffect(GrantRecordJson);
 
 export { slackUserLines };
 
-export const decodeGrant = (text: string) => Option.getOrNull(Schema.decodeOption(GrantJson)(text));
+export const decodeGrantRecord = (text: string) => {
+  const versioned = decodeSlackGrantRecord(text);
+  if (versioned !== null) {
+    const returned: SlackGrantRecord | null = versioned;
+    return returned;
+  }
+  const legacy = Option.getOrNull(decodeLegacyGrant(text));
+  if (legacy === null) {
+    const returned: SlackGrantRecord | null = null;
+    return returned;
+  }
+  const returned: SlackGrantRecord | null = {
+    kind: "grant",
+    sessionId: "legacy",
+    signedInAt: 0,
+    generation: 1,
+    updatedAt: 0,
+    ...legacy,
+  };
+  return returned;
+};
+
+export const decodeGrant = (text: string) => {
+  const record = decodeGrantRecord(text);
+  const returned: SlackUserGrant | null =
+    record !== null && record.kind === "grant" ? record : null;
+  return returned;
+};
 
 export const SIGN_IN_EXPIRED = "Slack sign-in expired: sign in again";
 const RENEW_BEFORE = Duration.hours(1);
@@ -145,6 +181,7 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
   readonly give: (text: string) => Effect.Effect<Given>;
   readonly open: (url: string) => Effect.Effect<void>;
   readonly retireBot: Effect.Effect<unknown, string>;
+  readonly pullFromHosts?: Effect.Effect<ReadonlyArray<SlackGrantRecord>>;
   readonly client?: HttpClient.HttpClient;
   readonly callbackPort?: number;
 }) {
@@ -154,23 +191,62 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
   let trouble: string | null = null;
   const changed = yield* SubscriptionRef.make(0);
   const tell = SubscriptionRef.update(changed, (n) => n + 1);
-  const kept = options.keyring
+  const keptRecord = options.keyring
     .lookup("slack-user-grant")
-    .pipe(Effect.map((text) => (text ? decodeGrant(text) : null)));
-  const keep = (grant: SlackUserGrant) =>
+    .pipe(Effect.map((text) => (text ? decodeGrantRecord(text) : null)));
+  const kept = Effect.map(keptRecord, (record) =>
+    record !== null && record.kind === "grant" ? record : null,
+  );
+  const storeRecord = (record: SlackGrantRecord, label: string) =>
     Effect.gen(function* () {
-      const text = yield* Schema.encodeEffect(GrantJson)(grant).pipe(
+      const text = yield* encodeGrantRecord(record).pipe(
         Effect.mapError(() => "Slack's sign-in could not be kept"),
       );
-      yield* options.keyring.store("slack-user-grant", "Slack sign-in", text);
+      yield* options.keyring.store("slack-user-grant", label, text);
       trouble = null;
       yield* tell;
+      return text;
+    });
+  const keep = (grant: SlackGrant) =>
+    Effect.gen(function* () {
+      const text = yield* storeRecord(grant, "Slack sign-in");
       const given = yield* options.give(text);
       yield* options.retireBot.pipe(
         Effect.catch((reason) => Effect.logWarning(`Slack bot token removal: ${reason}`)),
       );
       return given;
     });
+  const adoptFromHosts =
+    options.pullFromHosts === undefined
+      ? Effect.succeed<SlackGrantRecord | null>(null)
+      : Effect.gen(function* () {
+          const remote = yield* options.pullFromHosts!.pipe(Effect.orElseSucceed(() => []));
+          if (remote.length === 0) {
+            return null;
+          }
+          return yield* lock.withPermits(1)(
+            Effect.gen(function* () {
+              const current = yield* keptRecord.pipe(Effect.orElseSucceed(() => null));
+              let best: SlackGrantRecord | null = null;
+              for (const candidate of remote) {
+                if (!isNewerSlackGrantRecord(candidate, current)) {
+                  continue;
+                }
+                if (best === null || compareSlackGrantRecords(candidate, best) > 0) {
+                  best = candidate;
+                }
+              }
+              if (best === null) {
+                return null;
+              }
+              yield* storeRecord(
+                best,
+                best.kind === "grant" ? "Slack sign-in" : "Slack signed out",
+              ).pipe(Effect.ignore);
+              return best;
+            }),
+          );
+        });
   const hidden = (grant: SlackUserGrant | null) => (reason: string) =>
     redact(
       Arr.reduce(
@@ -213,11 +289,17 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
         `Slack says the token is ${owner.user_id}'s, not ${answer.authed_user.id}'s, so nothing was kept`,
       );
     }
-    const grant: SlackUserGrant = {
+    const now = yield* Clock.currentTimeMillis;
+    const grant: SlackGrant = {
+      kind: "grant",
+      sessionId: secret(),
+      signedInAt: now,
+      generation: 1,
+      updatedAt: now,
       clientId: id,
       accessToken: tokens.access,
       refreshToken: tokens.refresh,
-      expiresAt: (yield* Clock.currentTimeMillis) + tokens.expiresIn * 1000,
+      expiresAt: now + tokens.expiresIn * 1000,
       userId: owner.user_id,
       userName: owner.user,
       teamId: owner.team_id,
@@ -263,11 +345,14 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
               }).pipe(Effect.andThen(tell)),
             ),
           );
+          const renewedAt = yield* Clock.currentTimeMillis;
           return yield* keep({
             ...grant,
+            generation: grant.generation + 1,
+            updatedAt: renewedAt,
             accessToken: tokens.access,
             refreshToken: tokens.refresh,
-            expiresAt: (yield* Clock.currentTimeMillis) + tokens.expiresIn * 1000,
+            expiresAt: renewedAt + tokens.expiresIn * 1000,
             scopes: tokens.scope || grant.scopes,
           });
         }).pipe(Effect.mapError(hidden(before))),
@@ -275,6 +360,7 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
     });
 
   const channels = Effect.gen(function* () {
+    yield* adoptFromHosts;
     const before = yield* kept;
     if (before === null) {
       return yield* Effect.fail(SIGN_IN_TO_PICK);
@@ -305,23 +391,16 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
     signIn,
     renew,
     channels,
+    adoptFromHosts,
     signOut: lock.withPermits(1)(
       Effect.gen(function* () {
-        yield* options.keyring.store("slack-user-grant", "Slack signed out", "");
-        trouble = null;
-        yield* tell;
-        return yield* options.give("");
+        const tombstone: SlackGrantRecord = {
+          kind: "signed_out",
+          signedOutAt: yield* Clock.currentTimeMillis,
+        };
+        const text = yield* storeRecord(tombstone, "Slack signed out");
+        return yield* options.give(text);
       }),
-    ),
-    keepSignedIn: renew(true).pipe(
-      Effect.catch((reason) => Effect.logWarning(`Slack sign-in renewal: ${reason}`)),
-      Effect.andThen(
-        renew(false).pipe(
-          Effect.catch((reason) => Effect.logWarning(`Slack sign-in renewal: ${reason}`)),
-          Effect.delay("5 minutes"),
-          Effect.forever,
-        ),
-      ),
     ),
   };
 });

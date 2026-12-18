@@ -57,6 +57,7 @@ import { Branches, branchKey, gitBranches } from "./branches";
 import type { Branch, BranchReader, BranchRun } from "./branches";
 import { ConnectionRows } from "./connection-rows";
 import { connectionRefresh } from "./connection-refresh";
+import type { SlackPeerSync } from "./connection-refresh";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
 import { gitSyncRead, syncer } from "./costs";
@@ -975,6 +976,7 @@ export const sideJobs = <E, R>(opts: {
   readonly sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
   readonly nudged?: Map<string, number>;
   readonly recover?: (runId: string) => Effect.Effect<void>;
+  readonly slackPeers?: SlackPeerSync;
 }) => {
   const { env, herdr } = opts;
   const kept = new Set<string>();
@@ -999,7 +1001,7 @@ export const sideJobs = <E, R>(opts: {
         sweepEvery(env.stateDir, opts.sweepers),
         syncer(gitSync(opts.boards, opts.recover)),
         syncer(connectionSync(env)),
-        syncer(connectionRefresh(env)),
+        syncer(connectionRefresh(env, { slackPeers: opts.slackPeers })),
         everyOnModules(
           BACKSTOP_EVERY,
           Effect.gen(function* () {

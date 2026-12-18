@@ -2,13 +2,37 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { Clock, Effect, FileSystem, Option, Schema, Semaphore } from "effect";
+import { Clock, Effect, FileSystem, Schema, Semaphore } from "effect";
 import type { PluginEnv } from "./env";
 import { redact } from "./redact";
 import { slackOAuth } from "./slack";
 import type { SlackOAuth, SlackOAuthAnswer } from "./slack";
+import {
+  GrantRecordJson,
+  SLACK_FALLBACK_RENEW_BEFORE_MS,
+  SLACK_RENEW_BEFORE_MS,
+  SlackGrant,
+  SlackGrantRecord,
+  SlackSignedOut,
+  compareSlackGrantRecords,
+  decodeSlackGrantRecord,
+  isNewerSlackGrantRecord,
+  isSlackRenewalLeader,
+  slackUserLines,
+} from "./slack-grant-model";
 
-export const SLACK_RENEW_BEFORE_MS = 60 * 60_000;
+export {
+  SLACK_FALLBACK_RENEW_BEFORE_MS,
+  SLACK_RENEW_BEFORE_MS,
+  SlackGrant,
+  SlackGrantRecord,
+  SlackSignedOut,
+  compareSlackGrantRecords,
+  decodeSlackGrantRecord,
+  isNewerSlackGrantRecord,
+  isSlackRenewalLeader,
+  slackUserLines,
+};
 
 export const collieConfigDir = (env: Pick<PluginEnv, "home" | "raw">) =>
   `${env.raw.XDG_CONFIG_HOME || `${env.home}/.config`}/collie`;
@@ -19,43 +43,7 @@ export const slackGrantPath = (env: Pick<PluginEnv, "home" | "raw">) =>
 export const slackUserEnvFile = (env: Pick<PluginEnv, "home" | "raw">) =>
   `${collieConfigDir(env)}/slack-user.env`;
 
-export const SlackGrant = Schema.Struct({
-  kind: Schema.Literal("grant"),
-  sessionId: Schema.String,
-  signedInAt: Schema.Finite,
-  generation: Schema.Finite,
-  updatedAt: Schema.Finite,
-  clientId: Schema.String,
-  accessToken: Schema.String,
-  refreshToken: Schema.String,
-  expiresAt: Schema.Finite,
-  userId: Schema.String,
-  userName: Schema.String,
-  teamId: Schema.String,
-  teamName: Schema.String,
-  scopes: Schema.String,
-});
-export type SlackGrant = typeof SlackGrant.Type;
-
-export const SlackSignedOut = Schema.Struct({
-  kind: Schema.Literal("signed_out"),
-  signedOutAt: Schema.Finite,
-});
-export type SlackSignedOut = typeof SlackSignedOut.Type;
-
-export const SlackGrantRecord = Schema.Union([SlackGrant, SlackSignedOut]);
-export type SlackGrantRecord = typeof SlackGrantRecord.Type;
-
-const GrantRecordJson = Schema.fromJsonString(SlackGrantRecord);
-const decodeRecordOption = Schema.decodeOption(GrantRecordJson);
 const encodeRecordEffect = Schema.encodeEffect(GrantRecordJson);
-
-export const decodeSlackGrantRecord = (text: string) => Option.getOrNull(decodeRecordOption(text));
-
-export const slackUserLines = (
-  grant: Pick<SlackGrant, "accessToken" | "userId" | "teamId" | "scopes">,
-) =>
-  `SLACK_USER_TOKEN=${grant.accessToken}\nSLACK_USER_ID=${grant.userId}\nSLACK_TEAM_ID=${grant.teamId}\nSLACK_USER_SCOPES=${grant.scopes}\n`;
 
 export const redactSlackTokens = (
   message: string,
@@ -68,41 +56,6 @@ export const redactSlackTokens = (
         : said,
     ),
   );
-
-const sessionTimestamp = (record: SlackGrantRecord) =>
-  record.kind === "grant" ? record.signedInAt : record.signedOutAt;
-
-export const compareSlackGrantRecords = (a: SlackGrantRecord, b: SlackGrantRecord) => {
-  const aTime = sessionTimestamp(a);
-  const bTime = sessionTimestamp(b);
-  if (aTime !== bTime) {
-    return aTime > bTime ? 1 : -1;
-  }
-  if (a.kind !== b.kind) {
-    return a.kind === "signed_out" ? 1 : -1;
-  }
-  if (a.kind === "signed_out" || b.kind === "signed_out") {
-    return 0;
-  }
-  if (a.sessionId !== b.sessionId) {
-    return a.sessionId > b.sessionId ? 1 : -1;
-  }
-  if (a.generation !== b.generation) {
-    return a.generation > b.generation ? 1 : -1;
-  }
-  if (a.expiresAt !== b.expiresAt) {
-    return a.expiresAt > b.expiresAt ? 1 : -1;
-  }
-  if (a.updatedAt !== b.updatedAt) {
-    return a.updatedAt > b.updatedAt ? 1 : -1;
-  }
-  return 0;
-};
-
-export const isNewerSlackGrantRecord = (
-  candidate: SlackGrantRecord,
-  current: SlackGrantRecord | null,
-) => current === null || compareSlackGrantRecords(candidate, current) > 0;
 
 const writeAtomic0600 = (dir: string, file: string, content: string) =>
   Effect.gen(function* () {
@@ -148,9 +101,6 @@ export const writeSlackGrantRecord = (
       Effect.mapError(() => "Slack's grant could not be encoded"),
     );
     const dir = collieConfigDir(env);
-    yield* writeAtomic0600(dir, slackGrantPath(env), `${encoded}\n`).pipe(
-      Effect.mapError(() => "Slack's grant file could not be written"),
-    );
     const envFile = slackUserEnvFile(env);
     if (record.kind === "grant") {
       yield* writeAtomic0600(dir, envFile, slackUserLines(record)).pipe(
@@ -161,6 +111,9 @@ export const writeSlackGrantRecord = (
         .remove(envFile, { force: true })
         .pipe(Effect.mapError(() => "Slack's sign-in file could not be removed"));
     }
+    yield* writeAtomic0600(dir, slackGrantPath(env), `${encoded}\n`).pipe(
+      Effect.mapError(() => "Slack's grant file could not be written"),
+    );
     return { applied: true as const, record };
   });
 
@@ -190,11 +143,31 @@ const userTokens = (answer: typeof SlackOAuthAnswer.Type) => {
     : null;
 };
 
+const isRefreshTokenRejected = (reason: string) =>
+  Str.includes("invalid_refresh_token")(reason) ||
+  Str.includes("token_revoked")(reason) ||
+  Str.includes("invalid_grant")(reason);
+
+const newestFromPeers = (current: SlackGrant, records: ReadonlyArray<SlackGrantRecord>) => {
+  let best: SlackGrantRecord | null = null;
+  for (const candidate of records) {
+    if (!isNewerSlackGrantRecord(candidate, current)) {
+      continue;
+    }
+    if (best === null || compareSlackGrantRecords(candidate, best) > 0) {
+      best = candidate;
+    }
+  }
+  return best;
+};
+
 export interface RenewSlackOptions {
   readonly force?: boolean;
   readonly renewBeforeMs?: number;
   readonly expectedRefreshToken?: string;
   readonly oauth?: SlackOAuth;
+  readonly queryPeers?: Effect.Effect<ReadonlyArray<SlackGrantRecord>>;
+  readonly pushToPeers?: (record: SlackGrantRecord) => Effect.Effect<void>;
 }
 
 export const renewSlackGrant = (
@@ -211,15 +184,15 @@ export const renewSlackGrant = (
         options.expectedRefreshToken !== undefined &&
         current.refreshToken !== options.expectedRefreshToken
       ) {
-        return { renewed: false as const, grant: current };
+        return { renewed: false as const, adopted: false as const, grant: current };
       }
       const now = yield* Clock.currentTimeMillis;
       const renewBefore = options.renewBeforeMs ?? SLACK_RENEW_BEFORE_MS;
       if (options.force !== true && current.expiresAt - now > renewBefore) {
-        return { renewed: false as const, grant: current };
+        return { renewed: false as const, adopted: false as const, grant: current };
       }
       const oauth = options.oauth ?? ((params: Record<string, string>) => slackOAuth(params));
-      const answer = yield* oauth({
+      const answered = yield* oauth({
         client_id: current.clientId,
         grant_type: "refresh_token",
         refresh_token: current.refreshToken,
@@ -227,8 +200,31 @@ export const renewSlackGrant = (
         Effect.mapError((reason) =>
           redactSlackTokens(reason, [current.accessToken, current.refreshToken]),
         ),
+        Effect.result,
       );
-      const tokens = userTokens(answer);
+      if (answered._tag === "Failure") {
+        if (isRefreshTokenRejected(answered.failure) && options.queryPeers !== undefined) {
+          const fromPeers = yield* options.queryPeers.pipe(Effect.orElseSucceed(() => []));
+          const best = newestFromPeers(current, fromPeers);
+          if (best !== null) {
+            const written = yield* writeSlackGrantRecord(env, best).pipe(
+              Effect.mapError((reason) =>
+                redactSlackTokens(reason, [
+                  current.accessToken,
+                  current.refreshToken,
+                  ...(best.kind === "grant" ? [best.accessToken, best.refreshToken] : []),
+                ]),
+              ),
+            );
+            if (written.record.kind === "signed_out") {
+              return null;
+            }
+            return { renewed: false as const, adopted: true as const, grant: written.record };
+          }
+        }
+        return yield* Effect.fail(answered.failure);
+      }
+      const tokens = userTokens(answered.success);
       if (tokens === null) {
         return yield* Effect.fail("Slack's renewal had no user token");
       }
@@ -252,8 +248,16 @@ export const renewSlackGrant = (
           ]),
         ),
       );
+      if (options.pushToPeers !== undefined) {
+        yield* options
+          .pushToPeers(written.record)
+          .pipe(
+            Effect.catchCause((cause) => Effect.logWarning("Slack grant peer push failed", cause)),
+          );
+      }
       return {
         renewed: true as const,
+        adopted: false as const,
         grant: written.record.kind === "grant" ? written.record : next,
       };
     }),
