@@ -1,7 +1,7 @@
 import * as Str from "effect/String";
 import { Effect, FileSystem, Option, Path, Schema } from "effect";
 import { Seen } from "./board-model";
-import { appendRunJournal, readRunJournal, runJournal } from "./journal";
+import { appendRunJournal, readRunJournal, readRunJournalOf, runJournal } from "./journal";
 import { epochMs } from "./time";
 
 const SeenJson = Schema.fromJsonString(Seen);
@@ -14,6 +14,10 @@ export const recordSeen = Effect.fn("Seen.record")(function* (runDir: string, li
 
 export const readSeen = Effect.fn("Seen.read")(function* (runDir: string) {
   return yield* readRunJournal(seenPath(runDir), SeenJson);
+});
+
+export const readSeenOf = Effect.fn("Seen.readOf")(function* (runs: ReadonlyArray<string>) {
+  return yield* readRunJournalOf(runs, "steering/seen.jsonl", SeenJson);
 });
 
 const sincePath = Effect.fn("Seen.sincePath")(function* (stateDir: string) {

@@ -1724,6 +1724,7 @@ interface BoardOptions {
   alive?: ReadonlyArray<AgentInfo>;
   runs?: ReadonlyArray<RunFacts> | undefined;
   tasks?: ReadonlyArray<TaskRecord>;
+  projects?: ReadonlyArray<ProjectRecord>;
   registered?: ReadonlyArray<AgentEntry>;
   proposals?: ReadonlyArray<ProposalLine>;
   now?: number;
@@ -1763,7 +1764,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     has: (id) => lookup!.run(id) !== undefined,
   };
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listLiveTasks), (task) => [task.id, task]));
-  const projects = yield* listProjects;
+  const projects = opts.projects ?? (yield* listProjects);
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mergeFacts =
     opts.mrStates === undefined || opts.forge === undefined

@@ -8,8 +8,9 @@ import type { RunView } from "./engine";
 import type { RegistryApi } from "./engine";
 import type { PluginEnv } from "./env";
 import { configValue, readConfig } from "./config";
-import { appendMetric, readMetrics, recoveriesIn } from "./metrics";
+import { appendMetric, readMetricsOf, recoveriesIn } from "./metrics";
 import type { Metric } from "./metrics";
+import { withHeldBatch } from "./store-writes";
 import { conflictFacts, recheckPark } from "./park-recheck";
 import { PARK_CAUSES, healInFlight } from "./park-cause";
 import type { ParkCause } from "./park-cause";
@@ -145,173 +146,176 @@ export const recoverParks = <E, R>(opts: {
             : null,
         );
       });
-    yield* Effect.gen(function* () {
-      let failed = false;
-      let checked = false;
-      const candidates: Array<{ view: RunView; claimed: Metric; fresh: boolean }> = [];
-      const reconnects = yield* opts.reconnects;
-      const forge = yield* readForge(opts.env.stateDir);
-      const views = yield* opts.views;
-      const conflicts = yield* Effect.cached(
-        conflictFacts(
-          Arr.flatMap(views, (view) =>
-            view.park?.cause === "target-conflict" && canRecover(view) ? [view.runId] : [],
+    yield* withHeldBatch(
+      Effect.gen(function* () {
+        let failed = false;
+        let checked = false;
+        const candidates: Array<{ view: RunView; claimed: Metric; fresh: boolean }> = [];
+        const reconnects = yield* opts.reconnects;
+        const forge = yield* readForge(opts.env.stateDir);
+        const views = yield* opts.views;
+        const metricsByRun = yield* readMetricsOf(Arr.map(views, (view) => view.runId));
+        const conflicts = yield* Effect.cached(
+          conflictFacts(
+            Arr.flatMap(views, (view) =>
+              view.park?.cause === "target-conflict" && canRecover(view) ? [view.runId] : [],
+            ),
           ),
-        ),
-      );
-      const present = new Set<string>();
-      yield* Effect.forEach(
-        views,
-        (view) =>
-          Effect.gen(function* () {
-            const dir = `${opts.env.stateDir}/evidence/${view.runId}`;
-            const lines = yield* readMetrics(dir);
-            const actions = recoveriesIn(lines);
-            let claimed = Option.getOrUndefined(
-              Arr.findFirst(
-                actions,
-                (line) => line.action === "resumed" && line.outcome === "claimed",
-              ),
-            );
-            const at = yield* nowIso;
-            if (claimed === undefined) {
+        );
+        const present = new Set<string>();
+        yield* Effect.forEach(
+          views,
+          (view) =>
+            Effect.gen(function* () {
+              const dir = `${opts.env.stateDir}/evidence/${view.runId}`;
+              const lines = metricsByRun.get(view.runId) ?? [];
+              const actions = recoveriesIn(lines);
+              let claimed = Option.getOrUndefined(
+                Arr.findFirst(
+                  actions,
+                  (line) => line.action === "resumed" && line.outcome === "claimed",
+                ),
+              );
+              const at = yield* nowIso;
+              if (claimed === undefined) {
+                if (
+                  !canRecover(view) ||
+                  view.park == null ||
+                  view.park.kind !== "rechecks" ||
+                  PARK_CAUSES[view.park.cause].kind !== "rechecks"
+                ) {
+                  return;
+                }
+                const key = `${view.runId}:${view.park.id ?? view.created}:${view.park.since ?? ""}`;
+                present.add(key);
+                const now = yield* Clock.currentTimeMillis;
+                const id = mrId(view.mr ?? "") ?? "";
+                const { read: _, asked: _asked, ...facts } = forge.get(id) ?? {};
+                const panel = opts.panels.get(id)?.panel;
+                const event = yield* encodeEventJson([reconnects, facts, panel ?? null]).pipe(
+                  Effect.orDie,
+                );
+                const wait = waits.get(key) ?? {
+                  next: epochMs(view.park.since ?? view.created) + base,
+                  delay: base,
+                  event,
+                };
+                if (wait.event !== event) {
+                  wait.next = Math.min(wait.next, now + base);
+                  wait.delay = base;
+                  wait.event = event;
+                }
+                const limited =
+                  panel?._tag === "Unavailable" && ASKS_FORGE.has(view.park.cause)
+                    ? rateLimitedUntil(panel.reason)
+                    : null;
+                if (limited !== null) {
+                  wait.next = Math.max(wait.next, limited + RATE_LIMIT_MARGIN_MS);
+                }
+                waits.set(key, wait);
+                if (now < wait.next) {
+                  return;
+                }
+                checked = true;
+                const { cleared, note, error } = yield* recheckPark(
+                  view,
+                  opts.env.stateDir,
+                  opts.herdr,
+                  opts.targetBranch?.(view.runId, view.cwd),
+                  conflicts,
+                );
+                failed ||= error;
+                const line: Metric = {
+                  at,
+                  kind: "recovery",
+                  subject: view.runId,
+                  note,
+                  value: wait.delay,
+                  cause: view.park.cause,
+                  build: manifest.version,
+                  action: "rechecked",
+                  outcome: error ? "error" : cleared ? "cleared" : "uncleared",
+                  park: view.park.id,
+                };
+                wait.delay = Math.min(wait.delay * 2, base * 60);
+                wait.next = Math.max(
+                  now + wait.delay,
+                  (rateLimitedUntil(note) ?? 0) + RATE_LIMIT_MARGIN_MS,
+                );
+                yield* appendMetric(dir, line);
+                if (!cleared) {
+                  return;
+                }
+                const attempt =
+                  Arr.filter(
+                    actions,
+                    (line) => line.action === "resumed" && line.cause === view.park!.cause,
+                  ).length + 1;
+                const park =
+                  view.park.id ??
+                  Option.getOrUndefined(Arr.findLast(lines, (line) => line.kind === "halt"))?.at ??
+                  view.created;
+                claimed = {
+                  ...line,
+                  action: "resumed",
+                  outcome: "claimed",
+                  recoveryId: `recover:${view.runId}:${park}:${attempt}`,
+                  park,
+                  since: view.park.since ?? at,
+                  entries: Arr.filter(
+                    yield* readStepLines(`${opts.env.stateDir}/runs/${view.runId}`),
+                    (line) => line.kind === "entry",
+                  ).length,
+                };
+                candidates.push({ view, claimed, fresh: true });
+              } else {
+                candidates.push({ view, claimed, fresh: false });
+              }
+            }),
+          { concurrency: 2, discard: true },
+        );
+        for (const key of waits.keys()) {
+          if (!present.has(key)) {
+            waits.delete(key);
+          }
+        }
+        if (failed) {
+          yield* noteRound(true, candidates[0]?.view.runId ?? "");
+          return;
+        }
+        yield* Effect.forEach(
+          candidates,
+          ({ view, claimed, fresh }) =>
+            Effect.gen(function* () {
               if (
-                !canRecover(view) ||
-                view.park == null ||
-                view.park.kind !== "rechecks" ||
-                PARK_CAUSES[view.park.cause].kind !== "rechecks"
+                configValue(yield* readConfig(opts.env.userDir), "recovery.resume") === false ||
+                (yield* machineMemory(opts.env)).short
               ) {
                 return;
               }
-              const key = `${view.runId}:${view.park.id ?? view.created}:${view.park.since ?? ""}`;
-              present.add(key);
-              const now = yield* Clock.currentTimeMillis;
-              const id = mrId(view.mr ?? "") ?? "";
-              const { read: _, asked: _asked, ...facts } = forge.get(id) ?? {};
-              const panel = opts.panels.get(id)?.panel;
-              const event = yield* encodeEventJson([reconnects, facts, panel ?? null]).pipe(
-                Effect.orDie,
-              );
-              const wait = waits.get(key) ?? {
-                next: epochMs(view.park.since ?? view.created) + base,
-                delay: base,
-                event,
-              };
-              if (wait.event !== event) {
-                wait.next = Math.min(wait.next, now + base);
-                wait.delay = base;
-                wait.event = event;
+              const dir = `${opts.env.stateDir}/evidence/${view.runId}`;
+              if (fresh) {
+                yield* appendMetric(dir, { ...claimed, at: yield* nowIso });
+                if (crashAt === "claimed") {
+                  yield* signalProcess(yield* currentPid, "SIGKILL");
+                }
               }
-              const limited =
-                panel?._tag === "Unavailable" && ASKS_FORGE.has(view.park.cause)
-                  ? rateLimitedUntil(panel.reason)
-                  : null;
-              if (limited !== null) {
-                wait.next = Math.max(wait.next, limited + RATE_LIMIT_MARGIN_MS);
-              }
-              waits.set(key, wait);
-              if (now < wait.next) {
-                return;
-              }
-              checked = true;
-              const { cleared, note, error } = yield* recheckPark(
-                view,
-                opts.env.stateDir,
-                opts.herdr,
-                opts.targetBranch?.(view.runId, view.cwd),
-                conflicts,
-              );
-              failed ||= error;
-              const line: Metric = {
-                at,
-                kind: "recovery",
-                subject: view.runId,
-                note,
-                value: wait.delay,
-                cause: view.park.cause,
-                build: manifest.version,
-                action: "rechecked",
-                outcome: error ? "error" : cleared ? "cleared" : "uncleared",
-                park: view.park.id,
-              };
-              wait.delay = Math.min(wait.delay * 2, base * 60);
-              wait.next = Math.max(
-                now + wait.delay,
-                (rateLimitedUntil(note) ?? 0) + RATE_LIMIT_MARGIN_MS,
-              );
-              yield* appendMetric(dir, line);
-              if (!cleared) {
-                return;
-              }
-              const attempt =
-                Arr.filter(
-                  actions,
-                  (line) => line.action === "resumed" && line.cause === view.park!.cause,
-                ).length + 1;
-              const park =
-                view.park.id ??
-                Option.getOrUndefined(Arr.findLast(lines, (line) => line.kind === "halt"))?.at ??
-                view.created;
-              claimed = {
-                ...line,
-                action: "resumed",
-                outcome: "claimed",
-                recoveryId: `recover:${view.runId}:${park}:${attempt}`,
-                park,
-                since: view.park.since ?? at,
-                entries: Arr.filter(
-                  yield* readStepLines(`${opts.env.stateDir}/runs/${view.runId}`),
-                  (line) => line.kind === "entry",
-                ).length,
-              };
-              candidates.push({ view, claimed, fresh: true });
-            } else {
-              candidates.push({ view, claimed, fresh: false });
-            }
-          }),
-        { concurrency: 2, discard: true },
-      );
-      for (const key of waits.keys()) {
-        if (!present.has(key)) {
-          waits.delete(key);
+              const result = yield* opts.resume(view, claimed.recoveryId!, claimed.park!);
+              const ended = yield* Clock.currentTimeMillis;
+              yield* appendMetric(dir, {
+                ...claimed,
+                at: isoAt(ended),
+                value: Math.max(0, ended - epochMs(claimed.since ?? claimed.at)),
+                outcome: result.applied ? "resumed" : "skipped",
+              });
+            }),
+          { concurrency: 2, discard: true },
+        );
+        if (checked || candidates.length > 0) {
+          yield* noteRound(false, candidates[0]?.view.runId ?? "");
         }
-      }
-      if (failed) {
-        yield* noteRound(true, candidates[0]?.view.runId ?? "");
-        return;
-      }
-      yield* Effect.forEach(
-        candidates,
-        ({ view, claimed, fresh }) =>
-          Effect.gen(function* () {
-            if (
-              configValue(yield* readConfig(opts.env.userDir), "recovery.resume") === false ||
-              (yield* machineMemory(opts.env)).short
-            ) {
-              return;
-            }
-            const dir = `${opts.env.stateDir}/evidence/${view.runId}`;
-            if (fresh) {
-              yield* appendMetric(dir, { ...claimed, at: yield* nowIso });
-              if (crashAt === "claimed") {
-                yield* signalProcess(yield* currentPid, "SIGKILL");
-              }
-            }
-            const result = yield* opts.resume(view, claimed.recoveryId!, claimed.park!);
-            const ended = yield* Clock.currentTimeMillis;
-            yield* appendMetric(dir, {
-              ...claimed,
-              at: isoAt(ended),
-              value: Math.max(0, ended - epochMs(claimed.since ?? claimed.at)),
-              outcome: result.applied ? "resumed" : "skipped",
-            });
-          }),
-        { concurrency: 2, discard: true },
-      );
-      if (checked || candidates.length > 0) {
-        yield* noteRound(false, candidates[0]?.view.runId ?? "");
-      }
-    }).pipe(
+      }),
+    ).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning("recovery round failed", cause).pipe(
           Effect.andThen(noteRound(true, "")),
@@ -405,158 +409,168 @@ export const healParks = <E, R, E2, R2>(opts: {
         }
       });
     const healLines = new Map<string, ReadonlyArray<Metric>>();
-    const judging = Effect.gen(function* () {
-      const views = yield* opts.views;
-      const byId = new Map(Arr.map(views, (view) => [view.runId, view] as const));
-      const claims: Array<{ view: RunView; claim: Metric }> = [];
-      const all: Array<Metric> = [];
-      let judged = false;
-      // WARNING: only a Heal its claim names; one started before a crash is taken up again.
-      let flying = false;
-      for (const view of views) {
-        const read = yield* readMetrics(evidence(view.runId));
-        healLines.set(
-          view.runId,
-          Arr.filter(
+    const judging = withHeldBatch(
+      Effect.gen(function* () {
+        const views = yield* opts.views;
+        const byId = new Map(Arr.map(views, (view) => [view.runId, view] as const));
+        for (const id of Arr.fromIterable(healLines.keys())) {
+          if (!byId.has(id)) {
+            healLines.delete(id);
+          }
+        }
+        const metricsByRun = yield* readMetricsOf(Arr.map(views, (view) => view.runId));
+        const claims: Array<{ view: RunView; claim: Metric }> = [];
+        const all: Array<Metric> = [];
+        let judged = false;
+        // WARNING: only a Heal its claim names; one started before a crash is taken up again.
+        let flying = false;
+        for (const view of views) {
+          const read = metricsByRun.get(view.runId) ?? [];
+          const relevant = Arr.filter(
             read,
             (line) =>
               line.kind === "report" || (line.kind === "recovery" && line.action === "healed"),
-          ),
-        );
-        const lines = recoveriesIn(read);
-        all.push(...lines);
-        for (const claim of Arr.filter(lines, healInFlight)) {
-          if (claim.outcome === "claimed") {
-            claims.push({ view, claim });
-            continue;
+          );
+          if (relevant.length === 0) {
+            healLines.delete(view.runId);
+          } else {
+            healLines.set(view.runId, relevant);
           }
-          const heal = byId.get(claim.heal ?? "");
-          if (heal !== undefined && unsettled(heal)) {
-            flying = true;
-            continue;
-          }
-          judged = true;
-          const ended = yield* Clock.currentTimeMillis;
-          const took = { value: Math.max(0, ended - epochMs(heal?.created ?? claim.at)) };
-          if (heal === undefined || heal.status.status !== "complete") {
-            const why =
-              heal?.parked ??
-              (heal?.status.status === "failed" ? heal.status.reason : "it was stopped");
-            all.push(yield* close(view, claim, { ...took, outcome: "failed", note: why }));
-            yield* opts.notify(
-              view.runId,
-              "needs-you",
-              `${view.parked ?? "It parked"}\nIts Heal ${claim.heal} could not finish: ${why}`,
-              `heal:${claim.park}`,
-            );
-            continue;
-          }
-          const output = Option.getOrNull(decodeHealOutput(heal.status.value));
-          const finding: Types.Mutable<Pick<Metric, "finding" | "diagnosisComplete">> = {};
-          if (output !== null) {
-            finding.finding = output.finding;
-          }
-          if (output?.diagnosis_complete === false) {
-            finding.diagnosisComplete = false;
-          }
-          const words = said(output, heal.runId);
-          let report: ReportAddress | undefined = output?.report;
-          const catalogue = yield* Effect.serviceOption(Artefacts);
-          if (Option.isSome(catalogue)) {
-            yield* catalogue.value.prepareReports(factsOfView(opts.env.stateDir, heal));
-            report ??= Option.getOrUndefined(
-              Arr.findFirst(
-                yield* catalogue.value.reports(heal.runId),
-                (one) => one.state === "ready",
-              ),
-            )?.address;
-          }
-          const reading = reportFields({
-            report,
-            blocker: output?.blocker ?? output?.needs_person,
-            next_action: output?.next_action ?? output?.needs_person,
-            summary: output?.summary,
-          });
-          if (!stillParked(view, claim)) {
+          const lines = recoveriesIn(read);
+          all.push(...lines);
+          for (const claim of Arr.filter(lines, healInFlight)) {
+            if (claim.outcome === "claimed") {
+              claims.push({ view, claim });
+              continue;
+            }
+            const heal = byId.get(claim.heal ?? "");
+            if (heal !== undefined && unsettled(heal)) {
+              flying = true;
+              continue;
+            }
+            judged = true;
+            const ended = yield* Clock.currentTimeMillis;
+            const took = { value: Math.max(0, ended - epochMs(heal?.created ?? claim.at)) };
+            if (heal === undefined || heal.status.status !== "complete") {
+              const why =
+                heal?.parked ??
+                (heal?.status.status === "failed" ? heal.status.reason : "it was stopped");
+              all.push(yield* close(view, claim, { ...took, outcome: "failed", note: why }));
+              yield* opts.notify(
+                view.runId,
+                "needs-you",
+                `${view.parked ?? "It parked"}\nIts Heal ${claim.heal} could not finish: ${why}`,
+                `heal:${claim.park}`,
+              );
+              continue;
+            }
+            const output = Option.getOrNull(decodeHealOutput(heal.status.value));
+            const finding: Types.Mutable<Pick<Metric, "finding" | "diagnosisComplete">> = {};
+            if (output !== null) {
+              finding.finding = output.finding;
+            }
+            if (output?.diagnosis_complete === false) {
+              finding.diagnosisComplete = false;
+            }
+            const words = said(output, heal.runId);
+            let report: ReportAddress | undefined = output?.report;
+            const catalogue = yield* Effect.serviceOption(Artefacts);
+            if (Option.isSome(catalogue)) {
+              yield* catalogue.value.prepareReports(factsOfView(opts.env.stateDir, heal));
+              report ??= Option.getOrUndefined(
+                Arr.findFirst(
+                  yield* catalogue.value.reports(heal.runId),
+                  (one) => one.state === "ready",
+                ),
+              )?.address;
+            }
+            const reading = reportFields({
+              report,
+              blocker: output?.blocker ?? output?.needs_person,
+              next_action: output?.next_action ?? output?.needs_person,
+              summary: output?.summary,
+            });
+            if (!stillParked(view, claim)) {
+              all.push(
+                yield* close(view, claim, {
+                  ...took,
+                  ...finding,
+                  ...reading,
+                  outcome: "recovered",
+                  note: output?.diagnosis ?? "",
+                }),
+              );
+              yield* opts.notify(view.runId, "run-healed", words, `heal:${claim.park}`);
+              continue;
+            }
             all.push(
               yield* close(view, claim, {
                 ...took,
                 ...finding,
                 ...reading,
-                outcome: "recovered",
-                note: output?.diagnosis ?? "",
+                outcome: output?.result === "resumed" ? "false-recovery" : "escalated",
+                note: words,
               }),
             );
-            yield* opts.notify(view.runId, "run-healed", words, `heal:${claim.park}`);
+            yield* opts.notify(
+              view.runId,
+              "needs-you",
+              `${view.parked ?? ""}\n${words}`,
+              `heal:${claim.park}`,
+            );
+          }
+        }
+        if (judged) {
+          yield* noteFailures(recoveriesIn(all));
+        }
+        if (flying || claims.length === 0 || (yield* machineMemory(opts.env)).short) {
+          return;
+        }
+        // WARNING: read after the claims, so a park written by a claim is in what is read.
+        const now = new Map(Arr.map(yield* opts.views, (view) => [view.runId, view] as const));
+        for (const { view, claim } of claims.sort((a, b) =>
+          Str.localeCompare(b.claim.at)(a.claim.at),
+        )) {
+          const current = now.get(view.runId) ?? view;
+          if (!stillParked(current, claim)) {
+            yield* close(current, claim, {
+              outcome: "skipped",
+              note: "the Run left its park before its Heal started",
+            });
             continue;
           }
-          all.push(
-            yield* close(view, claim, {
-              ...took,
-              ...finding,
-              ...reading,
-              outcome: output?.result === "resumed" ? "false-recovery" : "escalated",
-              note: words,
-            }),
-          );
-          yield* opts.notify(
-            view.runId,
-            "needs-you",
-            `${view.parked ?? ""}\n${words}`,
-            `heal:${claim.park}`,
-          );
-        }
-      }
-      if (judged) {
-        yield* noteFailures(recoveriesIn(all));
-      }
-      if (flying || claims.length === 0 || (yield* machineMemory(opts.env)).short) {
-        return;
-      }
-      // WARNING: read after the claims, so a park written by a claim is in what is read.
-      const now = new Map(Arr.map(yield* opts.views, (view) => [view.runId, view] as const));
-      for (const { view, claim } of claims.sort((a, b) =>
-        Str.localeCompare(b.claim.at)(a.claim.at),
-      )) {
-        const current = now.get(view.runId) ?? view;
-        if (!stillParked(current, claim)) {
+          if (waitsOnYou(current)) {
+            continue;
+          }
+          const healer = (yield* healOn(opts.env.userDir))
+            ? yield* healerFor(opts.env, current.project)
+            : null;
+          if (healer === null) {
+            yield* close(current, claim, {
+              outcome: "skipped",
+              note: "recovery.heal is off, or no workflow declares itself the healer",
+            });
+            yield* opts.notify(
+              current.runId,
+              "needs-you",
+              current.parked ?? "",
+              `parked:${claim.cause}`,
+            );
+            continue;
+          }
+          const heal = yield* opts.start(current, healer.id, claim.recoveryId!, claim.park!);
+          if (crashAt === "heal-claimed") {
+            yield* signalProcess(yield* currentPid, "SIGKILL");
+          }
           yield* close(current, claim, {
-            outcome: "skipped",
-            note: "the Run left its park before its Heal started",
+            outcome: "started",
+            heal,
+            at: isoAt(yield* Clock.currentTimeMillis),
           });
-          continue;
+          return;
         }
-        if (waitsOnYou(current)) {
-          continue;
-        }
-        const healer = (yield* healOn(opts.env.userDir))
-          ? yield* healerFor(opts.env, current.project)
-          : null;
-        if (healer === null) {
-          yield* close(current, claim, {
-            outcome: "skipped",
-            note: "recovery.heal is off, or no workflow declares itself the healer",
-          });
-          yield* opts.notify(
-            current.runId,
-            "needs-you",
-            current.parked ?? "",
-            `parked:${claim.cause}`,
-          );
-          continue;
-        }
-        const heal = yield* opts.start(current, healer.id, claim.recoveryId!, claim.park!);
-        if (crashAt === "heal-claimed") {
-          yield* signalProcess(yield* currentPid, "SIGKILL");
-        }
-        yield* close(current, claim, {
-          outcome: "started",
-          heal,
-          at: isoAt(yield* Clock.currentTimeMillis),
-        });
-        return;
-      }
-    }).pipe(
+      }),
+    ).pipe(
       Effect.catchCause((cause) => Effect.logWarning("heal round failed", cause)),
       outageRounds(every),
     );
@@ -572,15 +586,13 @@ export const healParks = <E, R, E2, R2>(opts: {
       ).slice(0, REPORTS_PER_ROUND);
       for (const item of due) {
         const reported = yield* report(opts.host, item, known);
+        const existing = healLines.get(item.run) ?? [];
         const last = Option.getOrUndefined(
-          Arr.findLast(
-            yield* readMetrics(evidence(item.run)),
-            (line) => line.kind === "report" && line.heal === item.heal,
-          ),
+          Arr.findLast(existing, (line) => line.kind === "report" && line.heal === item.heal),
         );
         // WARNING: an unchanged retry is not recorded again, so a lasting refusal stays one line.
         if (last?.publication !== reported.publication || last.note !== reported.note) {
-          yield* appendMetric(evidence(item.run), {
+          const written: Metric = {
             at: yield* nowIso,
             kind: "report",
             subject: item.finding.key,
@@ -588,7 +600,11 @@ export const healParks = <E, R, E2, R2>(opts: {
             build: manifest.version,
             value: 0,
             ...reported,
-          });
+          };
+          yield* appendMetric(evidence(item.run), written);
+          if (healLines.has(item.run)) {
+            healLines.set(item.run, [...(healLines.get(item.run) ?? []), written]);
+          }
         }
         if (reported.issue !== undefined && reported.publication !== "uncertain") {
           known.set(item.finding.key, reported.issue);

@@ -214,6 +214,41 @@ export const readRunJournalWhole = Effect.fn("Journal.readRunWhole")(function* <
 export const readRunJournal = <A>(at: RunJournal, json: Schema.Codec<A, string, never, never>) =>
   readRunJournalWhole(at, json).pipe(Effect.map((journal) => journal.lines));
 
+export const readRunJournalOf = Effect.fn("Journal.readRunOf")(function* <A>(
+  runs: ReadonlyArray<string>,
+  name: string,
+  json: Schema.Codec<A, string, never, never>,
+) {
+  const out = new Map<string, ReadonlyArray<A>>();
+  if (runs.length === 0) {
+    return out;
+  }
+  const byRun = yield* RunRecords.use((records) => records.linesOf(runs, name));
+  const decode = decoderOf(json);
+  for (const [run, texts] of byRun) {
+    let bySchema = decodedByLines.get(texts);
+    const hit = bySchema?.get(json);
+    if (hit !== undefined) {
+      // WARNING: hit was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
+      out.set(run, hit.lines as ReadonlyArray<A>);
+      continue;
+    }
+    const decoded = yield* decodeChunked(texts, decode);
+    if (bySchema === undefined) {
+      bySchema = new WeakMap();
+      decodedByLines.set(texts, bySchema);
+    }
+    const kept = decoded.lines.slice();
+    bySchema.set(json, {
+      lines: kept,
+      corrupt: decoded.corrupt,
+      trailingUndecodable: decoded.trailingUndecodable,
+    });
+    out.set(run, kept);
+  }
+  return out;
+});
+
 export const readBriefsOf = Effect.fn("Journal.readBriefsOf")(function* <A>(
   runs: ReadonlyArray<string>,
   name: string,

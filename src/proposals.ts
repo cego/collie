@@ -548,7 +548,7 @@ const lastUnanswered = new WeakMap<
   { readonly nowMs: number; readonly records: ReadonlyArray<ProposalRecord> }
 >();
 
-function unanswered(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
+export function unanswered(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
   const kept = lastUnanswered.get(lines);
   if (kept?.nowMs === nowMs) {
     return kept.records;

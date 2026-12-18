@@ -7,6 +7,7 @@ import { configValue, gitlabHostOf, readConfig } from "./config";
 import type { PluginEnv } from "./env";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { dismissedSuggestions, isArchived, listProjects } from "./project";
+import type { ProjectRecord } from "./project";
 import { projectsRoot } from "./projects";
 import { checkoutsOfTasks, membershipOf, unsortedTasks } from "./task";
 import type { TaskRecord } from "./task";
@@ -91,12 +92,13 @@ const byTasks = Order.mapInput(
 export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
   env: PluginEnv,
   among?: ReadonlyArray<string>,
+  loadedProjects?: ReadonlyArray<ProjectRecord>,
 ) {
   const unsorted = yield* unsortedTasks(among);
   if (unsorted.length === 0) {
     return [];
   }
-  const projects = yield* listProjects;
+  const projects = loadedProjects ?? (yield* listProjects);
   const gitlabHost = yield* gitlabHostOf(env);
   const root = yield* realPath((yield* projectsRoot(env)).path);
   const under = (path: string | null) =>
@@ -116,14 +118,18 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
   >();
   const byLinear = new Map<string, Array<TaskRecord>>();
   const runsAt = new Map<string, number>();
+  const pathsByTask = new Map<string, Array<string>>();
   for (const one of ran) {
     runsAt.set(one.path, (runsAt.get(one.path) ?? 0) + 1);
+    const list = pathsByTask.get(one.task);
+    if (list === undefined) {
+      pathsByTask.set(one.task, [one.path]);
+    } else {
+      list.push(one.path);
+    }
   }
   for (const task of unsorted) {
-    const paths = Arr.dedupe([
-      task.cwd,
-      ...Arr.flatMap(ran, (one) => (one.task === task.id ? [one.path] : [])),
-    ]);
+    const paths = Arr.dedupe([task.cwd, ...(pathsByTask.get(task.id) ?? [])]);
     const checkouts = Arr.flatMap(
       yield* Effect.forEach(paths, (path) => checkoutAt(path, gitlabHost, runsAt.get(path) ?? 0), {
         concurrency: 8,
@@ -201,9 +207,13 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
   );
 });
 
-export const projectSuggestions = (env: PluginEnv, among?: ReadonlyArray<string>) =>
+export const projectSuggestions = (
+  env: PluginEnv,
+  among?: ReadonlyArray<string>,
+  loadedProjects?: ReadonlyArray<ProjectRecord>,
+) =>
   Effect.map(
-    deriveSuggestions(env, among),
+    deriveSuggestions(env, among, loadedProjects),
     Arr.map((one) => one.suggestion),
   );
 

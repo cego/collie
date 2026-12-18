@@ -12,6 +12,7 @@ import {
   appendRunJournalMany,
   readJournal,
   readRunJournal,
+  readRunJournalOf,
   runJournal,
 } from "./journal";
 import { shell } from "./mr";
@@ -49,6 +50,10 @@ export const driftPath = (runDir: string) => runJournal(runDir, "steering/drift.
 
 export const readDrift = Effect.fn("Drift.read")(function* (runDir: string) {
   return yield* readRunJournal(driftPath(runDir), LineJson);
+});
+
+export const readDriftOf = Effect.fn("Drift.readOf")(function* (runs: ReadonlyArray<string>) {
+  return yield* readRunJournalOf(runs, "steering/drift.jsonl", LineJson);
 });
 
 export const appendDrift = Effect.fn("Drift.append")(function* (runDir: string, line: DriftLine) {
