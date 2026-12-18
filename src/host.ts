@@ -4344,7 +4344,12 @@ export const frontDoorHandlers = (
             if (Result.isFailure(steered)) {
               return { delivered: false, resolvedTarget, why: steered.failure.reason };
             }
-            return { delivered: true, resolvedTarget };
+            const delivered = steered.success.delivered || steered.success.queued === true;
+            return {
+              delivered,
+              resolvedTarget,
+              ...(!delivered && { why: steered.success.detail }),
+            };
           }).pipe(Effect.provideContext(hosted), Effect.orDie),
       };
       const collaboration = Context.get(

@@ -413,3 +413,49 @@ test("waiting_on_thread pauses the collect idle timeout clock while an unblocked
       }).pipe(Effect.provide(layer));
     }).pipe(fastForward, Effect.scoped),
   ));
+
+test("host threadDeliverer reports undelivered steers as failed on ask and woke=false on reply", () =>
+  proves(
+    "collie-collab-deliver-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state);
+        const a = yield* startLiveAgent(world, core, "asker");
+        const b = yield* startLiveAgent(world, core, "target");
+
+        const missingAgentAsk = yield* collie(
+          world,
+          ["ask", `run:${b.runId}:missing-agent`, "Anyone home?", "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: a.agent },
+        );
+        expect(missingAgentAsk.envelope.ok).toBe(false);
+        expect(yield* hostRecords(world.state, waitingOnThreadOf(a.runId, a.agent))).toBeNull();
+
+        const listed = yield* collie(world, ["threads", "--run", a.runId], {
+          COLLIE_RUN: a.runId,
+          COLLIE_AGENT: a.agent,
+        });
+        expect(listed.envelope.ok).toBe(true);
+        const threads = yield* decodeThreads(listed.envelope.data).pipe(Effect.orDie);
+        expect(threads.threads).toHaveLength(1);
+        expect(threads.threads[0]!.thread.deliveryState).toBe("failed");
+
+        const ghostAsk = yield* collie(
+          world,
+          ["ask", `run:${b.runId}`, "Wake check?", "--wait-seconds", "0"],
+          { COLLIE_RUN: a.runId, COLLIE_AGENT: "ghost-agent" },
+        );
+        expect(ghostAsk.envelope.ok).toBe(true);
+        const waiting = yield* decodeAsk(ghostAsk.envelope.data).pipe(Effect.orDie);
+        expect(waiting.status).toBe("waiting");
+
+        const replyRes = yield* collie(world, ["reply", waiting.thread, "Here is the answer."], {
+          COLLIE_RUN: b.runId,
+          COLLIE_AGENT: b.agent,
+        });
+        expect(replyRes.envelope.ok).toBe(true);
+        const reply = yield* decodeReply(replyRes.envelope.data).pipe(Effect.orDie);
+        expect(reply.woke).toBe(false);
+      }),
+    ["attended.workflow.ts"],
+  ));
