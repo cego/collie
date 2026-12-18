@@ -212,6 +212,7 @@ export {
 export {
   afterMergeAnswers,
   answerFor,
+  blockingFiles,
   blockingKeys,
   conflictingDispositions,
   findingKey,
@@ -238,6 +239,7 @@ export {
   type Halt,
   type Rally,
   type ReviewOutput,
+  type SeenRound,
   type Split,
   type Synthesis,
 } from "./output";

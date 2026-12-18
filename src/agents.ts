@@ -176,6 +176,7 @@ import {
   said,
   startArgs,
   sessionArgs,
+  supportsMcpTools,
 } from "./harness";
 import type {
   AgentChoice,
@@ -248,7 +249,7 @@ import {
   roleProfile,
 } from "./profile";
 import type { ClaudeOverlay, RoleProfile } from "./profile";
-import { isString } from "./schema";
+import { isJsonObject, isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { awaitOutput, outputCollected } from "./output-submit";
 import { ClaudeSubagents, readSubagents, subagentSettings, subagentVersion } from "./subagents";
@@ -351,15 +352,27 @@ const RanOutJson = Schema.fromJsonString(RanOut);
 const encodeRanOut = flow(Schema.encodeResult(RanOutJson), Result.getOrThrow);
 type SpentChoice = Pick<RanOut, "why" | "resetsAt" | "observedAt" | "exhaustion"> & {
   readonly on: AgentChoice;
+  readonly modelOnly?: true;
 };
 
 const TurnEnded = Schema.TaggedStruct("TurnEnded", { endedAt: Schema.Finite });
 const isTurnEnded = Schema.is(TurnEnded);
+const ProviderStopped = Schema.TaggedStruct("ProviderStopped", {
+  why: Schema.String,
+  at: Schema.Finite,
+});
+const isProviderStopped = Schema.is(ProviderStopped);
 const CollectedBeforeFallback = Schema.TaggedStruct("CollectedBeforeFallback", {
   text: Schema.String,
 });
 
-export const Collected = Schema.Union([Schema.String, Schema.Null, RanOut, TurnEnded]);
+export const Collected = Schema.Union([
+  Schema.String,
+  Schema.Null,
+  RanOut,
+  TurnEnded,
+  ProviderStopped,
+]);
 
 // WARNING: uncertainty is reported, never rounded down to nothing happened; a launch unsure it started parks instead.
 export class AgentUncertain extends Schema.TaggedError<
@@ -488,6 +501,8 @@ export interface AgentsApi {
     launched: Launched,
     why: string,
     collection: number,
+    hint?: OutputPromptHint,
+    attempt?: number,
   ) => Effect.Effect<
     { readonly sentAt: number; readonly already: boolean } | { readonly refused: string }
   >;
@@ -550,6 +565,7 @@ export interface AgentsApi {
   readonly remind: (
     launched: Launched,
     ordinal: number,
+    hint?: OutputPromptHint,
   ) => Effect.Effect<string | null, AgentUncertain | AgentParked>;
   readonly reminded: (
     launched: Launched,
@@ -562,6 +578,7 @@ export interface AgentsApi {
     problem: string,
     unusable: string,
     round?: number,
+    hint?: OutputPromptHint,
   ) => Effect.Effect<boolean, AgentUncertain | AgentParked>;
   readonly resumedOutput: (launched: Launched, round: number) => Effect.Effect<string | null>;
   // WARNING: the request is the claim on the delivery: the same one twice is one message, which the ledger refuses a second copy of.
@@ -757,13 +774,13 @@ export const agentWork: <
     const role = work.role ?? work.operation;
     const skills = yield* agents.skills(skillsIn(work.instructions));
     const held = work.agent === undefined ? null : yield* agents.choiceOf(runId, work.agent);
-    const outputSubmit = held?.outputSubmit ?? (yield* agents.outputSubmit);
+    const configuredSubmit = held?.outputSubmit ?? (yield* agents.outputSubmit);
     // WARNING: the Task's own words go to every agent of the Run, as they were when it was admitted.
     const context = yield* Effect.serviceOption(TaskContext);
     const admitted = Option.isNone(context)
       ? null
       : yield* context.value.pinned(work.runId).pipe(Effect.orElseSucceed(() => null));
-    const parts: PromptParts = {
+    const baseParts: Omit<PromptParts, "outputSubmit"> = {
       role,
       instructions: work.instructions,
       input: work.input,
@@ -774,12 +791,11 @@ export const agentWork: <
       output,
       contract: plain ? null : jsonSchemaFor(work.output),
       attachments: yield* agents.attachments(runId),
-      outputSubmit,
     };
-    const prompt = renderPrompt(parts);
-    if (prompt.unfilled.length > 0) {
+    const initialPrompt = renderPrompt({ ...baseParts, outputSubmit: configuredSubmit });
+    if (initialPrompt.unfilled.length > 0) {
       return yield* new WorkflowError({
-        reason: `${work.operation}: its instructions name ${Arr.join(prompt.unfilled, ", ")}, which nothing this work was given fills`,
+        reason: `${work.operation}: its instructions name ${Arr.join(initialPrompt.unfilled, ", ")}, which nothing this work was given fills`,
       });
     }
     // WARNING: an agent already running on this name is the conversation this continues, so what is asked must agree with it.
@@ -819,7 +835,7 @@ export const agentWork: <
       operation: work.operation,
       role,
       cwd: work.cwd,
-      promptSummary: prompt.text,
+      promptSummary: initialPrompt.text,
     };
     const optionDomainRaw = Str.toLowerCase(Str.trim(place.options.domain ?? ""));
     if (optionDomainRaw !== "" && !isWorkDomain(optionDomainRaw)) {
@@ -846,6 +862,17 @@ export const agentWork: <
       chooseWork.domain === undefined && choice.routing !== undefined
         ? { ...chooseWork, domain: choice.routing.domain }
         : chooseWork;
+    const outputSubmit =
+      held !== null ? held.outputSubmit : resolveOutputSubmit(configuredSubmit, choice.harness);
+    const parts: PromptParts = { ...baseParts, outputSubmit };
+    const prompt = outputSubmit === configuredSubmit ? initialPrompt : renderPrompt(parts);
+    const requiredSummary = requiredFieldsSummary(parts.contract);
+    const outputHint = (mode?: "file" | "tool") =>
+      ({
+        mode: mode ?? outputSubmit,
+        plain,
+        required: requiredSummary,
+      }) satisfies OutputPromptHint;
     const ask: Types.Mutable<AgentAsk> = {
       runId: work.runId,
       operation: work.operation,
@@ -1001,27 +1028,111 @@ export const agentWork: <
       }).pipe(Effect.scoped);
     const stoppedAgain = (on: Launched, why: string) =>
       `${on.agent} stopped before writing ${output}, and again after it was told to carry on: ${harnessSaid(on, why)}`;
-    const parksOnStop = (on: Launched, watch: StopWatch) =>
+    const parksOnStop = (
+      on: Launched,
+      watch: StopWatch,
+      hint: OutputPromptHint,
+      canRotate = false,
+    ) =>
       Effect.gen(function* () {
         const first = yield* stopAfter(on, watch);
-        const behind = first.at + 1 - (yield* Clock.currentTimeMillis);
-        // WARNING: a carry-on sent in its trigger's millisecond leaves a replay unable to tell the trigger from a stop after it.
-        if (behind > 0 && behind <= agents.pollMs * 2) {
-          yield* Effect.sleep(Duration.millis(behind));
-        }
-        const carried = yield* agents.carryOn(on, first.why, watch.collection);
         let parkOn: { readonly stop: { readonly at: number }; readonly why: string } | null = null;
-        if ("refused" in carried) {
-          parkOn = {
-            stop: first,
-            why: `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`,
-          };
-        } else {
-          if (carried.already || carried.sentAt > watch.at) {
-            watch.at = carried.sentAt;
-            watch.skip = 0;
+        if (isTransientProviderStop(first.why)) {
+          type TransientOutcome =
+            | {
+                readonly _tag: "continue";
+                readonly stop: { readonly at: number; readonly why: string };
+              }
+            | {
+                readonly _tag: "park";
+                readonly stop: { readonly at: number };
+                readonly why: string;
+              }
+            | {
+                readonly _tag: "rotate";
+                readonly stop: { readonly at: number; readonly why: string };
+              };
+          const initial: () => TransientOutcome = () => ({ _tag: "continue", stop: first });
+          const outcome = yield* Effect.reduce(
+            Arr.range(1, TRANSIENT_STOP_RETRIES),
+            initial,
+            (state, attempt) =>
+              state._tag !== "continue"
+                ? Effect.succeed(state)
+                : Effect.gen(function* () {
+                    const { stop } = state;
+                    const behind = stop.at + 1 - (yield* Clock.currentTimeMillis);
+                    const backoffMs = Math.min(
+                      TRANSIENT_STOP_MAX_BACKOFF_MS,
+                      Math.max(behind, agents.pollMs * 2 * attempt),
+                    );
+                    if (backoffMs > 0) {
+                      yield* Effect.sleep(Duration.millis(backoffMs));
+                    }
+                    const carried = yield* agents.carryOn(
+                      on,
+                      stop.why,
+                      watch.collection,
+                      hint,
+                      attempt,
+                    );
+                    if ("refused" in carried) {
+                      const nextState: TransientOutcome = {
+                        _tag: "park",
+                        stop,
+                        why: `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, stop.why)}`,
+                      };
+                      return nextState;
+                    }
+                    if (carried.already || carried.sentAt > watch.at) {
+                      watch.at = carried.sentAt;
+                      watch.skip = 0;
+                    }
+                    watch.held = false;
+                    const next = yield* stopAfter(on, watch);
+                    if (!isTransientProviderStop(next.why)) {
+                      const nextState: TransientOutcome = {
+                        _tag: "park",
+                        stop: next,
+                        why: stoppedAgain(on, next.why),
+                      };
+                      return nextState;
+                    }
+                    if (attempt === TRANSIENT_STOP_RETRIES) {
+                      const nextState: TransientOutcome = canRotate
+                        ? { _tag: "rotate", stop: next }
+                        : { _tag: "park", stop: next, why: stoppedAgain(on, next.why) };
+                      return nextState;
+                    }
+                    const nextState: TransientOutcome = { _tag: "continue", stop: next };
+                    return nextState;
+                  }),
+          );
+          if (outcome._tag === "rotate") {
+            return ProviderStopped.make({ why: outcome.stop.why, at: outcome.stop.at });
           }
-          watch.held = false;
+          if (outcome._tag === "park") {
+            parkOn = { stop: outcome.stop, why: outcome.why };
+          }
+        } else {
+          const behind = first.at + 1 - (yield* Clock.currentTimeMillis);
+          // WARNING: a carry-on sent in its trigger's millisecond leaves a replay unable to tell the trigger from a stop after it.
+          if (behind > 0 && behind <= agents.pollMs * 2) {
+            yield* Effect.sleep(Duration.millis(behind));
+          }
+          const carried = yield* agents.carryOn(on, first.why, watch.collection, hint);
+          if ("refused" in carried) {
+            parkOn = {
+              stop: first,
+              why: `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`,
+            };
+          } else {
+            if (carried.already || carried.sentAt > watch.at) {
+              watch.at = carried.sentAt;
+              watch.skip = 0;
+            }
+            watch.held = false;
+          }
         }
         for (;;) {
           if (parkOn === null) {
@@ -1128,7 +1239,7 @@ export const agentWork: <
                 ),
             ),
           ),
-          parksOnStop(on, watch),
+          parksOnStop(on, watch, outputHint(from.outputSubmit), waiting === undefined),
         ),
       );
       const ended = agents
@@ -1190,7 +1301,11 @@ export const agentWork: <
                   success: Schema.NullOr(Schema.String),
                   error: AgentUncertain,
                   execute: stoppable(
-                    parkedWhenStuck(agents.remind(on, n), host, work.runId),
+                    parkedWhenStuck(
+                      agents.remind(on, n, outputHint(from.outputSubmit)),
+                      host,
+                      work.runId,
+                    ),
                     host,
                     work.runId,
                     agents.untilStopped(work.runId),
@@ -1298,6 +1413,7 @@ export const agentWork: <
       rebuild: Effect.Effect<HandOver>,
       successor: string,
       why: string,
+      mode: "file" | "tool" = outputSubmit,
     ) =>
       Effect.gen(function* () {
         const dispatched = yield* atDispatch(handed, agents.atCheckout(work.cwd, plan), rebuild);
@@ -1319,6 +1435,7 @@ export const agentWork: <
         const briefing = admitted?.briefing;
         return renderPrompt({
           ...parts,
+          outputSubmit: mode,
           handover:
             briefing === undefined
               ? handing(dispatched, why)
@@ -1426,19 +1543,52 @@ export const agentWork: <
         execute: collecting(current, ask),
       }),
     );
-    // WARNING: each agent that ran out is closed and replaced by its own Activity, so a replay starts no third agent.
+    // WARNING: each agent that ran out or hit consecutive transient provider stops is closed and replaced by its own Activity, so a replay starts no third agent.
     const spent: Array<SpentChoice> = [];
-    for (let n = 1; isRanOut(collected); n++) {
-      const out: RanOut = collected;
+    for (let n = 1; isRanOut(collected) || isProviderStopped(collected); n++) {
+      const providerStopped = isProviderStopped(collected);
+      const out: RanOut = isProviderStopped(collected)
+        ? RanOut.make({
+            why: collected.why,
+            observedAt: collected.at,
+            resetsAt: null,
+            transcript: null,
+          })
+        : collected;
       const on = choiceOfLaunch(current);
-      spent.push({ ...out, on });
-      yield* agents.usageWaiting(current, out);
+      spent.push(providerStopped ? { ...out, on, modelOnly: true } : { ...out, on });
+      if (!providerStopped) {
+        yield* agents.usageWaiting(current, out);
+      }
       const next = yield* Activity.make({
         name: `${work.operation}.fallback-${n}.agent`,
         success: AgentChoiceSchema,
         error: WorkflowError,
         execute: agents.choose(layers, fallbackWork, spent),
       });
+      if (
+        providerStopped &&
+        (nothingHasRoom(next) || (next.harness === on.harness && next.model === on.model))
+      ) {
+        collected = yield* Activity.make({
+          name: `${work.operation}.fallback-${n}.park`,
+          success: Collected,
+          error: AgentUncertain,
+          execute: stoppable(
+            parkedWhenStuck(
+              host
+                .parked(runId, stoppedAgain(current, out.why), "output-absent")
+                .pipe(Effect.andThen(untilWritten(current, currentAsk))),
+              host,
+              work.runId,
+            ),
+            host,
+            work.runId,
+            agents.untilStopped(work.runId),
+          ),
+        });
+        break;
+      }
       if (nothingHasRoom(next)) {
         const room = untilUsageRoom(
           Effect.map(
@@ -1489,14 +1639,22 @@ export const agentWork: <
         success: HandOver,
         execute: handOverNow,
       });
-      const ranOutWhy = `its subscription ran out (${out.why}) on ${said(on)}`;
+      const ranOutWhy = providerStopped
+        ? `its provider stopped repeatedly with transient errors (${out.why}) on ${said(on)}`
+        : `its subscription ran out (${out.why}) on ${said(on)}`;
+      const nextSubmit = resolveOutputSubmit(configuredSubmit, next.harness);
       const nextAsk: Types.Mutable<AgentAsk> = {
         ...currentAsk,
         harness: next.harness,
         model: next.model,
         effort: next.effort,
         sequence,
-        prompt: renderPrompt({ ...parts, handover: handing(handed, ranOutWhy) }).text,
+        outputSubmit: nextSubmit,
+        prompt: renderPrompt({
+          ...parts,
+          outputSubmit: nextSubmit,
+          handover: handing(handed, ranOutWhy),
+        }).text,
         // WARNING: the chain's first agent, which a later ask for this agent may still name.
         from: currentAsk.from ?? on,
         why: out.why,
@@ -1511,7 +1669,9 @@ export const agentWork: <
         execute: parkedWhenStuck(
           agents.retire(
             current,
-            `${work.operation}: ${said(on)} ran out (${out.why}) — continuing on ${said(next)} as ${successor}`,
+            providerStopped
+              ? `${work.operation}: ${said(on)} hit repeated transient errors (${out.why}) — continuing on ${said(next)} as ${successor}`
+              : `${work.operation}: ${said(on)} ran out (${out.why}) — continuing on ${said(next)} as ${successor}`,
           ),
           host,
           work.runId,
@@ -1536,7 +1696,13 @@ export const agentWork: <
             yield* host.parked(runId, null);
             return CollectedBeforeFallback.make({ text: late });
           }
-          nextAsk.prompt = yield* dispatching(handed, handOverNow, successor, ranOutWhy);
+          nextAsk.prompt = yield* dispatching(
+            handed,
+            handOverNow,
+            successor,
+            ranOutWhy,
+            nextSubmit,
+          );
           return yield* launching(nextAsk);
         }),
       });
@@ -1611,7 +1777,15 @@ export const agentWork: <
             parkedWhenStuck(
               reviving(currentAsk, unusable).pipe(
                 Effect.flatMap((revived) =>
-                  revived ? Effect.succeed(true) : agents.repair(current, problem, unusable, round),
+                  revived
+                    ? Effect.succeed(true)
+                    : agents.repair(
+                        current,
+                        problem,
+                        unusable,
+                        round,
+                        outputHint(currentAsk.outputSubmit),
+                      ),
                 ),
               ),
               host,
@@ -1635,7 +1809,11 @@ export const agentWork: <
                       Effect.raceFirst(
                         Effect.raceFirst(
                           recollecting(unusable, since),
-                          parksOnStop(current, stopWatch(current, since)),
+                          parksOnStop(
+                            current,
+                            stopWatch(current, since),
+                            outputHint(currentAsk.outputSubmit),
+                          ).pipe(Effect.flatMap(() => Effect.never)),
                         ),
                         recovering(current, currentAsk, unusable),
                       ),
@@ -2966,7 +3144,11 @@ const makeAgents: (
       ...owner,
     };
     const roleEnv = roleTools === undefined ? runEnv : { ...runEnv, COLLIE_TOOLS_ROLE: ask.role };
-    const submits = (ask.outputSubmit ?? config.output_submit) === "tool";
+    const submits =
+      resolveOutputSubmit(
+        ask.outputSubmit ?? (config.output_submit === "file" ? "file" : "tool"),
+        ask.harness ?? host.harness,
+      ) === "tool";
     const serverEnv = submits ? { ...roleEnv, COLLIE_OUTPUT_SUBMIT: "tool" } : roleEnv;
     const configFile = `${dirFor(ask.runId)}/${stemOf(ask)}.mcp.json`;
     const extension =
@@ -4055,7 +4237,13 @@ const makeAgents: (
       ),
     );
 
-  const repair = (launched: Launched, problem: string, unusable: string, round = 1) =>
+  const repair = (
+    launched: Launched,
+    problem: string,
+    unusable: string,
+    round = 1,
+    hint?: OutputPromptHint,
+  ) =>
     under(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -4063,7 +4251,7 @@ const makeAgents: (
         if (Str.trim(now) !== "" && now !== unusable) {
           return true;
         }
-        const text = repairText(launched.output, problem);
+        const text = repairText(launched.output, problem, hint);
         const file = sentPath(launched, "repair");
         yield* write(file, text);
         const sent = yield* deliver(launched, text, {
@@ -4199,12 +4387,21 @@ const makeAgents: (
       return true;
     });
 
-  const carryOn = (launched: Launched, why: string, collection: number) =>
+  const carryOn = (
+    launched: Launched,
+    why: string,
+    collection: number,
+    hint?: OutputPromptHint,
+    attempt = 1,
+  ) =>
     under(
       Effect.gen(function* () {
-        const ref = `${stemOf(launched)}.carry-on-${collection}`;
+        const ref =
+          attempt <= 1
+            ? `${stemOf(launched)}.carry-on-${collection}`
+            : `${stemOf(launched)}.carry-on-${collection}-${attempt}`;
         const asked = yield* Clock.currentTimeMillis;
-        const sent = yield* deliver(launched, carryOnText(why, launched.output), {
+        const sent = yield* deliver(launched, carryOnText(why, launched.output, hint), {
           kind: "repair",
           ref,
         });
@@ -4241,40 +4438,90 @@ const makeAgents: (
       }).pipe(Effect.catch((cause) => Effect.succeed({ refused: reason(cause) }))),
     );
 
-  const remind = (launched: Launched, ordinal: number) =>
+  const remind = (launched: Launched, ordinal: number, hint?: OutputPromptHint) =>
     under(
       Effect.gen(function* () {
-        const sent = yield* deliver(launched, reminderText(launched.output), {
-          kind: "repair",
-          ref: `${stemOf(launched)}.remind-${ordinal}`,
-        });
-        const held = sent.sent ? undefined : sent.blockedBy;
-        if (held !== undefined) {
-          const settled =
-            (yield* settledNow(launched, held)) ||
-            (yield* Effect.sleep(Duration.millis(host.pollMs ?? DEFAULT_POLL_MS)).pipe(
-              Effect.andThen(settledNow(launched, held)),
-            ));
-          if (!settled) {
-            yield* rememberUnsettled(`${host.dir}/runs/${launched.runId}`, held);
-            return yield* new AgentParked({
-              operation: launched.operation,
-              reason: `${launched.agent} could not be reminded to write ${launched.operation}.json: delivery ${held.delivery} has not settled. Collie rechecks it; \`collie run deliveries ${launched.runId} --reconcile ${held.delivery} --as sent|not-sent\` settles it now.`,
-              cause: "delivery-unsettled",
-            });
-          }
+        const fs = yield* FileSystem.FileSystem;
+        type RemindState =
+          | { readonly _tag: "pending"; readonly lastWhy: string }
+          | { readonly _tag: "sent"; readonly at: string }
+          | { readonly _tag: "failed"; readonly why: string };
+        const initial: () => RemindState = () => ({ _tag: "pending", lastWhy: "delivery failed" });
+        const outcome = yield* Effect.reduce(
+          Arr.range(1, REMINDER_DELIVERY_ATTEMPTS),
+          initial,
+          (state, attempt) =>
+            state._tag !== "pending"
+              ? Effect.succeed(state)
+              : Effect.gen(function* () {
+                  if (attempt > 1) {
+                    const existing = yield* fs
+                      .readFileString(launched.output)
+                      .pipe(Effect.orElseSucceed(() => ""));
+                    if (Str.trim(existing) !== "") {
+                      const nextState: RemindState = { _tag: "sent", at: yield* nowIso };
+                      return nextState;
+                    }
+                  }
+                  const sent = yield* deliver(launched, reminderText(launched.output, hint), {
+                    kind: "repair",
+                    ref: `${stemOf(launched)}.remind-${ordinal}`,
+                    attempt,
+                  }).pipe(
+                    Effect.catchIf(
+                      (cause) => !isParked(cause),
+                      (cause) =>
+                        Effect.succeed({
+                          sent: false as const,
+                          why: reason(cause),
+                          gone: false,
+                          blockedBy: undefined,
+                        }),
+                    ),
+                  );
+                  const held = sent.sent ? undefined : sent.blockedBy;
+                  if (held !== undefined) {
+                    const settled =
+                      (yield* settledNow(launched, held)) ||
+                      (yield* Effect.sleep(Duration.millis(host.pollMs ?? DEFAULT_POLL_MS)).pipe(
+                        Effect.andThen(settledNow(launched, held)),
+                      ));
+                    if (!settled) {
+                      yield* rememberUnsettled(`${host.dir}/runs/${launched.runId}`, held);
+                      return yield* new AgentParked({
+                        operation: launched.operation,
+                        reason: `${launched.agent} could not be reminded to write ${launched.operation}.json: delivery ${held.delivery} has not settled. Collie rechecks it; \`collie run deliveries ${launched.runId} --reconcile ${held.delivery} --as sent|not-sent\` settles it now.`,
+                        cause: "delivery-unsettled",
+                      });
+                    }
+                  }
+                  if (sent.sent || held !== undefined) {
+                    yield* log(
+                      launched.runId,
+                      `${launched.agent}: ended its turn without ${launched.operation}.json, so was reminded to write it (${ordinal} of ${OUTPUT_REMINDERS})`,
+                    );
+                    yield* reminded(launched, ordinal, "still-absent", 0);
+                    const nextState: RemindState = { _tag: "sent", at: yield* nowIso };
+                    return nextState;
+                  }
+                  if (sent.gone === true || attempt === REMINDER_DELIVERY_ATTEMPTS) {
+                    const nextState: RemindState = { _tag: "failed", why: sent.why };
+                    return nextState;
+                  }
+                  yield* Effect.sleep(Duration.millis((host.pollMs ?? DEFAULT_POLL_MS) * attempt));
+                  const nextState: RemindState = { _tag: "pending", lastWhy: sent.why };
+                  return nextState;
+                }),
+        );
+        if (outcome._tag === "sent") {
+          return outcome.at;
         }
-        const wasSent = sent.sent || held !== undefined;
+        const lastWhy = outcome._tag === "failed" ? outcome.why : outcome.lastWhy;
         yield* log(
           launched.runId,
-          wasSent
-            ? `${launched.agent}: ended its turn without ${launched.operation}.json, so was reminded to write it (${ordinal} of ${OUTPUT_REMINDERS})`
-            : `${launched.agent}: ended its turn without ${launched.operation}.json, and could not be reminded to write it (${sent.why})`,
+          `${launched.agent}: ended its turn without ${launched.operation}.json, and could not be reminded to write it (${lastWhy})`,
         );
-        if (wasSent) {
-          yield* reminded(launched, ordinal, "still-absent", 0);
-        }
-        return wasSent ? yield* nowIso : null;
+        return null;
       }).pipe(
         Effect.catchIf(
           (cause) => !isParked(cause),
@@ -5455,8 +5702,8 @@ const makeAgents: (
     },
     skills: (names) => under(skills(names)),
     outputSubmit: under(readConfig(host.env.userDir)).pipe(
-      Effect.map((config) => (config.output_submit === "tool" ? "tool" : "file")),
-      Effect.orElseSucceed(() => "file" as const),
+      Effect.map((config) => (config.output_submit === "file" ? "file" : "tool")),
+      Effect.orElseSucceed(() => "tool" as const),
     ),
     attachments: (runId) =>
       under(listAttachments(attachmentsDir(`${host.dir}/runs/${runId}`))).pipe(
@@ -5546,7 +5793,10 @@ const makeAgents: (
             const ran = Option.getOrUndefined(
               Arr.findFirst(
                 out,
-                (one) => sameUsage(one.on, choice) && !usageRecovered(one, readings, now),
+                (one) =>
+                  (one.modelOnly === true
+                    ? said(one.on) === said(choice)
+                    : sameUsage(one.on, choice)) && !usageRecovered(one, readings, now),
               ),
             );
             return judged.room && ran !== undefined ? { room: false, why: ran.why } : judged;
@@ -6085,10 +6335,100 @@ const roleBody = (role: string) => `You are the ${role}.`;
 
 const OUTPUT_REMINDERS = 2;
 
+const REMINDER_DELIVERY_ATTEMPTS = 3;
+
+const TRANSIENT_STOP_RETRIES = 2;
+
+const TRANSIENT_STOP_MAX_BACKOFF_MS = 10_000;
+
 const REPAIRS = 3;
 
-const reminderText: (output: string) => string = (output) =>
-  `${REMINDER_OPENING} A chat message is not the Output: write ${output}, the JSON the contract described and nothing else.\nOUTPUT_PATH: ${output}`;
+const AUTH_STOP_PATTERN =
+  /\b(?:401|403|unauthorized|forbidden|authentication[_ -]?error|invalid[_ -]?api[_ -]?key|login[_ -]?required)\b/i;
+
+const TRANSIENT_PROVIDER_STOP_PATTERN =
+  /(?:\b(?:http\s*|status\s*|api\s*error[:\s]+|error[:\s]+)?(?:500|502|503|504|520|522|524|529)\b(?!\s*(?:ms|s|lines?|chars?))|overloaded|service unavailable|bad gateway|gateway timeout|internal server error|server_error|temporarily unavailable|capacity)/i;
+
+export function isTransientProviderStop(why: string) {
+  if (AUTH_STOP_PATTERN.test(why) || /\bon\s+line\s+5\d\d\b/i.test(why)) {
+    return false;
+  }
+  return TRANSIENT_PROVIDER_STOP_PATTERN.test(why);
+}
+
+export interface OutputPromptHint {
+  readonly mode: "file" | "tool";
+  readonly plain: boolean;
+  readonly required?: string;
+}
+
+export function resolveOutputSubmit(configured: "file" | "tool" | undefined, harness: string) {
+  if (configured === "file") {
+    return "file" as const;
+  }
+  return supportsMcpTools(harness) ? ("tool" as const) : ("file" as const);
+}
+
+export function requiredFieldsSummary(contract: Projection | null) {
+  if (contract === null || contract.document === null || !isJsonObject(contract.document)) {
+    return "";
+  }
+  const describeObject = (obj: JsonObject) => {
+    const required = Arr.isArray(obj.required) ? Arr.filter(obj.required, isString) : [];
+    if (required.length === 0) {
+      return "";
+    }
+    const props = isJsonObject(obj.properties) ? obj.properties : undefined;
+    const fields = Arr.map(required, (name) => {
+      const prop = props?.[name];
+      if (!isJsonObject(prop)) {
+        return name;
+      }
+      if (Arr.isArray(prop.enum)) {
+        const literals = Arr.filter(prop.enum, isString);
+        if (literals.length > 0 && literals.length <= 4) {
+          return `${name} (${Arr.join(
+            Arr.map(literals, (v) => stringifyJson(v)),
+            " | ",
+          )})`;
+        }
+      }
+      if (isString(prop.type)) {
+        return `${name} (${prop.type})`;
+      }
+      return name;
+    });
+    return Arr.join(fields, ", ");
+  };
+  const direct = describeObject(contract.document);
+  if (direct !== "") {
+    return direct;
+  }
+  const variants = contract.document.anyOf ?? contract.document.oneOf;
+  if (Arr.isArray(variants)) {
+    const summaries = Arr.filter(
+      Arr.map(variants, (v) => (isJsonObject(v) ? describeObject(v) : "")),
+      (s) => s !== "",
+    );
+    if (summaries.length > 0) {
+      return Arr.join(summaries, " | ");
+    }
+  }
+  return "";
+}
+
+const requiredClause = (hint?: OutputPromptHint) =>
+  hint?.plain === true || !hint?.required ? "" : ` Required fields: ${hint.required}.`;
+
+export const reminderText = (output: string, hint?: OutputPromptHint) => {
+  const mode = hint?.mode ?? "file";
+  const plain = hint?.plain === true;
+  const req = requiredClause(hint);
+  if (mode === "tool") {
+    return `${REMINDER_OPENING} A chat message is not the Output: call the collie_submit tool with your ${plain ? "plain text" : "JSON"} result as its \`output\`.${req}`;
+  }
+  return `${REMINDER_OPENING} A chat message is not the Output: write ${output}, ${plain ? "plain text and nothing else" : "the JSON the contract described and nothing else"}.${req}\nOUTPUT_PATH: ${output}`;
+};
 
 interface StopWatch {
   readonly collection: number;
@@ -6097,12 +6437,26 @@ interface StopWatch {
   held: boolean;
 }
 
-const carryOnText: (why: string, output: string) => string = (why, output) =>
-  `Your turn ended on an error your harness does not retry: "${why}". Carry on with your task from where it stopped, and write ${output} when it is done.\nOUTPUT_PATH: ${output}`;
+export const carryOnText = (why: string, output: string, hint?: OutputPromptHint) => {
+  const mode = hint?.mode ?? "file";
+  const plain = hint?.plain === true;
+  const req = requiredClause(hint);
+  if (mode === "tool") {
+    return `Your turn ended on an error your harness does not retry: "${why}". Carry on with your task from where it stopped, and submit your ${plain ? "plain text" : "JSON"} result with the collie_submit tool as its \`output\` when it is done.${req}`;
+  }
+  return `Your turn ended on an error your harness does not retry: "${why}". Carry on with your task from where it stopped, and write ${plain ? "plain text" : "the JSON"} to ${output} when it is done.${req}\nOUTPUT_PATH: ${output}`;
+};
 
 // WARNING: the Output goes back to the same agent, which still holds the work; restarting would throw a whole round away over a write.
-export const repairText: (output: string, problem: string) => string = (output, problem) =>
-  `${REPAIR_OPENING} ${problem}\n\nWrite ${output} again — the JSON the contract described, nothing else. Do not redo the work, do not explain, do not write anything outside that file. It is the only thing missing.\nOUTPUT_PATH: ${output}`;
+export const repairText = (output: string, problem: string, hint?: OutputPromptHint) => {
+  const mode = hint?.mode ?? "file";
+  const plain = hint?.plain === true;
+  const req = requiredClause(hint);
+  if (mode === "tool") {
+    return `${REPAIR_OPENING} ${problem}\n\nCall the collie_submit tool again with your ${plain ? "plain text" : "JSON"} result as its \`output\`. Do not redo the work and do not explain — only submit the corrected Output.${req}`;
+  }
+  return `${REPAIR_OPENING} ${problem}\n\nWrite ${output} again — ${plain ? "plain text" : "the JSON the contract described"}, nothing else. Do not redo the work, do not explain, do not write anything outside that file. It is the only thing missing.${req}\nOUTPUT_PATH: ${output}`;
+};
 
 const ledgerDeps = (host: AgentHost) => ({
   dir: host.dir,

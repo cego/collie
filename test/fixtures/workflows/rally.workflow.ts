@@ -47,7 +47,18 @@ export default defineWorkflow({
       const host = yield* Host;
       const runId = (yield* Run).id;
       let disputed: Finding[] = [];
-      let seen: { readonly at: number; readonly keys: ReadonlyArray<string> } | null = null;
+      let seen: {
+        readonly at: number;
+        readonly keys: ReadonlyArray<string>;
+        readonly files?: ReadonlyArray<string>;
+        readonly count?: number;
+      } | null = null;
+      const history: Array<{
+        readonly at: number;
+        readonly keys: ReadonlyArray<string>;
+        readonly files?: ReadonlyArray<string>;
+        readonly count?: number;
+      }> = [];
 
       for (let at = 1; at <= asked.rounds; at++) {
         const review = yield* agentWork({
@@ -59,7 +70,7 @@ export default defineWorkflow({
           output: ReviewOutputSchema,
         });
         const split = splitDisputed(review.findings, disputed);
-        const rally = settleRound({ live: split.live, disputed, at, seen });
+        const rally = settleRound({ live: split.live, disputed, at, seen, history });
         if (rally.go === "halt") {
           yield* host.record(runId, `halt ${rally.halt}`);
           return `${rally.halt}: ${rally.reason}`;
@@ -68,7 +79,8 @@ export default defineWorkflow({
           yield* host.record(runId, `clean after ${at}`);
           return `clean after ${at} round(s), ${rally.remaining.length} non-blocking left`;
         }
-        seen = { at, keys: rally.keys };
+        seen = { at, keys: rally.keys, files: rally.files, count: rally.keys.length };
+        history.push(seen);
 
         const fix = yield* agentWork({
           operation: `fix-${at}`,

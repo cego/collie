@@ -143,11 +143,12 @@ const promptFor = (dir: string, run: string, step: string) =>
     );
   });
 
-const report = (promptText: string, output: Schema.Json) =>
+const report = (dir: string, run: string, step: string, output: Schema.Json) =>
   Effect.gen(function* () {
-    const path = /^OUTPUT_PATH: (.+)$/m.exec(promptText)?.[1];
-    expect(path).toBeDefined();
-    yield* (yield* FileSystem.FileSystem).writeFileString(path!, json(output));
+    yield* (yield* FileSystem.FileSystem).writeFileString(
+      `${dir}/agents/${run}/${step}.json`,
+      json(output),
+    );
   });
 
 const publishFrom = (promptText: string) => {
@@ -236,7 +237,7 @@ const runPlanImplement = (options: {
 
         let head = "";
         for (const [index, ticket] of options.tickets.entries()) {
-          const buildPrompt = yield* promptFor(dir, runId, ticket.file);
+          yield* promptFor(dir, runId, ticket.file);
           const view = (yield* registry.view(runId))!;
           const changedFile = `change-${index + 1}.txt`;
           yield* fs.writeFileString(`${view.cwd}/${changedFile}`, `${ticket.title}\n`);
@@ -250,7 +251,7 @@ const runPlanImplement = (options: {
             title: "",
             request: `push-${index + 1}`,
           });
-          yield* report(buildPrompt, {
+          yield* report(dir, runId, ticket.file, {
             changed: `Built ${ticket.file}`,
             fixed_on_the_way: [],
             assumed: [],
@@ -286,7 +287,7 @@ const runPlanImplement = (options: {
               : one,
           ),
         });
-        yield* report(delivery, {
+        yield* report(dir, runId, "mr", {
           verdict: "clean",
           findings: [],
           mr_url: opened.url,

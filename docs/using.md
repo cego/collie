@@ -4860,9 +4860,11 @@ The `inline_plan`, `agent_sessions` and `slice_path` settings are gone: every im
 plans a source that is not a plan and builds each Slice on an agent of its own. A value one
 of them still holds is read past.
 
-`output_submit` says how an agent hands in its Output: `file`, the default, or `tool`, which
-also offers it the `collie_submit` tool. See
-[Having an agent do the work](sdk.md#having-an-agent-do-the-work).
+`output_submit` says how an agent hands in its Output: `tool`, the default on MCP-capable
+harnesses (offering the `collie_submit` tool and automatically falling back to `file` on
+harnesses without MCP tool support), or `file`, which writes the Output path directly. See
+[Having an agent do the work](sdk.md#having-an-agent-do-the-work) for submission, reminder
+retries, transient stop backoff/rotation, and rally convergence.
 
 `gitlab_host` is the one GitLab this Machine works against, `gitlab.cego.dk` unless you
 change it under Settings, which refuses anything that is not a host name. `collie doctor`

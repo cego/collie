@@ -798,6 +798,40 @@ export function blockingKeys(findings: ReadonlyArray<Finding>) {
   ].sort();
 }
 
+export function blockingFiles(findings: ReadonlyArray<Finding>) {
+  return [
+    ...new Set(
+      Arr.filter(
+        Arr.map(
+          Arr.filter(findings, (f) => isBlocking(f) && !f.rebuttal),
+          (f) => Str.trim(f.file ?? ""),
+        ),
+        (file) => file !== "",
+      ),
+    ),
+  ].sort();
+}
+
+const filesFromKeys = (keys: ReadonlyArray<string>) =>
+  [
+    ...new Set(
+      Arr.filter(
+        Arr.map(keys, (key) => {
+          const sep = Str.indexOf("::")(key);
+          return Option.isSome(sep) && sep.value > 0 ? Str.trim(Str.slice(0, sep.value)(key)) : "";
+        }),
+        (file) => file !== "",
+      ),
+    ),
+  ].sort();
+
+export interface SeenRound {
+  readonly at: number;
+  readonly keys: ReadonlyArray<string>;
+  readonly files?: ReadonlyArray<string>;
+  readonly count?: number;
+}
+
 export type Rally =
   | { readonly go: "clean"; readonly remaining: Array<Finding> }
   | {
@@ -805,6 +839,7 @@ export type Rally =
       readonly live: Array<Finding>;
       readonly blocking: Array<Finding>;
       readonly keys: ReadonlyArray<string>;
+      readonly files: ReadonlyArray<string>;
     }
   | {
       readonly go: "halt";
@@ -813,14 +848,15 @@ export type Rally =
       readonly outstanding: Array<Finding>;
     };
 
-// WARNING: the same blocking set twice is no progress, since a third attempt would raise it again.
+// WARNING: the same blocking set twice (or oscillating A -> B -> A, or non-shrinking same-file churn) is no progress.
 export function settleRound(round: {
   readonly live: ReadonlyArray<Finding>;
   readonly disputed: ReadonlyArray<Finding>;
   // WARNING: reopened disputes drive the loop whatever their severity, as a human resumed the Run for them.
   readonly reopened?: ReadonlyArray<Finding>;
   readonly at: number;
-  readonly seen?: { readonly at: number; readonly keys: ReadonlyArray<string> } | null;
+  readonly seen?: SeenRound | null;
+  readonly history?: ReadonlyArray<SeenRound>;
 }) {
   const live = Arr.filter(round.live, (f) => f.status !== "fixed" && f.status !== "obsolete");
   const reopened = [...(round.reopened ?? [])];
@@ -843,23 +879,60 @@ export function settleRound(round: {
     return returned;
   }
   const keys = blockingKeys(live);
-  const seen = round.seen;
-  if (
-    seen &&
-    seen.at < round.at &&
-    keys.length > 0 &&
-    keys.length === seen.keys.length &&
-    Arr.every(keys, (key, at) => key === seen.keys[at])
-  ) {
-    const returned: Rally = {
-      go: "halt",
-      halt: "no_progress",
-      reason: `no progress: review ${round.at} raised the same ${keys.length} blocking finding(s) as review ${seen.at}`,
-      outstanding: live,
-    };
-    return returned;
+  const files = blockingFiles(live);
+  const prior: ReadonlyArray<SeenRound> =
+    round.history !== undefined ? round.history : round.seen ? [round.seen] : [];
+
+  if (keys.length > 0) {
+    for (const prev of prior) {
+      if (
+        prev.at < round.at &&
+        keys.length === prev.keys.length &&
+        Arr.every(keys, (key, at) => key === prev.keys[at])
+      ) {
+        const returned: Rally = {
+          go: "halt",
+          halt: "no_progress",
+          reason:
+            prev.at === round.at - 1
+              ? `no progress: review ${round.at} raised the same ${keys.length} blocking finding(s) as review ${prev.at}`
+              : `no progress: review ${round.at} oscillated back to the same ${keys.length} blocking finding(s) as review ${prev.at}`,
+          outstanding: live,
+        };
+        return returned;
+      }
+    }
   }
-  const returned: Rally = { go: "fix", live: [...live, ...reopened], blocking, keys };
+
+  if (files.length > 0 && keys.length > 0) {
+    const nonShrinking: Array<number> = [];
+    for (const prev of prior) {
+      if (prev.at >= round.at) {
+        continue;
+      }
+      const prevFiles = prev.files ?? filesFromKeys(prev.keys);
+      const prevCount = prev.count ?? prev.keys.length;
+      if (
+        prevFiles.length === files.length &&
+        Arr.every(files, (file, i) => file === prevFiles[i]) &&
+        prevCount > 0 &&
+        prevCount <= keys.length
+      ) {
+        nonShrinking.push(prev.at);
+      }
+    }
+    if (nonShrinking.length >= 2) {
+      const returned: Rally = {
+        go: "halt",
+        halt: "no_progress",
+        reason: `no progress: review ${round.at} left ${keys.length} non-shrinking blocking finding(s) in the same file(s) (${Arr.join(files, ", ")}) across rounds ${Arr.join(Arr.map([...nonShrinking, round.at], String), ", ")}`,
+        outstanding: live,
+      };
+      return returned;
+    }
+  }
+
+  const returned: Rally = { go: "fix", live: [...live, ...reopened], blocking, keys, files };
   return returned;
 }
 

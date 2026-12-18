@@ -3176,7 +3176,7 @@ scenario("a review's fix works in the reviewed branch's own checkout, and is ver
         fix,
         Str.slice(
           Option.getOrElse(pipe(fix, Str.indexOf("The review is written")), () => -1),
-          Option.getOrElse(pipe(fix, Str.indexOf("OUTPUT_PATH")), () => -1),
+          Option.getOrElse(pipe(fix, Str.indexOf("When you are done,")), () => -1),
         ),
       );
       expect(section).not.toMatch(/\b(glab|gh) /);

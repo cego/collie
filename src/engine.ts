@@ -2610,6 +2610,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     rebutted: Finding[];
   }
 
+  export interface SeenRound {
+    readonly at: number;
+    readonly keys: ReadonlyArray<string>;
+    readonly files?: ReadonlyArray<string>;
+    readonly count?: number;
+  }
+
   /** Where a review/fix rally goes after one review. */
   export type Rally =
     | { readonly go: "clean"; readonly remaining: Finding[] }
@@ -2618,6 +2625,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
         readonly live: Finding[];
         readonly blocking: Finding[];
         readonly keys: ReadonlyArray<string>;
+        readonly files: ReadonlyArray<string>;
       }
     | {
         readonly go: "halt";
@@ -2641,6 +2649,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function isBlocking(finding: Finding): boolean;
   export function findingKey(finding: Pick<Finding, "file" | "title">): string;
   export function sameFinding(left: Finding, right: Finding): boolean;
+  export function blockingFiles(findings: ReadonlyArray<Finding>): string[];
   export function blockingKeys(findings: ReadonlyArray<Finding>): string[];
   /** Whether a blocking finding says where and why, so it can be acted on. */
   export function substantiated(finding: Finding): boolean;
@@ -2673,7 +2682,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly disputed: ReadonlyArray<Finding>;
     readonly reopened?: ReadonlyArray<Finding>;
     readonly at: number;
-    readonly seen?: { readonly at: number; readonly keys: ReadonlyArray<string> } | null;
+    readonly seen?: SeenRound | null;
+    readonly history?: ReadonlyArray<SeenRound>;
   }): Rally;
   /** The last fix has no review after it, so its own account and the journal decide. */
   /** A fix report as a reader takes one; a decoded Output is one without being copied. */

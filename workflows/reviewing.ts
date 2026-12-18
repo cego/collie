@@ -36,7 +36,7 @@ import {
   step,
   targetKind,
 } from "collie";
-import type { Finding, Integration, Seat, SynthesisReport } from "collie";
+import type { Finding, Integration, Seat, SeenRound, SynthesisReport } from "collie";
 import { Effect, FileSystem, Option, Result, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Activity from "effect/workflow/Activity";
@@ -119,11 +119,37 @@ export const synthesisStep = step({
   produces: "review",
 });
 
+export interface PriorFinding {
+  readonly round: number;
+  readonly status: "settled" | "disputed";
+  readonly title: string;
+  readonly file?: string;
+  readonly reason?: string;
+}
+
+export function formatPriorLedger(items?: ReadonlyArray<PriorFinding>) {
+  if (!items || items.length === 0) {
+    return "";
+  }
+  return Arr.join(
+    [
+      "Prior-round finding ledger (do not re-litigate settled or disputed items unless the new diff reintroduced a regression):",
+      ...Arr.map(items, (one) => {
+        const where = one.file ? `${one.file} — ` : "";
+        const why = one.reason ? ` (${one.reason})` : "";
+        return `- [R${one.round} ${one.status}] ${where}${one.title}${why}`;
+      }),
+    ],
+    "\n",
+  );
+}
+
 interface ReviewAsk {
   readonly target: string;
   readonly plan: string;
   readonly proves: string;
   readonly previous: string;
+  readonly priorLedger?: ReadonlyArray<PriorFinding>;
   readonly ledger?: ReadonlyArray<Finding>;
   // WARNING: a new finding never takes an id this Run already gave outside `ledger`.
   readonly taken?: ReadonlyArray<string>;
@@ -169,7 +195,13 @@ export const told = (ask: ReviewAsk, run: { readonly dir: string; readonly id: s
     outcome: ask.proves,
   },
   run,
-  previous: { review: ask.previous, fix: ask.answered },
+  previous: {
+    review: Arr.join(
+      Arr.filter([ask.previous, formatPriorLedger(ask.priorLedger)], (part) => part !== ""),
+      "\n\n",
+    ),
+    fix: ask.answered,
+  },
   ledger:
     ask.ledger === undefined
       ? ""
@@ -711,7 +743,8 @@ export const rally = (ask: {
     const runId = (yield* Run).id;
     const { prefix } = ask;
     let disputed: Array<Finding> = [];
-    let seen: { readonly at: number; readonly keys: ReadonlyArray<string> } | null = null;
+    let seen: SeenRound | null = null;
+    const history: Array<SeenRound> = [];
     const delta = (yield* host.place(runId)).features?.review_delta === true;
     let prior: { readonly head: string; readonly open: ReadonlyArray<Finding> } | null = null;
     let latestClaims = ask.builderClaims;
@@ -796,6 +829,7 @@ export const rally = (ask: {
             disputed: [...disputed, ...split.settled],
             at,
             seen,
+            history,
           });
           if (round.go === "halt" && round.halt === "dispute_unresolved") {
             return {
@@ -834,7 +868,8 @@ export const rally = (ask: {
               reviewed: synthesis,
             };
           }
-          seen = { at, keys: round.keys };
+          seen = { at, keys: round.keys, files: round.files, count: round.keys.length };
+          history.push(seen);
 
           const fixed = yield* ask.fix({
             operation: `${prefix}fix-${at}`,

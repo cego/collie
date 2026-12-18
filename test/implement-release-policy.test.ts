@@ -56,11 +56,12 @@ const prompt = (dir: string, run: string, step: string) =>
     );
   });
 
-const report = (text: string, output: Schema.Json) =>
+const report = (dir: string, run: string, step: string, output: Schema.Json) =>
   Effect.gen(function* () {
-    const path = /^OUTPUT_PATH: (.+)$/m.exec(text)?.[1];
-    expect(path).toBeDefined();
-    yield* (yield* FileSystem.FileSystem).writeFileString(path!, json(output));
+    yield* (yield* FileSystem.FileSystem).writeFileString(
+      `${dir}/agents/${run}/${step}.json`,
+      json(output),
+    );
   });
 
 const publishFrom = (text: string) => {
@@ -163,7 +164,7 @@ const runImplement = (opts: {
               input,
             });
 
-            const build = yield* prompt(dir, runId, "01-first.md");
+            yield* prompt(dir, runId, "01-first.md");
             const view = (yield* registry.view(runId))!;
             yield* fs.writeFileString(`${view.cwd}/widget.txt`, "widget\n");
             yield* git(view.cwd, "add", "widget.txt");
@@ -176,7 +177,7 @@ const runImplement = (opts: {
               title: "",
               request: "push-build",
             });
-            yield* report(build, {
+            yield* report(dir, runId, "01-first.md", {
               changed: "Built widget",
               fixed_on_the_way: [],
               assumed: [],
@@ -210,7 +211,7 @@ const runImplement = (opts: {
                   : one,
               ),
             });
-            yield* report(delivery, {
+            yield* report(dir, runId, "mr", {
               verdict: "clean",
               findings: [],
               mr_url: opened.url,

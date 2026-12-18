@@ -67,6 +67,32 @@ import { gate, mergeRequest, remoteHead } from "./delivering.ts";
 import { connection } from "./connections.ts";
 import { measuredBy } from "./measuring.ts";
 import { reviewPass } from "./reviewing.ts";
+import type { PriorFinding } from "./reviewing.ts";
+
+type MutablePriorFinding = {
+  round: number;
+  status: "settled" | "disputed";
+  title: string;
+  file?: string;
+  reason?: string;
+};
+
+const priorEntry = (
+  round: number,
+  status: "settled" | "disputed",
+  title: string,
+  file?: string,
+  reason?: string,
+) => {
+  const entry: MutablePriorFinding = { round, status, title };
+  if (file !== undefined) {
+    entry.file = file;
+  }
+  if (reason !== undefined) {
+    entry.reason = reason;
+  }
+  return entry satisfies PriorFinding;
+};
 
 export const building = step({
   id: "build",
@@ -787,6 +813,9 @@ const provenBy = <R, RS, ES>(ask: {
           plan: told.inputs.plan,
           proves: r.kind,
           previous: "",
+          priorLedger: Arr.map(ask.overruled, (one) =>
+            priorEntry(Math.max(1, r.at - 1), "disputed", one.title, one.file, one.reason),
+          ),
           answered: r.answered === "" ? "" : agents.outputFor(runId, r.answered),
           risks: "",
           at: r.at,
@@ -1545,6 +1574,7 @@ export const slicePath = (ask: {
       readonly notes: ReadonlyArray<string>;
       readonly answered: string;
       readonly overruled: ReadonlyArray<Finding>;
+      readonly priorLedger: ReadonlyArray<PriorFinding>;
       readonly peerAgent: string;
     }) =>
       Effect.gen(function* () {
@@ -1554,6 +1584,7 @@ export const slicePath = (ask: {
           plan: source.value,
           proves: kind,
           previous: "",
+          priorLedger: r.priorLedger,
           answered: r.at === 1 ? "" : agents.outputFor(runId, r.answered),
           risks: "",
           at: r.at,
@@ -1598,6 +1629,7 @@ export const slicePath = (ask: {
           );
         }
         return {
+          report,
           handed: Arr.map(
             blocking,
             (finding, i) => ({ label: `R${r.at}-${i + 1}`, finding }) satisfies Handed,
@@ -1776,6 +1808,15 @@ export const slicePath = (ask: {
         let since = "";
         let handed: ReadonlyArray<Handed> = [];
         let reviews = 0;
+        const priorLedger: Array<PriorFinding> = [];
+        const ledgerKeys = new Set<string>();
+        const rememberPrior = (entry: PriorFinding) => {
+          const key = `${entry.status}:${entry.file ?? ""}:${entry.title}`;
+          if (!ledgerKeys.has(key)) {
+            ledgerKeys.add(key);
+            priorLedger.push(entry);
+          }
+        };
         const notes = [noteOf(built)];
         const builds = [built];
         for (let n = 1; ; n++) {
@@ -1791,6 +1832,12 @@ export const slicePath = (ask: {
             // WARNING: dropping a finding is progress no diff shows; one handed back again is not.
             rounds = [];
           }
+          for (const one of overruled) {
+            rememberPrior(
+              priorEntry(Math.max(1, reviews), "disputed", one.title, one.file, one.reason),
+            );
+          }
+          const previousHanded = handed;
           handed = ruled?.again ?? [];
           const now = yield* checked(`${stem}.round-${n}.checks`, since, base, built);
           let failures = [...now.failures, ...(ruled?.failures ?? [])];
@@ -1807,8 +1854,23 @@ export const slicePath = (ask: {
               notes,
               answered: last,
               overruled,
+              priorLedger: [...priorLedger],
               peerAgent: agent,
             });
+            for (const one of review.report.fixed) {
+              rememberPrior(priorEntry(reviews, "settled", one.title, one.file));
+            }
+            for (const one of review.report.dropped) {
+              rememberPrior(priorEntry(reviews, "settled", one.title, one.file, one.reason));
+            }
+            const raisedKeys = new Set(Arr.map(review.handed, (h) => findingKey(h.finding)));
+            for (const prev of previousHanded) {
+              if (!raisedKeys.has(findingKey(prev.finding))) {
+                rememberPrior(
+                  priorEntry(reviews, "settled", prev.finding.title, prev.finding.file),
+                );
+              }
+            }
             handed = review.handed;
             failures = [...Arr.map(handed, (one) => handedBack(one)), ...review.unjudged];
           }

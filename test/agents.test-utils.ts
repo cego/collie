@@ -644,7 +644,7 @@ export const register = (share: number) => {
 
         const cmds = yield* rig.cmds();
         expect(Arr.filter(cmds, (cmd) => cmd === "terminal.run")).toHaveLength(1);
-        expect(yield* read(promptPath("r1"))).toContain("OUTPUT_PATH: ");
+        expect(yield* read(promptPath("r1"))).toContain("collie_submit");
         expect(yield* read(outputPath("r1"))).toContain("two things");
       }),
     ));
@@ -2805,7 +2805,7 @@ export const register = (share: number) => {
         );
         const sent = yield* reminders;
         expect(sent).toHaveLength(1);
-        expect(sent[0]).toContain(`OUTPUT_PATH: ${outputPath("r1")}`);
+        expect(sent[0]).toContain("collie_submit");
         expect(sent[0]).toContain("A chat message is not the Output");
         expect(yield* halts("r1")).toEqual([]);
       }),
@@ -5389,7 +5389,7 @@ export const register = (share: number) => {
         );
         expect(handed).toBeGreaterThan(-1);
         expect(handed).toBeLessThan(
-          Option.getOrElse(pipe(prompt, Str.indexOf("OUTPUT_PATH:")), () => -1),
+          Option.getOrElse(pipe(prompt, Str.indexOf("collie_submit")), () => -1),
         );
         expect(prompt).toContain("its subscription ran out (rate_limit) on claude/opus");
         expect(prompt).toContain("Its conversation is at /home/mk/.claude/projects/p/s-out.jsonl");
@@ -10625,6 +10625,7 @@ export const register = (share: number) => {
   test("an agent launched under output_submit: file is still told its Output's path after the setting becomes tool", () =>
     runEffect(
       Effect.gen(function* () {
+        yield* configured(encodeJson({ output_submit: "file" }));
         const continued = enveloped({ name: "submit-reuse", input: {}, success: Schema.String });
         const body = continued.toLayer((payload) =>
           Effect.gen(function* () {
