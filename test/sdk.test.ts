@@ -35,6 +35,7 @@ test("ask persists a shipping declaration and refuses malformed actions or missi
     (world) =>
       Effect.gen(function* () {
         const client = yield* connect(world.state).pipe(Effect.orDie);
+        yield* client.declare({ frontDoor: "cli-tty" }).pipe(Effect.orDie);
         for (const declaration of [
           { action: "merge", head: "abc123" },
           { action: "unknown", head: "abc123" },

@@ -74,7 +74,7 @@ import { append, conversationPath, tail } from "./conversation";
 import type { NewTurn } from "./conversation";
 import { evaluate, validate } from "./evaluator";
 import type { CallLimits as EvaluatorLimits, EvaluatorDeps, Validated } from "./evaluator";
-import { ActionSchema } from "./actions";
+import { ActionSchema, RUN_AGENT_ALLOWED_ACTIONS } from "./actions";
 import { isString } from "./schema";
 import type { Action, Escalate } from "./actions";
 import { logPut } from "./manager-log";
@@ -787,6 +787,18 @@ export const request = Effect.fn("operations.request")(function* (
       "invalid_input",
       "Only the host suggests moving a finished Linear issue, from the Project's backlog; confirm its suggestion instead. Nothing was recorded.",
     );
+  }
+  if (actor.origin === "agent" && actor.project === undefined && !speaksForHuman(actor)) {
+    const disallowed = Arr.findFirst(
+      actions,
+      (action) => !RUN_AGENT_ALLOWED_ACTIONS.has(action.kind),
+    );
+    if (Option.isSome(disallowed)) {
+      return err(
+        "invalid_input",
+        `a Run agent cannot propose ${disallowed.value.kind}. Nothing was recorded.`,
+      );
+    }
   }
   if (Arr.some(actions, (action) => action.kind === "guidance")) {
     return yield* proposeGuidance(herdKey, options);

@@ -39,7 +39,7 @@ import { leaksIn, refusal } from "./public-text";
 import { latest, readDispositions } from "./disposition";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
-import { reason } from "./naming";
+import { reason, unsafePathComponent } from "./naming";
 import { actorOf, askerKey, once, readAudit, whoActed } from "./audit";
 import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
@@ -219,7 +219,7 @@ import {
   voiceOf,
 } from "./proposals";
 import type { Actor, Asker, ProposalRecord, Picked } from "./proposals";
-import { ActionSchema } from "./actions";
+import { ActionSchema, RUN_AGENT_ALLOWED_ACTIONS } from "./actions";
 import type { Action } from "./actions";
 import {
   Controlled,
@@ -2806,6 +2806,17 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (task === null) {
         return failed(taskMissing(action.task));
       }
+      const unsafe = unsafePathComponent(action.run);
+      if (unsafe !== null) {
+        return failed(`invalid Run id "${action.run}": ${unsafe}`);
+      }
+      const run = yield* findRun(env, action.run);
+      if (run === null) {
+        return failed(`no Run ${action.run} on this Machine`);
+      }
+      if (run.task !== action.task) {
+        return failed(`Run ${action.run} does not belong to Task ${action.task}`);
+      }
       const plan = `${runDir(env.stateDir, action.run)}/plan`;
       const made = yield* once(
         env.stateDir,
@@ -3293,7 +3304,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   // WARNING: only while the issue is in the state Collie set, so a newer change in Linear is never overwritten.
   registerExecutor("linear_move_back", (action, by, env) =>
     Effect.gen(function* () {
-      if (!canManage(by)) {
+      if (!speaksForHuman(by)) {
         return failed(
           `only the human moves an issue back in Linear, since Collie writes it there as them, and ${actorName(by)} does not speak for them; nothing was written`,
         );
@@ -4745,6 +4756,86 @@ const ownersGrants = Effect.fn("runActions.ownersGrants")(function* (
 const asksFor = (grants: ProjectGrants, kind: string) =>
   grants.locked.includes(kind) || grants.grants[kind] === "ask";
 
+const MANAGER_ALLOWED_ACTIONS: ReadonlySet<Action["kind"]> = new Set([
+  "start",
+  "task_start",
+  "create_task",
+  "take_offer",
+  "linear_intake",
+  "issue_intake",
+  "task_edit_spec",
+  "task_adopt_plan",
+  "followup",
+  "deliver",
+  "resume",
+  "hold",
+  "release",
+  "stop",
+  "answer",
+  "update_intent",
+  "withdraw_note",
+  "set_finding",
+  "navigate",
+  "clear_override",
+  "task_file",
+  "task_follow",
+  "task_unfollow",
+  "task_archive",
+  "task_restore",
+  "task_chat",
+  "criterion_tick",
+  "task_post",
+  "task_decision",
+  "task_challenge",
+  "task_resolve",
+  "linear_publish",
+  "linear_progress",
+  "manager_open",
+  "manager_set",
+  "manager_tell",
+  "manager_undo",
+  "manager_rotate",
+  "manager_reply",
+  "commitment_open",
+  "commitment_check",
+  "commitment_close",
+  "project_set_repository",
+  "project_shared_branch",
+  "project_star",
+  "project_unstar",
+  "project_link_linear",
+  "project_unlink_linear",
+  "project_describe",
+  "project_artefact_remove",
+  "project_artefact_restore",
+  "project_archive",
+  "project_restore",
+  "ask_human",
+  "none",
+]);
+
+const verifiedStartTarget = Effect.fn("runActions.verifiedStartTarget")(function* (
+  env: PluginEnv,
+  action: Extract<Action, { readonly kind: "start" }>,
+  manager: ProjectRef,
+  startCwd?: string,
+) {
+  const found = yield* projectAt(env, manager);
+  const project = found !== null && found !== "unavailable" ? found.project : null;
+  if (project === null || isArchived(project) || project.repository === undefined) {
+    return false;
+  }
+  const cwd = startCwd ?? (action.workspace !== undefined ? yield* startedIn(env, action) : null);
+  if (cwd === null) {
+    return false;
+  }
+  const repo = yield* forgeIdentity(env, cwd).pipe(
+    Effect.map((id) => ("error" in id ? null : id.repository)),
+    Effect.orElseSucceed(() => null),
+  );
+  return repo !== null && Str.toLowerCase(repo) === Str.toLowerCase(project.repository);
+});
+
 export const managerAdmission = Effect.fn("runActions.managerAdmission")(function* (
   env: PluginEnv,
   action: Action,
@@ -4752,9 +4843,22 @@ export const managerAdmission = Effect.fn("runActions.managerAdmission")(functio
   held: GrantsHeld,
   startCwd?: string,
 ) {
-  const manager = actor.project;
-  if (manager === undefined || speaksForHuman(actor)) {
+  if (speaksForHuman(actor)) {
     return null;
+  }
+  const manager = actor.project;
+  if (manager === undefined) {
+    if (actor.origin === "agent" && !RUN_AGENT_ALLOWED_ACTIONS.has(action.kind)) {
+      return `a Run agent cannot carry out ${action.kind} on its own. Nothing was done.`;
+    }
+    const lock = yield* shipLock(env, action, startCwd);
+    if (lock !== null) {
+      return `${lock.why}: that is the human's (${lock.grant}), and only a human may carry it out. Nothing was done.`;
+    }
+    return null;
+  }
+  if (!MANAGER_ALLOWED_ACTIONS.has(action.kind)) {
+    return `a Project Manager cannot carry out ${action.kind} on its own. Nothing was done.`;
   }
   const outside = yield* outsideAuthority(env, action, manager);
   if (outside !== null) {
@@ -4771,6 +4875,13 @@ export const managerAdmission = Effect.fn("runActions.managerAdmission")(functio
   }
   if (isString(grants)) {
     return `${manager.id}'s Manager may not ${action.kind} on its own now: ${grants}`;
+  }
+  if (
+    action.kind === "start" &&
+    !isString(action.task) &&
+    !(yield* verifiedStartTarget(env, action, manager, startCwd))
+  ) {
+    return `a Manager must name a Task in its Project (${manager.id}) on start. Nothing was done.`;
   }
   if (lock !== null && asksFor(grants, lock.grant)) {
     return grants.locked.includes(lock.grant)
@@ -4956,8 +5067,25 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
   action: Action,
   manager: ProjectRef,
 ) {
-  if ("project" in action && isString(action.project) && action.project !== manager.id) {
-    return `Project ${action.project} is not this Manager's Project (${manager.id}), so its Manager cannot act on it on its own. Nothing was done.`;
+  if (action.kind === "project_create" || action.kind === "project_suggestion_dismiss") {
+    return `a Project Manager cannot carry out ${action.kind} on its own. Nothing was done.`;
+  }
+  if (
+    (action.kind === "create_task" ||
+      action.kind === "linear_intake" ||
+      action.kind === "issue_intake") &&
+    !isString(action.project)
+  ) {
+    return `a Manager must name its own Project (${manager.id}) on ${action.kind}. Nothing was done.`;
+  }
+  if ("project" in action && isString(action.project)) {
+    if (action.project !== manager.id) {
+      return `Project ${action.project} is not this Manager's Project (${manager.id}), so its Manager cannot act on it on its own. Nothing was done.`;
+    }
+    const here = yield* hostInstallation(env.stateDir);
+    if (here === null || manager.installation !== here) {
+      return `Manager for ${manager.installation}:${manager.id} cannot act on local Project ${action.project} on installation ${here ?? "unknown"}. Nothing was done.`;
+    }
   }
   if (action.kind === "task_file") {
     const crossDestination = Arr.findFirst(
@@ -4968,19 +5096,32 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
       return `Project ${crossDestination.value.project!.id} is not this Manager's Project (${manager.id}), so its Manager cannot file Tasks into it on its own. Nothing was done.`;
     }
   }
-  const ran =
-    "run" in action && isString(action.run)
-      ? ((yield* findRun(env, action.run))?.task ?? null)
-      : null;
-  const named = [
+  let ran: string | null = null;
+  if ("run" in action && isString(action.run)) {
+    const foundRun = yield* findRun(env, action.run);
+    if (foundRun === null) {
+      return `Run ${action.run} does not exist on this Machine, so its Manager cannot act on it on its own. Nothing was done.`;
+    }
+    if (foundRun.task === undefined || foundRun.task === null) {
+      return `Run ${action.run} belongs to no Task in this Project (${manager.id}), so its Manager cannot act on it on its own. Nothing was done.`;
+    }
+    ran = foundRun.task;
+  }
+  const named = Arr.dedupe([
     ...(action.kind === "task_file" ? Arr.map(action.filings, (one) => one.task) : []),
     ...("task" in action && isString(action.task) ? [action.task] : []),
     ...(ran === null ? [] : [ran]),
-  ];
-  const outside = Arr.findFirst(
-    named.length === 0 ? [] : yield* readTasks(Arr.dedupe(named)),
-    (task) => !sameProject(task.project ?? null, manager),
-  );
+  ]);
+  if (named.length === 0) {
+    return null;
+  }
+  const foundTasks = yield* readTasks(named);
+  const foundById = new Set(Arr.map(foundTasks, (task) => task.id));
+  const missing = Arr.findFirst(named, (id) => !foundById.has(id));
+  if (Option.isSome(missing)) {
+    return `${missing.value} is not in this Project, so its Manager cannot act on it on its own. Nothing was done.`;
+  }
+  const outside = Arr.findFirst(foundTasks, (task) => !sameProject(task.project ?? null, manager));
   return Option.isNone(outside)
     ? null
     : `${outside.value.id} is not in this Project, so its Manager cannot act on it on its own: a Task moved out takes the Manager's authority with it. The operator, or the Manager of the Project it is in now, can. Nothing was done.`;
