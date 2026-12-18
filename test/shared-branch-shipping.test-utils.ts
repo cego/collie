@@ -245,6 +245,7 @@ export default defineWorkflow({
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const { client, door, forge } = yield* sharedShop(world, [mrOf("7", SHARED)]);
+          const cliDoor = yield* doorAs(world, { frontDoor: "cli-tty" });
           yield* registerAgent(
             { session: null, workspaceId: null, cwd: world.project },
             {
@@ -269,30 +270,27 @@ export default defineWorkflow({
               `desktop-${workflow}`,
             );
             expect(desktop).toMatchObject({ state: "applied" });
-            const cli = yield* collie(world, [
-              "run",
-              "start",
-              workflow,
-              ...Arr.flatMap(Rec.toEntries(inputs), ([name, value]) => [
-                "--input",
-                `${name}=${value}`,
-              ]),
-              "--request-id",
+            const cli = yield* acted(
+              cliDoor,
+              { kind: "start", workflow, workspace: world.project, inputs },
               `cli-${workflow}`,
-            ]);
-            expect(cli.envelope.ok).toBe(true);
+            );
+            expect(cli).toMatchObject({ state: "applied" });
             const input = yield* encode({
               actions: [{ kind: "start", workflow, workspace: world.project, inputs }],
             });
-            yield* collie(world, ["tools", "call", "collie_do", "--input", input], {
+            const agent = yield* collie(world, ["tools", "call", "collie_do", "--input", input], {
               COLLIE_RUN: "run-agent",
               COLLIE_AGENT: "builder",
+            });
+            expect(agent.envelope.data).toMatchObject({
+              text: expect.stringContaining("only a human may carry it out"),
             });
           }
 
           const ended = yield* until(
             () => shippingRuns(client),
-            (rows) => rows.length === 6 && Arr.every(rows, (row) => row.status.status === "failed"),
+            (rows) => rows.length === 4 && Arr.every(rows, (row) => row.status.status === "failed"),
           );
           expect(
             Arr.sort(
@@ -306,8 +304,6 @@ export default defineWorkflow({
           ).toEqual([
             `release: ${REFUSED}`,
             `release: ${REFUSED}`,
-            `release: ${REFUSED}`,
-            `stage: ${REFUSED}`,
             `stage: ${REFUSED}`,
             `stage: ${REFUSED}`,
           ]);

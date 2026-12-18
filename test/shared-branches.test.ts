@@ -230,7 +230,9 @@ test("the CLI, an agent's collie_do and Desktop's act give the same answer, and 
         expect(refusals.desktop).toContain("names no repository");
         expect(refusals.cli).toBe(refusals.desktop);
         expect(refusals.agent).toMatchObject({
-          text: expect.stringContaining(refusals.desktop ?? ""),
+          text: expect.stringContaining(
+            "a Run agent cannot carry out project_shared_branch on its own",
+          ),
         });
 
         const byDesktop = yield* acted(
@@ -247,14 +249,14 @@ test("the CLI, an agent's collie_do and Desktop's act give the same answer, and 
         );
         expect(byAgent.envelope.data).toMatchObject({
           text: expect.stringContaining(
-            Str.replace("feature/checkout-v2", "feature/billing")(byDesktop?.note ?? ""),
+            "a Run agent cannot carry out project_shared_branch on its own",
           ),
         });
         const head = yield* originHead(origin, "master");
-        for (const branch of ["feature/checkout-v2", "feature/search", "feature/billing"]) {
+        for (const branch of ["feature/checkout-v2", "feature/search"]) {
           expect(yield* originHead(origin, branch)).toBe(head);
         }
-        expect([...(yield* sharers(world))].sort()).toEqual(["agent", "cli", "desktop"]);
+        expect([...(yield* sharers(world))].sort()).toEqual(["cli", "desktop"]);
 
         const listed = yield* collie(world, ["project", "shared-branches", project]);
         expect(listed.envelope.ok).toBe(true);

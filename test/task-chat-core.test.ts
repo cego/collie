@@ -323,7 +323,7 @@ test("an agent takes task_chat through Collie tools, gets the Task's live chat, 
         );
         const start = yield* collie(
           world,
-          ["run", "start", "attended", "--input", "work=identity"],
+          ["run", "start", "attended", "--task", task, "--input", "work=identity"],
           hostEnv,
         );
         const { runId } = yield* Schema.decodeUnknownEffect(
@@ -353,7 +353,7 @@ test("an agent takes task_chat through Collie tools, gets the Task's live chat, 
         const said = yield* Schema.decodeUnknownEffect(Said)(told.envelope.data);
         expect(said.text).toContain("task_chat: applied");
         expect(said.text).toContain(opened?.terminal ?? "no terminal");
-        expect(yield* launchesFor(core, task)).toHaveLength(1);
+        expect(yield* launchesFor(core, task)).toHaveLength(2);
         const line = Option.getOrUndefined(
           Arr.findFirst(
             yield* auditOf(world.state),
@@ -801,7 +801,7 @@ test("an agent's task_chat with text sends the Task chat one prompt: its sender 
         const opened = yield* chatOf(world, task, "board-chat");
         const start = yield* collie(
           world,
-          ["run", "start", "attended", "--input", "work=identity"],
+          ["run", "start", "attended", "--task", task, "--input", "work=identity"],
           hostEnv,
         );
         const { runId } = yield* Schema.decodeUnknownEffect(
@@ -828,7 +828,7 @@ test("an agent's task_chat with text sends the Task chat one prompt: its sender 
         expect(sent[0]).toStartWith(`From ${agent} of ${runId} on `);
         expect(sent[0]).toContain(`collie_do deliver to ${runId}`);
         expect(sent[0]).toEndWith(`\n${question}`);
-        expect(yield* launchesFor(core, task)).toHaveLength(1);
+        expect(yield* launchesFor(core, task)).toHaveLength(2);
       }),
     ["attended.workflow.ts"],
   ));

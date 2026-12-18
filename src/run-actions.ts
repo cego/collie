@@ -173,7 +173,7 @@ import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
 import { ownCheckout, taskContext } from "./task-chat";
 import { defaultBase, shell } from "./inputs";
 import { readTaskContext } from "./task-record";
-import { runDir } from "./engine";
+import { Registry, runDir } from "./engine";
 import { Artefacts, projectOwner } from "./artefacts";
 import {
   amend as amendIntent,
@@ -4852,6 +4852,15 @@ export const runAgentAdmission = Effect.fn("runActions.runAgentAdmission")(funct
   const ownRunId = actor.from?.run;
   if ("run" in action && isString(action.run)) {
     if (ownRunId === undefined || action.run !== ownRunId) {
+      if (action.kind === "resume" && ownRunId !== undefined) {
+        const registry = yield* Effect.serviceOption(Registry);
+        const heals = Option.isSome(registry)
+          ? (yield* registry.value.view(ownRunId).pipe(Effect.orElseSucceed(() => null)))?.heals
+          : undefined;
+        if (heals === action.run) {
+          return null;
+        }
+      }
       return `a Run agent may only ${action.kind} its own Run (${ownRunId ?? "none"}), not ${action.run}. Nothing was done.`;
     }
   }

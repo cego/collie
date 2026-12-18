@@ -142,6 +142,7 @@ test("Release takes the head the human reviewed by the invoke's own field, and s
       Effect.gen(function* () {
         const project = yield* projectOf(world);
         const client = yield* connect(world.state).pipe(Effect.orDie);
+        yield* client.declare({ frontDoor: "cli-tty" }).pipe(Effect.orDie);
         const runId = yield* finished(client, project).pipe(Effect.orDie);
 
         const started = yield* client
