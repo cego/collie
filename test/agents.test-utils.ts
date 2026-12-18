@@ -5354,7 +5354,7 @@ export const register = (share: number) => {
       }).pipe(Effect.scoped),
     ));
 
-  test("an expired authentication token after an earlier non-auth carry-on falls back immediately", () =>
+  test("a mid-turn expired authentication token after an earlier non-auth carry-on falls back immediately", () =>
     runEffect(
       Effect.gen(function* () {
         yield* rig.queueOutputs([
