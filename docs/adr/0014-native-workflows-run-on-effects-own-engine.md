@@ -12,9 +12,10 @@ what this page calls `collie native`, `src/native.ts`, `test/native-runtime.test
 **Amended 2026-10-07: Effect 4.0.1.** The proof is now `test/engine.test.ts`
 (`test/native-runtime.test.ts` was removed in abd9fa0), and it was rerun on 4.0.1. Effect
 4.0.0 moved the workflow modules from rc.117's `effect/unstable/workflow` to `effect/workflow`,
-so D3 serves the new path, and serves the old one as an alias until Collie 0.42.0 so a module
-saved before the upgrade still loads. That alias is a time-boxed exception to ADR-0028's "No
-aliases": it spares an author's saved module, not a name of Collie's. The upgrade found a fifth upstream behaviour, below.
+so D3 serves `effect/workflow`. A temporary `effect/unstable/workflow` alias was kept until
+Collie 0.42.0 as a time-boxed exception to ADR-0028's "No aliases"; that alias has since been
+removed, and D3 now refuses `effect/unstable/workflow` and its submodules with what replaces
+them. The upgrade found a fifth upstream behaviour, below.
 
 **Amended 2026-10-29: Effect 4.1.0.** The proof was rerun on 4.1.0, from source and against
 the compiled executable, and the six behaviours below still hold. D2's two settings keep

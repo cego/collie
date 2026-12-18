@@ -602,16 +602,26 @@ const NAMESPACES = [
   ["effect/workflow", WorkflowModules],
   ["effect/process", ProcessModules],
   ["effect/crypto", CryptoModules],
-  // WARNING: the rc.117 path, kept so a module saved before 4.0.0 still loads; remove in Collie 0.42.0.
-  ["effect/unstable/workflow", WorkflowModules],
 ] as const;
 
-const REMOVED = [
+const REMOVED: ReadonlyArray<readonly [string, string]> = [
   [
     "effect/Crypto",
     "Effect 4.1 removed effect/Crypto: ids come from effect/crypto's SecureRandom and hashes from its Digest",
   ],
-] as const;
+  [
+    "effect/unstable/workflow",
+    "Effect 4.0 moved effect/unstable/workflow to effect/workflow; Collie removed the legacy alias",
+  ],
+  ...Arr.map(
+    Struct.keys(WorkflowModules),
+    (name) =>
+      [
+        `effect/unstable/workflow/${name}`,
+        `Effect 4.0 moved effect/unstable/workflow/${name} to effect/workflow/${name}; Collie removed the legacy alias`,
+      ] as const,
+  ),
+];
 
 export const sdkModules: () => ReadonlyArray<readonly [string, object]> = () => {
   // WARNING: sdk.ts must not import herdr; agents.ts does.
@@ -812,7 +822,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly tolerance: Schema.withDecodingDefaultKey<Schema.Finite>;
   }>;
   /** A Run's frozen benchmark plan; a key left out takes its default. */
-  export type BenchmarkPlan = typeof BenchmarkPlan.Encoded;
+  export type BenchmarkPlan = typeof BenchmarkPlan.Type;
   export type BenchmarkCommand = BenchmarkPlan["commands"][number];
   export type BenchmarkMetric = BenchmarkPlan["metrics"][number];
   /** The plan input declares, or the reason it is not one, in \`collie measure\`'s words. */
@@ -1457,7 +1467,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly runId: string;
       readonly base: string;
       readonly cwd: string;
-      readonly plan: BenchmarkPlan;
+      readonly plan: typeof BenchmarkPlan.Encoded;
       /** \`calibration\`, \`cycle N\` or \`final\`. */
       readonly pass: string;
       /** Why the plan changed: refused without one where the Run was measured under another plan. */
@@ -1877,12 +1887,14 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | Path.Path
     | ChildProcessSpawner.ChildProcessSpawner;
 
+  export type InputStrategy = string;
+
   /** What a definition declares about itself beside what it does. */
   export interface Declarations {
     readonly connections?: WorkflowConnections;
     /** The Steps it expects to take, in order: a forecast, never a precondition. */
     readonly path?: ReadonlyArray<Step>;
-    readonly hints?: Readonly<Record<string, string>>;
+    readonly hints?: Readonly<Record<string, InputStrategy>>;
     readonly outcome?: OutcomeContract;
     /** A worktree the host cuts before the Run exists; absent works where it was started. */
     readonly checkout?: "branch" | "roaming";
@@ -2144,11 +2156,97 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   /** A schema that decodes an agent's Output without services of its own. */
   export type OutputContract = Schema.Codec<unknown, unknown, never, never>;
 
+  export type StepPlace =
+    | { readonly round: number; readonly of: number | null }
+    | { readonly item: string; readonly items: ReadonlyArray<string> };
+
+  export interface At {
+    readonly step: string;
+    readonly place: StepPlace | null;
+    readonly key: string;
+  }
+
+  export interface AgentChoice {
+    readonly harness: string;
+    readonly model: string;
+    readonly effort: string | null;
+    readonly claudeSubagents?: ClaudeSubagents;
+  }
+
+  export interface RunAuthority {
+    readonly created: ReadonlyArray<{
+      readonly branch: string;
+      readonly checkout: string;
+      readonly repository: string;
+      readonly origin: string;
+    }>;
+    readonly roaming: boolean;
+    readonly started: {
+      readonly door: "board" | "desktop" | "cli-tty" | "chat";
+      readonly words: string;
+      readonly reviewed?: Readonly<Record<string, string>>;
+      readonly approvers?: Readonly<Record<string, ReadonlyArray<string>>>;
+    } | null;
+  }
+
+  export type FrontDoor =
+    | "cli"
+    | "cli-tty"
+    | "board"
+    | "desktop"
+    | "driver"
+    | "evaluator"
+    | "chat"
+    | "schedule"
+    | "agent"
+    | "host"
+    | "collie";
+
+  export interface Where {
+    readonly client?: string;
+    readonly ssh?: string;
+    readonly machine?: { readonly installation: string; readonly name: string };
+    readonly run?: string;
+    readonly agent?: string;
+  }
+
+  export interface Asker {
+    readonly origin: FrontDoor;
+    readonly from?: Where | undefined;
+    readonly evidence?: ReadonlyArray<string> | undefined;
+    readonly conversation?: string;
+    readonly said?: string;
+    readonly attachments?: ReadonlyArray<string>;
+    readonly project?: { readonly installation: string; readonly id: string };
+    readonly why?: string | undefined;
+    readonly step?: string | undefined;
+  }
+
+  export interface AskedQuestion {
+    readonly name: string;
+    readonly answer: string | null;
+    readonly superseded?: string | null;
+    readonly options?: ReadonlyArray<Solution>;
+    readonly by?: Asker;
+  }
+
+  export interface Questions {
+    readonly ask: (question: DecisionSpec, asker: string) => Effect.Effect<void>;
+    readonly asked: Effect.Effect<ReadonlyArray<AskedQuestion>>;
+    readonly close: (decision: string, value: string) => Effect.Effect<void>;
+  }
+
+  export interface Halted {
+    readonly stopped: ReadonlyArray<string>;
+    readonly left: ReadonlyArray<string>;
+  }
+
   /** One piece of agent work, named so that replaying it finds what it already did. */
   export interface AgentAsk {
     readonly runId: string;
     readonly operation: string;
     readonly role: string;
+    readonly persona?: string | null;
     /** The agent this work goes to; null gives this operation one of its own. */
     readonly agent: string | null;
     readonly workflow: string;
@@ -2161,11 +2259,19 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly output: string;
     /** A skill this work is started with, as the human channel invokes one. */
     readonly skill: string | null;
+    readonly clears?: ReadonlyArray<string>;
+    readonly authority?: RunAuthority;
     readonly harness: string | null;
     readonly model: string | null;
     readonly effort: string | null;
     readonly claudeSubagents?: ClaudeSubagents;
     readonly permissions: string | null;
+    readonly from?: AgentChoice;
+    readonly why?: string;
+    readonly next?: AgentChoice;
+    readonly sequence?: number;
+    readonly step?: At;
+    readonly outputSubmit?: "file" | "tool";
   }
 
   /** The agent this work is on, as the launch recorded it. */
@@ -2178,8 +2284,19 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly role: string;
     readonly workflow: string;
     readonly harness: string;
-    readonly model?: string | null;
+    readonly model?: string;
+    readonly effort?: string | null;
+    readonly claudeSubagents?: ClaudeSubagents;
+    readonly at?: number;
+    readonly sequence?: number;
+    readonly from?: { readonly harness: string; readonly model: string; readonly effort: string | null };
+    readonly why?: string;
+    readonly next?: { readonly harness: string; readonly model: string; readonly effort: string | null };
     readonly terminalId?: string;
+    readonly agentSession?: { readonly kind: string; readonly value: string };
+    readonly root?: { readonly pid: number; readonly started: string };
+    readonly step?: At;
+    readonly outputSubmit?: "file" | "tool";
   }
 
   /** Nobody can say whether the agent is there, so nothing was started. */
@@ -2208,12 +2325,17 @@ export const SDK_DECLARATIONS = `declare module "collie" {
      */
     readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
     readonly lastLaunch: (runId: string, agent: string) => Effect.Effect<Launched | null>;
-    readonly launch: (ask: AgentAsk) => Effect.Effect<Launched, AgentUncertain | AgentParked>;
+    readonly launch: (
+      ask: AgentAsk,
+      note?: (why: string | null) => Effect.Effect<void>,
+    ) => Effect.Effect<Launched, AgentUncertain | AgentParked>;
     /** This work's agent started again with its prompt, where it is gone and wrote nothing. */
     readonly revive: (
       ask: AgentAsk,
       unless?: string | null,
-    ) => Effect.Effect<void, AgentUncertain | AgentParked>;
+      onlyDeadServer?: boolean,
+      usable?: (text: string) => boolean,
+    ) => Effect.Effect<boolean, AgentUncertain | AgentParked>;
     /** A message to the live agent in this role of a Run this one came from; null for none. */
     readonly handOff: (options: {
       readonly runId: string;
@@ -2222,17 +2344,19 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly text: string;
     }) => Effect.Effect<Steered | null, AgentParked>;
     /** Closes the panes of this run's live agents; \`left\` may still be running. */
-    readonly halt: (
-      runId: string,
-    ) => Effect.Effect<{ readonly stopped: ReadonlyArray<string>; readonly left: ReadonlyArray<string> }>;
+    readonly halt: (runId: string, why?: string) => Effect.Effect<Halted>;
     readonly collect: (
       launched: Launched,
       unless?: string | null,
-    ) => Effect.Effect<string | null, AgentUncertain>;
+      questions?: Questions,
+      budgetMs?: number,
+      usable?: (text: string) => boolean,
+    ) => Effect.Effect<string | null, AgentUncertain | AgentParked>;
     readonly repair: (
       launched: Launched,
       problem: string,
       unusable: string,
+      round?: number,
     ) => Effect.Effect<boolean, AgentUncertain | AgentParked>;
     readonly steer: (options: {
       readonly runId: string;
@@ -2243,7 +2367,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly operation?: string;
       /** One of the run's agents by name, which wins over operation. */
       readonly agent?: string;
+      readonly stepNote?: string;
       readonly mode?: DeliveryMode;
+      readonly actor?: Asker;
+      readonly workflowNotice?: string;
     }) => Effect.Effect<Steered>;
     readonly pollMs: number;
   }
