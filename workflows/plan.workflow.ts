@@ -326,17 +326,22 @@ export default defineWorkflow({
 
       const linear = yield* connection("linear");
       const choices = Arr.filter(CHOICES, (one) => one !== OFFLOAD || linear.state === "ok");
+      let refused: string | null = null;
       for (let round = 1; round <= ROUNDS; round++) {
         const chosen = nobodyAsked
           ? IMPLEMENT
           : yield* menu(
               ask({
                 name: `next-${round}`,
-                prompt: "What next?",
+                prompt:
+                  refused === null
+                    ? "What next?"
+                    : `${IMPLEMENT} cannot run here: ${refused}\n\nWhat next?`,
                 options: Arr.map(choices, (id) => ({ id, recommended: id === IMPLEMENT })),
               }),
               { round },
             );
+        refused = null;
         if (chosen === FINISH) {
           return `${written.issues_dir}: finished planning`;
         }
@@ -347,6 +352,7 @@ export default defineWorkflow({
             if (nobodyAsked) {
               return yield* new WorkflowError({ reason: unrunnable });
             }
+            refused = unrunnable;
             yield* host.record(run.id, `${IMPLEMENT} cannot run here: ${unrunnable}`);
             yield* host.parked(run.id, `${IMPLEMENT} cannot run here: ${unrunnable}`);
             continue;

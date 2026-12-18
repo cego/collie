@@ -44,6 +44,7 @@ import { Config, Duration, Effect, Option, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import * as DurableDeferred from "effect/workflow/DurableDeferred";
 import { connection } from "./connections.ts";
+import { PUBLIC_REWORD_TEMPLATE, withPublicReword } from "./public-reword.ts";
 import * as Workflow from "effect/workflow/Workflow";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import { shippingOffers } from "./shipping.ts";
@@ -183,6 +184,19 @@ export const PublicAnswered = Schema.Struct({
   answers: Schema.Array(PublicAnswerSchema).annotate({
     description: "one entry per comment you answered, by its id",
   }),
+});
+
+const ReplyOutcome = Schema.Union([
+  Schema.Literals(["posted", "already"]),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    message: Schema.String,
+    publicTextRefused: Schema.Literal(true),
+  }),
+]);
+
+const RewordedReply = Schema.Struct({
+  body: Schema.String.check(Schema.isNonEmpty()),
 });
 
 const namesItsTag = Schema.makeFilter(
@@ -1787,27 +1801,64 @@ const runRelease =
                   }),
                 });
                 for (const reply of settled.answers.replies) {
-                  const outcome = yield* Activity.make({
-                    name: `answer-${n}.reply.${reply.id}`,
-                    success: Schema.Union([
-                      Schema.Literals(["posted", "already"]),
-                      Schema.Struct({
-                        ok: Schema.Literal(false),
-                        message: Schema.String,
-                        publicTextRefused: Schema.Literal(true),
-                      }),
-                    ]),
-                    error: WorkflowError,
-                    execute: host.reply({
-                      runId,
-                      cwd,
-                      comment: reply.id,
-                      body: reply.body,
-                      ...(reply.kind !== undefined && { kind: reply.kind }),
-                    }),
+                  const commentUrlPrefix = Option.match(
+                    Arr.findFirst(given, (one) => one.id === reply.id),
+                    { onNone: () => "", onSome: (one) => `${one.url}\n\n` },
+                  );
+                  const replied = yield* withPublicReword({
+                    initial: reply.body,
+                    render: (body) =>
+                      commentUrlPrefix !== "" && !Str.startsWith(commentUrlPrefix)(body)
+                        ? `${commentUrlPrefix}${body}`
+                        : body,
+                    publish: (rendered, rewordAttempt) =>
+                      Activity.make({
+                        name:
+                          rewordAttempt === 0
+                            ? `answer-${n}.reply.${reply.id}`
+                            : `answer-${n}.reply.${reply.id}-reword-${rewordAttempt}`,
+                        success: ReplyOutcome,
+                        error: WorkflowError,
+                        execute: host.reply({
+                          runId,
+                          cwd,
+                          comment: reply.id,
+                          body: rendered,
+                          ...(reply.kind !== undefined && { kind: reply.kind }),
+                        }),
+                      }).pipe(
+                        Effect.map((outcome) =>
+                          outcome === "posted" || outcome === "already"
+                            ? { ok: true as const, message: outcome }
+                            : outcome,
+                        ),
+                      ),
+                    reword: ({ attempt: rewordAttempt, maxAttempts, rendered, refusal }) =>
+                      agentWork({
+                        ...as(`answer-${n}-reply-${reply.id}-reword-${rewordAttempt}`),
+                        instructions: PUBLIC_REWORD_TEMPLATE,
+                        input: {
+                          attempt: String(rewordAttempt),
+                          max_attempts: String(maxAttempts),
+                          refusal,
+                          offending: rendered,
+                          guidance: Arr.join(
+                            [
+                              `Return \`body\` with the reply to review comment ${reply.id} rewritten for the target repository's own readers.`,
+                              "Keep the technical answer accurate and do not mention Collie, Runs, Run ids, or internal workflow steps.",
+                            ],
+                            "\n",
+                          ),
+                        },
+                        output: RewordedReply,
+                      }).pipe(Effect.map((rewritten) => rewritten.body)),
                   });
-                  if (outcome !== "posted" && outcome !== "already") {
-                    return yield* new WorkflowError({ reason: outcome.message });
+                  if (!replied.result.ok) {
+                    return yield* new WorkflowError({
+                      reason: replied.exhausted
+                        ? `Reply to comment ${reply.id} was refused after ${replied.attempts} automatic reword attempts: ${replied.result.message}`
+                        : replied.result.message,
+                    });
                   }
                 }
                 return settled.head;

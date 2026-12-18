@@ -1555,6 +1555,49 @@ scenario("a plan the fan-out cannot run starts nothing, and the menu comes back"
 );
 
 scenario(
+  "plan prompt: Implement now refusal includes concrete explanation on follow-up Choice",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runId = "run-0036fe41";
+        yield* rig.queueOutputs([SPEC, TICKETS]);
+        yield* repositories(runId, THREE_REPOS);
+        yield* parked({
+          entry: shipped("plan"),
+          runId,
+          input: GOAL,
+          decision: "next-1",
+        });
+        yield* fs.remove(`${rig.projectDir}/web/.git`, { recursive: true });
+
+        const rows = yield* answeredThen({
+          entry: shipped("plan"),
+          runId,
+          input: GOAL,
+          decision: "next-1",
+          value: "Implement now",
+          until: "next-2",
+        });
+
+        const first = Option.getOrUndefined(
+          Arr.findFirst(rows, (row) => row.decision === "next-1"),
+        );
+        const second = Option.getOrUndefined(
+          Arr.findFirst(rows, (row) => row.decision === "next-2"),
+        );
+        expect(first?.prompt).toBe("What next?");
+        expect(second?.prompt).not.toBe("What next?");
+        expect(second?.prompt).toContain(
+          "Implement now cannot run here: These repositories are named by a ticket but not checked out",
+        );
+        expect(second?.prompt).toContain("What next?");
+        expect(started).toEqual([]);
+      }),
+    ),
+);
+
+scenario(
   "tickets nobody can build go back to the planner once, and a plan still unbuildable fails",
   () =>
     runEffect(
@@ -16244,6 +16287,150 @@ for (const name of ["gitlab", "github"] as const) {
       ),
   );
 
+  if (name === "gitlab") {
+    const releaseReachHostReply = () =>
+      Layer.effect(Host)(
+        Effect.map(Host, (host) =>
+          Host.of({
+            ...host,
+            isOwnRepository: () => Effect.succeed(true),
+          }),
+        ),
+      ).pipe(Layer.provide(releaseHost()));
+
+    scenario(
+      "release public text: host.reply refusal automatically rewords within 2 attempts without crashing",
+      () =>
+        runEffect(
+          Effect.gen(function* () {
+            const comment = {
+              id: 42,
+              author: "carol",
+              at: "2026-10-20T11:02:00Z",
+              body: "use a map here",
+            };
+            const { bin, forge, changed } = yield* releasable(name, {
+              ...UNAPPROVED[name],
+              comments: [comment],
+            });
+            const runId = "run-0036fe44";
+            yield* checkedBy(runId, "unit");
+            yield* rig.queueOutputs([
+              PACKAGED,
+              {
+                verdict: "clean",
+                answers: [
+                  {
+                    id: "42",
+                    answer: "disputed",
+                    note: `Collie review-step kept the array in ${runId}`,
+                  },
+                ],
+              },
+              { body: "Still mentions collie verify here" },
+              { body: "Not changed: a map costs more here" },
+            ]);
+            const status = yield* driven(
+              {
+                entry: shipped("release"),
+                runId,
+                input: { mr: target },
+                host: releaseReachHostReply(),
+              },
+              (run) =>
+                Effect.gen(function* () {
+                  yield* until(
+                    () => forge.model(),
+                    (model) => repliesOf(model).length === 1,
+                  );
+                  yield* until(
+                    () => awaitingOn(runId),
+                    (on) => pipe(on, Str.includes("approval")),
+                  );
+                  yield* changed(approvedBy(name, "dave"));
+                  yield* goAsked(run.asked, "go-1");
+                  yield* run.answer("go-1", "Finish");
+                  return yield* ended(run.status);
+                }),
+            );
+            const model = yield* forge.model();
+            yield* bin.restore();
+
+            expect(status.status).toBe("complete");
+            expect(outcomeText(status)).toBe(`${mr} was left open`);
+            const replies = repliesOf(model);
+            expect(replies).toHaveLength(1);
+            expect(replies[0]!.body).toContain("Not changed: a map costs more here");
+            expect(replies[0]!.body).not.toContain("review-step");
+            expect(replies[0]!.body).not.toContain("collie verify");
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-1")).toBe(true);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-2")).toBe(true);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-3")).toBe(false);
+            const rewordPrompt = yield* asked(runId, "answer-1-reply-42-reword-1");
+            expect(rewordPrompt).toContain('"review-step"');
+            expect(rewordPrompt).toContain(`Collie review-step kept the array in ${runId}`);
+          }),
+        ),
+    );
+
+    scenario(
+      "release public text: host.reply refusal fails cleanly with refusal reason after 2 failed automatic rewords",
+      () =>
+        runEffect(
+          Effect.gen(function* () {
+            const comment = {
+              id: 42,
+              author: "carol",
+              at: "2026-10-20T11:02:00Z",
+              body: "use a map here",
+            };
+            const { bin, forge } = yield* releasable(name, {
+              ...UNAPPROVED[name],
+              comments: [comment],
+            });
+            const runId = "run-0036fe45";
+            yield* checkedBy(runId, "unit");
+            yield* rig.queueOutputs([
+              PACKAGED,
+              {
+                verdict: "clean",
+                answers: [
+                  {
+                    id: "42",
+                    answer: "disputed",
+                    note: `Collie review-step kept the array in ${runId}`,
+                  },
+                ],
+              },
+              { body: "Still mentions collie verify here" },
+              { body: `Still mentions ${runId} here` },
+            ]);
+            const status = yield* driven(
+              {
+                entry: shipped("release"),
+                runId,
+                input: { mr: target },
+                host: releaseReachHostReply(),
+              },
+              (run) => ended(run.status),
+            );
+            const model = yield* forge.model();
+            yield* bin.restore();
+
+            expect(status.status).toBe("failed");
+            expect(status.status === "failed" ? status.reason : "").toContain(
+              "after 2 automatic reword attempts",
+            );
+            expect(status.status === "failed" ? status.reason : "").toContain(`"${runId}"`);
+            expect(repliesOf(model)).toEqual([]);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-1")).toBe(true);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-2")).toBe(true);
+            expect(yield* wasAsked(runId, "answer-1-reply-42-reword-3")).toBe(false);
+          }),
+        ),
+    );
+  }
+
   scenario(
     `release on ${name}: the host's reply is signed with the Run and its Machine, and a second reply to the comment is already`,
     () =>
@@ -23527,6 +23714,8 @@ scenario("a tune-up reports a refused CI-fix note instead of silently completing
         openedFailing(forge),
         ciFixedTo(forge, 2),
         { ...TUNE_REVIEWED, summary: "Collie checked it." },
+        { body: "Collie still checked it." },
+        { body: "Collie checked it again." },
       ]);
       yield* leftToCi(runId, ["nuxi"]);
       const result = yield* tunedUp(runId, { samples: 4, cycles: 1 });
@@ -23536,6 +23725,78 @@ scenario("a tune-up reports a refused CI-fix note instead of silently completing
       expect(yield* ciNotes(forge)).toEqual([]);
     }),
   ),
+);
+
+scenario(
+  "tune-up public text: ci-fix note automatically rewords a public-text refusal within 2 attempts",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe46";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedFailing(forge),
+          ciFixedTo(forge, 2),
+          { ...TUNE_REVIEWED, summary: `Collie checked it in ${runId}.` },
+          { body: "Reran the benchmarks after fixing CI; run collie verify." },
+          { body: "Reran the benchmarks after fixing CI: bench.count improved to 2." },
+        ]);
+        yield* leftToCi(runId, ["nuxi"]);
+        const result = yield* tunedUp(runId, { samples: 4, cycles: 1 });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(CI_MR);
+        const notes = yield* ciNotes(forge);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain(
+          "Reran the benchmarks after fixing CI: bench.count improved to 2.",
+        );
+        expect(notes[0]).not.toContain("Collie");
+        expect(notes[0]).not.toContain(runId);
+        expect(notes[0]).not.toContain("collie verify");
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-1")).toBe(true);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-2")).toBe(true);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-3")).toBe(false);
+        const prompt = yield* asked(runId, "ci-fix-1-note-reword-1");
+        expect(prompt).toContain('"Collie"');
+        expect(prompt).toContain(`Collie checked it in ${runId}.`);
+      }),
+    ),
+);
+
+scenario(
+  "tune-up public text: ci-fix note reports refusal cleanly after 2 failed automatic rewords",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe47";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedFailing(forge),
+          ciFixedTo(forge, 2),
+          { ...TUNE_REVIEWED, summary: `Collie checked it in ${runId}.` },
+          { body: "Still mentions collie verify." },
+          { body: `Still mentions ${runId}.` },
+        ]);
+        yield* leftToCi(runId, ["nuxi"]);
+        const result = yield* tunedUp(runId, { samples: 4, cycles: 1 });
+        yield* bin.restore();
+
+        expect(result._tag).toBe("Failure");
+        expect(reasonOf(result)).toContain("after 2 automatic reword attempts");
+        expect(reasonOf(result)).toContain(`"${runId}"`);
+        expect(yield* ciNotes(forge)).toEqual([]);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-1")).toBe(true);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-2")).toBe(true);
+        expect(yield* wasAsked(runId, "ci-fix-1-note-reword-3")).toBe(false);
+      }),
+    ),
 );
 
 const openedOn = (
@@ -24010,6 +24271,88 @@ scenario(
         expect(status.status === "failed" ? status.reason : status.status).toBe("complete");
         const noted = Arr.filter(yield* ciNotes(forge), Str.includes(minor.title));
         expect(noted).toHaveLength(1);
+      }),
+    ),
+);
+
+scenario(
+  "delivering public text: mr-unsettled-note automatically rewords a public-text refusal within 2 attempts without parking",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe42";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedOn(forge, onGitlab([MR_31]), {
+            ...OPENED_CI,
+            verdict: "findings",
+            findings: [{ severity: "minor", title: `Collie left this unsettled in ${runId}` }],
+          }),
+          {
+            findings: [{ severity: "minor", title: "Still mentions collie verify before merge" }],
+          },
+          {
+            findings: [{ severity: "minor", title: "An approval is still needed before merge" }],
+          },
+        ]);
+        const result = yield* tunedUp(runId, { samples: 4, cycles: 1 });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(CI_MR);
+        const notes = yield* ciNotes(forge);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain("An approval is still needed before merge");
+        expect(notes[0]).not.toContain("Collie");
+        expect(notes[0]).not.toContain(runId);
+        expect(notes[0]).not.toContain("collie verify");
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-1")).toBe(true);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-2")).toBe(true);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-3")).toBe(false);
+        const prompt = yield* asked(runId, "mr-unsettled-reword-1");
+        expect(prompt).toContain('"Collie"');
+        expect(prompt).toContain(`Collie left this unsettled in ${runId}`);
+      }),
+    ),
+);
+
+scenario(
+  "delivering public text: mr-unsettled-note parks with refusal reason after 2 failed automatic rewords",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe43";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedOn(forge, onGitlab([MR_31]), {
+            ...OPENED_CI,
+            verdict: "findings",
+            findings: [{ severity: "minor", title: `Collie left this unsettled in ${runId}` }],
+          }),
+          {
+            findings: [{ severity: "minor", title: "Still mentions collie verify before merge" }],
+          },
+          {
+            findings: [{ severity: "minor", title: `Still mentions ${runId} before merge` }],
+          },
+        ]);
+        const why = yield* driven({ entry: shipped("tune-up"), runId, input: TUNED }, (run) =>
+          tunedUntilParked(run, runId),
+        );
+        yield* bin.restore();
+
+        expect(why).toContain("after 2 automatic reword attempts");
+        expect(why).toContain(`"${runId}"`);
+        expect(yield* parkedCause(runId)).toBe("step-failed");
+        expect(yield* ciNotes(forge)).toEqual([]);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-1")).toBe(true);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-2")).toBe(true);
+        expect(yield* wasAsked(runId, "mr-unsettled-reword-3")).toBe(false);
       }),
     ),
 );

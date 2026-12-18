@@ -4,6 +4,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import {
   Agents,
+  FindingSchema,
   FixOutputSchema,
   Host,
   Run,
@@ -46,6 +47,7 @@ import { CommandLine } from "effect/process";
 import { Result } from "effect";
 import { Effect, FileSystem, Schema, Stream } from "effect";
 import { connection } from "./connections.ts";
+import { PUBLIC_REWORD_TEMPLATE, withPublicReword } from "./public-reword.ts";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import type { WorkflowEngine } from "effect/workflow/WorkflowEngine";
 import * as Workflow from "effect/workflow/Workflow";
@@ -55,6 +57,27 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 const ROUNDS = 4;
 
 export const Tree = Schema.Struct({ head: Schema.String, fingerprint: Schema.String });
+
+const UnsettledFindings = Schema.Struct({
+  findings: Schema.Array(FindingSchema),
+});
+const UnsettledFindingsJson = Schema.fromJsonString(UnsettledFindings);
+const Noted = Schema.Struct({
+  ok: Schema.Boolean,
+  message: Schema.String,
+  publicTextRefused: Schema.optionalKey(Schema.Boolean),
+});
+
+const renderUnsettled = (findings: ReadonlyArray<Finding>) => {
+  const items = Arr.filter(findings, (one) => one.internal !== true);
+  if (items.length === 0) {
+    return "";
+  }
+  return `Delivery left these unsettled:\n\n${Arr.join(
+    Arr.map(items, (one) => `- ${one.title}${one.detail ? `: ${one.detail}` : ""}`),
+    "\n",
+  )}`;
+};
 
 const CiFailed = Schema.Struct({
   name: Schema.String,
@@ -687,42 +710,81 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
             }),
           });
         }
-        const publicFindings = Arr.filter(minor, (one) => one.internal !== true);
+        const publicFindings: ReadonlyArray<Finding> = Arr.filter(
+          minor,
+          (one) => one.internal !== true,
+        );
         if (publicFindings.length > 0) {
-          yield* Activity.make({
-            name: attempt === 1 ? "mr-unsettled-note" : `mr-unsettled-note-${attempt}`,
-            execute: Effect.gen(function* () {
-              const posted = yield* host.note({
-                runId,
-                cwd,
-                body: `Delivery left these unsettled:\n\n${Arr.join(
-                  Arr.map(
-                    publicFindings,
-                    (one) => `- ${one.title}${one.detail ? `: ${one.detail}` : ""}`,
-                  ),
-                  "\n",
-                )}`,
-              });
-              if (posted.ok) {
-                return yield* host.parked(runId, null);
-              }
-              const repair = posted.publicTextRefused
-                ? "Reword the public finding or mark it internal"
-                : "Repair it";
-              const reason = `Cannot note what delivery left unsettled on ${opened.mr_url}: ${posted.message}. ${repair}, then resume ${runId}.`;
-              if (posted.publicTextRefused) {
-                yield* fs.writeFileString(parkedAt(attempt), "").pipe(Effect.orDie);
-              }
-              yield* host.record(runId, reason);
-              yield* stepFailed(reason);
-              yield* host.parked(
-                runId,
-                reason,
-                posted.publicTextRefused ? "step-failed" : "forge-unavailable",
-              );
-              return yield* Workflow.suspend(yield* WorkflowInstance);
+          const baseName = attempt === 1 ? "mr-unsettled-note" : `mr-unsettled-note-${attempt}`;
+          const rewordBase =
+            attempt === 1 ? "mr-unsettled-reword" : `mr-unsettled-${attempt}-reword`;
+          const outcome = yield* withPublicReword({
+            initial: publicFindings,
+            render: renderUnsettled,
+            empty: () => ({
+              ok: true,
+              message: "no public unsettled findings left to post after rewording",
             }),
+            publish: (rendered, rewordAttempt) =>
+              Activity.make({
+                name: rewordAttempt === 0 ? baseName : `${baseName}-reword-${rewordAttempt}`,
+                success: Noted,
+                execute: Effect.gen(function* () {
+                  const posted = yield* host.note({ runId, cwd, body: rendered });
+                  if (posted.ok || posted.publicTextRefused === true) {
+                    return posted;
+                  }
+                  const reason = `Cannot note what delivery left unsettled on ${opened.mr_url}: ${posted.message}. Repair it, then resume ${runId}.`;
+                  yield* host.record(runId, reason);
+                  yield* stepFailed(reason);
+                  yield* host.parked(runId, reason, "forge-unavailable");
+                  return yield* Workflow.suspend(yield* WorkflowInstance);
+                }),
+              }),
+            reword: ({ attempt: rewordAttempt, maxAttempts, value, rendered, refusal }) =>
+              agentWork({
+                operation: `${rewordBase}-${rewordAttempt}`,
+                agent: ask.agent,
+                role: ask.role,
+                instructions: PUBLIC_REWORD_TEMPLATE,
+                input: {
+                  attempt: String(rewordAttempt),
+                  max_attempts: String(maxAttempts),
+                  refusal,
+                  offending: rendered,
+                  guidance: Arr.join(
+                    [
+                      "Return `findings` with the human-facing `title` and `detail` rewritten for the target repository's own readers, or mark purely Collie-process findings `internal: true`.",
+                      "",
+                      "Current unsettled findings JSON:",
+                      Result.getOrThrow(
+                        Schema.encodeResult(UnsettledFindingsJson)({ findings: value }),
+                      ),
+                    ],
+                    "\n",
+                  ),
+                },
+                output: UnsettledFindings,
+              }).pipe(Effect.map((rewritten) => rewritten.findings)),
           });
+          if (outcome.result.ok) {
+            yield* host.parked(runId, null);
+          } else {
+            const reason = outcome.exhausted
+              ? `Cannot note what delivery left unsettled on ${opened.mr_url} after ${outcome.attempts} automatic reword attempts: ${outcome.result.message}. Reword the public finding or mark it internal, then resume ${runId}.`
+              : `Cannot note what delivery left unsettled on ${opened.mr_url}: ${outcome.result.message}. Repair it, then resume ${runId}.`;
+            if (outcome.result.publicTextRefused) {
+              yield* fs.writeFileString(parkedAt(attempt), "").pipe(Effect.orDie);
+            }
+            yield* host.record(runId, reason);
+            yield* stepFailed(reason);
+            yield* host.parked(
+              runId,
+              reason,
+              outcome.result.publicTextRefused ? "step-failed" : "forge-unavailable",
+            );
+            return yield* Workflow.suspend(yield* WorkflowInstance);
+          }
         }
         yield* Activity.make({
           name: "mr-pipeline",
