@@ -404,11 +404,21 @@ for await (const chunk of Bun.stdin.stream()) {
 `,
       );
       let failRename = false;
+      let secondTempPath: string | undefined;
+      let failedRenameFrom: string | undefined;
       const faultyFs: FileSystem.FileSystem = {
         ...realFs,
+        writeFileString: (path, data, options) =>
+          Effect.sync(() => {
+            if (failRename) {
+              secondTempPath = path;
+            }
+          }).pipe(Effect.andThen(realFs.writeFileString(path, data, options))),
         rename: (oldPath, newPath) =>
           failRename
-            ? realFs.rename(`${oldPath}.missing`, newPath)
+            ? Effect.sync(() => {
+                failedRenameFrom = oldPath;
+              }).pipe(Effect.andThen(realFs.rename(`${oldPath}.missing`, newPath)))
             : realFs.rename(oldPath, newPath),
       };
       const services = yield* Effect.context<
@@ -442,6 +452,10 @@ for await (const chunk of Bun.stdin.stream()) {
           expect(Cause.hasDies(outcome.value.cause)).toBe(false);
         }
       }
+
+      expect(secondTempPath).toBeDefined();
+      expect(secondTempPath).not.toBe(mapping);
+      expect(failedRenameFrom).toBe(secondTempPath);
 
       const raw = yield* realFs.readFileString(mapping);
       const parsed = yield* Schema.decodeEffect(ThreadMap)(raw);
