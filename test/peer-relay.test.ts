@@ -3,7 +3,7 @@ import { createConnection, createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import * as Str from "effect/String";
 import { Deferred, Effect, Exit, Fiber, FileSystem, Result, Schema, flow } from "effect";
-import { firstLine, openRelayServer, relayConnection } from "../src/peers";
+import { firstLine, listenRelay, openRelayServer, relayConnection } from "../src/peers";
 import type { Far } from "../src/peers";
 import { runEffect } from "./support/effect";
 
@@ -84,33 +84,42 @@ test("openRelayServer closes any prior relay server when overwritten", () =>
     }),
   ));
 
-test("openRelayServer leaves no server in relays when interrupted", () =>
+test("listenRelay closes the server and stops accepting connections when interrupted while opening", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-relay-open-int-" });
-      const relays = new Map<string, Server>();
-      yield* Effect.addFinalizer(() => closeAll(relays));
-
-      const started = yield* Deferred.make<void>();
-      const slowFs: FileSystem.FileSystem = {
-        ...fs,
-        remove: (path, options) =>
-          Deferred.succeed(started, undefined).pipe(
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() => fs.remove(path, options).pipe(Effect.ignore)),
-          ),
-      };
-
-      const fiber = yield* Effect.forkChild(
-        openRelayServer(relays, "peer-1", `${dir}/int.sock`, () => {}).pipe(
-          Effect.provideService(FileSystem.FileSystem, slowFs),
-        ),
+      const sock = `${dir}/int.sock`;
+      const server = createServer(() => {});
+      yield* Effect.addFinalizer(() =>
+        Effect.callback<void>((resume) => {
+          if (!server.listening) {
+            resume(Effect.void);
+            return;
+          }
+          server.close(() => resume(Effect.void));
+        }),
       );
-      yield* Deferred.await(started);
+
+      const fiber = yield* Effect.forkChild(listenRelay(server, sock), {
+        startImmediately: true,
+      });
+      expect(server.listening).toBe(true);
       yield* Fiber.interrupt(fiber);
 
-      expect(relays.has("peer-1")).toBe(false);
+      expect(server.listening).toBe(false);
+      const accepted = yield* Effect.callback<boolean>((resume) => {
+        const client = createConnection(sock);
+        client.once("connect", () => {
+          client.destroy();
+          resume(Effect.succeed(true));
+        });
+        client.once("error", () => {
+          client.destroy();
+          resume(Effect.succeed(false));
+        });
+      });
+      expect(accepted).toBe(false);
     }),
   ));
 

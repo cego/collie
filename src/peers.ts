@@ -558,6 +558,47 @@ export const relayConnection = (
     });
   }).pipe(Effect.scoped);
 
+export const listenRelay = (server: Server, path: string) =>
+  Effect.callback<void, HostRefused>((resume) => {
+    let settled = false;
+    const onError = (cause: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      server.off("listening", onListening);
+      server.close();
+      resume(
+        Effect.fail(
+          new HostRefused({ reason: `could not open relay at ${path}: ${reason(cause)}` }),
+        ),
+      );
+    };
+    const onListening = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      server.off("error", onError);
+      resume(Effect.void);
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    try {
+      server.listen(path);
+    } catch (cause) {
+      onError(cause instanceof Error ? cause : new Error(String(cause)));
+    }
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        server.off("error", onError);
+        server.off("listening", onListening);
+        server.close();
+      }
+    });
+  });
+
 export const openRelayServer = (
   relays: Map<string, Server>,
   key: string,
@@ -585,45 +626,11 @@ export const openRelayServer = (
       ),
     );
     const server = createServer(onConnection);
-    yield* Effect.callback<void, HostRefused>((resume) => {
-      let settled = false;
-      const onError = (cause: Error) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        server.off("listening", onListening);
-        server.close();
-        resume(
-          Effect.fail(
-            new HostRefused({ reason: `could not open relay at ${path}: ${reason(cause)}` }),
-          ),
-        );
-      };
-      const onListening = () => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        server.off("error", onError);
-        resume(Effect.void);
-      };
-      server.once("error", onError);
-      server.once("listening", onListening);
-      try {
-        server.listen(path);
-      } catch (cause) {
-        onError(cause instanceof Error ? cause : new Error(String(cause)));
-      }
-      return Effect.sync(() => {
-        if (!settled) {
-          settled = true;
-          server.off("error", onError);
-          server.off("listening", onListening);
-          server.close();
-        }
-      });
-    });
+    yield* listenRelay(server, path).pipe(
+      Effect.onInterrupt(() =>
+        Effect.suspend(() => (server.listening ? closeServer(server) : Effect.void)),
+      ),
+    );
     const replaced = relays.get(key);
     relays.set(key, server);
     if (replaced !== undefined && replaced !== server) {
