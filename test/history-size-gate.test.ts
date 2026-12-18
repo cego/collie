@@ -39,6 +39,21 @@ test("rows_read or build_p99_ms above the absolute ceilings fails the gate", () 
 test("more derivations of the same cards, as a slower build coalesces fewer moves, is not growth", () =>
   expect(judged(at(1000, { derivations: 119 }), at(10_000, { derivations: 154 }))).toEqual([]));
 
+test("more uncoalesced board builds scales the rows_read allowance without hiding History growth", () => {
+  expect(
+    judged(
+      at(1000, { builds: 14, rows_read: 4434, derivations: 100 }),
+      at(10_000, { builds: 31, rows_read: 7019, derivations: 134 }),
+    ),
+  ).toEqual([]);
+  const failures = judged(
+    at(1000, { builds: 14, rows_read: 4434, derivations: 100 }),
+    at(10_000, { builds: 31, rows_read: 12_000, derivations: 134 }),
+  );
+  expect(failures).toHaveLength(1);
+  expect(failures[0]).toStartWith("rows_read grows with History");
+});
+
 test("a host that derives a card for History's Tasks fails the gate on cards derived", () => {
   const failures = judged(at(1000), at(10_000, { cards_derived: 24 + 10_000 }));
   expect(failures).toHaveLength(1);

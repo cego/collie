@@ -7,6 +7,7 @@ import { root } from "./world";
 export const Sample = Schema.Struct({
   history: Schema.Finite,
   host_cpu_ms: Schema.Finite,
+  builds: Schema.optionalKey(Schema.Finite),
   build_p99_ms: Schema.optionalKey(Schema.Finite),
   first_board_ms: Schema.Finite,
   rows_read: Schema.Finite,
@@ -31,7 +32,15 @@ export const FLOORS: Record<(typeof GROWS)[number], number> = {
 
 export const judged = (small: Sample, large: Sample) => [
   ...Arr.flatMap(GROWS, (metric) => {
-    const allowed = small[metric] * (1 + MARGIN) + FLOORS[metric];
+    const buildScale =
+      metric === "rows_read" &&
+      small.builds !== undefined &&
+      large.builds !== undefined &&
+      small.builds > 0 &&
+      large.builds > small.builds
+        ? large.builds / small.builds
+        : 1;
+    const allowed = small[metric] * buildScale * (1 + MARGIN) + FLOORS[metric];
     return large[metric] > allowed
       ? [
           `${metric} grows with History: ${large[metric]} at ${large.history} against ${small[metric]} at ${small.history}, more than ${Math.round(allowed)}`,
