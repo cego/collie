@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
+import * as Statement from "effect/sql/Statement";
 import {
   adoptPlan,
   activityOf,
@@ -479,4 +480,74 @@ test("contextMarks matches contextMark across tasks with posts, specs, both, and
       }
       expect(marks.get(both)).toBe(3);
     }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+const yieldSql = Effect.provideService(Statement.CurrentTransformer, (statement) =>
+  Effect.as(Effect.yieldNow, statement),
+);
+
+test("concurrent TaskContext post writes to the same Task all succeed with contiguous unique seq numbers", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const task = yield* queued();
+      const count = 10;
+      const results = yield* Effect.all(
+        Arr.makeBy(count, (index) =>
+          postTo({
+            task,
+            by: "mk",
+            kind: "comment",
+            text: `concurrent note ${index}`,
+          }),
+        ),
+        { concurrency: "unbounded" },
+      );
+      expect(Arr.every(results, (one) => one.state === "applied")).toBe(true);
+      const returnedSeqs = Arr.flatMap(results, (one) =>
+        one.state === "applied" ? [one.post.seq] : [],
+      ).sort((a, b) => a - b);
+      const expectedSeqs = Arr.makeBy(count, (index) => index + 1);
+      expect(returnedSeqs).toEqual(expectedSeqs);
+
+      const read = yield* activityOf(task, { limit: count });
+      expect(read.posts).toHaveLength(count);
+      expect(Arr.map(read.posts, (post) => post.seq)).toEqual(expectedSeqs);
+    }).pipe(yieldSql, Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("two concurrent editSpec calls on the same base revision apply one and refuse the other as stale without defects", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const task = yield* queued();
+      yield* editSpec({ task, text: FIRST_SPEC, actor: "human", expected: 0 });
+      const [first, second] = yield* Effect.all(
+        [
+          editSpec({
+            task,
+            text: SECOND_SPEC,
+            actor: "human",
+            expected: 1,
+            rationale: "human edit",
+          }),
+          editSpec({
+            task,
+            text: `${SECOND_SPEC}\n## Notes\n\nConcurrent edit.\n`,
+            actor: "agent",
+            expected: 1,
+            rationale: "agent edit",
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const applied = Arr.filter([first, second], (one) => one.applied);
+      const refused = Arr.filter([first, second], (one) => !one.applied);
+      expect(applied).toHaveLength(1);
+      expect(refused).toHaveLength(1);
+      expect(applied[0]?.refused).toBeNull();
+      expect(applied[0]?.current.revision).toBe(2);
+      expect(refused[0]?.refused).toBe("stale");
+      expect(refused[0]?.current.revision).toBe(2);
+      expect(refused[0]?.current.text).toBe(applied[0]?.current.text);
+      expect(Arr.map((yield* contextOf(task)).revisions, (one) => one.revision)).toEqual([1, 2]);
+    }).pipe(yieldSql, Effect.provide(recordsAt(stateDir))),
   ));

@@ -141,6 +141,9 @@ export interface ProposalsApi {
   readonly append: (journal: string, line: ProposalLine) => Effect.Effect<void>;
   // WARNING: the read and the append are one act, so two confirmations cannot both pass.
   readonly atomically: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  readonly isExecuting: (id: string) => Effect.Effect<boolean>;
+  readonly claimExecution: (id: string) => Effect.Effect<void>;
+  readonly releaseExecution: (id: string) => Effect.Effect<void>;
 }
 
 export class Proposals extends Context.Service<Proposals, ProposalsApi>()("collie/Proposals") {}
@@ -155,6 +158,7 @@ export const proposalsLayer = Layer.effect(Proposals)(
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const toldTasks = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
     const lock = Semaphore.makeUnsafe(1);
+    const executing = new Set<string>();
     const returned: ProposalsApi = {
       lines: (journal) =>
         sql<{ readonly line: string }>`
@@ -225,6 +229,15 @@ export const proposalsLayer = Layer.effect(Proposals)(
           yield* reactivity.invalidate([PROPOSALS]);
         }).pipe(Effect.orDie),
       atomically: lock.withPermits(1),
+      isExecuting: (id) => Effect.sync(() => executing.has(id)),
+      claimExecution: (id) =>
+        Effect.sync(() => {
+          executing.add(id);
+        }),
+      releaseExecution: (id) =>
+        Effect.sync(() => {
+          executing.delete(id);
+        }),
     };
     return returned;
   }),
@@ -245,6 +258,9 @@ export const read = (journal: string) => Proposals.use((proposals) => proposals.
 
 export const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Proposals.use((proposals) => proposals.atomically(effect));
+
+export const releaseExecution = (id: string) =>
+  Proposals.use((proposals) => proposals.releaseExecution(id));
 
 export interface Recorded {
   readonly id?: string;
@@ -728,11 +744,20 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
   edited?: string,
   pick: Picked = {},
   allowUnstarted?: boolean,
+  holdExecution = false,
 ) {
   const at = yield* nowIso;
   const resumeUnstarted = allowUnstarted ?? (yield* AllowUnstartedProposalResume);
   return yield* atomically(
     Effect.gen(function* () {
+      if (yield* Proposals.use((proposals) => proposals.isExecuting(id))) {
+        const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } =
+          {
+            refused: "not_pending",
+            detail: `"${id}" is already executing`,
+          };
+        return returned;
+      }
       const judged = judgeConfirmation(
         yield* read(journal),
         id,
@@ -747,19 +772,24 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
       if ("refused" in judged) {
         return judged;
       }
-      if (judged.resumed === true) {
-        return judged;
+      if (judged.resumed !== true) {
+        const answer: ProposalLine = {
+          kind: "confirmed",
+          ...(pick.option !== undefined && { option: pick.option }),
+          ...(pick.words !== undefined && { words: pick.words }),
+          id,
+          at,
+          by: actorName(actor),
+          ...voiceOf(actor),
+        };
+        yield* append(
+          journal,
+          edited === undefined ? answer : { ...answer, text: Str.trim(edited) },
+        );
       }
-      const answer: ProposalLine = {
-        kind: "confirmed",
-        ...(pick.option !== undefined && { option: pick.option }),
-        ...(pick.words !== undefined && { words: pick.words }),
-        id,
-        at,
-        by: actorName(actor),
-        ...voiceOf(actor),
-      };
-      yield* append(journal, edited === undefined ? answer : { ...answer, text: Str.trim(edited) });
+      if (holdExecution) {
+        yield* Proposals.use((proposals) => proposals.claimExecution(id));
+      }
       return judged;
     }),
   );
