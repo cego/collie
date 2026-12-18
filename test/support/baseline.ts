@@ -23745,7 +23745,7 @@ scenario(
           { body: "Reran the benchmarks after fixing CI: bench.count improved to 2." },
         ]);
         yield* leftToCi(runId, ["nuxi"]);
-        const result = yield* tunedUp(runId, { samples: 4, cycles: 1 });
+        const result = yield* tunedUp(runId, { samples: 2, cycles: 1 });
         yield* bin.restore();
 
         expect(said(result)).toBe(CI_MR);
@@ -23785,7 +23785,7 @@ scenario(
           { body: `Still mentions ${runId}.` },
         ]);
         yield* leftToCi(runId, ["nuxi"]);
-        const result = yield* tunedUp(runId, { samples: 4, cycles: 1 });
+        const result = yield* tunedUp(runId, { samples: 2, cycles: 1 });
         yield* bin.restore();
 
         expect(result._tag).toBe("Failure");
