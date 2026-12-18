@@ -591,26 +591,41 @@ for (const name of ["gitlab", "github"] as const) {
     runEffect(
       Effect.gen(function* () {
         for (const current of [
-          { state: "open" as const, head: "new-head" },
-          { state: "closed" as const, head: "reviewed-head" },
+          { state: "open" as const, head: "new-head", expectedRefusal: "superseded" as const },
+          {
+            state: "closed" as const,
+            head: "reviewed-head",
+            expectedRefusal: "permanent" as const,
+          },
+          {
+            state: "merged" as const,
+            head: "reviewed-head",
+            expectedRefusal: "permanent" as const,
+          },
         ]) {
           const fake = fakeForge(name, {
             installed: true,
             loggedIn: [FORGE_HOST[name]],
             login: "me",
-            mrs: [{ project: PROJECT[name], iid: "30", ...current }],
+            mrs: [{ project: PROJECT[name], iid: "30", state: current.state, head: current.head }],
           });
           const posted = yield* postNote(
             {
               target: mrTarget(PROJECT[name], "30"),
               cwd: "/w",
               body: "Findings",
-              review: { runId: "run-review", head: "reviewed-head", round: 1 },
+              review: { runId: "run-0036fe24", head: "reviewed-head", round: 1 },
             },
             fake.run,
           ).pipe(Effect.provide(fake.layer));
           expect(posted.ok).toBe(false);
           expect(posted.message).toContain("no review posted");
+          expect(posted.refusal).toBe(current.expectedRefusal);
+          if (current.expectedRefusal === "superseded") {
+            expect(posted.superseded).toBe("new-head");
+          } else {
+            expect(posted.superseded).toBeUndefined();
+          }
           expect(fake.model().notes ?? {}).toEqual({});
         }
       }),
@@ -632,8 +647,40 @@ for (const name of ["gitlab", "github"] as const) {
         expect(posted).toEqual({
           ok: false,
           message: `${target} is assigned to you, so its findings are yours to fix rather than to post`,
+          refusal: "permanent",
         });
         expect(fake.model().notes ?? {}).toEqual({});
+      }),
+    ));
+
+  test(`a non-MR target is refused as permanent and a temporary ${name} failure as transient`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fake = fakeForge(name, {
+          installed: true,
+          loggedIn: [FORGE_HOST[name]],
+          login: "me",
+          httpFault: { status: 503, message: "service unavailable" },
+          mrs: [{ project: PROJECT[name], iid: "30", state: "open", head: "reviewed-head" }],
+        });
+        const notMr = yield* postNote(
+          { target: "branch:main", cwd: "/w", body: "LGTM" },
+          fake.run,
+        ).pipe(Effect.provide(fake.layer));
+        expect(notMr.ok).toBe(false);
+        expect(notMr.refusal).toBe("permanent");
+
+        const transient = yield* postNote(
+          {
+            target: mrTarget(PROJECT[name], "30"),
+            cwd: "/w",
+            body: "Findings",
+            review: { runId: "run-0036fe24", head: "reviewed-head", round: 1 },
+          },
+          fake.run,
+        ).pipe(Effect.provide(fake.layer));
+        expect(transient.ok).toBe(false);
+        expect(transient.refusal).toBe("transient");
       }),
     ));
 }
@@ -661,6 +708,7 @@ test("posting checks the login on the target's GitLab host", () =>
       ).toEqual({
         ok: false,
         message: `${target} is assigned to you, so its findings are yours to fix rather than to post`,
+        refusal: "permanent",
       });
       expect(Arr.some(glab.calls, (call) => call[2] === "note" || call[2] === "approve")).toBe(
         false,
@@ -683,7 +731,7 @@ test("a legacy bare merge request never becomes a GitHub pull request", () =>
         yield* postNote({ target: "mr:42", cwd: "/w", body: "LGTM" }, fake.run).pipe(
           Effect.provide(fake.layer),
         ),
-      ).toEqual({ ok: false, message: reason });
+      ).toEqual({ ok: false, message: reason, refusal: "permanent" });
       expect(
         yield* prepareMergeRequest({ target: "mr:42", cwd: rig.projectDir }, fake.run).pipe(
           Effect.provide(fake.layer),

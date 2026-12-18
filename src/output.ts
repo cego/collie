@@ -176,6 +176,20 @@ export const ReassessmentSchema = (ids: ReadonlyArray<string>) => {
   );
 };
 
+// WARNING: refused at submit while the reviewer can still reword, not at post.
+export const PublicReassessmentSchema = (ids: ReadonlyArray<string>) =>
+  ReassessmentSchema(ids).check(
+    Schema.makeFilter((reassessment) => {
+      const leaks = leaksIn(
+        Arr.join(
+          Arr.map(reassessment.findings, (one) => one.reason),
+          "\n",
+        ),
+      );
+      return leaks.length === 0 ? undefined : refusal(leaks);
+    }),
+  );
+
 export const FixedSchema = Schema.Struct({
   file: Schema.optionalKey(Schema.String),
   title: Schema.String.pipe(said("title")),

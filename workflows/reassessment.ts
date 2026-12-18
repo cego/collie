@@ -3,12 +3,14 @@ import * as Str from "effect/String";
 import {
   Host,
   Run,
+  PublicReassessmentSchema,
   ReassessmentSchema,
   WorkflowError,
   agentWork,
   formatFindings,
   publicFindingLabel,
   publicFindingLabels,
+  targetKind,
   template,
   leaveReview,
 } from "collie";
@@ -82,6 +84,15 @@ export const reassess = (ask: {
     const host = yield* Host;
     const run = yield* Run;
     const { dir, cwd } = yield* host.place(run.id);
+    const ownRepo =
+      targetKind(ask.target) === "mr"
+        ? yield* Activity.make({
+            name: `reassess-${ask.at}.own-repo`,
+            success: Schema.Boolean,
+            execute: host.isOwnRepository({ target: ask.target, cwd }),
+          })
+        : false;
+    const ids = Arr.map(ask.findings, (one) => one.id!);
     const judged = yield* agentWork({
       operation: `reassess-${ask.at}`,
       role: "reviewer",
@@ -91,7 +102,10 @@ export const reassess = (ask: {
         findings: formatFindings(ask.findings),
         replies: formatReplies(ask.replies),
       },
-      output: ReassessmentSchema(Arr.map(ask.findings, (one) => one.id!)),
+      output:
+        targetKind(ask.target) === "mr" && !ownRepo
+          ? PublicReassessmentSchema(ids)
+          : ReassessmentSchema(ids),
     });
     const findings = Arr.map(ask.ledger, (one) => {
       const found = Arr.findFirst(judged.findings, (next) => next.id === one.id);

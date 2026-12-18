@@ -1686,6 +1686,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
                   }
                 : redirected(kept);
             }
+            const title = kept?.title ?? action.title ?? task.label;
+            const description = kept?.description ?? action.description ?? task.instruction ?? "";
+            const leaks = leaksIn(`${title}\n${description}`);
+            if (leaks.length > 0) {
+              return refused(refusal(leaks));
+            }
             const resolved = yield* linearCredentials(env).pipe(
               Effect.flatMap((creds) =>
                 Effect.map(resolveLinearTeam(creds, action.team), (team) => ({
@@ -1734,8 +1740,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
                 team_key: team.key,
                 issue: yield* (yield* SecureRandom.SecureRandom).uuidV4(),
                 project: linked?.workspace === team.workspace ? linked.id : null,
-                title: action.title ?? task.label,
-                description: action.description ?? task.instruction ?? "",
+                title,
+                description,
                 started_at: yield* nowIso,
                 linked: null,
               }));

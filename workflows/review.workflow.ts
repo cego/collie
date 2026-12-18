@@ -73,6 +73,11 @@ const Posted = Schema.Struct({
   ok: Schema.Boolean,
   message: Schema.String,
   signature: Schema.optionalKey(Schema.String),
+  superseded: Schema.optionalKey(Schema.String),
+  publicTextRefused: Schema.optionalKey(Schema.Boolean),
+  refusal: Schema.optionalKey(
+    Schema.Literals(["public_text", "superseded", "permanent", "transient"]),
+  ),
 });
 
 const ROUNDS = 4;

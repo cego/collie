@@ -790,7 +790,7 @@ const bodyOf = (got: {
           "### Tests and review",
           "",
           got.evidence,
-          `- Review: ${said("behavior_preserved")}, ${said("measurement_valid")}. ${got.review.summary}`,
+          `- Review: ${said("behavior_preserved")}, ${said("measurement_valid")}. ${got.review.public_summary ?? got.review.summary}`,
           "",
           "### Opportunities left",
           "",
@@ -2369,10 +2369,7 @@ export default defineWorkflow({
         yield* Activity.make({
           name: "not-ready",
           success: Schema.Void,
-          execute: Effect.andThen(
-            host.record(runId, why),
-            Effect.asVoid(host.note({ runId, cwd, body: redact(why) })),
-          ),
+          execute: host.record(runId, why),
         });
         yield* handOn(why);
         return yield* new WorkflowError({ reason: `Outcome unproved on ${gaps.head}: ${why}` });

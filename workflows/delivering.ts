@@ -757,7 +757,14 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
       }),
     );
     const told = (line: string) =>
-      Effect.andThen(host.record(runId, line), host.note({ runId, cwd, body: line }));
+      Effect.gen(function* () {
+        yield* host.record(runId, line);
+        const posted = yield* host.note({ runId, cwd, body: line });
+        if (!posted.ok) {
+          yield* host.record(runId, `note not posted: ${posted.message}`);
+        }
+        return posted;
+      });
     let ciFixes = 0;
     let blocked: { readonly why: string; readonly unmoved: boolean } | null = null;
     while (leftToCi.length > 0) {

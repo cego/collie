@@ -15857,7 +15857,7 @@ for (const name of ["gitlab", "github"] as const) {
         Effect.gen(function* () {
           const { bin, forge } = yield* releasable(name);
           const fs = yield* FileSystem.FileSystem;
-          const runId = `r-leak-review-${name}`;
+          const runId = name === "gitlab" ? "run-0036fe24" : "run-0036fe25";
           const file = `${rig.root}/review-${name}.md`;
           yield* fs.writeFileString(file, leakingReview);
           const posted = yield* session(
@@ -15868,6 +15868,8 @@ for (const name of ["gitlab", "github"] as const) {
           const model = yield* forge.model();
           yield* bin.restore();
           expect(posted.ok).toBe(false);
+          expect(posted.publicTextRefused).toBe(true);
+          expect(posted.refusal).toBe("public_text");
           for (const phrase of ["this Run", "collie verify", "review-step", "Tautologies"]) {
             expect(posted.message).toContain(`"${phrase}"`);
           }
@@ -15881,7 +15883,7 @@ for (const name of ["gitlab", "github"] as const) {
       Effect.gen(function* () {
         const comment = { id: 47, author: "bob", at: "2026-10-20T11:00:00Z", body: "rename it" };
         const { bin, forge } = yield* releasable(name, { comments: [comment] });
-        const runId = `r-leak-reply-${name}`;
+        const runId = name === "gitlab" ? "run-0036fe26" : "run-0036fe27";
         const fs = yield* FileSystem.FileSystem;
         yield* fs.makeDirectory(runDir(dir, runId), { recursive: true });
         yield* putFact(
@@ -15899,15 +15901,13 @@ for (const name of ["gitlab", "github"] as const) {
                 cwd: rig.projectDir,
                 body: "This Run left it unsettled.",
               }),
-              yield* host
-                .reply({
-                  runId,
-                  cwd: rig.projectDir,
-                  comment: "47",
-                  body: "Not changed: the review-step rule keeps it.",
-                  kind: "disputed",
-                })
-                .pipe(Effect.flip),
+              yield* host.reply({
+                runId,
+                cwd: rig.projectDir,
+                comment: "47",
+                body: "Not changed: the review-step rule keeps it.",
+                kind: "disputed",
+              }),
             ] as const;
           }),
         );
@@ -15917,8 +15917,13 @@ for (const name of ["gitlab", "github"] as const) {
           ok: false,
           message: expect.stringContaining('"This Run"'),
           publicTextRefused: true,
+          refusal: "public_text",
         });
-        expect(replied.reason).toContain('"review-step"');
+        expect(replied).toEqual({
+          ok: false,
+          message: expect.stringContaining('"review-step"'),
+          publicTextRefused: true,
+        });
         expect(model.notes ?? {}).toEqual({});
         expect(repliesOf(model)).toEqual([]);
       }),
@@ -15934,7 +15939,7 @@ for (const name of ["gitlab", "github"] as const) {
           yield* changed({ title: "Fix what run-67a6e669 found" });
           slack = fakeSlack();
           yield* signedInToSlack(hostOf().env, "U456").pipe(Effect.orDie);
-          const runId = `r-leak-share-${name}`;
+          const runId = name === "gitlab" ? "run-0036fe28" : "run-0036fe29";
           const fs = yield* FileSystem.FileSystem;
           yield* fs.makeDirectory(runDir(dir, runId), { recursive: true });
           yield* putFact(
@@ -15949,8 +15954,94 @@ for (const name of ["gitlab", "github"] as const) {
             ),
           );
           yield* bin.restore();
-          expect(shared).toEqual({ posted: false, why: expect.stringContaining('"run-67a6e669"') });
+          expect(shared).toEqual({
+            posted: false,
+            why: expect.stringContaining('"run-67a6e669"'),
+            publicTextRefused: true,
+          });
           expect(slack.calls).toEqual([]);
+        }),
+      ),
+  );
+
+  scenario(
+    `public text on ${name}: host.post classifies superseded, permanent, and transient refusals`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, changed } = yield* releasable(name);
+          const fs = yield* FileSystem.FileSystem;
+          const runId = name === "gitlab" ? "run-0036fe2a" : "run-0036fe2b";
+          const file = `${rig.root}/review-clean-${name}.md`;
+          yield* fs.writeFileString(file, "Looks good overall; one minor naming suggestion.");
+
+          yield* changed({ head: "moved-head-sha" });
+          const superseded = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(superseded.ok).toBe(false);
+          expect(superseded.refusal).toBe("superseded");
+          expect(superseded.superseded).toBe("moved-head-sha");
+
+          yield* changed({ head: REVIEW_HEAD, state: "closed" });
+          const closed = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(closed.ok).toBe(false);
+          expect(closed.refusal).toBe("permanent");
+
+          yield* changed({ state: "merged" });
+          const merged = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(merged.ok).toBe(false);
+          expect(merged.refusal).toBe("permanent");
+
+          yield* changed({ state: "open", assignees: ["tester"] });
+          const assigned = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(assigned.ok).toBe(false);
+          expect(assigned.refusal).toBe("permanent");
+
+          const notMr = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({
+                runId,
+                target: "branch:main",
+                cwd: rig.projectDir,
+                file,
+                head: REVIEW_HEAD,
+                round: 1,
+              }),
+            ),
+          );
+          expect(notMr.ok).toBe(false);
+          expect(notMr.refusal).toBe("permanent");
+
+          yield* changed({ assignees: [] });
+          const currentModel = yield* forge.model();
+          yield* forge.set({
+            ...currentModel,
+            httpFault: { status: 503, message: "service unavailable" },
+          });
+          const transient = yield* session(
+            Effect.flatMap(Host, (host) =>
+              host.post({ runId, target, cwd: rig.projectDir, file, head: REVIEW_HEAD, round: 1 }),
+            ),
+          );
+          expect(transient.ok).toBe(false);
+          expect(transient.refusal).toBe("transient");
+
+          yield* bin.restore();
         }),
       ),
   );
@@ -23431,9 +23522,72 @@ scenario(
         ]);
         expect(reasonOf(result)).toContain(`${CI_MR} is not ready`);
         expect(reasonOf(result)).toContain("bench.count no-change, not a gain");
-        expect(Arr.join(yield* ciNotes(forge), "\n")).toContain("not ready");
+        expect(yield* runLog(runId)).toContain(`${CI_MR} is not ready`);
+        expect(Arr.join(yield* ciNotes(forge), "\n")).not.toContain("not ready");
         expect((yield* forge.model()).merges ?? []).toEqual([]);
         yield* bin.restore();
+      }),
+    ),
+);
+
+scenario(
+  "tune-up public text: prefers public_summary over internal summary in its merge request body",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe30";
+        const { bin } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          {
+            ...TUNE_REVIEWED,
+            summary: "This Run confirmed the optimization in run-0036fe30.",
+            public_summary: "Benchmarks confirm lower latency without behavior regressions.",
+          },
+          OPENED,
+        ]);
+        const result = yield* tunedUp(runId, TUNED);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(OPENED.mr_url);
+        const body = yield* FileSystem.FileSystem.pipe(
+          Effect.flatMap((fs) =>
+            fs.readFileString(`${runDir(dir, runId)}/handoffs/tune-up-merge-request.md`),
+          ),
+        );
+        expect(body).toContain("Benchmarks confirm lower latency without behavior regressions.");
+        expect(body).not.toContain("This Run confirmed");
+        expect(body).not.toContain("run-0036fe30");
+      }),
+    ),
+);
+
+scenario(
+  "delivering public text: records refused best-effort note attempts on the Run record instead of dropping them silently",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "run-0036fe31";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedOn(
+            forge,
+            ciOn("OPENED_AT", { name: "Collie-job", state: "failed", retried: "passed" }, "passed"),
+          ),
+        ]);
+        yield* leftToCi(runId, ["Collie"]);
+        const result = yield* tunedUp(runId, TUNED);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(CI_MR);
+        const log = yield* runLog(runId);
+        expect(log).toContain("note not posted:");
+        expect(log).toContain('"Collie" names Collie');
+        expect(yield* ciNotes(forge)).toEqual([]);
       }),
     ),
 );

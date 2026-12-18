@@ -150,31 +150,37 @@ export function postNote<R>(
   const returned: Effect.Effect<Posted, never, R | ForgeHttp> = Effect.gen(function* () {
     const mr = parseMrTarget(options.target);
     if (!mr) {
-      return { ok: false, message: `${options.target || "this run"} is not a merge request` };
+      return {
+        ok: false,
+        message: `${options.target || "this run"} is not a merge request`,
+        refusal: "permanent",
+      };
     }
     const here =
       mr.project === null
         ? yield* forgeHere(options.cwd, run, options.gitlabHost)
         : { ok: true as const, forge: forgeOf(mr) };
     if (!here.ok) {
-      return { ok: false, message: here.reason };
+      return { ok: false, message: here.reason, refusal: "transient" };
     }
     if (here.forge.name !== forgeOf(mr).name) {
       return {
         ok: false,
         message: `${options.target} is a GitLab target, but this checkout is on GitHub`,
+        refusal: "permanent",
       };
     }
     const forge = here.forge;
     const ready = yield* forge.ready(mr.project, options.cwd, run);
     if (!ready.ok) {
-      return { ok: false, message: ready.reason };
+      return { ok: false, message: ready.reason, refusal: "transient" };
     }
     const me = yield* forge.login(options.cwd, run, mr.project);
     if (me !== null && (yield* assignedTo(mr, me, options.cwd, run))) {
       return {
         ok: false,
         message: `${options.target} is assigned to you, so its findings are yours to fix rather than to post`,
+        refusal: "permanent",
       };
     }
     let body = options.body;
@@ -184,6 +190,7 @@ export function postNote<R>(
         return {
           ok: false,
           message: `could not sign the review: the forge did not report the login and reviewed head`,
+          refusal: "transient",
         };
       }
       const signature = `<!-- collie:${runId} round ${round} at ${head} by ${me} -->`;
@@ -192,6 +199,7 @@ export function postNote<R>(
         return {
           ok: false,
           message: `could not read the review before posting: ${found.reason}`,
+          refusal: "transient",
         };
       }
       if (found.value) {
@@ -202,21 +210,24 @@ export function postNote<R>(
         return {
           ok: false,
           message: `could not read ${options.target} before posting: ${current.reason}`,
+          refusal: "transient",
         };
       }
       const moved = ["open", "opened", "draft"].includes(current.state) && current.head !== head;
       if (moved || !["open", "opened", "draft"].includes(current.state)) {
-        const returned: Posted = {
-          ok: false,
-          message: `${options.target} is no longer open at ${head}; no review posted`,
-        };
-        return moved ? { ...returned, superseded: current.head } : returned;
+        const message = `${options.target} is no longer open at ${head}; no review posted`;
+        return moved
+          ? { ok: false, message, superseded: current.head, refusal: "superseded" }
+          : { ok: false, message, refusal: "permanent" };
       }
       body = `Review at ${head}\n\n${Str.trimEnd(body)}\n\n${signature}`;
       const posted = yield* forge.post(mr, body, options.cwd, run);
-      return posted.ok ? { ...posted, signature } : posted;
+      return posted.ok
+        ? { ...posted, signature }
+        : { ...posted, refusal: posted.refusal ?? "transient" };
     }
-    return yield* forge.post(mr, body, options.cwd, run);
+    const posted = yield* forge.post(mr, body, options.cwd, run);
+    return posted.ok ? posted : { ...posted, refusal: posted.refusal ?? "transient" };
   });
   return returned;
 }

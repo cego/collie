@@ -987,6 +987,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly note: string;
   }
   export const AnswerSchema: Schema.Codec<Answer, unknown, never, never>;
+  export const PublicAnswerSchema: Schema.Codec<Answer, unknown, never, never>;
 
   /** The replies a round's answers earn, and the comments handed to the next round. */
   export interface SettledAnswers {
@@ -1063,6 +1064,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "Refused"; readonly why: string };
   export const TakeoverSchema: Schema.Codec<Takeover, unknown, never, never>;
 
+  export type PostRefusal = "public_text" | "superseded" | "permanent" | "transient";
+
   /** What became of a note: whether it landed, and the sentence a human reads either way. */
   export interface Posted {
     readonly ok: boolean;
@@ -1070,7 +1073,17 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly signature?: string;
     readonly superseded?: string;
     readonly publicTextRefused?: boolean;
+    readonly refusal?: PostRefusal;
   }
+
+  export type ReplyResult =
+    | "posted"
+    | "already"
+    | {
+        readonly ok: false;
+        readonly message: string;
+        readonly publicTextRefused: true;
+      };
 
   /** A pipeline job's state; \`missing\` is a pipeline without it. */
   export type JobState =
@@ -1342,7 +1355,12 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly runId: string;
       readonly cwd: string;
       readonly channel: string;
-    }) => Effect.Effect<{ readonly posted: boolean; readonly link?: string; readonly why?: string }>;
+    }) => Effect.Effect<{
+      readonly posted: boolean;
+      readonly link?: string;
+      readonly why?: string;
+      readonly publicTextRefused?: boolean;
+    }>;
     /** Whether a merge request can be opened from here, and what it would carry. */
     readonly mr: (options: {
       readonly cwd: string;
@@ -1614,7 +1632,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly comment: string;
       readonly body: string;
       readonly kind?: "fixed" | "disputed";
-    }) => Effect.Effect<"posted" | "already", WorkflowError>;
+    }) => Effect.Effect<ReplyResult, WorkflowError>;
     /** The recorded merge request's head, which of \`commits\` it carries, and its open external comments. Take it inside an Activity. */
     readonly reviewHead: (options: {
       readonly runId: string;
@@ -2827,6 +2845,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export const CheckSchema: Schema.Codec<Check, unknown, never, never>;
   export const ReviewOutputSchema: Schema.Codec<ReviewReport, unknown, never, never>;
   export function ReassessmentSchema(ids: ReadonlyArray<string>): Schema.Codec<{
+    readonly findings: ReadonlyArray<{
+      readonly id: string;
+      readonly status: "open" | "fixed" | "disputed" | "obsolete";
+      readonly reason: string;
+    }>;
+  }, unknown, never, never>;
+  export function PublicReassessmentSchema(ids: ReadonlyArray<string>): Schema.Codec<{
     readonly findings: ReadonlyArray<{
       readonly id: string;
       readonly status: "open" | "fixed" | "disputed" | "obsolete";
@@ -6672,7 +6697,7 @@ export const hostLayer: (options: {
               const title = redact(details.title);
               const refused = yield* publicRefusal(title, Effect.succeed(ref.project));
               if (refused !== null) {
-                return { posted: false, why: refused };
+                return { posted: false, why: refused, publicTextRefused: true };
               }
               const { env } = yield* placing;
               const slack = options.slack ?? slackApi;
@@ -7094,14 +7119,26 @@ export const hostLayer: (options: {
             Effect.gen(function* () {
               const ref = mrRefOf(yield* mergeRequestOf(asked.runId));
               if (ref === null) {
-                return { ok: false, message: "this Run has no merge request" };
+                return {
+                  ok: false,
+                  message: "this Run has no merge request",
+                  refusal: "permanent" as const,
+                };
               }
               const body = redact(asked.body);
               const refused = yield* publicRefusal(body, Effect.succeed(ref.project));
               if (refused !== null) {
-                return { ok: false, message: refused, publicTextRefused: true };
+                return {
+                  ok: false,
+                  message: refused,
+                  publicTextRefused: true,
+                  refusal: "public_text" as const,
+                };
               }
-              return yield* forgeOf(ref).post(ref, body, asked.cwd, runShell);
+              const posted = yield* forgeOf(ref).post(ref, body, asked.cwd, runShell);
+              return posted.ok
+                ? posted
+                : { ...posted, refusal: posted.refusal ?? ("transient" as const) };
             }),
           ).pipe(Effect.orDie),
         claim: <E, R>(asked: {
@@ -8091,7 +8128,11 @@ export const hostLayer: (options: {
             const said = redact(asked.body);
             const refused = yield* publicRefusal(said, Effect.succeed(ref.project));
             if (refused !== null) {
-              return yield* new WorkflowError({ reason: refused });
+              return {
+                ok: false as const,
+                message: refused,
+                publicTextRefused: true as const,
+              };
             }
             const body = `${said}\n\n${signature}`;
             const replied = yield* under(
@@ -8460,7 +8501,12 @@ export const hostLayer: (options: {
                       projectForTarget(asked.target, asked.cwd),
                     );
                     if (refused !== null) {
-                      return { ok: false, message: refused };
+                      return {
+                        ok: false,
+                        message: refused,
+                        publicTextRefused: true,
+                        refusal: "public_text" as const,
+                      };
                     }
                     const posted = yield* postNote(
                       {
@@ -8502,6 +8548,7 @@ export const hostLayer: (options: {
               Effect.orElseSucceed(() => ({
                 ok: false,
                 message: `there is no ${asked.file} to post`,
+                refusal: "permanent" as const,
               })),
             ),
           ),

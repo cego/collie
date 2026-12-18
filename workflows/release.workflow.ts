@@ -3,6 +3,7 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import {
   AnswerSchema,
+  PublicAnswerSchema,
   CONFLICTS,
   FindingSchema,
   FixOutputSchema,
@@ -177,6 +178,13 @@ export const Answered = Schema.Struct({
   }),
 });
 
+export const PublicAnswered = Schema.Struct({
+  ...verdict,
+  answers: Schema.Array(PublicAnswerSchema).annotate({
+    description: "one entry per comment you answered, by its id",
+  }),
+});
+
 const namesItsTag = Schema.makeFilter(
   (said: { readonly verdict: "clean" | "findings"; readonly tag: string }) =>
     said.verdict === "findings" ||
@@ -224,6 +232,7 @@ export const Shared = Schema.Struct({
   why: Schema.optionalKey(Schema.String).annotate({
     description: "why nothing was posted or its permalink is missing",
   }),
+  publicTextRefused: Schema.optionalKey(Schema.Boolean),
 });
 
 const TargetRed = Schema.TaggedStruct("TargetRed", {
@@ -1730,6 +1739,11 @@ const runRelease =
             const given = standing.comments;
             const head = yield* comments(
               Effect.gen(function* () {
+                const ownRepo = yield* Activity.make({
+                  name: `answer-${n}.own-repo`,
+                  success: Schema.Boolean,
+                  execute: host.isOwnRepository({ target: url, cwd }),
+                });
                 const answered = yield* agentWork({
                   ...as(`answer-${n}`),
                   pushes: true,
@@ -1741,7 +1755,7 @@ const runRelease =
                     round: String(n),
                     verify: yield* checksNow,
                   },
-                  output: Answered,
+                  output: ownRepo ? Answered : PublicAnswered,
                 });
                 const settled = yield* Activity.make({
                   name: `answer-${n}.settle`,
@@ -1773,9 +1787,16 @@ const runRelease =
                   }),
                 });
                 for (const reply of settled.answers.replies) {
-                  yield* Activity.make({
+                  const outcome = yield* Activity.make({
                     name: `answer-${n}.reply.${reply.id}`,
-                    success: Schema.Literals(["posted", "already"]),
+                    success: Schema.Union([
+                      Schema.Literals(["posted", "already"]),
+                      Schema.Struct({
+                        ok: Schema.Literal(false),
+                        message: Schema.String,
+                        publicTextRefused: Schema.Literal(true),
+                      }),
+                    ]),
                     error: WorkflowError,
                     execute: host.reply({
                       runId,
@@ -1785,6 +1806,9 @@ const runRelease =
                       ...(reply.kind !== undefined && { kind: reply.kind }),
                     }),
                   });
+                  if (typeof outcome !== "string") {
+                    return yield* new WorkflowError({ reason: outcome.message });
+                  }
                 }
                 return settled.head;
               }),

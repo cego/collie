@@ -3,6 +3,7 @@ import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { Schema } from "effect";
+import { leaksIn, refusal } from "./public-text";
 import { mrLabel } from "./board-model";
 import type { Mergeability } from "./board-model";
 import type { ReviewRead } from "./forge/review";
@@ -161,6 +162,13 @@ export const AnswerSchema = Schema.Struct({
   }),
 });
 export type Answer = typeof AnswerSchema.Type;
+
+export const PublicAnswerSchema = AnswerSchema.check(
+  Schema.makeFilter((answer) => {
+    const leaks = leaksIn(answer.note);
+    return leaks.length === 0 ? undefined : refusal(leaks);
+  }),
+);
 
 export const SettledAnswersSchema = Schema.Struct({
   replies: Schema.Array(
