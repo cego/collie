@@ -3,8 +3,8 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Option, Result } from "effect";
 import type { HandOver, TaskView } from "./board-model";
-import { escalationsFor, pendingFor } from "./proposals";
-import type { ProposalLine } from "./proposals";
+import { openIndexOf } from "./proposals";
+import type { ProposalLine, ProposalRecord } from "./proposals";
 import type { RunFacts } from "./runs";
 import type { Readiness } from "./task-context";
 import { workSourceOf } from "./strategies";
@@ -73,6 +73,9 @@ export const planDirOf = (stateDir: string, task: string, revision: number) =>
 export const handOverLine = (task: string, revision: number) =>
   `hand ${task}'s spec revision ${revision} to Collie`;
 
+const isHandOverProposal = (line: ProposalRecord) =>
+  line.actions.length > 0 && Arr.every(line.actions, (one) => one.kind === "task_start");
+
 // WARNING: a Task's own hand-over waiting for a yes is what readiness leads to, so it is not an open decision.
 export const openDecisionsOn = (
   proposals: ReadonlyArray<ProposalLine>,
@@ -80,15 +83,21 @@ export const openDecisionsOn = (
   runs: ReadonlyArray<Pick<RunFacts, "id" | "asking">>,
   now: number,
 ) => {
-  const proposed = new Set([
-    ...Arr.filterMap(escalationsFor(proposals, task, now), (line) =>
-      line.actions.length > 0 && Arr.every(line.actions, (one) => one.kind === "task_start")
-        ? Result.failVoid
-        : Result.succeed(line.id),
-    ),
-    ...Arr.flatMap(runs, (run) => Arr.map(pendingFor(proposals, run.id, now), (line) => line.id)),
-  ]);
-  return Arr.reduce(runs, proposed.size, (sum, run) => sum + run.asking.length);
+  const { byTask, byRun } = openIndexOf(proposals, now);
+  const proposed = new Set<string>();
+  for (const line of byTask.get(task) ?? []) {
+    if (!isHandOverProposal(line)) {
+      proposed.add(line.id);
+    }
+  }
+  let asking = 0;
+  for (const run of runs) {
+    asking += run.asking.length;
+    for (const line of byRun.get(run.id) ?? []) {
+      proposed.add(line.id);
+    }
+  }
+  return proposed.size + asking;
 };
 
 // WARNING: read only for a Task whose context mark moved, so a warm board asks no SQL.

@@ -13138,7 +13138,7 @@ const makeRegistry: (
         refused.set(offer.id, `${unread} is still being read from its forge; offered once it is`);
       }
     }
-    const readings = new Map<ConnectionId, ConnectionReading>();
+    const readings = new Map<ConnectionId, ConnectionReading | null>();
     for (const offer of generation.offers) {
       const ids = yield* connectionIds(
         offer.connections ?? [],
@@ -13150,19 +13150,24 @@ const makeRegistry: (
       for (const id of ids) {
         const cwd = offerCwd;
         // WARNING: taking an offer reads the Connection now; a listing reads only what the syncer kept.
-        const reading =
-          readings.get(id) ??
-          (request !== undefined
-            ? yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
-                Effect.tap((read) =>
-                  Effect.flatMap(Clock.currentTimeMillis, (at) =>
-                    Context.get(bun, ConnectionRows).put({ id, cwd }, read, at),
+        let reading: ConnectionReading | null;
+        if (readings.has(id)) {
+          reading = readings.get(id) ?? null;
+        } else {
+          reading =
+            request !== undefined
+              ? yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
+                  Effect.tap((read) =>
+                    Effect.flatMap(Clock.currentTimeMillis, (at) =>
+                      Context.get(bun, ConnectionRows).put({ id, cwd }, read, at),
+                    ),
                   ),
-                ),
-                Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
-                Effect.provideContext(bun),
-              )
-            : yield* Context.get(bun, ConnectionRows).of({ id, cwd }));
+                  Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
+                  Effect.provideContext(bun),
+                )
+              : yield* Context.get(bun, ConnectionRows).of({ id, cwd });
+          readings.set(id, reading);
+        }
         if (reading === null) {
           if (!refused.has(offer.id)) {
             pending.add(offer.id);
@@ -13170,7 +13175,6 @@ const makeRegistry: (
           }
           continue;
         }
-        readings.set(id, reading);
         if (reading.state !== "ok" && !refused.has(offer.id)) {
           refused.set(offer.id, `needs ${id}: ${reading.detail}. Fix: ${reading.fix}`);
         }

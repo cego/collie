@@ -8,7 +8,7 @@ import type { TaskView, MrState, Reopened } from "./board-model";
 import { readyRuns } from "./board";
 import { CHAT_TERMINAL, startChat } from "./chat";
 import { gitlabHostOf, loadDefaults } from "./config";
-import { currentReports, readDrift } from "./drift";
+import { currentReports, readDriftOf } from "./drift";
 import type { PluginEnv } from "./env";
 import type { Herdr } from "./herdr";
 import { SESSIONS_EVERY, liveHerds } from "./herds";
@@ -41,8 +41,9 @@ import { MANAGER_REPLY, managerTurns, managersHear } from "./manager-wake";
 import { forwardHeard } from "./manager-forward";
 import { hostInstallation, readProject, releasePolicyOf } from "./project";
 import type { ProjectRef } from "./project";
-import { latest, readDispositions } from "./disposition";
-import { readSeen } from "./seen";
+import { latestDispositions } from "./disposition";
+import { readSeenOf } from "./seen";
+import { withHeldBatch } from "./store-writes";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { herdDir, machineHerd } from "./steering";
@@ -69,11 +70,18 @@ const escalatedDrift = Effect.fn("SideJobs.escalatedDrift")(function* (
   runs: ReadonlyArray<RunFacts>,
 ) {
   const drifting = new Map<string, string>();
-  for (const run of runs) {
-    if (settled(run)) {
+  const active = Arr.filter(runs, (run) => !settled(run));
+  if (active.length === 0) {
+    return drifting;
+  }
+  const byRun = yield* readDriftOf(Arr.map(active, (run) => run.id)).pipe(
+    Effect.orElseSucceed(() => new Map()),
+  );
+  for (const run of active) {
+    const lines = byRun.get(run.id);
+    if (lines === undefined || lines.length === 0) {
       continue;
     }
-    const lines = yield* readDrift(run.dir).pipe(Effect.orElseSucceed(() => []));
     const stuck = Option.getOrUndefined(
       Arr.findFirst(currentReports(lines), (report) => report.resolution === "escalated"),
     );
@@ -111,59 +119,80 @@ const sayWhatHappened = Effect.fn("SideJobs.sayWhatHappened")(function* (
   done: ReadonlyMap<string, Reopened>,
   roots: ReadonlyMap<string, string>,
 ) {
-  const dir = yield* herdDir(stateDir, key);
-  const said = yield* readSaid(dir);
-  const file = yield* newsPath(stateDir, key);
-  const drifting = yield* escalatedDrift(runs);
-  const ready = readyRuns(views);
-  const gone = retired(yield* readNews(file));
-  const disputes = yield* disputesIn(runs);
-  const held = holding(runs, drifting, yield* disposed(runs), ready, done);
-  for (const event of disputes) {
-    held.add(event.key);
-  }
-  const findings = yield* openFindingsOf(runs);
-  const heard: Array<string> = [];
-  for (const event of [...eventsIn(runs, drifting, ready, done, findings, roots), ...disputes]) {
-    if (!held.has(event.key) || (said.has(event.key) && !gone.has(event.key))) {
-      continue;
-    }
-    // WARNING: remembered only once it is in the journal, so a failed write is retried next round.
-    const queued = yield* appendNews(file, {
-      key: event.key,
-      run: event.run,
-      text: event.text,
-      significance: event.significance,
-    }).pipe(Effect.catchCause(() => Effect.succeed(null)));
-    if (queued !== null) {
-      yield* remember(dir, event.key, yield* nowIso);
-    }
-    if (queued === true) {
-      heard.push(event.run);
-    }
-  }
-  yield* supersede(
-    file,
-    (item) =>
-      item.escalation !== undefined ||
-      Str.startsWith("recovery-failing:")(item.key) ||
-      Str.startsWith(ENVIRONMENT_NEWS_PREFIX)(item.key) ||
-      Str.startsWith(MANAGER_REPLY)(item.key) ||
-      held.has(item.key),
+  return yield* withHeldBatch(
+    Effect.gen(function* () {
+      const dir = yield* herdDir(stateDir, key);
+      const said = yield* readSaid(dir);
+      const file = yield* newsPath(stateDir, key);
+      const drifting = yield* escalatedDrift(runs);
+      const ready = readyRuns(views);
+      const gone = retired(yield* readNews(file));
+      const disputes = yield* disputesIn(runs);
+      const held = holding(runs, drifting, yield* disposed(runs), ready, done);
+      for (const event of disputes) {
+        held.add(event.key);
+      }
+      const findings = yield* openFindingsOf(runs);
+      const heard: Array<string> = [];
+      for (const event of [
+        ...eventsIn(runs, drifting, ready, done, findings, roots),
+        ...disputes,
+      ]) {
+        if (!held.has(event.key) || (said.has(event.key) && !gone.has(event.key))) {
+          continue;
+        }
+        // WARNING: remembered only once it is in the journal, so a failed write is retried next round.
+        const queued = yield* appendNews(file, {
+          key: event.key,
+          run: event.run,
+          text: event.text,
+          significance: event.significance,
+        }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+        if (queued !== null) {
+          yield* remember(dir, event.key, yield* nowIso);
+        }
+        if (queued === true) {
+          heard.push(event.run);
+        }
+      }
+      yield* supersede(
+        file,
+        (item) =>
+          item.escalation !== undefined ||
+          Str.startsWith("recovery-failing:")(item.key) ||
+          Str.startsWith(ENVIRONMENT_NEWS_PREFIX)(item.key) ||
+          Str.startsWith(MANAGER_REPLY)(item.key) ||
+          held.has(item.key),
+      );
+      return heard;
+    }),
   );
-  return heard;
 });
 
 const disposed = Effect.fn("SideJobs.disposed")(function* (runs: ReadonlyArray<RunFacts>) {
   const out = new Set<string>();
-  for (const run of runs) {
-    if (!settled(run)) {
-      continue;
+  const ended = Arr.filter(runs, settled);
+  if (ended.length === 0) {
+    return out;
+  }
+  const endedIds = Arr.map(ended, (run) => run.id);
+  const dispositions = yield* latestDispositions(endedIds).pipe(
+    Effect.orElseSucceed(() => new Map()),
+  );
+  const unseen: Array<string> = [];
+  for (const id of endedIds) {
+    if (dispositions.has(id)) {
+      out.add(id);
+    } else {
+      unseen.push(id);
     }
-    const lines = yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => []));
-    const seen = yield* readSeen(run.dir).pipe(Effect.orElseSucceed(() => []));
-    if (latest(lines) !== null || seen.length > 0) {
-      out.add(run.id);
+  }
+  if (unseen.length > 0) {
+    const seenByRun = yield* readSeenOf(unseen).pipe(Effect.orElseSucceed(() => new Map()));
+    for (const id of unseen) {
+      if ((seenByRun.get(id)?.length ?? 0) > 0) {
+        out.add(id);
+      }
     }
   }
   return out;
@@ -179,35 +208,39 @@ const news = Effect.fn("SideJobs.news")(function* (
   if (!(yield* loadDefaults(env.userDir)).proactive) {
     return;
   }
-  // WARNING: unread Tasks would put every Run in the host's own Herd and retire the rest's News.
-  const tasks = yield* listLiveTasks;
-  const herdOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.herd ?? null]));
-  const here = yield* hostInstallation(env.stateDir);
-  const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project ?? null]));
-  const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
-  const roots = rootsOf(runs);
-  for (const { herd } of sessions) {
-    if (herd === null) {
-      continue;
-    }
-    const mine = Arr.filter(
-      runs,
-      (run) => ((run.task === null ? null : herdOfTask.get(run.task)) ?? own) === herd,
-    );
-    const elsewhere = new Map<string, ProjectRef>();
-    const owners = Arr.map(mine, (run) => {
-      const ref = run.task === null ? null : (projectOfTask.get(run.task) ?? null);
-      if (ref !== null && here !== null && ref.installation !== here) {
-        elsewhere.set(run.id, ref);
+  yield* withHeldBatch(
+    Effect.gen(function* () {
+      // WARNING: unread Tasks would put every Run in the host's own Herd and retire the rest's News.
+      const tasks = yield* listLiveTasks;
+      const herdOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.herd ?? null]));
+      const here = yield* hostInstallation(env.stateDir);
+      const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project ?? null]));
+      const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
+      const roots = rootsOf(runs);
+      for (const { herd } of sessions) {
+        if (herd === null) {
+          continue;
+        }
+        const mine = Arr.filter(
+          runs,
+          (run) => ((run.task === null ? null : herdOfTask.get(run.task)) ?? own) === herd,
+        );
+        const elsewhere = new Map<string, ProjectRef>();
+        const owners = Arr.map(mine, (run) => {
+          const ref = run.task === null ? null : (projectOfTask.get(run.task) ?? null);
+          if (ref !== null && here !== null && ref.installation !== here) {
+            elsewhere.set(run.id, ref);
+          }
+          return { id: run.id, project: ref === null || elsewhere.has(run.id) ? null : ref.id };
+        });
+        const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots);
+        yield* managersHear(env, owners, heard);
+        if (here !== null && elsewhere.size > 0) {
+          yield* forwardHeard(env, here, yield* newsPath(env.stateDir, herd), elsewhere, heard);
+        }
       }
-      return { id: run.id, project: ref === null || elsewhere.has(run.id) ? null : ref.id };
-    });
-    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots);
-    yield* managersHear(env, owners, heard);
-    if (here !== null && elsewhere.size > 0) {
-      yield* forwardHeard(env, here, yield* newsPath(env.stateDir, herd), elsewhere, heard);
-    }
-  }
+    }),
+  );
 });
 
 // WARNING: a forge is asked about a merge request every 5 minutes whatever this is.

@@ -10,7 +10,7 @@ import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { mrLabel } from "./board-model";
 import type { Reopened, Significance, TaskView } from "./board-model";
-import { readReplies } from "./replies";
+import { readRepliesOf } from "./replies";
 
 const SaidSchema = Schema.Struct({ at: Schema.String, key: Schema.String });
 const SaidJson = Schema.fromJsonString(SaidSchema);
@@ -154,8 +154,14 @@ export const disputesIn = Effect.fn("Proactive.disputesIn")(function* (
   runs: ReadonlyArray<Pick<RunFacts, "id" | "dir">>,
 ) {
   const out: Array<Event> = [];
+  if (runs.length === 0) {
+    return out;
+  }
+  const byRun = yield* readRepliesOf(Arr.map(runs, (run) => run.id)).pipe(
+    Effect.orElseSucceed(() => new Map()),
+  );
   for (const run of runs) {
-    for (const reply of yield* readReplies(run.dir).pipe(Effect.orElseSucceed(() => []))) {
+    for (const reply of byRun.get(run.id) ?? []) {
       if (reply.kind === "disputed") {
         out.push({
           run: run.id,

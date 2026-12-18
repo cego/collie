@@ -85,6 +85,8 @@ const fastSqlite = Config.Boolean("COLLIE_TEST_FAST_SQLITE").pipe(
   Effect.orElseSucceed(() => false),
 );
 
+const HOST_DB_MMAP_BYTES = 64 * 1024 * 1024;
+
 export const hostDatabase = (stateDir: string, options?: { readonly readonly?: boolean }) =>
   SqliteClient.layer({ filename: `${stateDir}/host.db`, ...options }).pipe(
     Layer.tap((context) =>
@@ -95,7 +97,10 @@ export const hostDatabase = (stateDir: string, options?: { readonly readonly?: b
           yield* sql.unsafe("PRAGMA synchronous = OFF");
           return;
         }
-        yield* sql.unsafe(`PRAGMA mmap_size = ${2 ** 30}`);
+        if (!options?.readonly) {
+          yield* sql.unsafe("PRAGMA synchronous = NORMAL");
+        }
+        yield* sql.unsafe(`PRAGMA mmap_size = ${HOST_DB_MMAP_BYTES}`);
       }),
     ),
   );

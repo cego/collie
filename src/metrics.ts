@@ -3,7 +3,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Option from "effect/Option";
 import { Effect, Schema } from "effect";
-import { appendRunJournal, readRunJournal, runJournal } from "./journal";
+import { appendRunJournal, readRunJournal, readRunJournalOf, runJournal } from "./journal";
+import { METRICS_JOURNAL } from "./run-records";
 import { epochMs } from "./time";
 import { ParkCause } from "./park-cause";
 import { ProducerReport } from "./narrative-model";
@@ -160,6 +161,10 @@ export const readMetrics = Effect.fn("Metrics.read")(function* (runDir: string) 
   return yield* readRunJournal(metricsPath(runDir), MetricJson).pipe(
     Effect.orElseSucceed(() => none),
   );
+});
+
+export const readMetricsOf = Effect.fn("Metrics.readOf")(function* (runs: ReadonlyArray<string>) {
+  return yield* readRunJournalOf(runs, METRICS_JOURNAL, MetricJson);
 });
 
 export const recoveriesIn = (lines: ReadonlyArray<Metric>) => {

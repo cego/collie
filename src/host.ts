@@ -431,6 +431,7 @@ import {
   releasePolicyOf,
   PROJECTS,
 } from "./project";
+import type { ProjectRecord } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
 import { isString } from "./schema";
 import { epochMs, nowIso } from "./time";
@@ -2291,6 +2292,9 @@ const hostBoard = (dir: string) =>
     const runRecords = yield* RunRecords;
     const checks = yield* CheckProcesses;
     const bun = yield* Effect.context<PlatformServices | Records>();
+    const hostSql = yield* SqlClient.SqlClient;
+    const inHeldBatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      model?.heldRecords.batch === undefined ? effect : model.heldRecords.batch(hostSql, effect);
     const hosted = yield* Effect.context<HostServices>();
     const env = yield* servingEnv(dir);
     const herdr = new Herdr(env);
@@ -2444,19 +2448,28 @@ const hostBoard = (dir: string) =>
       .scoped({ _tag: "live" }, model?.reading, kept)
       .pipe(Effect.map(Arr.map(factsOf)));
     // WARNING: read with each board, so a star or an archive reaches the sidebar by itself.
-    const projectsOf = (views: ReadonlyArray<TaskView>) =>
+    const projectsOf = (
+      views: ReadonlyArray<TaskView>,
+      preloaded?: {
+        readonly projects?: ReadonlyArray<ProjectRecord>;
+        readonly proposals?: ReadonlyArray<ProposalLine>;
+      },
+    ) =>
       Effect.gen(function* () {
         const installation = yield* hostInstallation(env.stateDir);
         if (installation === null) {
           return [];
         }
-        const projects = yield* listProjects;
+        const projects =
+          preloaded?.projects !== undefined ? preloaded.projects : yield* listProjects;
         const logs = yield* logMarkers;
         const raised =
           managersRead.size === 0
             ? new Set<string>()
             : raisedByManagers(
-                yield* Proposals.use((proposals) => proposals.ofManagers),
+                preloaded?.proposals !== undefined
+                  ? preloaded.proposals
+                  : yield* Proposals.use((proposals) => proposals.ofManagers),
                 yield* Clock.currentTimeMillis,
               );
         return projectViews({
@@ -2558,6 +2571,7 @@ const hostBoard = (dir: string) =>
       facts: ReadonlyArray<RunFacts> | undefined,
       alive: ReadonlyArray<AgentInfo>,
       moved: Moved | undefined,
+      loadedProjects?: ReadonlyArray<ProjectRecord>,
     ) =>
       Effect.gen(function* () {
         if (cards !== undefined) {
@@ -2570,6 +2584,7 @@ const hostBoard = (dir: string) =>
         boardProposals = yield* everyProposal;
         return yield* buildBoard({
           env,
+          ...(loadedProjects !== undefined && { projects: loadedProjects }),
           proposals: boardProposals,
           runs: facts,
           alive,
@@ -2643,96 +2658,104 @@ const hostBoard = (dir: string) =>
     const listingOf = <E>(
       agents: Effect.Effect<{ readonly alive: ReadonlyArray<AgentInfo> }, E, PlatformServices>,
     ) =>
-      Effect.gen(function* () {
-        const { alive } = yield* agents.pipe(Effect.provideContext(bun));
-        yield* turned(alive);
-        noteIdle(idle, alive, yield* Clock.currentTimeMillis);
-        // WARNING: the Live rows are refreshed first, so a Run joining or leaving names itself in this build's move.
-        yield* store.liveOf([]);
-        const board = (facts: ReadonlyArray<RunFacts> | undefined, moved: Moved | undefined) =>
-          Effect.gen(function* () {
-            const views = yield* boardOf(facts, alive, moved);
-            const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-            const unassigned = Arr.flatMap(views, (view) =>
-              (view.projectId ?? null) === null ? [view.id] : [],
-            );
-            const suggestions = yield* projectSuggestions(env, unassigned).pipe(
-              Effect.provideContext(bun),
-            );
-            return { views, projects, suggestions };
-          });
-        if (model === undefined) {
-          const facts = yield* live;
+      inHeldBatch(
+        Effect.gen(function* () {
+          const { alive } = yield* agents.pipe(Effect.provideContext(bun));
+          yield* turned(alive);
+          noteIdle(idle, alive, yield* Clock.currentTimeMillis);
+          // WARNING: the Live rows are refreshed first, so a Run joining or leaving names itself in this build's move.
+          yield* store.liveOf([]);
+          const board = (facts: ReadonlyArray<RunFacts> | undefined, moved: Moved | undefined) =>
+            Effect.gen(function* () {
+              const loadedProjects = yield* listProjects.pipe(Effect.provideContext(bun));
+              const views = yield* boardOf(facts, alive, moved, loadedProjects);
+              const projects = yield* projectsOf(views, {
+                projects: loadedProjects,
+                proposals: boardProposals,
+              }).pipe(Effect.provideContext(bun));
+              const unassigned = Arr.flatMap(views, (view) =>
+                (view.projectId ?? null) === null ? [view.id] : [],
+              );
+              const suggestions = yield* projectSuggestions(env, unassigned, loadedProjects).pipe(
+                Effect.provideContext(bun),
+              );
+              return { views, projects, suggestions };
+            });
+          if (model === undefined) {
+            const facts = yield* live;
+            return {
+              runs: () => facts,
+              ...boardLookup(facts),
+              alive,
+              ...(yield* board(facts, undefined)),
+            };
+          }
+          const { facts, built } = yield* modelListing(
+            model,
+            unlisted,
+            {
+              live,
+              named: (ids) =>
+                Effect.map(registry.liveOf(ids, model.reading, kept!), Arr.map(factsOf)),
+            },
+            board,
+          );
           return {
-            runs: () => facts,
-            ...boardLookup(facts),
+            runs: () => facts ?? model.liveRuns(),
+            run: model.factsOf,
+            onBranch: (branch: string) =>
+              Arr.flatMap([...(model.indexes().byBranch.get(branch) ?? [])], (id) => {
+                const run = model.factsOf(id);
+                return run === undefined ? [] : [run];
+              }),
             alive,
-            ...(yield* board(facts, undefined)),
+            ...built,
           };
-        }
-        const { facts, built } = yield* modelListing(
-          model,
-          unlisted,
-          {
-            live,
-            named: (ids) =>
-              Effect.map(registry.liveOf(ids, model.reading, kept!), Arr.map(factsOf)),
-          },
-          board,
-        );
-        return {
-          runs: () => facts ?? model.liveRuns(),
-          run: model.factsOf,
-          onBranch: (branch: string) =>
-            Arr.flatMap([...(model.indexes().byBranch.get(branch) ?? [])], (id) => {
-              const run = model.factsOf(id);
-              return run === undefined ? [] : [run];
-            }),
-          alive,
-          ...built,
-        };
-      });
+        }),
+      );
     let filled = false;
-    const listing = Effect.gen(function* () {
-      const started = yield* Clock.currentTimeMillis;
-      const { moved, turns } = yield* CardRows.use((rows) =>
-        Effect.all({ moved: rows.moved, turns: rows.agentTurns }),
-      ).pipe(Effect.provideContext(bun));
-      const built = yield* listingOf(agentsNow);
-      if (model === undefined) {
-        const finalViews = withChats(yield* handOversOn(built.views, built.run));
-        yield* recordBoardBuild((yield* Clock.currentTimeMillis) - started, {
+    const listing = inHeldBatch(
+      Effect.gen(function* () {
+        const started = yield* Clock.currentTimeMillis;
+        const { moved, turns } = yield* CardRows.use((rows) =>
+          Effect.all({ moved: rows.moved, turns: rows.agentTurns }),
+        ).pipe(Effect.provideContext(bun));
+        const built = yield* listingOf(agentsNow);
+        if (model === undefined) {
+          const finalViews = withChats(yield* handOversOn(built.views, built.run));
+          yield* recordBoardBuild((yield* Clock.currentTimeMillis) - started, {
+            liveRuns: built.runs().length,
+            tasks: finalViews.length,
+            aliveAgents: built.alive.length,
+          });
+          return { ...built, views: finalViews };
+        }
+        const views = model.stamp(built.views);
+        yield* project(views, moved, turns);
+        const took = (yield* Clock.currentTimeMillis) - started;
+        if (!filled) {
+          filled = true;
+          projected = null;
+          let confirmed = 0;
+          for (const [task, view] of seeded) {
+            if (cards?.kept.get(task)?.view === view) {
+              confirmed++;
+            }
+          }
+          seeded.clear();
+          yield* Effect.logInfo(
+            `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
+          );
+        }
+        const finalViews = withChats(yield* handOversOn(views, built.run));
+        yield* recordBoardBuild(took, {
           liveRuns: built.runs().length,
           tasks: finalViews.length,
           aliveAgents: built.alive.length,
         });
         return { ...built, views: finalViews };
-      }
-      const views = model.stamp(built.views);
-      yield* project(views, moved, turns);
-      const took = (yield* Clock.currentTimeMillis) - started;
-      if (!filled) {
-        filled = true;
-        projected = null;
-        let confirmed = 0;
-        for (const [task, view] of seeded) {
-          if (cards?.kept.get(task)?.view === view) {
-            confirmed++;
-          }
-        }
-        seeded.clear();
-        yield* Effect.logInfo(
-          `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
-        );
-      }
-      const finalViews = withChats(yield* handOversOn(views, built.run));
-      yield* recordBoardBuild(took, {
-        liveRuns: built.runs().length,
-        tasks: finalViews.length,
-        aliveAgents: built.alive.length,
-      });
-      return { ...built, views: finalViews };
-    });
+      }),
+    );
     const aliveOf = (agents: typeof agentsNow) =>
       Effect.map(agents, ({ alive }) => alive).pipe(Effect.provideContext(bun));
     const storage = yield* Effect.context<MessageStorage.MessageStorage>();

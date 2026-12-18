@@ -842,6 +842,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               Effect.gen(function* () {
                 const byRun = new Map<string, ReadonlyArray<string>>();
                 const missing: Array<string> = [];
+                const seenMissing = new Set<string>();
                 const peek = keptLines?.peek;
                 if (peek !== undefined) {
                   for (const run of runs) {
@@ -850,36 +851,28 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                       if (hit.value.lines.length > 0) {
                         byRun.set(run, hit.value.lines);
                       }
-                    } else {
+                    } else if (!seenMissing.has(run)) {
+                      seenMissing.add(run);
                       missing.push(run);
                     }
                   }
                 } else {
                   for (const run of runs) {
-                    missing.push(run);
+                    if (!seenMissing.has(run)) {
+                      seenMissing.add(run);
+                      missing.push(run);
+                    }
                   }
                 }
                 if (missing.length > 0) {
-                  const rows = BLOB_JOURNALS.has(journal)
-                    ? yield* sql<{ readonly run: string; readonly line: BlobValue }>`
-                        SELECT l.run, COALESCE(b.body, l.line) AS line
-                        FROM collie_run_lines l
-                        LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
-                        WHERE l.journal = ${journal} AND l.run IN ${sql.in(missing)}
-                        ORDER BY l.run, l.seq
-                      `.pipe(
-                        Effect.map(
-                          Arr.map((row) => ({ run: row.run, line: decodeBlob(row.line) })),
-                        ),
-                        Effect.orDie,
-                      )
-                    : journal === VERIFICATIONS_JOURNAL
-                      ? yield* sql<{
+                  const readMissing = (
+                    BLOB_JOURNALS.has(journal)
+                      ? sql<{
                           readonly run: string;
-                          readonly line: string;
-                          readonly tail: BlobValue | null;
+                          readonly seq: number;
+                          readonly line: BlobValue;
                         }>`
-                          SELECT l.run, l.line, b.body AS tail
+                          SELECT l.run, l.seq, COALESCE(b.body, l.line) AS line
                           FROM collie_run_lines l
                           LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
                           WHERE l.journal = ${journal} AND l.run IN ${sql.in(missing)}
@@ -888,17 +881,69 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                           Effect.map(
                             Arr.map((row) => ({
                               run: row.run,
-                              line: reattachTail(row.line, decodeOptionalBlob(row.tail)),
+                              seq: row.seq,
+                              line: decodeBlob(row.line),
                             })),
                           ),
                           Effect.orDie,
                         )
-                      : yield* sql<{ readonly run: string; readonly line: string }>`
-                          SELECT run, line FROM collie_run_lines
-                          WHERE journal = ${journal} AND run IN ${sql.in(missing)} ORDER BY run, seq
-                        `.pipe(Effect.orDie);
-                  for (const [run, lines] of grouped(rows, (row: { line: string }) => row.line)) {
-                    byRun.set(run, lines);
+                      : journal === VERIFICATIONS_JOURNAL
+                        ? sql<{
+                            readonly run: string;
+                            readonly seq: number;
+                            readonly line: string;
+                            readonly tail: BlobValue | null;
+                          }>`
+                            SELECT l.run, l.seq, l.line, b.body AS tail
+                            FROM collie_run_lines l
+                            LEFT JOIN collie_run_blobs b ON b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
+                            WHERE l.journal = ${journal} AND l.run IN ${sql.in(missing)}
+                            ORDER BY l.run, l.seq
+                          `.pipe(
+                            Effect.map(
+                              Arr.map((row) => ({
+                                run: row.run,
+                                seq: row.seq,
+                                line: reattachTail(row.line, decodeOptionalBlob(row.tail)),
+                              })),
+                            ),
+                            Effect.orDie,
+                          )
+                        : sql<{
+                            readonly run: string;
+                            readonly seq: number;
+                            readonly line: string;
+                          }>`
+                            SELECT run, seq, line FROM collie_run_lines
+                            WHERE journal = ${journal} AND run IN ${sql.in(missing)} ORDER BY run, seq
+                          `.pipe(Effect.orDie)
+                  ).pipe(
+                    Effect.map((rows) => {
+                      const byRow = new Map<string, { lastSeq: number; lines: Array<string> }>();
+                      for (const row of rows) {
+                        const existing = byRow.get(row.run);
+                        if (existing === undefined) {
+                          byRow.set(row.run, { lastSeq: row.seq, lines: [row.line] });
+                        } else {
+                          existing.lastSeq = row.seq;
+                          existing.lines.push(row.line);
+                        }
+                      }
+                      const out = new Map<string, KeptJournalLines>();
+                      for (const run of missing) {
+                        out.set(run, byRow.get(run) ?? { lastSeq: -1, lines: [] });
+                      }
+                      return out;
+                    }),
+                  );
+                  const read =
+                    keptLines?.readMany !== undefined
+                      ? yield* keptLines.readMany(missing, journal, readMissing)
+                      : yield* readMissing;
+                  for (const [run, entry] of read) {
+                    if (entry.lines.length > 0) {
+                      byRun.set(run, entry.lines);
+                    }
                   }
                 }
                 return byRun;
