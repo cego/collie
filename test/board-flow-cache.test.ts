@@ -174,16 +174,33 @@ test("flowKey invalidates when requested runs, usual step times, non-repo childr
           cards,
           flows,
           offers,
-          mrStates: new Map([["gitlab.example/org/repo!42", "merged"]]),
+          mrStates: new Map([["gitlab.example/org/repo!42", "open"]]),
         });
-        const parentLane4 = Option.getOrThrow(
+        const parentLane4a = Option.getOrThrow(
           Arr.findFirst(flows.get("task-1")!.lanes, (lane) => lane.run === parent.id),
         );
-        const childNode4 = Option.getOrThrow(
-          Arr.findFirst(parentLane4.nodes, (node) => node.link?.run === childRunning.id),
+        const childNode4a = Option.getOrThrow(
+          Arr.findFirst(parentLane4a.nodes, (node) => node.link?.run === childRunning.id),
         );
-        expect(childNode4.state).toBe("done");
-        expect(childNode4.link?.said).toContain("merged");
+        expect(childNode4a.state).toBe("done");
+        expect(childNode4a.link?.said ?? "").not.toContain("merged");
+
+        cards.kept.clear();
+        flows.clear();
+        yield* board(env, [parent, requestedDone, childDone, ownerRunning], {
+          cards,
+          flows,
+          offers,
+          mrStates: new Map([["gitlab.example/org/repo!42", "merged"]]),
+        });
+        const parentLane4b = Option.getOrThrow(
+          Arr.findFirst(flows.get("task-1")!.lanes, (lane) => lane.run === parent.id),
+        );
+        const childNode4b = Option.getOrThrow(
+          Arr.findFirst(parentLane4b.nodes, (node) => node.link?.run === childRunning.id),
+        );
+        expect(childNode4b.state).toBe("done");
+        expect(childNode4b.link?.said).toContain("merged");
       }).pipe(Effect.provideService(RunRecords, records));
     }),
   ));

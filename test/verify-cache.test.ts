@@ -1,5 +1,7 @@
+import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { Deferred, Effect, Fiber, FileSystem } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Sink, Stream } from "effect";
+import { ChildProcessSpawner } from "effect/process";
 import { TestClock } from "effect/testing";
 import { clearVerifyCache, environmentOf, installedAt, verifyCacheSizes } from "../src/verify";
 import { runEffect } from "./support/effect";
@@ -217,19 +219,74 @@ test("installedAt refuses to cache a scan when a symlink target mutates mid-scan
     }).pipe(Effect.provide(TestClock.layer())),
   ));
 
-test("verification caches are bounded and clearVerifyCache clears digests", () =>
+test("verification caches are bounded at 256 entries and cleared by clearVerifyCache", () =>
   runEffect(
     Effect.gen(function* () {
       clearVerifyCache();
       const realFs = yield* FileSystem.FileSystem;
       const base = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-verify-bounds-" });
 
-      for (let i = 0; i < 270; i += 1) {
-        yield* installedAt(`${base}/missing-root-${i}`);
-      }
-      expect(verifyCacheSizes().installed).toBeLessThanOrEqual(256);
+      const indices = Arr.makeBy(260, (i) => i);
+      yield* Effect.forEach(indices, (i) => installedAt(`${base}/missing-root-${i}`), {
+        concurrency: 16,
+      });
+      expect(verifyCacheSizes().installed).toBe(256);
+
+      const encoder = new TextEncoder();
+      const gitSpawner = ChildProcessSpawner.make((command) => {
+        const sub = command._tag === "StandardCommand" ? command.args[0] : "";
+        const text = sub === "rev-parse" ? ".git/index\n" : "package.json\0";
+        const exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(0));
+        return Effect.succeed(
+          ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            stdout: Stream.make(encoder.encode(text)),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            exitCode,
+            exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.never,
+          }),
+        );
+      });
 
       const tool = yield* makeTool(base, "my-tool", "exit 0");
+      yield* environmentOf(tool, base, { prepare: undefined });
+      yield* Effect.forEach(indices, (i) => environmentOf(tool, `${base}/repo-${i}`), {
+        concurrency: 16,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, gitSpawner));
+      expect(verifyCacheSizes().packageRoots).toBe(256);
+
+      yield* Effect.forEach(
+        indices,
+        (i) =>
+          Effect.gen(function* () {
+            const at = `${base}/bound-tool-${i}`;
+            yield* realFs.writeFileString(at, `#!/bin/sh\nexit 0 # ${i}\n`);
+            yield* environmentOf(at, base, { prepare: undefined });
+          }),
+        { concurrency: 16 },
+      );
+      expect(verifyCacheSizes().digests).toBe(256);
+
+      clearVerifyCache();
+      expect(verifyCacheSizes()).toEqual({ packageRoots: 0, installed: 0, digests: 0 });
+    }).pipe(Effect.provide(TestClock.layer())),
+  ));
+
+test("clearVerifyCache clears digests so executables are re-read", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearVerifyCache();
+      const realFs = yield* FileSystem.FileSystem;
+      const base = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-verify-digests-" });
+      const tool = yield* makeTool(base, "my-tool", "exit 0");
+
       let toolReads = 0;
       const countingFs: FileSystem.FileSystem = {
         ...realFs,
@@ -250,6 +307,7 @@ test("verification caches are bounded and clearVerifyCache clears digests", () =
         expect(toolReads).toBe(1);
 
         clearVerifyCache();
+        expect(verifyCacheSizes().digests).toBe(0);
         yield* environmentOf(tool, base, { prepare: undefined });
         expect(toolReads).toBe(2);
       }).pipe(Effect.provideService(FileSystem.FileSystem, countingFs));
