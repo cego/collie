@@ -1,7 +1,6 @@
-//! What agent-written markdown may keep, as `markdown.ts` says for Comark, re-expressed for
-//! rune-kit's Markdown. rune-kit draws no raw HTML, so no style, popover or command can
-//! reach the window; what is left is rewriting the source before it is drawn
-//! ([`confined`]) and refusing what a link may open ([`opened`]).
+//! What agent-written markdown may keep in rune-kit's Markdown. rune-kit draws no raw HTML, so
+//! no style, popover or command can reach the window; what is left is rewriting the source
+//! before it is drawn ([`confined`]) and refusing what a link may open ([`opened`]).
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
@@ -110,7 +109,7 @@ fn link(text: &str, url: &str) -> String {
     format!("[{text}](<{url}>)")
 }
 
-/// Each `file:line` in `text`, by its byte range, as `markdown.ts`'s `FILE_LINE` finds them:
+/// Each `file:line` in `text`, by its byte range:
 /// not inside a longer path, URL or word, and not followed by more of one.
 fn file_lines(text: &str) -> Vec<(Range<usize>, String)> {
     let mut found = Vec::new();
@@ -142,7 +141,7 @@ struct Open {
     text: String,
 }
 
-/// `src` rewritten so that rune-kit draws what `markdown.ts` lets Comark draw: each
+/// `src` rewritten for rune-kit's Markdown: each
 /// `file:line` outside code and links a link to it; a link that is its own URL short, still
 /// going to the whole URL; inline code that is only a web URL a link to it; and a link to a
 /// script URL its words alone.

@@ -3100,12 +3100,13 @@ the title where present; recovery does not write that start again. **Merge reque
 merge watch last read — title, state, pipeline or checks, approvals and comments — with
 Open in browser. The header's **Details** opens the Task's Details drawer, the same one the
 board's card menu opens (below), on the record's Run. There is no Facts
-tab any more: a link or a remembered tab that names `facts` opens the Task with Details open. Markdown is rendered natively
-with rune-kit: headings, lists, tables, and syntax-highlighted code (via rune-kit's built-in lexers
-and syntect grammars), with raw HTML and scripted URLs stripped by Desktop's markdown policy,
-because agents write it. Nothing in rendered markdown loads from the network, and nothing may
-move Desktop's window off its own page; rendered markdown is kept inside its own box. A web link
-in it opens in your browser, never in Desktop.
+tab any more: a link or a remembered tab that names `facts` opens the Task with Details open. Markdown in a record is rendered
+natively with rune-kit: headings, lists, tables, and code blocks coloured by rune-kit's built-in
+lexers. Because agents write it, rune-kit drops raw HTML and loads nothing from the network, and
+nothing may move Desktop's window off its own page; rendered markdown stays inside its own box.
+In the Flock chat, markdown also passes through Desktop's markdown policy (stripping scripted
+URLs and shortening bare URLs), falls back to syntect grammars for extra code languages, and
+opens web links in your browser, never in Desktop.
 
 On the **Plan & chat** tab you can write a Review comment on what you read: select text in the spec,
 in an expanded ticket or in a plan file a link opened, and a comment box with **Comment**
