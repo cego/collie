@@ -29,11 +29,20 @@ test("a cost that grows with History fails the gate on the metric it grew", () =
   expect(failures[0]).toStartWith("rows_read grows with History");
 });
 
-test("rows_read or build_p99_ms above the absolute ceilings fails the gate", () => {
-  expect(judged(at(1000, { rows_read: 16_000 }), at(10_000, { build_p99_ms: 600 }))).toEqual([
+test("rows_read or build_p95_ms above the absolute ceilings fails the gate", () => {
+  expect(judged(at(1000, { rows_read: 16_000 }), at(10_000, { build_p95_ms: 600 }))).toEqual([
     "rows_read exceeded ceiling at 1000: 16000 > 15000",
-    "build_p99_ms exceeded ceiling at 10000: 600 > 500",
+    "build_p95_ms exceeded ceiling at 10000: 600 > 500",
   ]);
+});
+
+test("a single-sample build_p99_ms outlier does not fail the gate when build_p95_ms stays under the ceiling", () => {
+  expect(
+    judged(
+      at(1000, { builds: 41, build_p95_ms: 24, build_p99_ms: 37 }),
+      at(10_000, { builds: 23, build_p95_ms: 37, build_p99_ms: 1304 }),
+    ),
+  ).toEqual([]);
 });
 
 test("more derivations of the same cards, as a slower build coalesces fewer moves, is not growth", () =>
