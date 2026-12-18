@@ -19,6 +19,7 @@ import {
   mrLabel,
   watch,
   formatFindings,
+  formatPublicFindings,
   findingKey,
   findingsIn,
   leaveReview,
@@ -26,6 +27,8 @@ import {
   handOffWork,
   mrForgeFacts,
   parseMrTarget,
+  publicFindingLabel,
+  publicFindingLabels,
   repoArgs,
   riskLine,
   sameFinding,
@@ -491,13 +494,13 @@ export const runReview = (requested: ReviewRequest) =>
           ledger ?? [],
           (one) =>
             !droppedByHuman.has(one.id ?? one.title) &&
-            Arr.some(repliesTo(one, replies, run.id), (reply) =>
+            Arr.some(repliesTo(one, replies, run.id, ledger ?? []), (reply) =>
               changedComments.includes(reply.id),
             ),
         );
         const attached = Arr.filter(replies, (reply) =>
           Arr.some(commentsOnly ? affected : (ledger ?? []), (one) =>
-            repliesTo(one, replies, run.id).includes(reply),
+            repliesTo(one, replies, run.id, ledger ?? []).includes(reply),
           ),
         );
         const changes = (at: number) =>
@@ -1232,16 +1235,25 @@ const reviewNote = (
       one.status === "open" &&
       Arr.some(published, (old) => old.id === one.id && old.status === "open"),
   );
+  const allForLabels = [...previous, ...review.findings];
+  const labels = publicFindingLabels(allForLabels);
+  const labelFor = (finding: Finding) =>
+    finding.id === undefined
+      ? undefined
+      : (labels.get(finding.id) ?? publicFindingLabel(finding.id));
   return (
     Arr.join(
       [
-        ...(added.length === 0 ? [] : [formatFindings(added)]),
-        ...Arr.map(
-          changed,
-          (one) =>
-            `- ${one.id}: ${one.status}${one.rebuttal || one.reason ? ` — ${one.rebuttal || one.reason}` : ""}`,
-        ),
-        ...Arr.map(stillOpen, (one) => `- ${one.id}: still open`),
+        ...(added.length === 0 ? [] : [formatPublicFindings(added, allForLabels)]),
+        ...Arr.map(changed, (one) => {
+          const label = labelFor(one);
+          const prefix = label ? `${label}: ` : "";
+          return `- ${prefix}${one.status}${one.rebuttal || one.reason ? ` — ${one.rebuttal || one.reason}` : ""}`;
+        }),
+        ...Arr.map(stillOpen, (one) => {
+          const label = labelFor(one);
+          return `- ${label ? `${label}: ` : ""}still open`;
+        }),
         ...(Arr.every(shown, (one) => one.status === "fixed" || one.status === "obsolete")
           ? [`all findings fixed at \`${head}\``]
           : []),

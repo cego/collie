@@ -178,6 +178,53 @@ test("a merge request's synthesis is refused for wording its note would be refus
   expect(Schema.decodeUnknownResult(SynthesisSchema)(output)._tag).toBe("Success");
 });
 
+test("PublicSynthesisSchema accepts Run-scoped ledger finding ids on Round 2+ while rejecting Run ids in prose fields", () => {
+  const clean = {
+    verdict: "findings",
+    summary: "Round 2 summary mentioning run-0036fe24 internally.",
+    public_summary: "One finding remains open.",
+    findings: [
+      {
+        id: "run-0036fe24-F1",
+        status: "open",
+        severity: "major",
+        file: "src/a.ts",
+        title: "Guard null response",
+        detail: "The response body can be null on 204.",
+        rebuttal: "The caller still dereferences body.id.",
+        reason: "Observed on empty payload.",
+      },
+    ],
+  };
+  expect(Schema.decodeUnknownResult(PublicSynthesisSchema)(clean)._tag).toBe("Success");
+
+  for (const leaking of [
+    { ...clean, public_summary: "See run-0036fe24 for context." },
+    {
+      ...clean,
+      findings: [{ ...clean.findings[0]!, title: "Fix regression from run-0036fe24" }],
+    },
+    {
+      ...clean,
+      findings: [{ ...clean.findings[0]!, detail: "Caught in run-0036fe24." }],
+    },
+    {
+      ...clean,
+      findings: [{ ...clean.findings[0]!, rebuttal: "Still reproduces in run-0036fe24." }],
+    },
+    {
+      ...clean,
+      findings: [{ ...clean.findings[0]!, reason: "Re-checked by run-0036fe24." }],
+    },
+  ]) {
+    const result = Schema.decodeUnknownResult(PublicSynthesisSchema)(leaking);
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") {
+      expect(result.failure.message).toContain('"run-0036fe24" is a Run id');
+    }
+  }
+});
+
 test("public summary and internal classification reject malformed values", () => {
   for (const extra of ['"public_summary": "  "', '"public_summary": null']) {
     const text = `{"verdict": "clean", "summary": "s", ${extra}}`;

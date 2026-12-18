@@ -356,15 +356,98 @@ export const findingsIn = (dir: string) =>
     return yield* decodeFindings(yield* fs.readFileString(`${dir}/${FINDINGS_FILE}`));
   }).pipe(Effect.orElseSucceed(() => []));
 
+const RUN_ID_FINDING_PREFIX = /^run-[0-9a-f]{8}(?:\.[\w.-]+)?-/;
+const FINDING_SEQUENCE_SUFFIX = /(?:^|-)F(\d+)$/;
+
+export const findingSequenceNumber = (id: string | undefined) => {
+  if (id === undefined) {
+    return null;
+  }
+  const match = FINDING_SEQUENCE_SUFFIX.exec(id);
+  return match === null ? null : Number(match[1]);
+};
+
+const stripRunIdPrefix = (id: string) => {
+  const stripped = Str.replace(RUN_ID_FINDING_PREFIX, "")(id);
+  return stripped === "" ? "F" : stripped;
+};
+
+export const publicFindingLabels = (findings: ReadonlyArray<Pick<Finding, "id">>) => {
+  const uniqueIds = Arr.dedupe(
+    Arr.flatMap(findings, (one) => (one.id !== undefined && one.id !== "" ? [one.id] : [])),
+  );
+  const byBase = new Map<string, Array<string>>();
+  for (const id of uniqueIds) {
+    const base = stripRunIdPrefix(id);
+    const group = byBase.get(base);
+    if (group === undefined) {
+      byBase.set(base, [id]);
+    } else {
+      group.push(id);
+    }
+  }
+  const labels = new Map<string, string>();
+  const used = new Set<string>();
+  for (const [base, group] of byBase) {
+    if (group.length === 1) {
+      labels.set(group[0]!, base);
+      used.add(base);
+    }
+  }
+  for (const [base, group] of byBase) {
+    if (group.length <= 1) {
+      continue;
+    }
+    const ordered = [...group].sort();
+    let ordinal = 1;
+    for (const id of ordered) {
+      while (used.has(`${base}-${ordinal}`)) {
+        ordinal += 1;
+      }
+      const label = `${base}-${ordinal}`;
+      labels.set(id, label);
+      used.add(label);
+      ordinal += 1;
+    }
+  }
+  return labels;
+};
+
+export const publicFindingLabel = (
+  id: string | undefined,
+  findings?: ReadonlyArray<Pick<Finding, "id">>,
+) => {
+  if (id === undefined || id === "") {
+    return undefined;
+  }
+  if (findings !== undefined) {
+    return publicFindingLabels([...findings, { id }]).get(id);
+  }
+  return stripRunIdPrefix(id);
+};
+
 export const identified = <T extends Finding>(dir: string, findings: ReadonlyArray<T>) => {
   const used = new Set(Arr.map(findings, (one) => one.id));
+  const usedNumbers = new Set(
+    Arr.flatMap(findings, (one) => {
+      const seq = findingSequenceNumber(one.id);
+      return seq === null ? [] : [seq];
+    }),
+  );
   const run = Str.split(dir, "/").at(-1);
   let next = 1;
   return Arr.map(findings, (one) => {
-    while (used.has(`${run}-F${next}`)) {
+    if (one.id !== undefined) {
+      return { ...one, id: one.id };
+    }
+    while (used.has(`${run}-F${next}`) || usedNumbers.has(next)) {
       next++;
     }
-    return { ...one, id: one.id ?? `${run}-F${next++}` };
+    const id = `${run}-F${next}`;
+    used.add(id);
+    usedNumbers.add(next);
+    next++;
+    return { ...one, id };
   });
 };
 
@@ -1029,7 +1112,10 @@ function severityOrder(findings: ReadonlyArray<Finding>) {
   return [...known, ...Arr.filter(present, (s) => !SEVERITIES.includes(s)).sort()];
 }
 
-export function renderReview(synthesis: typeof SynthesisSchema.Type) {
+function renderReviewWith(
+  synthesis: typeof SynthesisSchema.Type,
+  labelOf: (finding: Finding) => string | undefined,
+) {
   const blocks = [Str.trim(synthesis.summary)];
   if (synthesis.fixed.length > 0) {
     blocks.push(
@@ -1055,30 +1141,41 @@ export function renderReview(synthesis: typeof SynthesisSchema.Type) {
       const group = Arr.filter(synthesis.findings, (f) => f.severity === severity);
       blocks.push(
         `**${Str.toUpperCase(Option.getOrElse(Str.charAt(severity, 0), () => ""))}${pipe(severity, Str.slice(1))}**`,
-        Arr.join(Arr.map(group, reviewBullet), "\n"),
+        Arr.join(
+          Arr.map(group, (finding) => reviewBullet(finding, labelOf(finding))),
+          "\n",
+        ),
       );
     }
   }
   return `${Arr.join(blocks, "\n\n")}\n`;
 }
 
-export function renderPublicReview(synthesis: typeof SynthesisSchema.Type) {
-  return renderReview({
-    ...synthesis,
-    summary: synthesis.public_summary ?? synthesis.summary,
-    findings: Arr.filter(synthesis.findings, (finding) => finding.internal !== true),
-    fixed: [],
-  });
+export function renderReview(synthesis: typeof SynthesisSchema.Type) {
+  return renderReviewWith(synthesis, (finding) => finding.id);
 }
 
-function reviewBullet(finding: Finding) {
+export function renderPublicReview(synthesis: typeof SynthesisSchema.Type) {
+  const labels = publicFindingLabels(synthesis.findings);
+  return renderReviewWith(
+    {
+      ...synthesis,
+      summary: synthesis.public_summary ?? synthesis.summary,
+      findings: Arr.filter(synthesis.findings, (finding) => finding.internal !== true),
+      fixed: [],
+    },
+    (finding) => (finding.id === undefined ? undefined : labels.get(finding.id)),
+  );
+}
+
+function reviewBullet(finding: Finding, label?: string) {
   const at = finding.file ? `\`${finding.file}${finding.line ? `:${finding.line}` : ""}\` — ` : "";
   const text = Option.getOrElse(
     Option.map(Option.fromNullishOr(finding.detail), Str.trim),
     () => "",
   );
   const detail = text ? `\n  ${pipe(text, Str.replaceAll(/\s*\n\s*/g, " "))}` : "";
-  const identity = finding.id ? `${finding.id}: ${finding.status ?? "open"} — ` : "";
+  const identity = label ? `${label}: ${finding.status ?? "open"} — ` : "";
   return `- ${identity}${at}${Str.trim(finding.title)}${detail}`;
 }
 
@@ -1164,7 +1261,10 @@ export function splitDisputed(findings: ReadonlyArray<Finding>, disputed: Readon
   return split;
 }
 
-export function formatFindings(findings: ReadonlyArray<Finding>) {
+function formatFindingsWith(
+  findings: ReadonlyArray<Finding>,
+  labelOf: (finding: Finding) => string | undefined,
+) {
   if (findings.length === 0) {
     return "(none)";
   }
@@ -1175,9 +1275,22 @@ export function formatFindings(findings: ReadonlyArray<Finding>) {
       const rebuttal = f.rebuttal
         ? `\n  answers your dispute: ${pipe(f.rebuttal, Str.replaceAll("\n", "\n  "))}`
         : "";
-      const identity = f.id ? `${f.id}: ${f.status ?? "open"} — ` : "";
+      const label = labelOf(f);
+      const identity = label ? `${label}: ${f.status ?? "open"} — ` : "";
       return `- ${identity}[${f.severity}] ${f.title}${at}${detail}${rebuttal}`;
     }),
     "\n",
   );
+}
+
+export function formatFindings(findings: ReadonlyArray<Finding>) {
+  return formatFindingsWith(findings, (f) => f.id);
+}
+
+export function formatPublicFindings(
+  findings: ReadonlyArray<Finding>,
+  allFindings?: ReadonlyArray<Pick<Finding, "id">>,
+) {
+  const labels = publicFindingLabels(allFindings ?? findings);
+  return formatFindingsWith(findings, (f) => (f.id === undefined ? undefined : labels.get(f.id)));
 }

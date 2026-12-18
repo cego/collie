@@ -215,9 +215,13 @@ export {
   blockingKeys,
   conflictingDispositions,
   findingKey,
+  findingSequenceNumber,
   sameFinding,
   formatFindings,
+  formatPublicFindings,
   isBlocking,
+  publicFindingLabel,
+  publicFindingLabels,
   remainingDisputes,
   renderPublicReview,
   renderReview,
@@ -777,6 +781,10 @@ const SingleClaim = Schema.NullOr(Schema.Struct({ slug: Schema.String })).pipe(
 export const ClaimedSchema = Schema.Union([Holding, SingleClaim]);
 
 export interface HostApi {
+  readonly isOwnRepository: (asked: {
+    readonly target: string;
+    readonly cwd: string;
+  }) => Effect.Effect<boolean>;
   readonly findings: (runId: string) => Effect.Effect<
     ReadonlyArray<{
       readonly id?: string;

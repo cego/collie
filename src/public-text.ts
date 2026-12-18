@@ -1,6 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
+import { COLLIE_REPOSITORY } from "./forge/forge";
 
 export interface Leak {
   readonly phrase: string;
@@ -11,7 +12,10 @@ const SUBCOMMANDS = [
   "workflow",
   "persona",
   "run",
+  "artefacts",
   "task",
+  "act",
+  "project",
   "settings",
   "steer",
   "confirm",
@@ -29,12 +33,17 @@ const SUBCOMMANDS = [
   "cleanup",
   "usage",
   "models",
+  "routing",
   "connections",
   "schedule",
   "host",
   "bridge",
   "machine",
 ];
+
+// WARNING: exempt only exact well-formed Collie hidden HTML comment markers; arbitrary comments are still scanned.
+const COLLIE_MARKERS =
+  /<!-- (?:collie:[\w.-]+(?: round \d+ at [0-9a-f]+ by [\w.-]+)?|collie-finding: [a-z0-9-]+|collie-op:[\w.-]{1,64}) -->/g;
 
 const PHRASES: ReadonlyArray<{ readonly pattern: RegExp; readonly reason: string }> = [
   { pattern: /Posted by Collie/g, reason: "signs the post as Collie's" },
@@ -58,16 +67,18 @@ const PHRASES: ReadonlyArray<{ readonly pattern: RegExp; readonly reason: string
   { pattern: /\.collie\//g, reason: "is a path in Collie's own directory" },
 ];
 
-export const leaksIn: (text: string) => ReadonlyArray<Leak> = (text) =>
-  Arr.dedupeWith(
+export const leaksIn: (text: string) => ReadonlyArray<Leak> = (text) => {
+  const scannable = pipe(text, Str.replaceAll(COLLIE_MARKERS, " "));
+  return Arr.dedupeWith(
     Arr.flatMap(PHRASES, ({ pattern, reason }) =>
-      Arr.map(Arr.fromIterable(pipe(text, Str.matchAll(pattern))), (match) => ({
+      Arr.map(Arr.fromIterable(pipe(scannable, Str.matchAll(pattern))), (match) => ({
         phrase: match[0],
         reason,
       })),
     ),
     (a, b) => a.phrase === b.phrase,
   );
+};
 
 export const refusal = (leaks: ReadonlyArray<Leak>) =>
   `this text names Collie or its process, so it is not sent in the human's name: ${Arr.join(
@@ -79,3 +90,10 @@ export const marker = (runId: string) => `<!-- collie:${runId} -->`;
 
 export const ownRepository = (releases: string) =>
   pipe(releases, Str.replace(/^https?:\/\//, ""), Str.replace(/\/releases\/?$/, ""));
+
+export const isOwnRepository = (project: string | null | undefined, releases?: string) =>
+  project !== null &&
+  project !== undefined &&
+  project !== "" &&
+  (project === COLLIE_REPOSITORY ||
+    (releases !== undefined && project === ownRepository(releases)));

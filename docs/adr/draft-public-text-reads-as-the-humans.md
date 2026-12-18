@@ -22,7 +22,14 @@ repository's own conventions support.
 - **Hidden marker only.** A public post has no visible attribution. Collie finds its own
   earlier post after a crash by an HTML comment, `<!-- collie:<run> … -->`, which does not
   show on the rendered page. This replaces the reply footer and the visible review
-  signature from cego/collie#368.
+  signature from cego/collie#368. The Public text checker exempts only exact, well-formed
+  Collie HTML comment markers (Run attribution, review round signatures, and external issue
+  markers) when scanning text; arbitrary HTML comments are still scanned for leaks.
+- **Run-free public finding labels.** Internal ledger records, `review.md`, finding
+  selection, and CLI finding arguments keep Run-scoped identifiers (`<runId>-F<n>`). Public
+  review notes — both initial and follow-up/delta notes — render Run-free public labels
+  (`F1`, `F2`, ...), reserving numeric suffixes across the ledger so follow-up Runs do not
+  collide, while reply reassessment matches either form.
 - **The host publishes, after one check.** All public text leaves through the host. It
   runs one deterministic check first, and refuses with the reason rather than rewriting.
   That covers review notes, replies, issue filing and comments, and the MR. The agent's

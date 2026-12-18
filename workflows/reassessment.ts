@@ -7,6 +7,8 @@ import {
   WorkflowError,
   agentWork,
   formatFindings,
+  publicFindingLabel,
+  publicFindingLabels,
   template,
   leaveReview,
 } from "collie";
@@ -23,7 +25,12 @@ const REASSESS = template(markdown, {
   replies: Schema.String,
 });
 
-export const repliesTo = (finding: Finding, replies: ReadonlyArray<Reply>, run: string) => {
+export const repliesTo = (
+  finding: Finding,
+  replies: ReadonlyArray<Reply>,
+  run: string,
+  ledger?: ReadonlyArray<Finding>,
+) => {
   const threads = new Set(
     Arr.flatMap(replies, (one) =>
       one.run === run && finding.note && Str.includes(finding.note)(one.body) && one.thread !== null
@@ -31,13 +38,25 @@ export const repliesTo = (finding: Finding, replies: ReadonlyArray<Reply>, run: 
         : [],
     ),
   );
+  const publicLabel =
+    finding.id === undefined
+      ? undefined
+      : ledger !== undefined
+        ? (publicFindingLabels([...ledger, finding]).get(finding.id) ??
+          publicFindingLabel(finding.id))
+        : publicFindingLabel(finding.id);
+  const cited =
+    finding.id === undefined
+      ? []
+      : Arr.dedupe([finding.id, ...(publicLabel === undefined ? [] : [publicLabel])]);
   return Arr.filter(
     replies,
     (one) =>
       one.run !== run &&
       ((one.thread !== null && threads.has(one.thread)) ||
-        (finding.id !== undefined &&
-          new RegExp(`(^|[^\\w-])${RegExp.escape(finding.id)}(?![\\w-])`).test(one.body))),
+        Arr.some(cited, (label) =>
+          new RegExp(`(^|[^\\w-])${RegExp.escape(label)}(?![\\w-])`).test(one.body),
+        )),
   );
 };
 

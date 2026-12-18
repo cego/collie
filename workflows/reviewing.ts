@@ -9,12 +9,12 @@ import {
   Run,
   SynthesisSchema,
   PublicSynthesisSchema,
-  COLLIE_REPOSITORY,
   WorkflowError,
   agentWork,
   contentOf,
   conflictingDispositions,
   findingKey,
+  findingSequenceNumber,
   findingsIn,
   panelOf,
   formatFindings,
@@ -237,6 +237,12 @@ export const reviewPass = (ask: ReviewAsk) =>
           ...Arr.map([...before, ...preserved, ...report.findings], (one) => one.id),
           ...(ask.taken ?? []),
         ]);
+        const reservedNumbers = new Set(
+          Arr.flatMap([...reserved], (one) => {
+            const seq = findingSequenceNumber(one);
+            return seq === null ? [] : [seq];
+          }),
+        );
         const matched = new Map<number, number>();
         const claimed = new Set<number>();
         const seenIds = new Set<string>();
@@ -280,16 +286,21 @@ export const reviewPass = (ask: ReviewAsk) =>
           }
           let identity = finding.id ?? earlier?.id;
           if (identity === undefined) {
-            while (reserved.has(`${id}-F${next}`)) {
+            while (reserved.has(`${id}-F${next}`) || reservedNumbers.has(next)) {
               next += 1;
             }
             identity = `${id}-F${next}`;
+            reservedNumbers.add(next);
           }
           if (ids.has(identity)) {
             return yield* new WorkflowError({ reason: `duplicate finding id ${identity}` });
           }
           ids.add(identity);
           reserved.add(identity);
+          const seq = findingSequenceNumber(identity);
+          if (seq !== null) {
+            reservedNumbers.add(seq);
+          }
           const status = finding.status ?? "open";
           active.push({
             ...finding,
@@ -391,10 +402,16 @@ export const reviewPass = (ask: ReviewAsk) =>
       }).pipe(Effect.orDie),
     });
     const input = told({ ...ask, base: scope?.target ?? ask.base }, { dir, id });
+    const ownRepo =
+      targetKind(ask.target) === "mr"
+        ? yield* Activity.make({
+            name: `${synthesis}.own-repo`,
+            success: Schema.Boolean,
+            execute: host.isOwnRepository({ target: ask.target, cwd }),
+          })
+        : false;
     const synthesized =
-      targetKind(ask.target) === "mr" && parseMrTarget(ask.target)?.project !== COLLIE_REPOSITORY
-        ? PublicSynthesisSchema
-        : SynthesisSchema;
+      targetKind(ask.target) === "mr" && !ownRepo ? PublicSynthesisSchema : SynthesisSchema;
     const recordReview = (review: SynthesisReport) =>
       Activity.make({
         name: `${synthesis}.record`,

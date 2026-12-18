@@ -220,7 +220,7 @@ import {
   shell as runShell,
 } from "./mr";
 import { redact } from "./redact";
-import { leaksIn, marker, ownRepository, refusal } from "./public-text";
+import { isOwnRepository, leaksIn, marker, refusal } from "./public-text";
 import { releasesOf } from "./releases";
 import { reportOf } from "./report";
 import type { Recorded } from "./report";
@@ -256,6 +256,7 @@ import {
   mrRefsIn,
   mrWords,
   parseMrTarget,
+  parseMrUrl,
   readMrRef,
   readMrUrl,
   RecordedSolution,
@@ -1204,6 +1205,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** What the host lends a workflow. Hold and stop are read fresh on every replay. */
   export interface HostApi {
+    readonly isOwnRepository: (asked: {
+      readonly target: string;
+      readonly cwd: string;
+    }) => Effect.Effect<boolean>;
     readonly findings: (runId: string) => Effect.Effect<ReadonlyArray<{ readonly id?: string; readonly judgement?: string; readonly status?: string; readonly disposition?: { readonly status: "open" | "dismissed" | "taken"; readonly run?: string } }>>;
     readonly reviewFix: (runId: string, target: string) => Effect.Effect<{ readonly owned: boolean; readonly head: string; readonly reviewed: string; readonly lineage: ReadonlyArray<string>; readonly following: boolean }>;
     readonly reviewScope: (runId: string, source: string, outcome: string, risks: string) => Effect.Effect<ReviewScope | null>;
@@ -2692,6 +2697,18 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function renderReview(synthesis: SynthesisReport): string;
   export function renderPublicReview(synthesis: SynthesisReport): string;
   export function formatFindings(findings: ReadonlyArray<Finding>): string;
+  export function formatPublicFindings(
+    findings: ReadonlyArray<Finding>,
+    allFindings?: ReadonlyArray<Pick<Finding, "id">>,
+  ): string;
+  export function findingSequenceNumber(id: string | undefined): number | null;
+  export function publicFindingLabels(
+    findings: ReadonlyArray<Pick<Finding, "id">>,
+  ): ReadonlyMap<string, string>;
+  export function publicFindingLabel(
+    id: string | undefined,
+    findings?: ReadonlyArray<Pick<Finding, "id">>,
+  ): string | undefined;
 
   /** The prose a human reads, and the findings a card counts, where both are looked for. */
   export const REVIEW_FILE: string;
@@ -5193,17 +5210,28 @@ export const hostLayer: (options: {
             Effect.map((env) => ({ herdr: new Herdr(env), env })),
             Effect.orDie,
           );
+      const projectForTarget = (target: string, cwd: string) =>
+        Effect.flatMap(loadDefaults(options.userDir ?? dir), (defaults) => {
+          const project = parseMrTarget(target)?.project ?? parseMrUrl(target)?.project ?? null;
+          return project !== null
+            ? Effect.succeed(project)
+            : Effect.map(forgeHere(cwd, runShell, defaults.gitlabHost), (here) =>
+                here.ok ? here.project : null,
+              );
+        });
+      const isOwnProject = <E, R>(project: Effect.Effect<string | null, E, R>) =>
+        Effect.gen(function* () {
+          const { env } = yield* placing;
+          const bound = yield* project;
+          return isOwnRepository(bound, releasesOf(env.raw));
+        });
       const publicRefusal = <E, R>(text: string, project: Effect.Effect<string | null, E, R>) =>
         Effect.gen(function* () {
           const leaks = leaksIn(text);
           if (leaks.length === 0) {
             return null;
           }
-          const { env } = yield* placing;
-          const bound = yield* project;
-          return bound === COLLIE_REPOSITORY || bound === ownRepository(releasesOf(env.raw))
-            ? null
-            : refusal(leaks);
+          return (yield* isOwnProject(project)) ? null : refusal(leaks);
         });
       const waitingForAgents = (runId: string, cwd: string) =>
         Effect.gen(function* () {
@@ -5882,6 +5910,10 @@ export const hostLayer: (options: {
           })),
         );
       const host = Host.of({
+        isOwnRepository: (asked) =>
+          under(isOwnProject(projectForTarget(asked.target, asked.cwd))).pipe(
+            Effect.orElseSucceed(() => false),
+          ),
         findings: (runId) =>
           under(findingsWithStatus(runDir(dir, runId)).pipe(Effect.provideContext(bun))),
         reviewFix: (runId, target) =>
@@ -8425,15 +8457,7 @@ export const hostLayer: (options: {
                   Effect.gen(function* () {
                     const refused = yield* publicRefusal(
                       body,
-                      Effect.suspend(() => {
-                        const project = parseMrTarget(asked.target)?.project ?? null;
-                        return project !== null
-                          ? Effect.succeed(project)
-                          : Effect.map(
-                              forgeHere(asked.cwd, runShell, defaults.gitlabHost),
-                              (here) => (here.ok ? here.project : null),
-                            );
-                      }),
+                      projectForTarget(asked.target, asked.cwd),
                     );
                     if (refused !== null) {
                       return { ok: false, message: refused };

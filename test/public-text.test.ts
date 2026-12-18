@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
-import { leaksIn, refusal } from "../src/public-text";
+import { isOwnRepository, leaksIn, refusal } from "../src/public-text";
 import leaking from "./fixtures/public-text/mr-522-note-1839712.md" with { type: "text" };
 import nit from "./fixtures/public-text/mr-522-note-1837798.md" with { type: "text" };
 import important from "./fixtures/public-text/mr-522-note-1839274.md" with { type: "text" };
@@ -13,6 +13,27 @@ import tuneUp from "../workflows/tune-up.md" with { type: "text" };
 import { systemPrompt } from "../desktop/src/bun/session";
 
 const phrases = (text: string) => Arr.map(leaksIn(text), (leak) => leak.phrase);
+
+test("own-repository exemption matches canonical Collie and configured release overrides", () => {
+  expect(isOwnRepository("github.com/cego/collie")).toBe(true);
+  expect(isOwnRepository("gitlab.cego.dk/spilnu/frontend/monorepo")).toBe(false);
+  expect(isOwnRepository(null)).toBe(false);
+  expect(
+    isOwnRepository(
+      "gitlab.example.com/team/collie",
+      "https://gitlab.example.com/team/collie/releases",
+    ),
+  ).toBe(true);
+  expect(
+    isOwnRepository("github.com/cego/collie", "https://gitlab.example.com/team/collie/releases"),
+  ).toBe(true);
+  expect(
+    isOwnRepository(
+      "gitlab.example.com/team/other",
+      "https://gitlab.example.com/team/collie/releases",
+    ),
+  ).toBe(false);
+});
 
 test.each([
   ["Reviewed by Collie before merge.", "Collie"],
@@ -43,6 +64,14 @@ test.each([
   ["Its log is in /home/mk/.local/state/herdr/plugins/cego.collie/runs/x.", "/herdr/plugins/"],
   ["The checks live in .collie/verify.json.", ".collie/"],
   ["Posted by Collie's Run r1 on vm-mk.", "Posted by Collie"],
+  ["Run collie project list to check it.", "collie project"],
+  ["Inspect routes with collie routing.", "collie routing"],
+  ["Trigger it using collie act post.", "collie act"],
+  ["Fetch logs with collie artefacts list.", "collie artefacts"],
+  ["<!-- Reviewed by Collie in run-0036fe24 -->", "Collie"],
+  ["<!-- Reviewed by Collie in run-0036fe24 -->", "run-0036fe24"],
+  ["<!-- collie:run-0036fe24 extra Collie note -->", "run-0036fe24"],
+  ["<!-- collie:run-0036fe24 round 1 at deadbeef by mk; collie verify -->", "collie verify"],
 ])("%p is refused for %p", (sentence, phrase) => {
   expect(phrases(sentence)).toContain(phrase);
   expect(refusal(leaksIn(sentence))).toContain(`"${phrase}"`);
@@ -72,6 +101,12 @@ test.each([
   "Run the tests again once the fix lands.",
   "The run took four minutes.",
   "The collie is a herding dog.",
+  "<!-- collie:run-0036fe24 -->",
+  "<!-- collie:run-0036fe24.release -->",
+  "Review at deadbeef\n\nLooks good.\n\n<!-- collie:run-0036fe24 round 1 at deadbeef by mk -->",
+  "Follow-up task.\n\n<!-- collie:external-1a2b3c4d -->",
+  "Tracked issue.\n\n<!-- collie-finding: stale-lock-run-0036fe24 -->",
+  "Reply body.\n\n<!-- collie-op:run-0036fe24 -->",
 ])("%p passes", (sentence) => {
   expect(leaksIn(sentence)).toEqual([]);
 });
