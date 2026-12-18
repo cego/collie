@@ -371,6 +371,7 @@ for (const [by, nextState] of [
             yield* CardRows.use((rows) => rows.write([], [], [{ task, at: 1000 }])).pipe(
               Effect.provide(recordsAt(world.state)),
             );
+            yield* core.report(launched.agent, "done");
           }
           yield* until(boardIds, (ids) => !ids.includes(task));
           expect(Arr.map((yield* door.finishedTasks({})).tasks, (one) => one.task)).toContain(task);

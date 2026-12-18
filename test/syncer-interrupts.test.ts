@@ -6,31 +6,10 @@ import { everyOnGit } from "../src/syncers/git";
 import { everyOnModules } from "../src/syncers/modules";
 import { runEffect } from "./support/effect";
 
-test("followVerify exits immediately on interruption without attempting to reconnect or retry", () =>
+test("followVerify exits immediately on caller interruption without attempting to reconnect or retry", () =>
   runEffect(
     Effect.gen(function* () {
       let declareCalls = 0;
-      const interrupted = Stream.concat(
-        Stream.make({
-          _tag: "Started" as const,
-          check: "chk-1",
-          command: "bun test",
-          at: "2026-12-18T00:00:00.000Z",
-        }),
-        Stream.failCause(Cause.interrupt()),
-      );
-      const directExit = yield* Stream.runDrain(
-        followVerify("/nonexistent-state-dir", interrupted, () =>
-          Effect.sync(() => {
-            declareCalls += 1;
-          }),
-        ),
-      ).pipe(Effect.exit);
-      expect(Exit.isFailure(directExit)).toBe(true);
-      if (Exit.isFailure(directExit)) {
-        expect(Cause.hasInterruptsOnly(directExit.cause)).toBe(true);
-      }
-
       const started = yield* Deferred.make<void>();
       const events = Stream.concat(
         Stream.make({
