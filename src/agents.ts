@@ -184,6 +184,7 @@ import type {
   StartSession,
   PermissionMode,
   Preferences,
+  UsageExhausted,
 } from "./harness";
 import { Herdr, herdrFailureReason, isSettled, RUN_LABEL, HerdrError } from "./herdr";
 import { WorkSlice } from "./work-slice";
@@ -269,7 +270,8 @@ import {
   alreadySent,
   toldLine,
 } from "./steering";
-import { rememberNotReady, rememberUnsettled } from "./park-recheck";
+import { rememberNotReady, rememberUnsettled, rememberUsageReset } from "./park-recheck";
+import type { UsageResetTarget } from "./park-recheck";
 import type { Records } from "./records";
 import { RELAUNCH, RunRecords } from "./run-records";
 import { malformedIn, mentionedSkills, renderTemplate, skillMention, skillsIn } from "./template";
@@ -324,7 +326,9 @@ export const AgentChoiceSchema = Schema.Struct({
   next: Schema.optionalKey(RanOn),
   routing: Schema.optionalKey(RoutingProvenance),
 });
-export type ChosenAgent = typeof AgentChoiceSchema.Type;
+export type ChosenAgent = typeof AgentChoiceSchema.Type & {
+  readonly exhausted?: UsageExhausted;
+};
 
 export const RanOut = Schema.TaggedStruct("RanOut", {
   why: Schema.String,
@@ -542,6 +546,7 @@ export interface AgentsApi {
   readonly peekOutput: (launched: Launched) => Effect.Effect<string | null>;
   readonly usageWaiting: (launched: Launched, incident: RanOut | null) => Effect.Effect<void>;
   readonly usageIncident: (launched: Launched) => Effect.Effect<RanOut | null>;
+  readonly usageReset: (runId: string, target: UsageResetTarget) => Effect.Effect<void>;
   readonly endedWithoutOutput: (
     launched: Launched,
     may: Effect.Effect<boolean>,
@@ -836,7 +841,26 @@ export const agentWork: <
       name: `${work.operation}.agent`,
       success: AgentChoiceSchema,
       error: WorkflowError,
-      execute: held === null ? agents.choose(layers, chooseWork) : Effect.succeed(held),
+      execute:
+        held === null
+          ? Effect.gen(function* () {
+              const chosen = yield* agents.choose(layers, chooseWork);
+              if (chosen.exhausted !== undefined) {
+                yield* agents.usageReset(runId, chosen.exhausted);
+                yield* host.usageWait(runId, {
+                  account: chosen.exhausted.account,
+                  resetsAt: chosen.exhausted.resetsAt,
+                });
+                yield* host.parked(
+                  runId,
+                  `${work.operation}: every agent's subscription is exhausted (${chosen.why ?? "no room"}); waiting for reset at ${chosen.exhausted.resetsAt}`,
+                  "usage-reset",
+                );
+                return yield* Workflow.suspend(yield* WorkflowEngine.WorkflowInstance);
+              }
+              return chosen;
+            })
+          : Effect.succeed(held),
     });
     const fallbackWork: ChooseWork =
       chooseWork.domain === undefined && choice.routing !== undefined
@@ -1433,7 +1457,27 @@ export const agentWork: <
         name: `${work.operation}.fallback-${n}.agent`,
         success: AgentChoiceSchema,
         error: WorkflowError,
-        execute: agents.choose(layers, fallbackWork, spent),
+        execute: Effect.gen(function* () {
+          const chosen = yield* agents.choose(layers, fallbackWork, spent);
+          if (chosen.exhausted !== undefined) {
+            yield* agents.say(
+              runId,
+              `${work.operation}: ${said(on)} ran out (${out.why}); ${chosen.why ?? "no room"}`,
+            );
+            yield* agents.usageReset(runId, chosen.exhausted);
+            yield* host.usageWait(runId, {
+              account: chosen.exhausted.account,
+              resetsAt: chosen.exhausted.resetsAt,
+            });
+            yield* host.parked(
+              runId,
+              `${current.agent} ran out (${out.why}); waiting for reset at ${chosen.exhausted.resetsAt}`,
+              "usage-reset",
+            );
+            return yield* Workflow.suspend(yield* WorkflowEngine.WorkflowInstance);
+          }
+          return chosen;
+        }),
       });
       if (nothingHasRoom(next)) {
         const room = untilUsageRoom(
@@ -5481,6 +5525,8 @@ const makeAgents: (
       ),
     handOverStale: (runId, seen) =>
       under(rememberStaleHandOver(`${host.dir}/runs/${runId}`, seen)).pipe(Effect.orDie),
+    usageReset: (runId, target) =>
+      under(rememberUsageReset(`${host.dir}/runs/${runId}`, target)).pipe(Effect.orDie),
     stepMessage: (ask) => {
       const prompt = promptFile(ask);
       const text = stepText(adapterFor(ask.harness ?? host.harness), ask, prompt);
@@ -5582,7 +5628,15 @@ const makeAgents: (
                 (one) => sameUsage(one.on, choice) && !usageRecovered(one, readings, now),
               ),
             );
-            return judged.room && ran !== undefined ? { room: false, why: ran.why } : judged;
+            if (ran !== undefined) {
+              return {
+                room: false,
+                why: judged.room ? ran.why : judged.why,
+                exhausted: true,
+                resetsAt: (judged.room ? null : judged.resetsAt) ?? ran.resetsAt ?? null,
+              };
+            }
+            return judged;
           };
           const foldedAbove = foldPreferences(layers);
           const explicitAbove =
@@ -5644,7 +5698,7 @@ const makeAgents: (
           if (!resolved.ok) {
             return yield* new WorkflowError({ reason: resolved.problem });
           }
-          const { choice, from, why, skipped } = resolved.chosen;
+          const { choice, from, why, skipped, exhausted } = resolved.chosen;
           const after = resolveWithRoom(
             [effectiveConfigured, ...effectiveLayers],
             effectiveFallbacks,
@@ -5674,6 +5728,9 @@ const makeAgents: (
           fellBack(chosen, from, why);
           if (next !== null) {
             chosen.next = { harness: next.harness, model: next.model, effort: next.effort };
+          }
+          if (exhausted !== undefined && epochMs(exhausted.resetsAt) > now) {
+            chosen.exhausted = exhausted;
           }
           return chosen;
         }),

@@ -8,6 +8,9 @@ import { Effect } from "effect";
 import type { CatalogueEntry } from "./catalogue-model";
 import { decodeSubagents, readSubagents } from "./subagents";
 import type { ClaudeSubagents } from "./subagents";
+import { epochMs } from "./time";
+import { subscriptionOf } from "./usage-model";
+import type { ChoiceLike } from "./usage-model";
 
 export const DEFAULT_MODEL = "default";
 
@@ -387,16 +390,30 @@ export function chainEntry(text: string) {
 export type Room = (
   choice: AgentChoice,
   upTo: number | undefined,
-) => { readonly room: true } | { readonly room: false; readonly why: string };
+) =>
+  | { readonly room: true }
+  | {
+      readonly room: false;
+      readonly why: string;
+      readonly exhausted?: boolean;
+      readonly resetsAt?: string | null;
+    };
 
 export const said = (choice: AgentChoice) =>
   `${choice.harness}/${choice.model}${choice.effort === null ? "" : ` ${choice.effort}`}`;
+
+export interface UsageExhausted {
+  readonly resetsAt: string;
+  readonly account: string;
+  readonly candidates: ReadonlyArray<ChoiceLike>;
+}
 
 export interface Chosen {
   readonly choice: AgentChoice;
   readonly from: AgentChoice | null;
   readonly why: string | null;
   readonly skipped: ReadonlyArray<string>;
+  readonly exhausted?: UsageExhausted;
 }
 
 // WARNING: A bad folded or otherwise choice is refused; a bad chain entry is skipped.
@@ -499,8 +516,15 @@ export function resolveWithRoom(
   }
   const whys: Array<string> = [];
   let first: string | null = null;
+  let allExhausted = candidates.length > 0;
+  let earliest: {
+    readonly choice: AgentChoice;
+    readonly resetsAt: string;
+    readonly at: number;
+  } | null = null;
   for (const { choice, upTo } of candidates) {
-    const judged = room(pinned(choice), upTo);
+    const pin = pinned(choice);
+    const judged = room(pin, upTo);
     if (judged.room) {
       const fell = choice !== folded;
       const returned:
@@ -511,19 +535,50 @@ export function resolveWithRoom(
       };
       return returned;
     }
+    if (judged.exhausted !== true || judged.resetsAt == null) {
+      allExhausted = false;
+    } else {
+      const at = epochMs(judged.resetsAt);
+      if (!Number.isFinite(at)) {
+        allExhausted = false;
+      } else if (earliest === null || at < earliest.at) {
+        earliest = { choice: pin, resetsAt: judged.resetsAt, at };
+      }
+    }
     first ??= judged.why;
     whys.push(`${said(choice)}: ${judged.why}`);
   }
+  const exhausted: UsageExhausted | undefined =
+    allExhausted && earliest !== null
+      ? {
+          resetsAt: earliest.resetsAt,
+          account: subscriptionOf(earliest.choice) ?? earliest.choice.harness,
+          candidates: Arr.map(candidates, ({ choice }) => {
+            const pin = pinned(choice);
+            return { harness: pin.harness, model: pin.model };
+          }),
+        }
+      : undefined;
+  const chosen: Chosen =
+    exhausted === undefined
+      ? {
+          choice: folded,
+          from: null,
+          why: `nothing has room; ${Arr.join([...new Set(whys)], "; ")}`,
+          skipped,
+        }
+      : {
+          choice: folded,
+          from: null,
+          why: `nothing has room; ${Arr.join([...new Set(whys)], "; ")}`,
+          skipped,
+          exhausted,
+        };
   const returned:
     | { readonly ok: true; readonly chosen: Chosen }
     | { readonly ok: false; readonly problem: string } = {
     ok: true,
-    chosen: {
-      choice: folded,
-      from: null,
-      why: `nothing has room; ${Arr.join([...new Set(whys)], "; ")}`,
-      skipped,
-    },
+    chosen,
   };
   return returned;
 }

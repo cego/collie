@@ -28,6 +28,7 @@ export const ParkCause = Schema.Literals([
   "production-absent",
   "agent-not-ready",
   "relaunch-refused",
+  "usage-reset",
   "unknown",
 ]);
 export type ParkCause = typeof ParkCause.Type;
@@ -118,6 +119,7 @@ export const PARK_CAUSES: Readonly<Record<ParkCause, Entry>> = {
       "its agent exited at once on each start after core lost it, so Collie stopped starting it",
     neverHeals: true,
   },
+  "usage-reset": { kind: "rechecks", neverHeals: true },
   unknown: { kind: "needs-you", reason: "nothing names why it parked" },
 };
 
@@ -173,6 +175,7 @@ export const parkWithRecovery = (park: Park, actions: ReadonlyArray<Metric>) => 
   // WARNING: tries before this park began still count when the same park is entered again.
   const exhausted =
     park.cause !== "target-conflict" &&
+    park.cause !== "usage-reset" &&
     tries.length >= 3 &&
     Arr.every(
       tries,

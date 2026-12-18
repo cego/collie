@@ -4443,16 +4443,15 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("with no fallbacks, Exhausted work starts on Claude as it always has", () =>
+  test("with no fallbacks, Exhausted work with a known future reset parks in usage-reset before spawning", () =>
     runEffect(
       Effect.gen(function* () {
         yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
-        yield* session(started("r1"), { ...claudeOut, fallbacks: Effect.succeed([]) });
+        yield* interrupted("r1", parked("r1"), { ...claudeOut, fallbacks: Effect.succeed([]) });
 
-        expect(harnessesStarted(yield* rig.calls())).toEqual(["claude"]);
-        const launched = yield* launchOf("r1");
-        expect(launched.from).toBeUndefined();
-        expect(launched.why).toMatch(/^nothing has room; claude\/opus: session 100%/);
+        expect(harnessesStarted(yield* rig.calls())).toEqual([]);
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("usage-reset");
+        expect(yield* controlOf(PARKED, "r1")).toContain("2099-01-01T15:45:00Z");
       }),
     ));
 
@@ -6380,24 +6379,44 @@ export const register = (share: number) => {
       }).pipe(Effect.scoped),
     ));
 
-  test("when nothing has room the agent that ran out is kept, and the Run parks saying when usage resets", () =>
+  test("when nothing has room the agent that ran out is kept, and the Run parks in usage-reset saying when usage resets", () =>
     runEffect(
       Effect.gen(function* () {
+        let out = false;
         yield* rig.queueOutputs([null]);
-        yield* interrupted("r1", parked("r1"), {
-          ...claudeOut,
-          fallbacks: Effect.succeed([]),
-          collectMs: 2000,
-        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              until(
+                rig.calls().pipe(Effect.map((calls) => harnessesStarted(calls).includes("claude"))),
+              ).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    out = true;
+                  }),
+                ),
+              ),
+            );
+            yield* interrupted("r1", parked("r1"), {
+              readings: Effect.flatMap(
+                Effect.sync(() => out),
+                (exhausted) => (exhausted ? claudeOut.readings : Effect.succeed([])),
+              ),
+              fallbacks: Effect.succeed([]),
+              collectMs: 20 * 60_000,
+            });
+          }),
+        );
 
         const calls = yield* rig.calls();
         expect(closedPanes(calls)).toHaveLength(0);
         expect(harnessesStarted(calls)).toEqual(["claude"]);
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("usage-reset");
         expect(yield* read(`${dir}/agents/r1/agents.log`)).toMatch(
           /review: claude\/opus ran out \(session 100%, resets .+\); nothing has room; claude\/opus: session 100%, resets /,
         );
         const why = yield* controlOf(PARKED, "r1");
-        expect(why).toContain("nothing has room; claude/opus: session 100%, resets");
+        expect(why).toContain("2099-01-01T15:45:00Z");
       }),
     ));
 

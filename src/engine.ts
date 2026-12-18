@@ -6249,7 +6249,11 @@ export const hostLayer: (options: {
                   if ((yield* runRecords.control(PARKED, runId)) == null) {
                     return;
                   }
+                  const cause = parkCauseOf(yield* runRecords.control(PARK_CAUSE, runId));
                   yield* put(PARKED, null);
+                  if (cause === "usage-reset") {
+                    yield* put(USAGE, null);
+                  }
                   yield* store.announce;
                 })
               : Effect.gen(function* () {
@@ -10338,7 +10342,14 @@ const makeRegistry: (
   const parkedOf = (runId: string) =>
     Effect.map(runRecords.control(PARKED, runId), Option.fromNullishOr);
   const clearParked = (runId: string) =>
-    runRecords.setControl(PARKED, runId, null).pipe(Effect.andThen(store.announce));
+    Effect.gen(function* () {
+      const cause = parkCauseOf(yield* runRecords.control(PARK_CAUSE, runId));
+      yield* runRecords.setControl(PARKED, runId, null);
+      if (cause === "usage-reset") {
+        yield* runRecords.setControl(USAGE, runId, null);
+      }
+      yield* store.announce;
+    });
 
   const restoreParked = (runId: string, old: Option.Option<string>) =>
     Effect.gen(function* () {

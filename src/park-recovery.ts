@@ -15,7 +15,7 @@ import { PARK_CAUSES, healInFlight } from "./park-cause";
 import type { ParkCause } from "./park-cause";
 import type { Herdr } from "./herdr";
 import type { NotificationKind } from "./notify";
-import { HealOutput, healOn, healerFor } from "./heal";
+import { HealOutput, healOn, healerExhausted, healerFor } from "./heal";
 
 const encodeEventJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeHealOutput = Schema.decodeUnknownOption(HealOutput);
@@ -41,6 +41,7 @@ import { Artefacts } from "./artefacts";
 import { factsOfView } from "./runs";
 import { reportFields } from "./narrative-model";
 import type { ReportAddress } from "./narrative-model";
+import type { UsageReading } from "./usage-model";
 
 const RoundJson = Schema.fromJsonString(
   Schema.Struct({ at: Schema.String, failed: Schema.Boolean }),
@@ -105,6 +106,7 @@ export const recoverParks = <E, R>(opts: {
   readonly reconnects: Effect.Effect<number>;
   readonly panels: MrPanels;
   readonly targetBranch?: RegistryApi["targetBranch"];
+  readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly resume: (
     view: RunView,
     request: string,
@@ -214,12 +216,14 @@ export const recoverParks = <E, R>(opts: {
                 return;
               }
               checked = true;
-              const { cleared, note, error } = yield* recheckPark(
+              const { cleared, note, error, nextAt } = yield* recheckPark(
                 view,
                 opts.env.stateDir,
                 opts.herdr,
                 opts.targetBranch?.(view.runId, view.cwd),
                 conflicts,
+                undefined,
+                opts.readings,
               );
               failed ||= error;
               const line: Metric = {
@@ -235,10 +239,12 @@ export const recoverParks = <E, R>(opts: {
                 park: view.park.id,
               };
               wait.delay = Math.min(wait.delay * 2, base * 60);
-              wait.next = Math.max(
+              const regularNext = Math.max(
                 now + wait.delay,
                 (rateLimitedUntil(note) ?? 0) + RATE_LIMIT_MARGIN_MS,
               );
+              wait.next =
+                nextAt !== undefined && nextAt > now ? Math.min(regularNext, nextAt) : regularNext;
               yield* appendMetric(dir, line);
               if (!cleared) {
                 return;
@@ -354,6 +360,7 @@ export const healParks = <E, R, E2, R2>(opts: {
   readonly env: PluginEnv;
   readonly herdr: Herdr;
   readonly views: Effect.Effect<ReadonlyArray<RunView>, E, R>;
+  readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly start: (
     view: RunView,
     healer: string,
@@ -511,6 +518,16 @@ export const healParks = <E, R, E2, R2>(opts: {
         yield* noteFailures(recoveriesIn(all));
       }
       if (flying || claims.length === 0 || (yield* machineMemory(opts.env)).short) {
+        return;
+      }
+      if (
+        opts.readings !== undefined &&
+        (yield* healerExhausted(
+          opts.env.userDir,
+          yield* opts.readings,
+          yield* Clock.currentTimeMillis,
+        ))
+      ) {
         return;
       }
       // WARNING: read after the claims, so a park written by a claim is in what is read.
