@@ -2764,8 +2764,8 @@ An alert is seen everywhere at once: the banner above every Desktop page and the
 **Settings** (see [The control plane](#the-control-plane)), `collie board`'s alert strip, one
 OS notification per episode with the request sound (`connection-broken`, which you can turn
 off under **Notifications**), and a `decision` item in every live Herd's News, so native chat
-and the Flock chat tell you. Each names the Connection, the Machine, the cause and the fix. An
-alert about Slack is never posted to Slack.
+and the Flock chat tell you. Each names the Connection, the cause and the fix; Desktop's banner
+and OS notifications also name the Machine. An alert about Slack is never posted to Slack.
 
 There is nothing to dismiss. As soon as the Connection reads `ok` again — renewed, given a
 newer grant by a paired Machine, or logged in again by you — the banner, mark and strip go and

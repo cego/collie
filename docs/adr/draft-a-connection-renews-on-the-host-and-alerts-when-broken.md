@@ -82,9 +82,9 @@ older host's missing stream reads as no alerts.
   invalidate each other. A distributed lock needs a quorum a two-Machine Flock with a sleeping
   laptop cannot give; a deterministic leader plus a later fallback window and adoption from
   peers needs none.
-- **Last write wins by wall clock.** A Desktop reconnecting with its keyring's grant would
-  overwrite a newer renewal; ordering by sign-in time and generation does not depend on who
-  wrote last.
+- **Last write wins by wall clock.** A Desktop reconnecting with the grant in
+  `$XDG_CONFIG_HOME/collie-desktop/credentials` would overwrite a newer renewal; ordering by
+  sign-in time and generation does not depend on who wrote last.
 - **Alert on every non-`ok` reading.** First-run Machines without Helle, Linear or Slack would
   be red forever, and one Wi-Fi drop would page the human; alerts that cry wolf stop being read.
 - **Let each Run surface its own failure.** That is what hid `token_expired` in a status line;
@@ -97,7 +97,7 @@ older host's missing stream reads as no alerts.
 - A Machine keeps Slack and OAuth2 GitLab working with Desktop closed; a laptop that wakes takes
   the newer grant from a peer rather than racing it.
 - A broken login is seen within one sweep, or at the first call that meets it, on every front
-  door at once, with the Machine, cause and fix.
+  door at once, with the cause and fix (and the Machine in Desktop's banner and OS notifications).
 - A Machine that only has an old `slack-user.env` cannot renew until it is signed in again or
   given a grant by a peer.
 - A registry login stored in a credential store or helper is trusted, not checked; only inline

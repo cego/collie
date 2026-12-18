@@ -1519,8 +1519,9 @@ either a `grant` — `sessionId` minted at each interactive sign-in, `signedInAt
 `generation` (1 at sign-in, one more per renewal), `updatedAt`, and the client id, tokens,
 expiry, user, team and scopes — or a `signed_out` tombstone with `signedOutAt`.
 `compareSlackGrantRecords` is the one total order every host, peer and Desktop applies: the
-later of `signedInAt` and `signedOutAt` wins, a tie going to the sign-out; within one sign-in,
-`sessionId`, then `generation`, then `expiresAt`, then `updatedAt`. `src/slack-grant.ts`
+later of `signedInAt` and `signedOutAt` wins, a tie going to the sign-out; `sessionId` breaks
+ties between equal `signedInAt` across different sign-ins, and within one sign-in `generation`,
+then `expiresAt`, then `updatedAt`. `src/slack-grant.ts`
 keeps it in `$XDG_CONFIG_HOME/collie/slack-user-grant.json`, written atomically at `0600` and
 only when the record is newer than the one on disk; a grant rewrites `slack-user.env` in the
 same step so `collie doctor` and older readers see the current token, and a tombstone removes
@@ -1552,11 +1553,12 @@ within `GITLAB_OAUTH_RENEW_BEFORE_MS` (30 minutes) of glab's `oauth2_expiry_date
 clears the 30-second probe cache.
 
 Desktop (`desktop/src/bun/slack-user.ts`) keeps the interactive PKCE sign-in and sign-out,
-which mint a new `sessionId` or a tombstone and hand it to each host with
-`giveSlackGrantToHost`: it reads the host's record and sends its own only when newer, falling
-back to the old `slack-user.env` give on a host without the RPC. It has no renewal timer.
-`adoptFromHosts` takes the newest record the connected hosts hold before it reads channels
-or gives a Machine what it lacks.
+which mint a new `sessionId` or a tombstone and hand it to each host through
+`giveSlackGrantToHost` (`desktop/src/bun/credentials.ts`, wired in `desktop/src/bun/index.ts`):
+it reads the host's record and sends its own only when newer, falling back to the old
+`slack-user.env` give on a host without the RPC. It has no renewal timer. `adoptFromHosts`
+takes the newest record the connected hosts hold before it reads channels or gives a Machine
+what it lacks.
 
 **The `docker` probe.** `probeDocker` (`src/connection-probes.ts`) reads
 `${DOCKER_CONFIG:-$HOME/.docker}/config.json` and nothing else: no socket, no network. No file,

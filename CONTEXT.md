@@ -407,7 +407,7 @@ setting, apart from this one.
 **News** — What Collie noticed and the conversation has not been told: the approved
 triggers only — terminal outcomes, halts, pending Choices, evidence gaps, repeated-failure
 obstacles, unresolved drift, a reply a Run posted disputing a reviewer's comment, one
-per comment, and each active **Connection** alert, with `decision` significance, keyed by its
+per comment, and each active **Connection alert**, with `decision` significance, keyed by its
 Connection and episode and superseded when the Connection reads `ok`. Written from the Run's own record, or the host's
 Connection health for an alert, with no model in the
 path, so an unchanged Herd costs nothing; deduplicated by causal key, bounded into one
