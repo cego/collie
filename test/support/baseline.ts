@@ -24029,6 +24029,8 @@ scenario(
           cleanedUp(),
           TUNE_REVIEWED,
           minor("the Run needs an approval"),
+          { findings: [{ severity: "minor", title: "the Run still needs an approval" }] },
+          { findings: [{ severity: "minor", title: "the Run still awaits approval" }] },
           minor("an approval is still needed"),
         ]);
         const status = yield* driven({ entry: shipped("tune-up"), runId, input: TUNED }, (run) =>
