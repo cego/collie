@@ -1872,16 +1872,20 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
     }
     const repo = `repos/${mrPath(ref)}`;
     const { names } = yield* listEnvironments(repo, cwd);
+    const tierNames = Arr.filter([...names], (name) => tierOf(name, false) !== null);
     const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
     const checked = new Set<string>();
     for (const tier of ["production", "staging"] as const) {
-      for (const name of names) {
+      for (const name of tierNames) {
         if (tierOf(name, false) !== tier) {
           continue;
         }
-        checked.add(name);
         const found = yield* latestSuccessfulFor(repo, name, cwd);
-        if (!found.ok || found.deployment === null) {
+        if (!found.ok) {
+          continue;
+        }
+        checked.add(name);
+        if (found.deployment === null) {
           continue;
         }
         live.set(name, { sha: found.deployment.sha, tier });
@@ -1926,7 +1930,10 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
           }
         }
       }
-      if (listed.value.length < PAGE) {
+      if (
+        listed.value.length < PAGE ||
+        (tierNames.length > 0 && Arr.every(tierNames, (env) => checked.has(env) || live.has(env)))
+      ) {
         break;
       }
     }
@@ -2006,18 +2013,16 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
     if (complete && names.size === 0) {
       return "none";
     }
-    const named = Arr.some([...names], (name) => tierOf(name, false) === "production");
+    const productionNames = Arr.filter([...names], (name) => tierOf(name, false) === "production");
+    const named = productionNames.length > 0;
     let sawProduction = false;
     const checked = new Set<string>();
-    for (const name of names) {
-      if (tierOf(name, false) !== "production") {
-        continue;
-      }
-      checked.add(name);
+    for (const name of productionNames) {
       const found = yield* latestSuccessfulFor(repo, name, cwd);
       if (!found.ok) {
         continue;
       }
+      checked.add(name);
       if (found.sawProduction) {
         sawProduction = true;
       }
@@ -2028,7 +2033,11 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
         return "carries";
       }
     }
-    if (!complete || names.size === 0 || Arr.some([...names], (name) => !checked.has(name))) {
+    if (
+      !complete ||
+      productionNames.length === 0 ||
+      Arr.some(productionNames, (name) => !checked.has(name))
+    ) {
       const live = new Set<string>();
       for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
         const listed = yield* rest(
@@ -2067,7 +2076,8 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
         }
         if (
           listed.value.length < PAGE ||
-          (names.size > 0 && Arr.every([...names], (env) => checked.has(env) || live.has(env)))
+          (productionNames.length > 0 &&
+            Arr.every(productionNames, (env) => checked.has(env) || live.has(env)))
         ) {
           break;
         }
