@@ -602,7 +602,6 @@ export const RUN_AGENT_ALLOWED_ACTIONS: ReadonlySet<ActionKind> = new Set([
   "set_finding",
   "navigate",
   "clear_override",
-  "create_task",
   "task_edit_spec",
   "task_start",
   "task_adopt_plan",

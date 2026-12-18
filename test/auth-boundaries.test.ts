@@ -137,6 +137,57 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
     (world) =>
       Effect.gen(function* () {
         const client = yield* connect(world.state);
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(`${world.home}/outputs.json`, '[{"verdict":"done"}]');
+        yield* fs.makeDirectory(`${world.project}/.collie/workflows`, { recursive: true });
+        yield* fs.writeFileString(
+          `${world.project}/.collie/workflows/locked-asks-agent.workflow.ts`,
+          `import { agentWork, ask, defineWorkflow } from "collie";
+import { Effect, Schema } from "effect";
+const Built = Schema.Struct({ verdict: Schema.String });
+export default defineWorkflow({
+  id: "locked-asks-agent",
+  title: "Agent then shipping asks",
+  input: Schema.Struct({ work: Schema.String }),
+  hints: { work: "goal" },
+  output: Schema.String,
+  followUps: [{ id: "ship-it", title: "Ship it", workflow: "ships-on-start", when: "always" }],
+  run: ({ input }) =>
+    Effect.gen(function* () {
+      yield* agentWork({
+        operation: "build",
+        role: "implementer",
+        instructions: "Build {{work}}.",
+        input: { work: input.work },
+        output: Built,
+      });
+      const marked = yield* ask({
+        name: "marked",
+        prompt: "Which way?",
+        options: [
+          { id: "Release", shipping: "merge", recommended: true },
+          { id: "Shared", humansSay: "release" },
+          "Plain",
+        ],
+      });
+      const go = yield* ask({
+        name: "go",
+        prompt: "Merge it?",
+        shipping: { action: "merge", head: "abc123" },
+        options: [{ id: "Merge", recommended: true }, "Wait"],
+      });
+      const say = yield* ask({
+        name: "say",
+        prompt: "Yours to say?",
+        humansSay: "stage",
+        options: [{ id: "Yes", recommended: true }, "No"],
+      });
+      const words = yield* ask({ name: "words", prompt: "In your words?", humansSay: "release" });
+      return [marked, go, say, words].join(",");
+    }),
+});
+`,
+        );
         const human = yield* doorAs(world, { frontDoor: "desktop" });
         const project =
           (yield* actAs(human, { kind: "project_create", name: "Payments" }, "p-1"))?.project ?? "";
@@ -146,19 +197,27 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
             { kind: "create_task", instruction: "Ship payments fix", project },
             "t-1",
           ))?.task ?? "";
-        const caller = yield* registerRunAgent(world, human, task, "caller-run");
         const run = (yield* human.start({
           project: world.project,
-          id: "locked-asks",
+          id: "locked-asks-agent",
           request: "start-1",
           input: { work: "refunds" },
           task,
         })).runId;
 
-        const nonHumanCli = yield* doorAs(world, { frontDoor: "cli" });
+        const entry = yield* until(
+          () =>
+            registeredAt(world.state).pipe(
+              Effect.map((entries) =>
+                Option.getOrUndefined(Arr.findFirst(entries, (one) => one.runId === run)),
+              ),
+            ),
+          (found) => found !== undefined,
+        );
+
         const runAgent = yield* doorAs(world, {
           frontDoor: "agent",
-          from: { run: caller.runId, agent: caller.agent },
+          from: { run, agent: entry!.agent },
         });
 
         const asking = (name: string) =>
@@ -170,7 +229,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         yield* asking("marked");
         const markedAct = yield* actAs(
-          nonHumanCli,
+          runAgent,
           { kind: "answer", run, choiceId: "marked", answer: "Release" },
           "ra-1",
         );
@@ -178,7 +237,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
         expect(markedAct?.note).toContain("ships (merge)");
 
         const markedSay = yield* actAs(
-          nonHumanCli,
+          runAgent,
           { kind: "answer", run, choiceId: "marked", answer: "Shared" },
           "ra-2",
         );
@@ -187,7 +246,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         expect(
           (yield* actAs(
-            nonHumanCli,
+            runAgent,
             { kind: "answer", run, choiceId: "marked", answer: "Plain" },
             "ra-3",
           ))?.state,
@@ -195,7 +254,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         yield* asking("go");
         const goAct = yield* actAs(
-          nonHumanCli,
+          runAgent,
           { kind: "answer", run, choiceId: "go", answer: "Merge" },
           "ra-4",
         );
@@ -203,7 +262,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
         expect(goAct?.note).toContain("Go to merge");
 
         const goDoor = yield* refusal(
-          nonHumanCli.answer({ runId: run, decision: "go", value: "Merge", request: "ra-5" }),
+          runAgent.answer({ runId: run, decision: "go", value: "Merge", request: "ra-5" }),
         );
         expect(goDoor).toContain("Go to merge");
 
@@ -211,7 +270,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         yield* asking("say");
         const sayAct = yield* actAs(
-          nonHumanCli,
+          runAgent,
           { kind: "answer", run, choiceId: "say", answer: "Yes" },
           "ra-6",
         );
@@ -220,7 +279,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
 
         yield* asking("words");
         const wordsAct = yield* actAs(
-          nonHumanCli,
+          runAgent,
           { kind: "answer", run, choiceId: "words", answer: "Ship now" },
           "ra-7",
         );
@@ -233,7 +292,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
         );
 
         const offerAct = yield* actAs(
-          nonHumanCli,
+          runAgent,
           { kind: "take_offer", run, offer: "ship-it" },
           "ra-8",
         );
@@ -241,7 +300,7 @@ test("universal shipLock refuses a non-Manager Run agent on shipping answers, sh
         expect(offerAct?.note).toContain("ship with no further Go");
 
         const offerDoor = yield* refusal(
-          nonHumanCli.invoke({ runId: run, offer: "ship-it", input: {}, request: "ra-9" }),
+          runAgent.invoke({ runId: run, offer: "ship-it", input: {}, request: "ra-9" }),
         );
         expect(offerDoor).toContain("ship with no further Go");
 
@@ -612,6 +671,9 @@ test("non-Manager Run agents are refused admin/manager/project/schedule/verifica
           { kind: "task_post", task: otherTask, text: "spoofed post" },
           { kind: "task_edit_spec", task: otherTask, text: "hijacked spec", base_revision: 0 },
           { kind: "task_adopt_plan", task: otherTask, run: otherRun },
+          { kind: "task_start", task: otherTask, revision: 1, workspace: world.project },
+          { kind: "create_task", instruction: "Rogue project task", project },
+          { kind: "create_task", instruction: "Rogue unfiled task" },
         ];
         for (const [index, action] of crossScopeDenied.entries()) {
           expect(yield* refusedThroughActOrPropose(runAgent, action, `ra-cross-${index}`)).toBe(

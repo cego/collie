@@ -388,8 +388,23 @@ export const register = (share: number) => {
           name: "Payments",
           repository: "github.com/cego/payments",
         });
-        const taken = yield* acted(
+        const refusedIntake = yield* acted(
           agent,
+          {
+            kind: "issue_intake",
+            issue: "github.com/cego/payments#3",
+            project: payments,
+          },
+          "agent-intake-refused",
+        );
+        expect(refusedIntake?.state).toBe("skipped");
+        const installation = (yield* hostInstallation(host.dir())) ?? "";
+        const manager = yield* declared(host, {
+          frontDoor: "agent",
+          project: { installation, id: payments },
+        });
+        const taken = yield* acted(
+          manager,
           {
             kind: "issue_intake",
             issue: "github.com/cego/payments#3",
@@ -1597,8 +1612,8 @@ export const register = (share: number) => {
         yield* (yield* operatorOf(host)).confirm({ proposal, hash, request: "move-1" });
         const agent = yield* declared(host, { frontDoor: "agent", from: { agent: "build-1" } });
         expect(yield* movedBack(agent, "PAY-1", "agent-back")).toMatchObject({
-          state: "failed",
-          note: expect.stringContaining("only the human"),
+          state: "skipped",
+          note: expect.stringContaining("cannot carry out linear_move_back"),
         });
         expect(moves()).toHaveLength(1);
 

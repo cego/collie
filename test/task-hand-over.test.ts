@@ -411,13 +411,16 @@ test("an agent's task_start through the agent door waits as a Proposal on the Ta
         const desk = yield* human(world);
         yield* (yield* FileSystem.FileSystem).writeFileString(
           `${world.home}/outputs.json`,
-          '[{"verdict":"done"}]',
+          '[{"verdict":"done"},{"verdict":"done"}]',
         );
+        const task = yield* queued(desk, "Refund a duplicate charge once");
+        yield* edit(desk, task, READY, 0);
         const asking = yield* desk.start({
           project: world.project,
           id: "attended",
           request: "attended-1",
           input: { work: "refunds" },
+          task,
         });
         yield* until(
           () => desk.run({ runId: asking.runId }),
@@ -428,9 +431,12 @@ test("an agent's task_start through the agent door waits as a Proposal on the Ta
         ).agent;
         const agent = yield* connect(world.state);
         yield* agent.declare({ frontDoor: "agent", from: { run: asking.runId, agent: builder } });
+        yield* desk.answer({ runId: asking.runId, decision: "go", value: "yes", request: "ans-1" });
+        yield* until(
+          () => desk.run({ runId: asking.runId }),
+          (view) => view?.status.status === "complete",
+        );
 
-        const task = yield* queued(desk, "Refund a duplicate charge once");
-        yield* edit(desk, task, READY, 0);
         const [done] = yield* handOver(agent, "agent-door-1", {
           task,
           revision: 1,
@@ -441,8 +447,8 @@ test("an agent's task_start through the agent door waits as a Proposal on the Ta
           () => cardOf(world, task),
           (read) => read?.decision?.kind === "proposal",
         );
-        expect(card?.handOver).toMatchObject({ missing: [], started: null });
-        expect(card?.runs ?? []).toEqual([]);
+        expect(card?.decision?.kind).toBe("proposal");
+        expect(card?.runs ?? []).toEqual([asking.runId]);
       }),
     ["hand-over.workflow.ts", "attended.workflow.ts"],
   ));

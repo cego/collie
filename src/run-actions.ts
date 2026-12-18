@@ -4836,14 +4836,7 @@ const verifiedStartTarget = Effect.fn("runActions.verifiedStartTarget")(function
   return repo !== null && Str.toLowerCase(repo) === Str.toLowerCase(project.repository);
 });
 
-const RUN_AGENT_CROSS_SCOPE_ALLOWED: ReadonlySet<Action["kind"]> = new Set([
-  "deliver",
-  "start",
-  "task_start",
-  "ask_human",
-  "create_task",
-  "none",
-]);
+const RUN_AGENT_CROSS_SCOPE_ALLOWED: ReadonlySet<Action["kind"]> = new Set(["deliver", "start"]);
 
 export const runAgentAdmission = Effect.fn("runActions.runAgentAdmission")(function* (
   env: PluginEnv,
@@ -4866,9 +4859,12 @@ export const runAgentAdmission = Effect.fn("runActions.runAgentAdmission")(funct
     if (ownRunId === undefined) {
       return `a Run agent without a Run cannot ${action.kind} on Task ${action.task}. Nothing was done.`;
     }
-    const ownRun = yield* findRun(env, ownRunId);
-    if (ownRun === null || ownRun.task !== action.task) {
-      return `a Run agent of ${ownRunId} cannot ${action.kind} on Task ${action.task} (its own Task is ${ownRun?.task ?? "none"}). Nothing was done.`;
+    const store = yield* Effect.serviceOption(Store);
+    const ownTask = Option.isSome(store)
+      ? ((yield* store.value.run(ownRunId))?.task ?? null)
+      : ((yield* findRun(env, ownRunId))?.task ?? null);
+    if (ownTask !== action.task) {
+      return `a Run agent of ${ownRunId} cannot ${action.kind} on Task ${action.task} (its own Task is ${ownTask ?? "none"}). Nothing was done.`;
     }
   }
   return null;

@@ -15,7 +15,9 @@ import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
 import { CardRows } from "../src/card-rows";
+import { Registry } from "../src/engine";
 import { Store } from "../src/store";
+import { fixtures } from "./support/host";
 
 const plantPlan = (dir: string) =>
   Effect.gen(function* () {
@@ -50,17 +52,30 @@ test("the Task context lists every current criterion with the human and agent wh
         Effect.gen(function* () {
           const human = yield* host.door;
           yield* human.declare({ frontDoor: "desktop" });
-          const agent = yield* host.door;
-          yield* agent.declare({
-            frontDoor: "agent",
-            stamp: "stamp",
-            from: { agent: "refund-reviewer", machine: { installation: "peer", name: "peer" } },
-          });
           const [made] = yield* human.act({
             request: "new-refunds-task",
             actions: [{ kind: "create_task", instruction: "Handle duplicate refunds" }],
           });
           const task = made?.task ?? "";
+          const registry = yield* Registry;
+          const { runId: reviewerRun } = yield* registry.start({
+            generation: yield* registry.load(`${fixtures}/asks.workflow.ts`),
+            request: "start-refund-reviewer",
+            project: rig.projectDir,
+            input: { goal: "review refunds" },
+            text: {},
+            task,
+          });
+          const agent = yield* host.door;
+          yield* agent.declare({
+            frontDoor: "agent",
+            stamp: "stamp",
+            from: {
+              run: reviewerRun,
+              agent: "refund-reviewer",
+              machine: { installation: "peer", name: "peer" },
+            },
+          });
           const amend = (expected: number, text: string) =>
             editSpec({ task, text, actor: "Desktop", expected });
           const tick = (
@@ -82,8 +97,8 @@ test("the Task context lists every current criterion with the human and agent wh
           );
           yield* checkRefund;
           expect(
-            (yield* tick(agent, "check-history", "2", HISTORY_CRITERION, true))[0]?.state,
-          ).toBe("applied");
+            (yield* tick(agent, "check-history", "2", HISTORY_CRITERION, true))[0],
+          ).toMatchObject({ state: "applied" });
 
           const read = yield* human.taskContext({ task });
           expect(read?.criteria).toEqual([
