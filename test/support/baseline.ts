@@ -3022,6 +3022,12 @@ for (const name of ["gitlab", "github"] as const) {
           const stillLeaking = {
             ...leakingInitial,
             public_summary: "Still mentions collie verify in the note.",
+            findings: [
+              {
+                ...leakingInitial.findings[0],
+                id: `${runId}-F1`,
+              },
+            ],
           };
           const cleanRewrite = {
             ...SYNTHESIS,
@@ -3165,7 +3171,16 @@ for (const name of ["gitlab", "github"] as const) {
               },
             ],
           };
-          yield* rig.queueOutputs([leaking, leaking, leaking]);
+          const leakingRewrite = {
+            ...leaking,
+            findings: [
+              {
+                ...leaking.findings[0],
+                id: `${runId}-F1`,
+              },
+            ],
+          };
+          yield* rig.queueOutputs([leaking, leakingRewrite, leakingRewrite]);
           const rows = yield* driven(
             { entry: shipped("review"), runId, input: { target }, host: reachHostPost },
             (run) =>
@@ -3193,6 +3208,184 @@ for (const name of ["gitlab", "github"] as const) {
               ?.prompt ?? "";
           expect(prompt).toContain("collie verify");
           expect(Rec.values((yield* forge.model()).notes ?? {}).flat()).toEqual([]);
+          expect(yield* findingsIn(runDir(dir, runId))).toMatchObject([
+            {
+              id: `${runId}-F1`,
+              status: "open",
+              severity: "major",
+              head: REVIEW_HEAD,
+              title: "Check collie verify output",
+            },
+          ]);
+        }),
+      ),
+  );
+
+  scenario(
+    "review public text: reword rejects ledger changes and preserves original finding metadata",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge } = yield* reviewForge();
+          const runId = "run-0036fe38";
+          const leakingInitial = {
+            ...SYNTHESIS,
+            public_summary: "This Run found an issue; run collie verify.",
+            findings: [
+              {
+                severity: "major",
+                title: "Missing null check in run-0036fe38",
+                file: "src/a.ts",
+                detail: "Run collie verify before merging.",
+              },
+            ],
+          };
+          const loweredSeverity = {
+            ...SYNTHESIS,
+            public_summary: "One minor issue to check.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                status: "open",
+                severity: "minor",
+                title: "Guard against null input",
+                file: "src/a.ts",
+                detail: "Add a null check before dereferencing.",
+              },
+            ],
+          };
+          const validRewrite = {
+            ...SYNTHESIS,
+            public_summary: "One null-check issue needs attention before merging.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                status: "open",
+                severity: "major",
+                title: "Guard against null input in the error handler",
+                file: "src/a.ts",
+                detail: "Add a null check before dereferencing the response body.",
+              },
+            ],
+          };
+          yield* rig.queueOutputs([leakingInitial, loweredSeverity, validRewrite]);
+          const status = yield* driven(
+            { entry: shipped("review"), runId, input: { target }, host: reachHostPost },
+            (run) =>
+              Effect.gen(function* () {
+                yield* until(
+                  () => run.asked,
+                  (rows) => Arr.some(rows, (row) => row.decision === "post-1"),
+                );
+                yield* run.answer("post-1", "Post");
+                return yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+
+          expect(status.status).toBe("complete");
+          expect(yield* wasAsked(runId, "post-reword-1-1-1")).toBe(true);
+          expect(yield* wasAsked(runId, "post-reword-1-1-2")).toBe(true);
+          const secondPrompt = yield* asked(runId, "post-reword-1-1-2");
+          expect(secondPrompt).toContain("Previous rewrite rejected");
+          expect(secondPrompt).toContain("severity");
+          const notes = Rec.values((yield* forge.model()).notes ?? {}).flat();
+          expect(notes).toHaveLength(1);
+          expect(notes[0]).toContain("Guard against null input in the error handler");
+          expect(yield* findingsIn(runDir(dir, runId))).toMatchObject([
+            {
+              id: `${runId}-F1`,
+              status: "open",
+              severity: "major",
+              head: REVIEW_HEAD,
+              title: "Guard against null input in the error handler",
+            },
+          ]);
+        }),
+      ),
+  );
+
+  scenario(
+    "review public text: reword step enforces PublicSynthesisSchema on non-Collie merge requests",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge } = yield* reviewForge();
+          const runId = "run-0036fe39";
+          let checks = 0;
+          const nonCollieOnReword: HostOverride = Layer.effect(Host)(
+            Effect.map(Host, (host) =>
+              Host.of({
+                ...host,
+                isOwnRepository: () =>
+                  Effect.sync(() => {
+                    checks += 1;
+                    return checks === 1;
+                  }),
+              }),
+            ),
+          );
+          const leakingInitial = {
+            ...SYNTHESIS,
+            public_summary: "This Run found an issue; run collie verify.",
+            findings: [
+              {
+                severity: "major",
+                title: "Missing null check in run-0036fe39",
+                file: "src/a.ts",
+                detail: "Run collie verify before merging.",
+              },
+            ],
+          };
+          const stillLeaking = {
+            ...SYNTHESIS,
+            public_summary: "Still mentions collie verify in the note.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                status: "open",
+                severity: "major",
+                title: "Missing null check in run-0036fe39",
+                file: "src/a.ts",
+                detail: "Run collie verify before merging.",
+              },
+            ],
+          };
+          const cleanRewrite = {
+            ...SYNTHESIS,
+            public_summary: "One null-check issue needs attention before merging.",
+            findings: [
+              {
+                id: `${runId}-F1`,
+                status: "open",
+                severity: "major",
+                title: "Guard against null input in the error handler",
+                file: "src/a.ts",
+                detail: "Add a null check before dereferencing the response body.",
+              },
+            ],
+          };
+          yield* rig.queueOutputs([leakingInitial, stillLeaking, cleanRewrite]);
+          const status = yield* driven(
+            { entry: shipped("review"), runId, input: { target }, host: nonCollieOnReword },
+            (run) =>
+              Effect.gen(function* () {
+                yield* until(
+                  () => run.asked,
+                  (rows) => Arr.some(rows, (row) => row.decision === "post-1"),
+                );
+                yield* run.answer("post-1", "Post");
+                return yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+
+          expect(status.status).toBe("complete");
+          expect(yield* wasAsked(runId, "post-reword-1-1-1")).toBe(true);
+          expect(yield* wasAsked(runId, "post-reword-1-1-2")).toBe(false);
+          const notes = Rec.values((yield* forge.model()).notes ?? {}).flat();
+          expect(notes).toHaveLength(1);
+          expect(notes[0]).toContain("Guard against null input in the error handler");
         }),
       ),
   );

@@ -58,14 +58,54 @@ export const withPublicReword = <T, R extends PublicPublishResult, E1, Env1, E2,
   readonly render: (value: T) => string;
   readonly publish: (rendered: string, attempt: number) => Effect.Effect<R, E1, Env1>;
   readonly reword: (context: PublicRewordContext<T>) => Effect.Effect<T, E2, Env2>;
+  readonly validate?: (
+    candidate: T,
+    initial: T,
+  ) => { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string };
   readonly empty?: (value: T) => NoInfer<R>;
   readonly maxAttempts?: number;
 }) =>
   Effect.gen(function* () {
     const limit = options.maxAttempts ?? MAX_PUBLIC_REWORD_ATTEMPTS;
     let value = options.initial;
-    for (let attempt = 0; ; attempt += 1) {
-      const rendered = options.render(value);
+    let rendered = options.render(value);
+    if (rendered === "" && options.empty !== undefined) {
+      return {
+        value,
+        result: options.empty(value),
+        attempts: 0,
+        exhausted: false,
+      } satisfies PublicRewordOutcome<T, R>;
+    }
+    let result = yield* options.publish(rendered, 0);
+    if (result.ok || result.publicTextRefused !== true) {
+      return {
+        value,
+        result,
+        attempts: 0,
+        exhausted: false,
+      } satisfies PublicRewordOutcome<T, R>;
+    }
+    let refusal = result.message;
+    for (let attempt = 1; attempt <= limit; attempt += 1) {
+      const candidate = yield* options.reword({
+        attempt,
+        maxAttempts: limit,
+        value,
+        rendered,
+        refusal,
+      });
+      if (options.validate !== undefined) {
+        const checked = options.validate(candidate, options.initial);
+        if (!checked.ok) {
+          refusal = `${result.message}\nPrevious rewrite rejected: ${checked.reason}`;
+          continue;
+        }
+        value = checked.value;
+      } else {
+        value = candidate;
+      }
+      rendered = options.render(value);
       if (rendered === "" && options.empty !== undefined) {
         return {
           value,
@@ -74,29 +114,21 @@ export const withPublicReword = <T, R extends PublicPublishResult, E1, Env1, E2,
           exhausted: false,
         } satisfies PublicRewordOutcome<T, R>;
       }
-      const result = yield* options.publish(rendered, attempt);
+      result = yield* options.publish(rendered, attempt);
       if (result.ok || result.publicTextRefused !== true) {
         return {
-          value,
+          value: result.ok ? value : options.initial,
           result,
           attempts: attempt,
           exhausted: false,
         } satisfies PublicRewordOutcome<T, R>;
       }
-      if (attempt >= limit) {
-        return {
-          value,
-          result,
-          attempts: attempt,
-          exhausted: true,
-        } satisfies PublicRewordOutcome<T, R>;
-      }
-      value = yield* options.reword({
-        attempt: attempt + 1,
-        maxAttempts: limit,
-        value,
-        rendered,
-        refusal: result.message,
-      });
+      refusal = result.message;
     }
+    return {
+      value: options.initial,
+      result,
+      attempts: limit,
+      exhausted: true,
+    } satisfies PublicRewordOutcome<T, R>;
   });

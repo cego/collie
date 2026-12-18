@@ -8,6 +8,7 @@ import {
   Host,
   REVIEW_FILE,
   Run,
+  PublicSynthesisSchema,
   SynthesisSchema,
   WorkflowError,
   MrRead,
@@ -132,6 +133,91 @@ const refusalOf = (posted: {
     return "superseded" satisfies PostRefusal;
   }
   return "transient" satisfies PostRefusal;
+};
+
+const mergeRewordedReview = (original: SynthesisReport, rewritten: SynthesisReport) => {
+  if (rewritten.findings.length !== original.findings.length) {
+    return {
+      ok: false as const,
+      reason: `reworded review changed finding count from ${original.findings.length} to ${rewritten.findings.length}; preserve every finding`,
+    };
+  }
+  const byId = new Map<string, Finding>();
+  for (const one of rewritten.findings) {
+    if (one.id === undefined) {
+      continue;
+    }
+    if (byId.has(one.id)) {
+      return {
+        ok: false as const,
+        reason: `reworded review duplicated finding id ${one.id}`,
+      };
+    }
+    byId.set(one.id, one);
+  }
+  const mergedFindings: Array<Finding> = [];
+  for (const [index, orig] of original.findings.entries()) {
+    const next = orig.id !== undefined ? byId.get(orig.id) : rewritten.findings[index];
+    if (next === undefined || (orig.id === undefined && next.id !== undefined)) {
+      return {
+        ok: false as const,
+        reason:
+          orig.id !== undefined
+            ? `reworded review omitted finding ${orig.id}; preserve every finding id`
+            : "reworded review changed finding identities",
+      };
+    }
+    const origStatus = orig.status ?? "open";
+    const nextStatus = next.status ?? "open";
+    if (nextStatus !== origStatus) {
+      return {
+        ok: false as const,
+        reason: `reworded review changed finding ${orig.id ?? orig.title} status from ${origStatus} to ${nextStatus}`,
+      };
+    }
+    if (Str.toLowerCase(Str.trim(next.severity)) !== Str.toLowerCase(Str.trim(orig.severity))) {
+      return {
+        ok: false as const,
+        reason: `reworded review changed finding ${orig.id ?? orig.title} severity from ${orig.severity} to ${next.severity}`,
+      };
+    }
+    const { detail: _d, rebuttal: _rb, reason: _rs, internal: _in, ...kept } = orig;
+    const merged: Finding = {
+      ...kept,
+      title: next.title,
+    };
+    if (next.detail !== undefined) {
+      merged.detail = next.detail;
+    }
+    if (next.rebuttal !== undefined) {
+      merged.rebuttal = next.rebuttal;
+    }
+    if (next.reason !== undefined) {
+      merged.reason = next.reason;
+    }
+    if (next.internal !== undefined) {
+      merged.internal = next.internal;
+    }
+    mergedFindings.push(merged);
+  }
+  const { public_summary: _ps, ...keptReport } = original;
+  const mergedReport: SynthesisReport =
+    rewritten.public_summary === undefined
+      ? {
+          ...keptReport,
+          summary: rewritten.summary,
+          findings: mergedFindings,
+        }
+      : {
+          ...keptReport,
+          summary: rewritten.summary,
+          public_summary: rewritten.public_summary,
+          findings: mergedFindings,
+        };
+  return {
+    ok: true as const,
+    value: mergedReport,
+  };
 };
 
 export const IMPROVE_ACTION: ActionProvider = {
@@ -456,32 +542,43 @@ export const runReview = (requested: ReviewRequest) =>
       readonly attempt: number;
       readonly maxAttempts: number;
     }) =>
-      rewordStep(
-        agentWork({
-          operation: options.operation,
-          role: "reviewer",
-          closesWhenAccepted: true,
-          instructions: PUBLIC_REWORD_TEMPLATE,
-          input: {
-            attempt: String(options.attempt),
-            max_attempts: String(options.maxAttempts),
-            refusal: options.refusal,
-            offending: options.rendered,
-            guidance: Arr.join(
-              [
-                "Preserve every finding's `id`, `status`, `head`, and `note` fields unchanged.",
-                "Rewrite only human-facing prose (`public_summary`, `summary`, `title`, `detail`, `rebuttal`, `reason`), or mark purely Collie-process findings `internal: true`.",
-                "",
-                "Current review JSON:",
-                Result.getOrThrow(Schema.encodeResult(ReviewJson)(options.review)),
-              ],
-              "\n",
-            ),
-          },
-          output: SynthesisSchema,
-        }),
-        { round: options.attempt },
-      );
+      Effect.gen(function* () {
+        const ownRepo =
+          kind === "mr"
+            ? yield* Activity.make({
+                name: `${options.operation}.own-repo`,
+                success: Schema.Boolean,
+                execute: host.isOwnRepository({ target: asked.target, cwd: place.cwd }),
+              })
+            : false;
+        const output = kind === "mr" && !ownRepo ? PublicSynthesisSchema : SynthesisSchema;
+        return yield* rewordStep(
+          agentWork({
+            operation: options.operation,
+            role: "reviewer",
+            closesWhenAccepted: true,
+            instructions: PUBLIC_REWORD_TEMPLATE,
+            input: {
+              attempt: String(options.attempt),
+              max_attempts: String(options.maxAttempts),
+              refusal: options.refusal,
+              offending: options.rendered,
+              guidance: Arr.join(
+                [
+                  "Preserve every finding's `id`, `status`, `severity`, `head`, and `note` fields unchanged.",
+                  "Rewrite only human-facing prose (`public_summary`, `summary`, `title`, `detail`, `rebuttal`, `reason`), or mark purely Collie-process findings `internal: true`.",
+                  "",
+                  "Current review JSON:",
+                  Result.getOrThrow(Schema.encodeResult(ReviewJson)(options.review)),
+                ],
+                "\n",
+              ),
+            },
+            output,
+          }),
+          { round: options.attempt },
+        );
+      });
     let followRefused = "";
     let followRefusal: PostRefusal | null = null;
     const postedAt = (review: SynthesisReport, round: number) =>
@@ -528,6 +625,7 @@ export const runReview = (requested: ReviewRequest) =>
               attempt,
               maxAttempts,
             }),
+          validate: (candidate, initial) => mergeRewordedReview(initial, candidate),
         });
         const answer = outcome.result;
         yield* fact(`follow-posted-${round}`, answer.message);
@@ -536,7 +634,7 @@ export const runReview = (requested: ReviewRequest) =>
             ? `Review ${round} was not posted after ${outcome.attempts} automatic reword attempts: ${answer.message}`
             : `Review ${round} was not posted: ${answer.message}`;
           followRefusal = outcome.exhausted ? "public_text" : refusalOf(answer);
-          return outcome.value;
+          return review;
         }
         const signature = answer.signature;
         if (signature === undefined) {
@@ -1141,21 +1239,24 @@ export const runReview = (requested: ReviewRequest) =>
                     attempt,
                     maxAttempts,
                   }),
+                validate: (candidate, initial) => mergeRewordedReview(initial, candidate),
               });
-        synthesis = outcome.value;
         const posted = outcome.result;
-        if (posted.ok && "signature" in posted && posted.signature !== undefined) {
-          const signature = posted.signature;
-          synthesis = {
-            ...synthesis,
-            findings: Arr.map(synthesis.findings, (one) => ({
-              ...one,
-              note: one.note || signature,
-            })),
-          };
-          yield* leaveReview(place.dir, persistedOf(synthesis));
-        } else if (posted.ok && outcome.attempts > 0) {
-          yield* leaveReview(place.dir, persistedOf(synthesis));
+        if (posted.ok) {
+          synthesis = outcome.value;
+          if ("signature" in posted && posted.signature !== undefined) {
+            const signature = posted.signature;
+            synthesis = {
+              ...synthesis,
+              findings: Arr.map(synthesis.findings, (one) => ({
+                ...one,
+                note: one.note || signature,
+              })),
+            };
+            yield* leaveReview(place.dir, persistedOf(synthesis));
+          } else if (outcome.attempts > 0) {
+            yield* leaveReview(place.dir, persistedOf(synthesis));
+          }
         }
         yield* host.record(run.id, posted.message);
         if (posted.ok) {
