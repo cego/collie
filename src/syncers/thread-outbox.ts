@@ -1,16 +1,28 @@
-import { Duration, Effect, Option, Queue, Stream } from "effect";
+import { Duration, Effect, Option, Queue, Schedule, Stream } from "effect";
 import { syncer } from "../costs";
 
-export const outboxBackoffMs = (
+export const outboxBackoffSchedule = (base: Duration.Duration, max: Duration.Duration) =>
+  Schedule.exponential(base).pipe(
+    Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, max))),
+  );
+
+export const outboxBackoffDelay = (
   attempts: number,
   base: Duration.Duration,
   max: Duration.Duration,
-) => {
-  const baseMs = Math.max(1, Duration.toMillis(base));
-  const maxMs = Math.max(baseMs, Duration.toMillis(max));
-  const shift = Math.min(Math.max(0, attempts - 1), 20);
-  return Math.min(baseMs * 2 ** shift, maxMs);
-};
+) =>
+  Effect.gen(function* () {
+    const step = yield* Schedule.toStep(outboxBackoffSchedule(base, max));
+    const capped = Math.min(Math.max(1, attempts), 20);
+    let delay = Duration.min(base, max);
+    for (let i = 0; i < capped; i += 1) {
+      const [, nextDelay] = yield* step(0, undefined).pipe(
+        Effect.orElseSucceed(() => [max, max] as const),
+      );
+      delay = nextDelay;
+    }
+    return delay;
+  });
 
 export const waitForOutboxTrigger = <A>(triggers: Queue.Dequeue<A>, nextDueMs: number | null) =>
   nextDueMs === null

@@ -7,6 +7,7 @@ import { Artefact } from "./artefact-model";
 import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
 import * as Predicate from "effect/Predicate";
 import type { ExecutionResult } from "./executors";
 import { branchMovement } from "./recovery";
@@ -680,6 +681,18 @@ export const ProfileRpc = Rpc.make("profile", {
   error: HostRefused,
 });
 
+const ThreadWakeSender = Schema.Struct({
+  origin: Schema.Literals(["cli", "agent", "desktop", "chat", "host"]),
+  run: Schema.NullOr(Schema.String),
+  agent: Schema.NullOr(Schema.String),
+  machine: Schema.optionalKey(
+    Schema.Struct({
+      installation: Schema.String,
+      name: Schema.String,
+    }),
+  ),
+});
+
 export const HostRpcs = RpcGroup.make(
   IdentityRpc,
   Rpc.make("linkNotice", {
@@ -694,6 +707,7 @@ export const HostRpcs = RpcGroup.make(
       agent: Schema.NullOr(Schema.String),
       text: Schema.String,
       request: Schema.String,
+      sender: Schema.optionalKey(ThreadWakeSender),
     },
     success: Schema.Struct({
       cleared: Schema.Boolean,
@@ -1599,14 +1613,20 @@ const handlers = (
               ),
             );
           }).pipe(Effect.provideContext(bun)),
-        threadWake: ({ thread, runId, agent, text, request }, { client }) =>
+        threadWake: ({ thread, runId, agent, text, request, sender: wakeSender }, { client }) =>
           Effect.gen(function* () {
             const actor = stampIn(declared, client);
             const sender = actor.from?.machine;
-            const paired =
-              sender !== undefined &&
-              Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation);
-            if (!paired) {
+            const peer =
+              sender === undefined
+                ? undefined
+                : Option.getOrUndefined(
+                    Arr.findFirst(
+                      yield* peersOf(dir),
+                      (one) => one.installation === sender.installation,
+                    ),
+                  );
+            if (peer === undefined) {
               return yield* new HostRefused({
                 reason: "only a paired Machine can wake a waiting Thread asker",
               });
@@ -1625,16 +1645,35 @@ const handlers = (
                 cleared = true;
               }
             }
+            const steerActor: Asker =
+              wakeSender?.origin === "agent" && wakeSender.run !== null && wakeSender.agent !== null
+                ? {
+                    origin: "agent",
+                    from: {
+                      run: wakeSender.run,
+                      agent: wakeSender.agent,
+                      machine: wakeSender.machine ?? {
+                        installation: peer.installation,
+                        name: peer.name,
+                      },
+                    },
+                  }
+                : wakeSender !== undefined
+                  ? {
+                      origin: wakeSender.origin,
+                      ...(actor.from !== undefined && { from: actor.from }),
+                    }
+                  : {
+                      origin: actor.origin,
+                      ...(actor.from !== undefined && { from: actor.from }),
+                    };
             const steered = yield* registry
               .steer({
                 runId,
                 ...(agent !== null && { agent }),
                 text,
                 request,
-                actor: {
-                  origin: actor.origin,
-                  ...(actor.from !== undefined && { from: actor.from }),
-                },
+                actor: steerActor,
               })
               .pipe(Effect.result);
             const delivered =
@@ -3512,6 +3551,7 @@ const OutboxWakePayload = Schema.Struct({
   agent: Schema.NullOr(Schema.String),
   text: Schema.String,
   request: Schema.String,
+  sender: Schema.optionalKey(ThreadWakeSender),
 });
 const encodeOutboxAsk = Schemaflow(
   Schema.encodeResult(Schema.fromJsonString(OutboxAskPayload)),
@@ -4506,7 +4546,7 @@ export const frontDoorHandlers = (
                   if (Option.isNone(decoded)) {
                     return Effect.fail(new HostRefused({ reason: "invalid outbox ask payload" }));
                   }
-                  return remote.threadAsk(decoded.value).pipe(Effect.asVoid);
+                  return remote.threadAsk({ ...decoded.value, waitSeconds: 0 }).pipe(Effect.asVoid);
                 }
                 case "reply": {
                   const decoded = decodeOutboxReply(entry.payload);
@@ -4654,6 +4694,45 @@ export const frontDoorHandlers = (
         });
         return Duration.toMillis(resolved.warmWindow);
       });
+      const enqueueOutbox = (input: Parameters<typeof threadOutbox.enqueue>[0]) =>
+        threadOutbox
+          .enqueue(input)
+          .pipe(
+            Effect.catchTag("OutboxRequestConflict", (conflict) =>
+              Effect.fail(
+                new RequestConflict({ request: conflict.request, reason: conflict.reason }),
+              ),
+            ),
+          );
+      const resolveRemoteRunPeer = Effect.fn("Host.resolveRemoteRunPeer")(function* (
+        runId: string,
+      ) {
+        const paired = yield* peersOf(dir);
+        if (paired.length === 0) {
+          return null;
+        }
+        const cached = yield* threadOutbox.routeOf("run", runId);
+        if (cached !== null) {
+          const found = yield* peerByInstallation(cached.peerInstallation);
+          return found !== undefined
+            ? { installation: found.installation, name: found.name }
+            : { installation: cached.peerInstallation, name: cached.peerName };
+        }
+        for (const peer of paired) {
+          const probed = yield* Effect.scoped(
+            connectPeer(dir, peer.name, {
+              as: "host",
+              client: machineName(),
+              stamp,
+            }).pipe(Effect.flatMap((remote) => remote.run({ runId }))),
+          ).pipe(Effect.result);
+          if (Result.isSuccess(probed) && probed.success !== null) {
+            yield* threadOutbox.rememberRoute("run", runId, peer.installation, peer.name);
+            return { installation: peer.installation, name: peer.name };
+          }
+        }
+        return null;
+      });
       const threadDeliverer: ThreadDeliverer = {
         deliver: ({
           target,
@@ -4675,6 +4754,18 @@ export const frontDoorHandlers = (
         }) =>
           Effect.gen(function* () {
             const herdr = new Herdr(env);
+            const senderPeer =
+              actor.machine !== undefined &&
+              actor.machine !== null &&
+              actor.machine !== installation
+                ? yield* peerByInstallation(actor.machine)
+                : undefined;
+            const senderMachine =
+              actor.machine !== undefined &&
+              actor.machine !== null &&
+              actor.machine !== installation
+                ? { installation: actor.machine, name: senderPeer?.name ?? actor.machine }
+                : { installation, name: machineName() };
             const asker: Asker =
               actor.origin === "agent" && actor.run !== null && actor.agent !== null
                 ? {
@@ -4682,7 +4773,7 @@ export const frontDoorHandlers = (
                     from: {
                       run: actor.run,
                       agent: actor.agent,
-                      machine: { installation, name: machineName() },
+                      machine: senderMachine,
                     },
                   }
                 : { origin: "host" };
@@ -5078,12 +5169,33 @@ export const frontDoorHandlers = (
                   why: `Remote asker Machine ${requesterMachine} is no longer paired.`,
                 };
               }
+              const wakeOrigin: (typeof ThreadWakeSender.Type)["origin"] =
+                actor.origin === "agent" ||
+                actor.origin === "cli" ||
+                actor.origin === "desktop" ||
+                actor.origin === "chat"
+                  ? actor.origin
+                  : "host";
+              const wakeSender =
+                wakeOrigin === "agent" && actor.run !== null && actor.agent !== null
+                  ? {
+                      origin: "agent" as const,
+                      run: actor.run,
+                      agent: actor.agent,
+                      machine: senderMachine,
+                    }
+                  : {
+                      origin: wakeOrigin,
+                      run: actor.run,
+                      agent: actor.agent,
+                    };
               const wakePayload = {
                 thread,
                 runId,
                 agent: agentName ?? null,
                 text,
                 request,
+                sender: wakeSender,
               };
               const woken = yield* Effect.scoped(
                 connectPeer(dir, peer.name, {
@@ -5101,16 +5213,18 @@ export const frontDoorHandlers = (
                 };
               }
               if (isTransientPeerError(woken.failure)) {
-                yield* threadOutbox.enqueue({
-                  request,
-                  peerInstallation: peer.installation,
-                  peerName: peer.name,
-                  operation: "wake",
-                  thread,
-                  task: task ?? null,
-                  senderOrigin: "host",
-                  payload: encodeOutboxWake(wakePayload),
-                });
+                yield* threadOutbox
+                  .enqueue({
+                    request,
+                    peerInstallation: peer.installation,
+                    peerName: peer.name,
+                    operation: "wake",
+                    thread,
+                    task: task ?? null,
+                    senderOrigin: "host",
+                    payload: encodeOutboxWake(wakePayload),
+                  })
+                  .pipe(Effect.catchTag("OutboxRequestConflict", () => Effect.void));
                 return {
                   delivered: true,
                   resolvedTarget,
@@ -5124,6 +5238,40 @@ export const frontDoorHandlers = (
                 ownerRung: "peer" as const,
                 why: reason(woken.failure),
               };
+            }
+            if (!isReplyWake && targetView === null) {
+              const remotePeer = yield* resolveRemoteRunPeer(runId);
+              if (remotePeer !== null) {
+                const remoteSteered = yield* Effect.scoped(
+                  connectPeer(dir, remotePeer.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) =>
+                      remote.steer({
+                        runId,
+                        text,
+                        request,
+                        ...(agentName !== undefined && { agent: agentName }),
+                      }),
+                    ),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteSteered)) {
+                  const ok =
+                    remoteSteered.success.delivered || remoteSteered.success.queued === true;
+                  return {
+                    delivered: ok,
+                    resolvedTarget,
+                    ownerRung: "peer" as const,
+                    ownerAgent: agentName ?? null,
+                    ...(!ok && { why: remoteSteered.success.detail }),
+                  };
+                }
+                return {
+                  delivered: false,
+                  resolvedTarget,
+                  ownerRung: "peer" as const,
+                  why: reason(remoteSteered.failure),
+                };
+              }
             }
             if (!isReplyWake && isReminder !== true && targetView !== null) {
               const callerView = actor.run !== null ? yield* registry.view(actor.run) : null;
@@ -5287,12 +5435,26 @@ export const frontDoorHandlers = (
       const resolveRemoteOwner = Effect.fn("Host.resolveRemoteOwner")(function* (opts: {
         readonly thread?: string;
         readonly task?: string;
+        readonly run?: string;
         readonly target?: string;
+        readonly project?: string;
       }) {
         const paired = yield* peersOf(dir);
         if (paired.length === 0) {
           return null;
         }
+        const unreachable = new Map<
+          string,
+          { readonly installation: string; readonly name: string }
+        >();
+        const noteProbeFailure = (peer: Peer, cause: unknown) => {
+          if (isTransientPeerError(cause)) {
+            unreachable.set(peer.installation, {
+              installation: peer.installation,
+              name: peer.name,
+            });
+          }
+        };
         if (opts.thread !== undefined && opts.thread !== "") {
           const local = yield* collaboration
             .threads({ thread: opts.thread, limit: 1 })
@@ -5305,7 +5467,7 @@ export const frontDoorHandlers = (
             return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
           }
           for (const peer of paired) {
-            const found = yield* Effect.scoped(
+            const probed = yield* Effect.scoped(
               connectPeer(dir, peer.name, {
                 as: "host",
                 client: machineName(),
@@ -5313,18 +5475,19 @@ export const frontDoorHandlers = (
               }).pipe(
                 Effect.flatMap((remote) => remote.threadList({ thread: opts.thread, limit: 1 })),
               ),
-            ).pipe(
-              Effect.map((res) => res.threads.length > 0),
-              Effect.orElseSucceed(() => false),
-            );
-            if (found) {
-              yield* threadOutbox.rememberRoute(
-                "thread",
-                opts.thread,
-                peer.installation,
-                peer.name,
-              );
-              return { installation: peer.installation, name: peer.name };
+            ).pipe(Effect.result);
+            if (Result.isSuccess(probed)) {
+              if (probed.success.threads.length > 0) {
+                yield* threadOutbox.rememberRoute(
+                  "thread",
+                  opts.thread,
+                  peer.installation,
+                  peer.name,
+                );
+                return { installation: peer.installation, name: peer.name };
+              }
+            } else {
+              noteProbeFailure(peer, probed.failure);
             }
           }
         }
@@ -5338,24 +5501,25 @@ export const frontDoorHandlers = (
             return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
           }
           for (const peer of paired) {
-            const found = yield* Effect.scoped(
+            const probed = yield* Effect.scoped(
               connectPeer(dir, peer.name, {
                 as: "host",
                 client: machineName(),
                 stamp,
               }).pipe(Effect.flatMap((remote) => remote.tasks())),
-            ).pipe(
-              Effect.map((tasks) => Arr.some(tasks, (one) => one.id === opts.task)),
-              Effect.orElseSucceed(() => false),
-            );
-            if (found) {
-              yield* threadOutbox.rememberRoute("task", opts.task, peer.installation, peer.name);
-              return { installation: peer.installation, name: peer.name };
+            ).pipe(Effect.result);
+            if (Result.isSuccess(probed)) {
+              if (Arr.some(probed.success, (one) => one.id === opts.task)) {
+                yield* threadOutbox.rememberRoute("task", opts.task, peer.installation, peer.name);
+                return { installation: peer.installation, name: peer.name };
+              }
+            } else {
+              noteProbeFailure(peer, probed.failure);
             }
           }
         }
-        const targetRun = parseRunTargetId(opts.target);
-        if (targetRun !== null) {
+        const targetRun = opts.run ?? parseRunTargetId(opts.target);
+        if (targetRun !== null && targetRun !== "") {
           if ((yield* registry.view(targetRun)) !== null) {
             return null;
           }
@@ -5364,21 +5528,58 @@ export const frontDoorHandlers = (
             return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
           }
           for (const peer of paired) {
-            const found = yield* Effect.scoped(
+            const probed = yield* Effect.scoped(
               connectPeer(dir, peer.name, {
                 as: "host",
                 client: machineName(),
                 stamp,
               }).pipe(Effect.flatMap((remote) => remote.run({ runId: targetRun }))),
-            ).pipe(
-              Effect.map((run) => run !== null),
-              Effect.orElseSucceed(() => false),
-            );
-            if (found) {
-              yield* threadOutbox.rememberRoute("run", targetRun, peer.installation, peer.name);
-              return { installation: peer.installation, name: peer.name };
+            ).pipe(Effect.result);
+            if (Result.isSuccess(probed)) {
+              if (probed.success !== null) {
+                yield* threadOutbox.rememberRoute("run", targetRun, peer.installation, peer.name);
+                return { installation: peer.installation, name: peer.name };
+              }
+            } else {
+              noteProbeFailure(peer, probed.failure);
             }
           }
+        }
+        if (opts.project !== undefined && opts.project !== "") {
+          const localProject = yield* readProject(opts.project).pipe(Effect.provideContext(hosted));
+          if (localProject !== null) {
+            return null;
+          }
+          const cached = yield* threadOutbox.routeOf("project", opts.project);
+          if (cached !== null) {
+            return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
+          }
+          for (const peer of paired) {
+            const probed = yield* Effect.scoped(
+              connectPeer(dir, peer.name, {
+                as: "host",
+                client: machineName(),
+                stamp,
+              }).pipe(Effect.flatMap((remote) => remote.projects())),
+            ).pipe(Effect.result);
+            if (Result.isSuccess(probed)) {
+              if (Arr.some(probed.success, (one) => one.id === opts.project)) {
+                yield* threadOutbox.rememberRoute(
+                  "project",
+                  opts.project,
+                  peer.installation,
+                  peer.name,
+                );
+                return { installation: peer.installation, name: peer.name };
+              }
+            } else {
+              noteProbeFailure(peer, probed.failure);
+            }
+          }
+        }
+        if (unreachable.size === 1) {
+          const [only] = unreachable.values();
+          return only ?? null;
         }
         return null;
       });
@@ -7446,13 +7647,72 @@ export const frontDoorHandlers = (
           Effect.gen(function* () {
             const actor = threadActorOf(client);
             const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            let task = input.task;
+            let project = input.project;
+            if (actor.run !== null) {
+              const view = yield* registry.view(actor.run);
+              if (view !== null) {
+                const callerTask = view.task;
+                const callerTaskRecord =
+                  callerTask === null
+                    ? null
+                    : yield* readTask(callerTask).pipe(Effect.provideContext(hosted));
+                if (callerTaskRecord !== null || callerTask === null) {
+                  const callerProject = callerTaskRecord?.project?.id ?? "";
+                  if (project !== undefined && project !== "" && project !== callerProject) {
+                    return yield* new ThreadCrossProject({
+                      fromProject: callerProject || "unsorted",
+                      targetProject: project,
+                      target: input.to,
+                      reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                    });
+                  }
+                  if (task !== undefined && task !== "") {
+                    const suppliedTaskRecord = yield* readTask(task).pipe(
+                      Effect.provideContext(hosted),
+                    );
+                    if (suppliedTaskRecord !== null) {
+                      const suppliedTaskProject = suppliedTaskRecord.project?.id ?? "";
+                      if (suppliedTaskProject !== callerProject) {
+                        return yield* new ThreadCrossProject({
+                          fromProject: callerProject || "unsorted",
+                          targetProject: suppliedTaskProject || "unsorted",
+                          target: input.to,
+                          reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot ask under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                        });
+                      }
+                    }
+                  } else if (callerTask !== null) {
+                    task = callerTask;
+                  }
+                  if (project === undefined && (task === undefined || task === callerTask)) {
+                    project = callerProject;
+                  }
+                } else if (task === undefined || task === "") {
+                  task = callerTask;
+                }
+              } else if (project === undefined && task !== undefined) {
+                const taskProject = yield* projectIdOfTask(task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (taskProject !== "") {
+                  project = taskProject;
+                }
+              }
+            } else if (project === undefined && task !== undefined) {
+              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
+              if (taskProject !== "") {
+                project = taskProject;
+              }
+            }
             if (!fromRemote) {
               const remoteOwner = yield* resolveRemoteOwner({
                 ...(input.thread !== undefined && { thread: input.thread }),
-                ...(input.task !== undefined && { task: input.task }),
+                ...(task !== undefined && { task }),
                 target: input.to,
               });
               if (remoteOwner !== null) {
+                const autoThread = input.thread === undefined && preferredThread === undefined;
                 const chosenThread =
                   input.thread ?? preferredThread ?? (yield* newPreferredThreadId);
                 yield* threadOutbox.rememberRoute(
@@ -7461,16 +7721,18 @@ export const frontDoorHandlers = (
                   remoteOwner.installation,
                   remoteOwner.name,
                 );
-                if (input.task !== undefined && input.task !== "") {
+                if (task !== undefined && task !== "") {
                   yield* threadOutbox.rememberRoute(
                     "task",
-                    input.task,
+                    task,
                     remoteOwner.installation,
                     remoteOwner.name,
                   );
                 }
                 const payload = {
                   ...input,
+                  ...(task !== undefined && { task }),
+                  ...(project !== undefined && { project }),
                   request,
                   ...(input.thread === undefined && { preferredThread: chosenThread }),
                 };
@@ -7493,13 +7755,14 @@ export const frontDoorHandlers = (
                   return res;
                 }
                 if (isTransientPeerError(remoteRes.failure)) {
-                  const enqueued = yield* threadOutbox.enqueue({
+                  const enqueued = yield* enqueueOutbox({
                     request,
                     peerInstallation: remoteOwner.installation,
                     peerName: remoteOwner.name,
                     operation: "ask",
                     thread: chosenThread,
-                    task: input.task ?? null,
+                    autoThread,
+                    task: task ?? null,
                     senderOrigin: actor.origin,
                     senderRun: actor.run,
                     senderAgent: actor.agent,
@@ -7524,55 +7787,6 @@ export const frontDoorHandlers = (
                   return yield* remoteRes.failure;
                 }
                 return yield* new HostRefused({ reason: reason(remoteRes.failure) });
-              }
-            }
-            let task = input.task;
-            let project = input.project;
-            if (actor.run !== null) {
-              const view = yield* registry.view(actor.run);
-              if (view !== null) {
-                const callerTask = view.task;
-                const callerProject = yield* projectIdOfTask(callerTask).pipe(
-                  Effect.provideContext(hosted),
-                );
-                if (project !== undefined && project !== "" && project !== callerProject) {
-                  return yield* new ThreadCrossProject({
-                    fromProject: callerProject || "unsorted",
-                    targetProject: project,
-                    target: input.to,
-                    reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
-                  });
-                }
-                if (task !== undefined && task !== "") {
-                  const suppliedTaskProject = yield* projectIdOfTask(task).pipe(
-                    Effect.provideContext(hosted),
-                  );
-                  if (suppliedTaskProject !== callerProject) {
-                    return yield* new ThreadCrossProject({
-                      fromProject: callerProject || "unsorted",
-                      targetProject: suppliedTaskProject || "unsorted",
-                      target: input.to,
-                      reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot ask under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
-                    });
-                  }
-                } else if (callerTask !== null) {
-                  task = callerTask;
-                }
-                if (project === undefined) {
-                  project = callerProject;
-                }
-              } else if (project === undefined && task !== undefined) {
-                const taskProject = yield* projectIdOfTask(task).pipe(
-                  Effect.provideContext(hosted),
-                );
-                if (taskProject !== "") {
-                  project = taskProject;
-                }
-              }
-            } else if (project === undefined && task !== undefined) {
-              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
-              if (taskProject !== "") {
-                project = taskProject;
               }
             }
             return yield* collaboration.ask(
@@ -7605,7 +7819,7 @@ export const frontDoorHandlers = (
                   return remoteRes.success;
                 }
                 if (isTransientPeerError(remoteRes.failure)) {
-                  yield* threadOutbox.enqueue({
+                  yield* enqueueOutbox({
                     request,
                     peerInstallation: remoteOwner.installation,
                     peerName: remoteOwner.name,
@@ -7703,7 +7917,7 @@ export const frontDoorHandlers = (
                   return remoteRes.success;
                 }
                 if (isTransientPeerError(remoteRes.failure)) {
-                  yield* threadOutbox.enqueue({
+                  yield* enqueueOutbox({
                     request,
                     peerInstallation: remoteOwner.installation,
                     peerName: remoteOwner.name,
@@ -7741,13 +7955,72 @@ export const frontDoorHandlers = (
           Effect.gen(function* () {
             const actor = threadActorOf(client);
             const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            let task = input.task;
+            let project = input.project;
+            if (actor.run !== null) {
+              const view = yield* registry.view(actor.run);
+              if (view !== null) {
+                const callerTask = view.task;
+                const callerTaskRecord =
+                  callerTask === null
+                    ? null
+                    : yield* readTask(callerTask).pipe(Effect.provideContext(hosted));
+                if (callerTaskRecord !== null || callerTask === null) {
+                  const callerProject = callerTaskRecord?.project?.id ?? "";
+                  if (project !== undefined && project !== "" && project !== callerProject) {
+                    return yield* new ThreadCrossProject({
+                      fromProject: callerProject || "unsorted",
+                      targetProject: project,
+                      target: input.to,
+                      reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                    });
+                  }
+                  if (task !== undefined && task !== "") {
+                    const suppliedTaskRecord = yield* readTask(task).pipe(
+                      Effect.provideContext(hosted),
+                    );
+                    if (suppliedTaskRecord !== null) {
+                      const suppliedTaskProject = suppliedTaskRecord.project?.id ?? "";
+                      if (suppliedTaskProject !== callerProject) {
+                        return yield* new ThreadCrossProject({
+                          fromProject: callerProject || "unsorted",
+                          targetProject: suppliedTaskProject || "unsorted",
+                          target: input.to,
+                          reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot notify under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                        });
+                      }
+                    }
+                  } else if (callerTask !== null) {
+                    task = callerTask;
+                  }
+                  if (project === undefined && (task === undefined || task === callerTask)) {
+                    project = callerProject;
+                  }
+                } else if (task === undefined || task === "") {
+                  task = callerTask;
+                }
+              } else if (project === undefined && task !== undefined) {
+                const taskProject = yield* projectIdOfTask(task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (taskProject !== "") {
+                  project = taskProject;
+                }
+              }
+            } else if (project === undefined && task !== undefined) {
+              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
+              if (taskProject !== "") {
+                project = taskProject;
+              }
+            }
             if (!fromRemote) {
               const remoteOwner = yield* resolveRemoteOwner({
                 ...(input.thread !== undefined && { thread: input.thread }),
-                ...(input.task !== undefined && { task: input.task }),
+                ...(task !== undefined && { task }),
                 target: input.to,
               });
               if (remoteOwner !== null) {
+                const autoThread = input.thread === undefined && preferredThread === undefined;
                 const chosenThread =
                   input.thread ?? preferredThread ?? (yield* newPreferredThreadId);
                 yield* threadOutbox.rememberRoute(
@@ -7756,16 +8029,18 @@ export const frontDoorHandlers = (
                   remoteOwner.installation,
                   remoteOwner.name,
                 );
-                if (input.task !== undefined && input.task !== "") {
+                if (task !== undefined && task !== "") {
                   yield* threadOutbox.rememberRoute(
                     "task",
-                    input.task,
+                    task,
                     remoteOwner.installation,
                     remoteOwner.name,
                   );
                 }
                 const payload = {
                   ...input,
+                  ...(task !== undefined && { task }),
+                  ...(project !== undefined && { project }),
                   request,
                   ...(input.thread === undefined && { preferredThread: chosenThread }),
                 };
@@ -7778,13 +8053,14 @@ export const frontDoorHandlers = (
                   return remoteRes.success;
                 }
                 if (isTransientPeerError(remoteRes.failure)) {
-                  const enqueued = yield* threadOutbox.enqueue({
+                  const enqueued = yield* enqueueOutbox({
                     request,
                     peerInstallation: remoteOwner.installation,
                     peerName: remoteOwner.name,
                     operation: "notify",
                     thread: chosenThread,
-                    task: input.task ?? null,
+                    autoThread,
+                    task: task ?? null,
                     senderOrigin: actor.origin,
                     senderRun: actor.run,
                     senderAgent: actor.agent,
@@ -7806,55 +8082,6 @@ export const frontDoorHandlers = (
                   return yield* remoteRes.failure;
                 }
                 return yield* new HostRefused({ reason: reason(remoteRes.failure) });
-              }
-            }
-            let task = input.task;
-            let project = input.project;
-            if (actor.run !== null) {
-              const view = yield* registry.view(actor.run);
-              if (view !== null) {
-                const callerTask = view.task;
-                const callerProject = yield* projectIdOfTask(callerTask).pipe(
-                  Effect.provideContext(hosted),
-                );
-                if (project !== undefined && project !== "" && project !== callerProject) {
-                  return yield* new ThreadCrossProject({
-                    fromProject: callerProject || "unsorted",
-                    targetProject: project,
-                    target: input.to,
-                    reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
-                  });
-                }
-                if (task !== undefined && task !== "") {
-                  const suppliedTaskProject = yield* projectIdOfTask(task).pipe(
-                    Effect.provideContext(hosted),
-                  );
-                  if (suppliedTaskProject !== callerProject) {
-                    return yield* new ThreadCrossProject({
-                      fromProject: callerProject || "unsorted",
-                      targetProject: suppliedTaskProject || "unsorted",
-                      target: input.to,
-                      reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot notify under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
-                    });
-                  }
-                } else if (callerTask !== null) {
-                  task = callerTask;
-                }
-                if (project === undefined) {
-                  project = callerProject;
-                }
-              } else if (project === undefined && task !== undefined) {
-                const taskProject = yield* projectIdOfTask(task).pipe(
-                  Effect.provideContext(hosted),
-                );
-                if (taskProject !== "") {
-                  project = taskProject;
-                }
-              }
-            } else if (project === undefined && task !== undefined) {
-              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
-              if (taskProject !== "") {
-                project = taskProject;
               }
             }
             const fromProject = project ?? "";
@@ -7909,10 +8136,18 @@ export const frontDoorHandlers = (
           Effect.gen(function* () {
             const actor = threadActorOf(client);
             const fromRemote = actor.machine !== undefined && actor.machine !== null;
-            if (!fromRemote && (input.thread !== undefined || input.task !== undefined)) {
+            if (
+              !fromRemote &&
+              (input.thread !== undefined ||
+                input.task !== undefined ||
+                input.run !== undefined ||
+                input.project !== undefined)
+            ) {
               const remoteOwner = yield* resolveRemoteOwner({
                 ...(input.thread !== undefined && { thread: input.thread }),
                 ...(input.task !== undefined && { task: input.task }),
+                ...(input.run !== undefined && { run: input.run }),
+                ...(input.project !== undefined && { project: input.project }),
               });
               if (remoteOwner !== null) {
                 const remoteRes = yield* Effect.scoped(
@@ -7932,7 +8167,51 @@ export const frontDoorHandlers = (
                 return yield* new HostRefused({ reason: reason(remoteRes.failure) });
               }
             }
-            return yield* collaboration.threads(input);
+            const local = yield* collaboration.threads(input);
+            if (
+              fromRemote ||
+              input.thread !== undefined ||
+              input.task !== undefined ||
+              input.run !== undefined ||
+              input.project !== undefined
+            ) {
+              return local;
+            }
+            const paired = yield* peersOf(dir);
+            if (paired.length === 0) {
+              return local;
+            }
+            const byId = new Map(
+              Arr.map(local.threads, (entry) => [entry.thread.id, entry] as const),
+            );
+            let maxSeq = local.lastSeq;
+            for (const peer of paired) {
+              const remoteRes = yield* Effect.scoped(
+                connectPeer(dir, peer.name, relayHeaderForActor(actor)).pipe(
+                  Effect.flatMap((remote) => remote.threadList(input)),
+                ),
+              ).pipe(Effect.result);
+              if (Result.isSuccess(remoteRes)) {
+                maxSeq = Math.max(maxSeq, remoteRes.success.lastSeq);
+                for (const entry of remoteRes.success.threads) {
+                  const prev = byId.get(entry.thread.id);
+                  if (prev === undefined || entry.thread.lastSeq > prev.thread.lastSeq) {
+                    byId.set(entry.thread.id, entry);
+                  }
+                }
+              }
+            }
+            const ascending = (input.lastSeq ?? 0) > 0;
+            const seqOrder = Order.mapInput(
+              Order.Number,
+              (entry: (typeof local.threads)[number]) => entry.thread.lastSeq,
+            );
+            const merged = Arr.sort(
+              Arr.fromIterable(byId.values()),
+              ascending ? seqOrder : Order.flip(seqOrder),
+            );
+            const limited = input.limit !== undefined ? Arr.take(merged, input.limit) : merged;
+            return { threads: limited, lastSeq: maxSeq };
           }),
         taskRoom: (input, { client }) =>
           Effect.gen(function* () {

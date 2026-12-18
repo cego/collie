@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import {
   AskResult,
   EscalateResult,
@@ -11,7 +11,7 @@ import {
   ThreadsResult,
 } from "../src/collaboration-model";
 import { waitingOnThreadOf } from "../src/collaboration";
-import { connect } from "../src/host";
+import { connect, frontDoor, socketOf } from "../src/host";
 import { sendsTo } from "./manager.test-utils";
 import { runEffect } from "./support/effect";
 import { stopHost, until } from "./support/host";
@@ -26,6 +26,11 @@ const decodeReply = Schema.decodeUnknownEffect(ReplyResult);
 const decodeEscalate = Schema.decodeUnknownEffect(EscalateResult);
 const decodeNotify = Schema.decodeUnknownEffect(NotifyResult);
 const decodeThreads = Schema.decodeUnknownEffect(ThreadsResult);
+
+const asAgent = (side: Side, run: string, agent: string) =>
+  frontDoor(socketOf(side.world.state)).pipe(
+    Effect.tap((door) => door.declare({ frontDoor: "agent", from: { run, agent } })),
+  );
 
 const startLiveAgent = Effect.fn("CollabPeersTest.startLiveAgent")(function* (
   side: Side,
@@ -116,6 +121,19 @@ test("cross-machine ask, reply, escalate, notify, human settlement wake, and inc
           expect(ownerThreads.threads[0]?.thread.requester.agent).toBe(remote.agent);
           expect(ownerThreads.threads[0]?.thread.requester.machine).toBeTruthy();
 
+          const ownerSent = yield* until(
+            () => sendsTo(second.core, owner.agent),
+            (sent) => Arr.some(sent, (msg) => Str.includes("Is the schema ready on owner?")(msg)),
+          );
+          expect(
+            Arr.some(
+              ownerSent,
+              (msg) =>
+                Str.includes("Is the schema ready on owner?")(msg) &&
+                Str.includes(`From ${remote.agent} of ${remote.runId} on `)(msg),
+            ),
+          ).toBe(true);
+
           const replyRes = yield* second.cli(
             ["reply", asked.thread, "Yes, schema is live.", "--request-id", "req-peer-reply-1"],
             ownerEnv,
@@ -129,10 +147,18 @@ test("cross-machine ask, reply, escalate, notify, human settlement wake, and inc
             () => hostRecords(first.world.state, waitingOnThreadOf(remote.runId, remote.agent)),
             (wait) => wait === null,
           );
-          yield* until(
+          const remoteSent = yield* until(
             () => sendsTo(first.core, remote.agent),
             (sent) => Arr.some(sent, (msg) => Str.includes("Yes, schema is live.")(msg)),
           );
+          expect(
+            Arr.some(
+              remoteSent,
+              (msg) =>
+                Str.includes("Yes, schema is live.")(msg) &&
+                Str.includes(`From ${owner.agent} of ${owner.runId}`)(msg),
+            ),
+          ).toBe(true);
 
           const notifyRes = yield* first.cli(
             [
@@ -202,44 +228,34 @@ test("cross-machine ask, reply, escalate, notify, human settlement wake, and inc
             (sent) => Arr.some(sent, (msg) => Str.includes("Human approved cross-machine")(msg)),
           );
 
-          const remoteRead1 = yield* first.cli([
-            "threads",
-            "--task",
-            owner.task,
-            "--last-seq",
-            "0",
-          ]);
-          expect(remoteRead1.envelope).toMatchObject({ ok: true });
-          const list1 = yield* decodeThreads(remoteRead1.envelope.data).pipe(Effect.orDie);
+          const list1 = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ task: owner.task, lastSeq: 0 })),
+            ),
+          );
           expect(list1.threads.length).toBeGreaterThanOrEqual(2);
           const cursor = list1.lastSeq;
 
-          const remoteReadEmpty = yield* first.cli([
-            "threads",
-            "--task",
-            owner.task,
-            "--last-seq",
-            String(cursor),
-          ]);
-          expect(remoteReadEmpty.envelope).toMatchObject({ ok: true });
-          const listEmpty = yield* decodeThreads(remoteReadEmpty.envelope.data).pipe(Effect.orDie);
+          const listEmpty = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ task: owner.task, lastSeq: cursor })),
+            ),
+          );
           expect(listEmpty.threads).toHaveLength(0);
 
-          const deltaNotify = yield* second.cli(
-            [
-              "notify",
-              `run:${owner.runId}`,
-              "Delta only message",
-              "--task",
-              owner.task,
-              "--thread",
-              asked.thread,
-              "--request-id",
-              "req-delta-notify-1",
-            ],
-            ownerEnv,
+          yield* Effect.scoped(
+            asAgent(second, owner.runId, owner.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadNotify({
+                  to: `run:${owner.runId}`,
+                  message: "Delta only message",
+                  task: owner.task,
+                  thread: asked.thread,
+                  request: "req-delta-notify-1",
+                }),
+              ),
+            ),
           );
-          expect(deltaNotify.envelope).toMatchObject({ ok: true });
 
           const remoteDelta = yield* first.cli([
             "threads",
@@ -254,6 +270,49 @@ test("cross-machine ask, reply, escalate, notify, human settlement wake, and inc
           expect(deltaList.threads[0]?.messages).toHaveLength(1);
           expect(deltaList.threads[0]?.messages[0]?.body).toBe("Delta only message");
           expect(deltaList.threads[0]?.messages[0]?.seq).toBeGreaterThan(cursor);
+
+          const runList = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ run: owner.runId, lastSeq: 0 })),
+            ),
+          );
+          expect(runList.threads).toHaveLength(1);
+          expect(runList.threads[0]?.thread.id).toBe(asked.thread);
+
+          const runDeltaList = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ run: owner.runId, lastSeq: cursor })),
+            ),
+          );
+          expect(runDeltaList.threads).toHaveLength(1);
+          expect(runDeltaList.threads[0]?.messages[0]?.body).toBe("Delta only message");
+
+          const inferredAsked = yield* Effect.scoped(
+            asAgent(second, owner.runId, owner.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadAsk({
+                  to: `run:${remote.runId}`,
+                  question: "Question from owner without explicit task",
+                  waitSeconds: 0,
+                  request: "req-inferred-task-ask-1",
+                }),
+              ),
+            ),
+          );
+          const inferredList = yield* Effect.scoped(
+            connect(second.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ thread: inferredAsked.thread })),
+            ),
+          );
+          expect(inferredList.threads).toHaveLength(1);
+          expect(inferredList.threads[0]?.thread.task).toBe(owner.task);
+          yield* until(
+            () => sendsTo(first.core, remote.agent),
+            (sent) =>
+              Arr.some(sent, (msg) =>
+                Str.includes("Question from owner without explicit task")(msg),
+              ),
+          );
 
           yield* Effect.scoped(
             Effect.gen(function* () {
@@ -283,9 +342,6 @@ test("outbound thread mutations persist in peer-link outbox during transient dis
           const remote = yield* startLiveAgent(first, "remote-outbox");
           const remoteEnv = { COLLIE_RUN: remote.runId, COLLIE_AGENT: remote.agent };
 
-          const warm = yield* first.cli(["threads", "--task", owner.task, "--last-seq", "0"]);
-          expect(warm.envelope).toMatchObject({ ok: true });
-
           yield* stopHost(second.world.state);
 
           const offlineAsk = yield* first.cli(
@@ -295,8 +351,6 @@ test("outbound thread mutations persist in peer-link outbox during transient dis
               "Queued while owner away",
               "--task",
               owner.task,
-              "--wait-seconds",
-              "0",
               "--request-id",
               "req-offline-ask-1",
             ],
@@ -306,39 +360,47 @@ test("outbound thread mutations persist in peer-link outbox during transient dis
           const asked = yield* decodeAsk(offlineAsk.envelope.data).pipe(Effect.orDie);
           expect(asked.status).toBe("waiting");
 
-          const offlineAskDup = yield* first.cli(
-            [
-              "ask",
-              `run:${owner.runId}`,
-              "Queued while owner away",
-              "--task",
-              owner.task,
-              "--wait-seconds",
-              "0",
-              "--request-id",
-              "req-offline-ask-1",
-            ],
-            remoteEnv,
+          const askedDup = yield* Effect.scoped(
+            asAgent(first, remote.runId, remote.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadAsk({
+                  to: `run:${owner.runId}`,
+                  question: "Queued while owner away",
+                  task: owner.task,
+                  request: "req-offline-ask-1",
+                }),
+              ),
+            ),
           );
-          expect(offlineAskDup.envelope).toMatchObject({ ok: true });
-          const askedDup = yield* decodeAsk(offlineAskDup.envelope.data).pipe(Effect.orDie);
           expect(askedDup.thread).toBe(asked.thread);
 
-          const offlineNotify = yield* first.cli(
-            [
-              "notify",
-              `run:${owner.runId}`,
-              "Queued notify while owner away",
-              "--task",
-              owner.task,
-              "--thread",
-              asked.thread,
-              "--request-id",
-              "req-offline-notify-1",
-            ],
-            remoteEnv,
+          const offlineAskConflict = yield* Effect.scoped(
+            asAgent(first, remote.runId, remote.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadAsk({
+                  to: `run:${owner.runId}`,
+                  question: "Different question reusing request id",
+                  task: owner.task,
+                  request: "req-offline-ask-1",
+                }),
+              ),
+            ),
+          ).pipe(Effect.result);
+          expect(Result.isFailure(offlineAskConflict)).toBe(true);
+
+          yield* Effect.scoped(
+            asAgent(first, remote.runId, remote.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadNotify({
+                  to: `run:${owner.runId}`,
+                  message: "Queued notify while owner away",
+                  task: owner.task,
+                  thread: asked.thread,
+                  request: "req-offline-notify-1",
+                }),
+              ),
+            ),
           );
-          expect(offlineNotify.envelope).toMatchObject({ ok: true });
 
           const revived = yield* second.cli(["machine", "list"]);
           expect(revived.envelope).toMatchObject({ ok: true });
@@ -359,26 +421,47 @@ test("outbound thread mutations persist in peer-link outbox during transient dis
           expect(replayed!.threads[0]!.thread.requester.run).toBe(remote.runId);
           expect(replayed!.threads[0]!.thread.requester.agent).toBe(remote.agent);
 
-          const replayAgain = yield* first.cli(
-            [
-              "ask",
-              `run:${owner.runId}`,
-              "Queued while owner away",
-              "--task",
-              owner.task,
-              "--wait-seconds",
-              "0",
-              "--request-id",
-              "req-offline-ask-1",
-            ],
-            remoteEnv,
+          const replayedReplied = yield* Effect.scoped(
+            asAgent(second, owner.runId, owner.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadReply({
+                  thread: asked.thread,
+                  answer: "Reply after outbox replay",
+                  request: "req-replayed-reply-1",
+                }),
+              ),
+            ),
           );
-          expect(replayAgain.envelope).toMatchObject({ ok: true });
-          const afterDup = yield* second.cli(["threads", "--thread", asked.thread]);
-          expect(afterDup.envelope).toMatchObject({ ok: true });
-          const afterDupList = yield* decodeThreads(afterDup.envelope.data).pipe(Effect.orDie);
+          expect(replayedReplied.woke).toBe(true);
+
+          yield* until(
+            () => hostRecords(first.world.state, waitingOnThreadOf(remote.runId, remote.agent)),
+            (wait) => wait === null,
+          );
+          yield* until(
+            () => sendsTo(first.core, remote.agent),
+            (sent) => Arr.some(sent, (msg) => Str.includes("Reply after outbox replay")(msg)),
+          );
+
+          yield* Effect.scoped(
+            asAgent(first, remote.runId, remote.agent).pipe(
+              Effect.flatMap((c) =>
+                c.threadAsk({
+                  to: `run:${owner.runId}`,
+                  question: "Queued while owner away",
+                  task: owner.task,
+                  request: "req-offline-ask-1",
+                }),
+              ),
+            ),
+          );
+          const afterDupList = yield* Effect.scoped(
+            connect(second.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ thread: asked.thread })),
+            ),
+          );
           expect(afterDupList.threads).toHaveLength(1);
-          expect(afterDupList.threads[0]!.messages).toHaveLength(2);
+          expect(afterDupList.threads[0]?.messages).toHaveLength(3);
         }),
       ["attended.workflow.ts"],
     ),

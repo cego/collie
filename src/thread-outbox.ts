@@ -1,8 +1,10 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import {
   Clock,
   Config,
   Context,
+  Data,
   DateTime,
   Duration,
   Effect,
@@ -14,8 +16,13 @@ import {
   Stream,
 } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { outboxBackoffMs, outboxTriggerStream } from "./syncers/thread-outbox";
+import { outboxBackoffDelay, outboxTriggerStream } from "./syncers/thread-outbox";
 import { epochMs, nowIso } from "./time";
+
+export class OutboxRequestConflict extends Data.TaggedError("OutboxRequestConflict")<{
+  readonly request: string;
+  readonly reason: string;
+}> {}
 
 export const OutboxOperation = Schema.Literals(["ask", "reply", "escalate", "notify", "wake"]);
 export type OutboxOperation = typeof OutboxOperation.Type;
@@ -23,7 +30,7 @@ export type OutboxOperation = typeof OutboxOperation.Type;
 export const OutboxStatus = Schema.Literals(["pending", "delivered", "failed"]);
 export type OutboxStatus = typeof OutboxStatus.Type;
 
-export const RouteKind = Schema.Literals(["task", "thread", "run"]);
+export const RouteKind = Schema.Literals(["task", "thread", "run", "project"]);
 export type RouteKind = typeof RouteKind.Type;
 
 export interface OutboxEntry {
@@ -52,6 +59,7 @@ export interface EnqueueOutboxInput {
   readonly peerName: string;
   readonly operation: OutboxOperation;
   readonly thread?: string | null;
+  readonly autoThread?: boolean;
   readonly task?: string | null;
   readonly senderOrigin: string;
   readonly senderRun?: string | null;
@@ -116,7 +124,9 @@ const toOutboxEntry = (row: RawOutboxRow) => {
 };
 
 export interface ThreadOutboxApi {
-  readonly enqueue: (input: EnqueueOutboxInput) => Effect.Effect<OutboxEntry>;
+  readonly enqueue: (
+    input: EnqueueOutboxInput,
+  ) => Effect.Effect<OutboxEntry, OutboxRequestConflict>;
   readonly listPending: (peerInstallation?: string) => Effect.Effect<ReadonlyArray<OutboxEntry>>;
   readonly pendingCount: (peerInstallation?: string) => Effect.Effect<number>;
   readonly flushPeer: (peerInstallation: string) => Effect.Effect<number>;
@@ -184,6 +194,30 @@ export const threadOutboxLayer = (options: ThreadOutboxOptions) =>
             Effect.gen(function* () {
               const existing = yield* readByRequest(input.request);
               if (existing !== null) {
+                const normalizedPayload =
+                  input.autoThread === true &&
+                  input.thread !== undefined &&
+                  input.thread !== null &&
+                  existing.thread !== null
+                    ? Str.replace(input.thread, existing.thread)(input.payload)
+                    : input.payload;
+                const sameThread =
+                  input.autoThread === true || existing.thread === (input.thread ?? null);
+                const matches =
+                  existing.peerInstallation === input.peerInstallation &&
+                  existing.operation === input.operation &&
+                  sameThread &&
+                  existing.task === (input.task ?? null) &&
+                  existing.senderOrigin === input.senderOrigin &&
+                  existing.senderRun === (input.senderRun ?? null) &&
+                  existing.senderAgent === (input.senderAgent ?? null) &&
+                  existing.payload === normalizedPayload;
+                if (!matches) {
+                  return yield* new OutboxRequestConflict({
+                    request: input.request,
+                    reason: `Request "${input.request}" was already queued with different arguments.`,
+                  });
+                }
                 return existing;
               }
               yield* sql`
@@ -202,7 +236,7 @@ export const threadOutboxLayer = (options: ThreadOutboxOptions) =>
               return inserted!;
             }),
           )
-          .pipe(Effect.orDie);
+          .pipe(Effect.catchTag("SqlError", Effect.die));
         yield* Queue.offer(triggers, { _tag: "due" });
         return entry;
       });
@@ -286,7 +320,9 @@ export const threadOutboxLayer = (options: ThreadOutboxOptions) =>
             yield* markFailed(entry.seq, outcome.reason, now);
           } else {
             const nextAttempts = entry.attempts + 1;
-            const delayMs = outboxBackoffMs(nextAttempts, baseBackoff, maxBackoff);
+            const delayMs = Duration.toMillis(
+              yield* outboxBackoffDelay(nextAttempts, baseBackoff, maxBackoff),
+            );
             const nextAttemptAt = DateTime.formatIso(DateTime.makeUnsafe(nowMs + delayMs));
             yield* sql
               .withTransaction(

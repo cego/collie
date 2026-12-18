@@ -1,16 +1,19 @@
 import { expect, test } from "bun:test";
-import { Duration, Effect, Layer, Queue, Ref } from "effect";
+import { Clock, Duration, Effect, Layer, Queue, Ref, Result } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import { migrate } from "../src/store";
 import { ThreadOutbox, threadOutboxLayer } from "../src/thread-outbox";
+import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
+
+const settleFibers = Effect.repeat(Effect.yieldNow, { times: 30 });
 
 const sqliteWithMigrations = Layer.effectDiscard(migrate(undefined)).pipe(
   Layer.provideMerge(SqliteClient.layer({ filename: ":memory:" })),
 );
 
-test("ThreadOutbox enqueues idempotently by request id and replays automatically with Schedule backoff on TestClock", () =>
+test("ThreadOutbox enqueues idempotently by request id, rejects conflicting reuse, and replays automatically with Schedule backoff on TestClock", () =>
   runEffect(
     Effect.gen(function* () {
       const attempts = yield* Ref.make<
@@ -45,6 +48,7 @@ test("ThreadOutbox enqueues idempotently by request id and replays automatically
 
       yield* Effect.gen(function* () {
         const outbox = yield* ThreadOutbox;
+        const startMs = yield* Clock.currentTimeMillis;
         const first = yield* outbox.enqueue({
           request: "req-outbox-1",
           peerInstallation: "inst-b",
@@ -72,16 +76,54 @@ test("ThreadOutbox enqueues idempotently by request id and replays automatically
         expect(duplicate.seq).toBe(first.seq);
         expect(yield* outbox.pendingCount("inst-b")).toBe(1);
 
-        yield* outbox.flushDue;
-        expect(yield* outbox.pendingCount("inst-b")).toBe(1);
-        expect((yield* Ref.get(attempts)).length).toBeGreaterThanOrEqual(1);
+        const conflict = yield* outbox
+          .enqueue({
+            request: "req-outbox-1",
+            peerInstallation: "inst-b",
+            peerName: "second",
+            operation: "ask",
+            thread: "thr-1",
+            task: "task-b",
+            senderOrigin: "agent",
+            senderRun: "run-a",
+            senderAgent: "agent-a",
+            payload: '{"to":"pm","question":"Different question!","task":"task-b"}',
+          })
+          .pipe(Effect.result);
+        expect(Result.isFailure(conflict)).toBe(true);
+        if (Result.isFailure(conflict)) {
+          expect(conflict.failure._tag).toBe("OutboxRequestConflict");
+        }
+
+        yield* TestClock.adjust(Duration.zero);
+        yield* settleFibers;
+        expect((yield* Ref.get(attempts)).length).toBe(1);
+        const afterFirst = (yield* outbox.listPending("inst-b"))[0]!;
+        expect(afterFirst.attempts).toBe(1);
+        expect(epochMs(afterFirst.nextAttemptAt) - startMs).toBe(100);
+
+        yield* TestClock.adjust(Duration.millis(50));
+        yield* settleFibers;
+        expect((yield* Ref.get(attempts)).length).toBe(1);
+
+        yield* TestClock.adjust(Duration.millis(60));
+        yield* settleFibers;
+        expect((yield* Ref.get(attempts)).length).toBe(2);
+        const afterSecond = (yield* outbox.listPending("inst-b"))[0]!;
+        expect(afterSecond.attempts).toBe(2);
+        expect(epochMs(afterSecond.nextAttemptAt) - startMs).toBe(300);
 
         yield* Ref.set(online, true);
-        yield* TestClock.adjust(Duration.millis(250));
-        yield* outbox.flushDue;
+        yield* TestClock.adjust(Duration.millis(180));
+        yield* settleFibers;
+        expect(yield* outbox.pendingCount("inst-b")).toBe(1);
+        expect((yield* Ref.get(attempts)).length).toBe(2);
 
+        yield* TestClock.adjust(Duration.millis(20));
+        yield* settleFibers;
         expect(yield* outbox.pendingCount("inst-b")).toBe(0);
         expect(yield* outbox.listPending("inst-b")).toEqual([]);
+        expect((yield* Ref.get(attempts)).length).toBe(3);
       }).pipe(Effect.provide(layer), Effect.scoped);
     }).pipe(Effect.provide(TestClock.layer())),
   ));
@@ -152,11 +194,14 @@ test("ThreadOutbox replays pending peer entries immediately on peer reconnect an
           payload: '{"thread":"thr-1","to":"human","reason":"bad"}',
         });
 
-        yield* outbox.flushDue;
+        yield* TestClock.adjust(Duration.zero);
+        yield* settleFibers;
         expect(yield* outbox.pendingCount("inst-b")).toBe(3);
 
         yield* Ref.set(online, true);
-        yield* outbox.flushPeer("inst-b");
+        yield* Queue.offer(linkedQueue, { installation: "inst-b", name: "second" });
+        yield* TestClock.adjust(Duration.zero);
+        yield* settleFibers;
         expect(yield* outbox.pendingCount("inst-b")).toBe(0);
         expect(yield* Ref.get(delivered)).toEqual(["req-1", "req-2"]);
 
