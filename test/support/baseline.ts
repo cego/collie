@@ -96,7 +96,6 @@ import {
   PARK_CAUSE,
   Registry,
   answerDecision,
-  checkoutRefusedFile,
   declaredByModule,
   evidenceDir,
   foundationLayer,
@@ -5947,10 +5946,10 @@ scenario(
       Effect.gen(function* () {
         const runId = "r-impl-shared-ask";
         const { bin, plan } = yield* deliveredShared(runId);
-        // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
         const result = yield* ran({
           entry: shipped("implement"),
           runId,
+          // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
           input: { plan, then: "" },
         });
         yield* bin.restore();
@@ -5969,10 +5968,10 @@ scenario(
       Effect.gen(function* () {
         const runId = "r-impl-shared-release";
         const { bin, plan } = yield* deliveredShared(runId);
-        // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
         const result = yield* ran({
           entry: shipped("implement"),
           runId,
+          // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
           input: { plan, then: "release" },
         });
         yield* bin.restore();

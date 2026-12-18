@@ -380,8 +380,10 @@ test("implement targeting a shared branch with then=release chains directly into
       const outcome = yield* runImplement({ release: "manual", then: "release", shared: true });
       expect(outcome.childStarted).toBe(true);
       expect(outcome.waiting).toEqual([]);
-      expect(outcome.childInput).toMatchObject({ ship: "merge" });
-      expect(String((outcome.childInput as { mr?: string })?.mr ?? "")).toContain("!1");
+      expect(outcome.childInput).toMatchObject({
+        ship: "merge",
+        mr: expect.stringContaining("!1"),
+      });
       expect(outcome.mrState).toBe("open");
     }),
   ));
