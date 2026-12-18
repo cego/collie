@@ -2,14 +2,11 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
-import { processFile } from "@pierre/diffs";
 import {
   addDraft,
   clearSent,
   compose,
-  diffAnchor,
   editDraft,
-  inHunks,
   planAnchor,
   removeDraft,
 } from "../review-comments";
@@ -147,113 +144,22 @@ test("a long quote keeps its start and end, 300 characters in all", () => {
   expect(Str.split(compose([plan("a", "SPEC.md", short, "c")]), "\n")[3]).toBe(`> ${short}`);
 });
 
-const changed = processFile(
-  `diff --git a/src/a.ts b/src/a.ts
-index 1111111..2222222 100644
---- a/src/a.ts
-+++ b/src/a.ts
-@@ -1,4 +1,4 @@
- one
--two
-+TWO
- three
- four
-@@ -20,3 +20,5 @@ fn
- twenty
-+inserted
-+again
- twentyone
- twentytwo
-`,
-  { isGitDiff: true },
-)!;
-
-const deleted = processFile(
-  `diff --git a/old.txt b/old.txt
-deleted file mode 100644
-index 1111111..0000000
---- a/old.txt
-+++ /dev/null
-@@ -1,2 +0,0 @@
--gone
--also gone
-`,
-  { isGitDiff: true },
-)!;
-
-test("a diff anchor quotes a line range on either side", () => {
-  const ranges: ReadonlyArray<{
-    range: Parameters<typeof diffAnchor>[1];
-    anchor: Omit<DiffAnchor, "_tag" | "path">;
-  }> = [
-    {
-      range: { start: 21, end: 21, side: "additions" },
-      anchor: { side: "additions", first: 21, last: 21, lines: ["inserted"] },
-    },
-    {
-      range: { start: 22, end: 20, side: "additions" },
-      anchor: { side: "additions", first: 20, last: 22, lines: ["twenty", "inserted", "again"] },
-    },
-    {
-      range: { start: 2, end: 2, side: "deletions" },
-      anchor: { side: "deletions", first: 2, last: 2, lines: ["two"] },
-    },
-    {
-      range: { start: 1, end: 3, side: "deletions", endSide: "deletions" },
-      anchor: { side: "deletions", first: 1, last: 3, lines: ["one", "two", "three"] },
-    },
-  ];
-  for (const { range, anchor } of ranges) {
-    expect(diffAnchor("src/a.ts", range, changed)).toEqual({
-      _tag: "Diff",
-      path: "src/a.ts",
-      ...anchor,
-    });
-  }
-});
-
-test("a range from one side to the other is only its first line, so no line is misquoted", () => {
-  expect(
-    diffAnchor("src/a.ts", { start: 2, end: 3, side: "deletions", endSide: "additions" }, changed),
-  ).toEqual({
-    _tag: "Diff",
-    path: "src/a.ts",
-    side: "deletions",
-    first: 2,
-    last: 2,
-    lines: ["two"],
-  });
-});
-
-test("a range with no side is on the file as it is", () => {
-  expect(diffAnchor("src/a.ts", { start: 2, end: 2 }, changed)).toMatchObject({
-    side: "additions",
-    lines: ["TWO"],
-  });
-});
-
-test("a line is in the hunks only where the patch shows it, on the side asked", () => {
-  expect(inHunks(changed, 2, "additions")).toBe(true);
-  expect(inHunks(changed, 24, "additions")).toBe(true);
-  expect(inHunks(changed, 10, "additions")).toBe(false);
-  expect(inHunks(changed, 25, "additions")).toBe(false);
-  expect(inHunks(changed, 22, "deletions")).toBe(true);
-  expect(inHunks(changed, 23, "deletions")).toBe(false);
-  expect(inHunks(deleted, 2, "deletions")).toBe(true);
-  expect(inHunks(deleted, 1, "additions")).toBe(false);
-});
-
 test("a diff draft is located by its path and lines, and by the side as it was for removed ones", () => {
-  const diff = (id: string, range: Parameters<typeof diffAnchor>[1]) => ({
+  const diff = (id: string, anchor: Omit<DiffAnchor, "_tag" | "path">) => ({
     id,
-    anchor: diffAnchor("src/a.ts", range, changed),
+    anchor: { _tag: "Diff" as const, path: "src/a.ts", ...anchor },
     text: id,
   });
   const said = compose([
-    diff("one", { start: 21, end: 21, side: "additions" }),
-    diff("many", { start: 20, end: 22, side: "additions" }),
-    diff("was", { start: 1, end: 2, side: "deletions" }),
-    diff("was-one", { start: 2, end: 2, side: "deletions" }),
+    diff("one", { side: "additions", first: 21, last: 21, lines: ["inserted"] }),
+    diff("many", {
+      side: "additions",
+      first: 20,
+      last: 22,
+      lines: ["twenty", "inserted", "again"],
+    }),
+    diff("was", { side: "deletions", first: 1, last: 2, lines: ["one", "two"] }),
+    diff("was-one", { side: "deletions", first: 2, last: 2, lines: ["two"] }),
   ]);
   expect(Arr.filter(Str.split(said, "\n"), (line) => /^\d+\. /.test(line))).toEqual([
     "1. `src/a.ts:21`",

@@ -500,14 +500,14 @@ cargo run -p collie-desktop-chat --bin record-say -- --out fixtures/chat/say-can
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --attach missing-attachment --say 'Read it'
 ```
 
-**What rune-kit's Markdown cannot hold.** Every case in `test/markdown.test.ts`,
-`review-comments.test.ts` and the AG-UI reducer has a cargo test in `chat/tests/`. Where a
+**What rune-kit's Markdown cannot hold.** Every markdown-confinement case,
+`review-comments.test.ts`, and the AG-UI reducer has a cargo test in `chat/tests/`. Where a
 case cannot mean the same:
 
 - **Raw HTML.** rune-kit drops HTML events, so no element can keep a style, a popover or a
   command; the four element cases hold for that reason, not by a filter. An HTML block is
   dropped with its text: `<details><summary>` loses its summary and shows its body open.
-- **Components.** comark's `::name{…}` components are literal text, so the "no attribute keeps
+- **Components.** `::name{…}` component syntax is rendered as literal text, so the "no attribute keeps
   a script URL" case is shown on such text.
 - **A diff range with no side.** rune-kit's `LineRef` always has a side, so that case is
   "nothing selected is no anchor".

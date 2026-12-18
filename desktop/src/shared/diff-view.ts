@@ -314,7 +314,6 @@ export const activeFile = ({ sections, readingLine, atEnd, held }: Reading) => {
 export const reachBy = (box: Span, row: Span) =>
   row.top < box.top ? row.top - box.top : row.bottom > box.bottom ? row.bottom - box.bottom : 0;
 
-// WARNING: matches @pierre/diffs' default line height.
 const DIFF_LINE = 20;
 
 export const readingHeight = ({ added, removed }: DiffFile, visible: number) =>
