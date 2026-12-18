@@ -1366,3 +1366,72 @@ test("collie_task_room_events and Collaboration.taskRoom use indexed plans and b
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));
+
+test("collie_thread_outbox and collie_thread_routes hot queries use indexed plans without scans or TEMP B-TREE", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const layer = storeLayer().pipe(Layer.provideMerge(sqlite), Layer.provide(Reactivity.layer));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assertIndexed(
+          "ThreadOutbox.pendingForPeer",
+          yield* explain(
+            sql,
+            `SELECT seq, request, peer_installation, peer_name, operation, thread, task,
+                    sender_origin, sender_run, sender_agent, payload, status, attempts,
+                    next_attempt_at, last_error, created_at, updated_at
+             FROM collie_thread_outbox
+             WHERE status = 'pending' AND peer_installation = ?
+             ORDER BY seq ASC`,
+            ["inst-b"],
+          ),
+          { requireSubstrings: ["collie_thread_outbox_status_peer_seq"] },
+        );
+        assertIndexed(
+          "ThreadOutbox.duePending",
+          yield* explain(
+            sql,
+            `SELECT seq, request, peer_installation, peer_name, operation, thread, task,
+                    sender_origin, sender_run, sender_agent, payload, status, attempts,
+                    next_attempt_at, last_error, created_at, updated_at
+             FROM collie_thread_outbox
+             WHERE status = 'pending' AND next_attempt_at <= ?
+             ORDER BY next_attempt_at ASC, seq ASC`,
+            ["2026-12-18T00:00:00.000Z"],
+          ),
+          { requireSubstrings: ["collie_thread_outbox_status_next_seq"] },
+        );
+        assertIndexed(
+          "ThreadOutbox.nextWaitMs",
+          yield* explain(
+            sql,
+            `SELECT next_attempt_at
+             FROM collie_thread_outbox
+             WHERE status = 'pending'
+             ORDER BY next_attempt_at ASC, seq ASC
+             LIMIT 1`,
+            [],
+          ),
+          { requireSubstrings: ["collie_thread_outbox_status_next_seq"] },
+        );
+        assertIndexed(
+          "ThreadOutbox.byRequest",
+          yield* explain(sql, `SELECT seq FROM collie_thread_outbox WHERE request = ? LIMIT 1`, [
+            "req-1",
+          ]),
+        );
+        assertIndexed(
+          "ThreadRoutes.lookup",
+          yield* explain(
+            sql,
+            `SELECT peer_installation, peer_name
+             FROM collie_thread_routes
+             WHERE kind = ? AND target_id = ?
+             LIMIT 1`,
+            ["task", "task-1"],
+          ),
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));

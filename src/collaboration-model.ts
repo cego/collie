@@ -68,6 +68,7 @@ export const ThreadActor = Schema.Struct({
   name: Schema.String,
   run: Schema.NullOr(Schema.String),
   agent: Schema.NullOr(Schema.String),
+  machine: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type ThreadActor = typeof ThreadActor.Type;
 
@@ -102,6 +103,7 @@ export const ThreadRecord = Schema.Struct({
   requester: ThreadActor,
   waitingRun: Schema.NullOr(Schema.String),
   waitingAgent: Schema.NullOr(Schema.String),
+  waitingMachine: Schema.optionalKey(Schema.NullOr(Schema.String)),
   turnCount: Schema.Int,
   hopCount: Schema.Int,
   lastSeq: Schema.Int,

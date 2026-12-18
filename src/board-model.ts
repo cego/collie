@@ -2630,7 +2630,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("threadAsk", {
-    payload: { ...AskInput.fields, request: Schema.String },
+    payload: {
+      ...AskInput.fields,
+      request: Schema.String,
+      preferredThread: Schema.optionalKey(Schema.String),
+    },
     success: AskResult,
     error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
   }),
@@ -2645,7 +2649,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
   }),
   Rpc.make("threadNotify", {
-    payload: { ...NotifyInput.fields, request: Schema.String },
+    payload: {
+      ...NotifyInput.fields,
+      request: Schema.String,
+      preferredThread: Schema.optionalKey(Schema.String),
+    },
     success: NotifyResult,
     error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
   }),

@@ -2159,6 +2159,56 @@ export const migrations = (imports: {
       );
     }
   }),
+  "71_collaboration_peer_sync": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_threads)`;
+    const existing = new Set(Arr.map(cols, (c) => c.name));
+    if (!existing.has("requester_machine")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN requester_machine TEXT`;
+    }
+    if (!existing.has("waiting_machine")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN waiting_machine TEXT`;
+    }
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_thread_routes (
+        kind TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        peer_installation TEXT NOT NULL,
+        peer_name TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (kind, target_id)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_thread_outbox (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        request TEXT NOT NULL UNIQUE,
+        peer_installation TEXT NOT NULL,
+        peer_name TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        thread TEXT,
+        task TEXT,
+        sender_origin TEXT NOT NULL,
+        sender_run TEXT,
+        sender_agent TEXT,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_thread_outbox_status_peer_seq
+      ON collie_thread_outbox (status, peer_installation, seq)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_thread_outbox_status_next_seq
+      ON collie_thread_outbox (status, next_attempt_at, seq)
+    `;
+  }),
 });
 
 export const migrate = (stateDir: string | undefined) =>

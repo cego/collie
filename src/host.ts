@@ -115,11 +115,27 @@ import * as Scheduler from "effect/Scheduler";
 import { Collaboration, collaborationLayer } from "./collaboration";
 import type { DeliveryOutcome, ThreadDeliverer } from "./collaboration";
 import {
+  AskInput,
+  CollaborationError,
+  EscalateInput,
+  NotifyInput,
+  ReplyInput,
+  THREAD_WAIT,
   ThreadCrossProject,
   ThreadTargetSettled,
   ThreadTargetUnavailable,
+  decodeThreadWait,
+  encodeThreadWait,
 } from "./collaboration-model";
-import type { ThreadActor } from "./collaboration-model";
+import type {
+  AskResult,
+  EscalateResult,
+  NotifyResult,
+  ReplyResult,
+  ThreadActor,
+} from "./collaboration-model";
+import { ThreadOutbox, threadOutboxLayer } from "./thread-outbox";
+import type { OutboxEntry, OutboxSendOutcome } from "./thread-outbox";
 import { promptManager, promptTaskChat } from "./dispatcher";
 import { managerTerminal } from "./manager";
 import { managerWarmWindowMs, wakeManagerDetailed } from "./manager-wake";
@@ -669,6 +685,20 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("linkNotice", {
     payload: { notice: RunLinkNotice, request: Schema.String },
     success: Schema.Boolean,
+    error: Schema.Union([HostRefused, RequestConflict]),
+  }),
+  Rpc.make("threadWake", {
+    payload: {
+      thread: Schema.String,
+      runId: Schema.String,
+      agent: Schema.NullOr(Schema.String),
+      text: Schema.String,
+      request: Schema.String,
+    },
+    success: Schema.Struct({
+      cleared: Schema.Boolean,
+      delivered: Schema.Boolean,
+    }),
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
   // WARNING: a peer's News for a Project kept here; answers how many items were new.
@@ -1568,6 +1598,49 @@ const handlers = (
                 }),
               ),
             );
+          }).pipe(Effect.provideContext(bun)),
+        threadWake: ({ thread, runId, agent, text, request }, { client }) =>
+          Effect.gen(function* () {
+            const actor = stampIn(declared, client);
+            const sender = actor.from?.machine;
+            const paired =
+              sender !== undefined &&
+              Arr.some(yield* peersOf(dir), (one) => one.installation === sender.installation);
+            if (!paired) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can wake a waiting Thread asker",
+              });
+            }
+            const runRecords = yield* RunRecords;
+            const existingWaits = yield* runRecords.controlsOf(THREAD_WAIT, runId);
+            let cleared = false;
+            const targetKey = agent ?? "";
+            for (const row of existingWaits) {
+              const decoded = decodeThreadWait(row.data);
+              if (
+                (Option.isSome(decoded) && decoded.value.thread === thread) ||
+                row.key === targetKey
+              ) {
+                yield* runRecords.setControl(THREAD_WAIT, runId, null, row.key);
+                cleared = true;
+              }
+            }
+            const steered = yield* registry
+              .steer({
+                runId,
+                ...(agent !== null && { agent }),
+                text,
+                request,
+                actor: {
+                  origin: actor.origin,
+                  ...(actor.from !== undefined && { from: actor.from }),
+                },
+              })
+              .pipe(Effect.result);
+            const delivered =
+              Result.isSuccess(steered) &&
+              (steered.success.delivered || steered.success.queued === true);
+            return { cleared, delivered };
           }).pipe(Effect.provideContext(bun)),
         managerGrants: ({ project }, { client }) =>
           Effect.gen(function* () {
@@ -3415,6 +3488,73 @@ export const newsOwner = Effect.fn("Host.newsOwner")(function* (runId: string) {
   return task?.project ?? null;
 });
 
+const OutboxAskPayload = Schema.Struct({
+  ...AskInput.fields,
+  request: Schema.String,
+  preferredThread: Schema.optionalKey(Schema.String),
+});
+const OutboxReplyPayload = Schema.Struct({
+  ...ReplyInput.fields,
+  request: Schema.String,
+});
+const OutboxEscalatePayload = Schema.Struct({
+  ...EscalateInput.fields,
+  request: Schema.String,
+});
+const OutboxNotifyPayload = Schema.Struct({
+  ...NotifyInput.fields,
+  request: Schema.String,
+  preferredThread: Schema.optionalKey(Schema.String),
+});
+const OutboxWakePayload = Schema.Struct({
+  thread: Schema.String,
+  runId: Schema.String,
+  agent: Schema.NullOr(Schema.String),
+  text: Schema.String,
+  request: Schema.String,
+});
+const encodeOutboxAsk = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxAskPayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxAsk = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxAskPayload));
+const encodeOutboxReply = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxReplyPayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxReply = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxReplyPayload));
+const encodeOutboxEscalate = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxEscalatePayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxEscalate = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OutboxEscalatePayload),
+);
+const encodeOutboxNotify = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxNotifyPayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxNotify = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxNotifyPayload));
+const encodeOutboxWake = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxWakePayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxWake = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxWakePayload));
+
+const isTransientPeerError = (cause: unknown) =>
+  Schema.is(MachineUnreachable)(cause) ||
+  cause instanceof HostUnavailable ||
+  Predicate.isTagged(cause, "RpcClientError");
+
+const newPreferredThreadId = Effect.sync(() => {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  let hex = "";
+  for (const byte of bytes) {
+    hex += Str.padStart(2, "0")(byte.toString(16));
+  }
+  return `thread-${hex}`;
+});
+
 export const frontDoorHandlers = (
   dir: string,
   installation: string,
@@ -3425,6 +3565,7 @@ export const frontDoorHandlers = (
   toasted: PubSub.PubSub<Toasted>,
   reconnects: Effect.Effect<number>,
   userDirMoved: Effect.Effect<void>,
+  outboxLinked?: Queue.Dequeue<Peer>,
 ) =>
   ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
@@ -4306,13 +4447,130 @@ export const frontDoorHandlers = (
         const stamp = stampIn(declared, client);
         const run = stamp.from?.run ?? null;
         const agent = stamp.from?.agent ?? null;
+        const fromMachine = stamp.from?.machine?.installation;
+        const machine =
+          fromMachine !== undefined && fromMachine !== installation ? fromMachine : null;
         return {
           origin: stamp.origin,
           name: agent ?? run ?? stamp.origin,
           run,
           agent,
+          ...(machine !== null && { machine }),
         };
       };
+      const relayHeaderForActor = (actor: ThreadActor) => {
+        const as: FrontDoor =
+          actor.origin === "agent" ||
+          actor.origin === "cli" ||
+          actor.origin === "desktop" ||
+          actor.origin === "chat"
+            ? actor.origin
+            : "host";
+        const header: RelayHeader = {
+          as,
+          client: machineName(),
+          ...(actor.run !== null &&
+            actor.agent !== null && { sender: { run: actor.run, agent: actor.agent } }),
+          ...(as === "host" && { stamp }),
+        };
+        return header;
+      };
+      const runRecords = yield* RunRecords;
+      const peerByInstallation = (peerInstallation: string) =>
+        Effect.map(peersOf(dir), (list) =>
+          Option.getOrUndefined(
+            Arr.findFirst(list, (one) => one.installation === peerInstallation),
+          ),
+        ).pipe(Effect.provideContext(hosted));
+      const sendOutboxEntry = Effect.fn("Host.sendOutboxEntry")(function* (entry: OutboxEntry) {
+        const peer = yield* peerByInstallation(entry.peerInstallation);
+        if (peer === undefined) {
+          const permanent: OutboxSendOutcome = {
+            _tag: "permanent",
+            reason: `Peer ${entry.peerName} (${entry.peerInstallation}) is no longer paired.`,
+          };
+          return permanent;
+        }
+        const header = relayHeaderForActor({
+          origin: entry.senderOrigin,
+          name: entry.senderAgent ?? entry.senderRun ?? entry.senderOrigin,
+          run: entry.senderRun,
+          agent: entry.senderAgent,
+        });
+        const attempted = yield* Effect.scoped(
+          connectPeer(dir, peer.name, header).pipe(
+            Effect.flatMap((remote) => {
+              switch (entry.operation) {
+                case "ask": {
+                  const decoded = decodeOutboxAsk(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(new HostRefused({ reason: "invalid outbox ask payload" }));
+                  }
+                  return remote.threadAsk(decoded.value).pipe(Effect.asVoid);
+                }
+                case "reply": {
+                  const decoded = decodeOutboxReply(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(new HostRefused({ reason: "invalid outbox reply payload" }));
+                  }
+                  return remote.threadReply(decoded.value).pipe(Effect.asVoid);
+                }
+                case "escalate": {
+                  const decoded = decodeOutboxEscalate(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(
+                      new HostRefused({ reason: "invalid outbox escalate payload" }),
+                    );
+                  }
+                  return remote.threadEscalate(decoded.value).pipe(Effect.asVoid);
+                }
+                case "notify": {
+                  const decoded = decodeOutboxNotify(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(
+                      new HostRefused({ reason: "invalid outbox notify payload" }),
+                    );
+                  }
+                  return remote.threadNotify(decoded.value).pipe(Effect.asVoid);
+                }
+                case "wake": {
+                  const decoded = decodeOutboxWake(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(new HostRefused({ reason: "invalid outbox wake payload" }));
+                  }
+                  return remote.threadWake(decoded.value).pipe(Effect.asVoid);
+                }
+              }
+            }),
+          ),
+        ).pipe(Effect.provideContext(hosted), Effect.result);
+        if (Result.isSuccess(attempted)) {
+          const ok: OutboxSendOutcome = { _tag: "delivered" };
+          return ok;
+        }
+        if (isTransientPeerError(attempted.failure)) {
+          const transient: OutboxSendOutcome = {
+            _tag: "transient",
+            reason: reason(attempted.failure),
+          };
+          return transient;
+        }
+        const permanent: OutboxSendOutcome = {
+          _tag: "permanent",
+          reason: reason(attempted.failure),
+        };
+        return permanent;
+      });
+      const threadOutbox = Context.get(
+        yield* Layer.buildWithScope(
+          threadOutboxLayer({
+            send: sendOutboxEntry,
+            ...(outboxLinked !== undefined && { linked: outboxLinked }),
+          }),
+          layerScope,
+        ).pipe(Effect.provideContext(hosted)),
+        ThreadOutbox,
+      );
       const projectIdOfTask = (taskId: string | null | undefined) =>
         taskId === null || taskId === undefined || taskId === ""
           ? Effect.succeed("")
@@ -4410,6 +4668,7 @@ export const frontDoorHandlers = (
           grant,
           requesterRun,
           requesterAgent,
+          requesterMachine,
           isReminder,
           allowFallback,
           warmOnly,
@@ -4440,6 +4699,9 @@ export const frontDoorHandlers = (
                 return out;
               }
               let decisionRun = requesterRun ?? actor.run;
+              if (decisionRun !== null && (yield* hostStore.run(decisionRun)) === null) {
+                decisionRun = null;
+              }
               if (decisionRun === null && task !== null && task !== undefined) {
                 const taskRuns = yield* hostStore.runs;
                 decisionRun =
@@ -4801,11 +5063,72 @@ export const frontDoorHandlers = (
             const targetView = yield* registry.view(runId);
             const isReplyWake =
               Str.includes(":wake:")(request) || Str.startsWith("timeout-wake:")(request);
+            if (
+              isReplyWake &&
+              requesterMachine !== undefined &&
+              requesterMachine !== null &&
+              requesterMachine !== installation
+            ) {
+              const peer = yield* peerByInstallation(requesterMachine);
+              if (peer === undefined) {
+                return {
+                  delivered: false,
+                  resolvedTarget,
+                  ownerRung: "peer" as const,
+                  why: `Remote asker Machine ${requesterMachine} is no longer paired.`,
+                };
+              }
+              const wakePayload = {
+                thread,
+                runId,
+                agent: agentName ?? null,
+                text,
+                request,
+              };
+              const woken = yield* Effect.scoped(
+                connectPeer(dir, peer.name, {
+                  as: "host",
+                  client: machineName(),
+                  stamp,
+                }).pipe(Effect.flatMap((remote) => remote.threadWake(wakePayload))),
+              ).pipe(Effect.result);
+              if (Result.isSuccess(woken)) {
+                return {
+                  delivered: woken.success.delivered || woken.success.cleared,
+                  resolvedTarget,
+                  ownerRung: "peer" as const,
+                  ownerAgent: agentName ?? null,
+                };
+              }
+              if (isTransientPeerError(woken.failure)) {
+                yield* threadOutbox.enqueue({
+                  request,
+                  peerInstallation: peer.installation,
+                  peerName: peer.name,
+                  operation: "wake",
+                  thread,
+                  task: task ?? null,
+                  senderOrigin: "host",
+                  payload: encodeOutboxWake(wakePayload),
+                });
+                return {
+                  delivered: true,
+                  resolvedTarget,
+                  ownerRung: "peer" as const,
+                  ownerAgent: agentName ?? null,
+                };
+              }
+              return {
+                delivered: false,
+                resolvedTarget,
+                ownerRung: "peer" as const,
+                why: reason(woken.failure),
+              };
+            }
             if (!isReplyWake && isReminder !== true && targetView !== null) {
+              const callerView = actor.run !== null ? yield* registry.view(actor.run) : null;
               const callerProject =
-                actor.run !== null
-                  ? yield* projectIdOfTask((yield* registry.view(actor.run))?.task)
-                  : null;
+                callerView !== null ? yield* projectIdOfTask(callerView.task) : null;
               if (
                 callerProject !== null &&
                 project !== null &&
@@ -4941,6 +5264,136 @@ export const frontDoorHandlers = (
         ).pipe(Effect.provideContext(hosted)),
         Collaboration,
       );
+      const parseRunTargetId = (target: string | undefined) => {
+        if (target === undefined) {
+          return null;
+        }
+        if (Str.startsWith("run:")(target)) {
+          const rest = Str.slice(4)(target);
+          const colon = Str.indexOf(":")(rest);
+          return Option.isSome(colon) ? Str.slice(0, colon.value)(rest) : rest;
+        }
+        if (Str.startsWith("run-")(target)) {
+          return target;
+        }
+        return null;
+      };
+      const peerFromRoute = (peerInstallation: string, peerName: string) =>
+        Effect.map(peerByInstallation(peerInstallation), (found) =>
+          found !== undefined
+            ? { installation: found.installation, name: found.name }
+            : { installation: peerInstallation, name: peerName },
+        );
+      const resolveRemoteOwner = Effect.fn("Host.resolveRemoteOwner")(function* (opts: {
+        readonly thread?: string;
+        readonly task?: string;
+        readonly target?: string;
+      }) {
+        const paired = yield* peersOf(dir);
+        if (paired.length === 0) {
+          return null;
+        }
+        if (opts.thread !== undefined && opts.thread !== "") {
+          const local = yield* collaboration
+            .threads({ thread: opts.thread, limit: 1 })
+            .pipe(Effect.orElseSucceed(() => ({ threads: [], lastSeq: 0 })));
+          if (local.threads.length > 0) {
+            return null;
+          }
+          const cached = yield* threadOutbox.routeOf("thread", opts.thread);
+          if (cached !== null) {
+            return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
+          }
+          for (const peer of paired) {
+            const found = yield* Effect.scoped(
+              connectPeer(dir, peer.name, {
+                as: "host",
+                client: machineName(),
+                stamp,
+              }).pipe(
+                Effect.flatMap((remote) => remote.threadList({ thread: opts.thread, limit: 1 })),
+              ),
+            ).pipe(
+              Effect.map((res) => res.threads.length > 0),
+              Effect.orElseSucceed(() => false),
+            );
+            if (found) {
+              yield* threadOutbox.rememberRoute(
+                "thread",
+                opts.thread,
+                peer.installation,
+                peer.name,
+              );
+              return { installation: peer.installation, name: peer.name };
+            }
+          }
+        }
+        if (opts.task !== undefined && opts.task !== "") {
+          const localTask = yield* readTask(opts.task).pipe(Effect.provideContext(hosted));
+          if (localTask !== null) {
+            return null;
+          }
+          const cached = yield* threadOutbox.routeOf("task", opts.task);
+          if (cached !== null) {
+            return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
+          }
+          for (const peer of paired) {
+            const found = yield* Effect.scoped(
+              connectPeer(dir, peer.name, {
+                as: "host",
+                client: machineName(),
+                stamp,
+              }).pipe(Effect.flatMap((remote) => remote.tasks())),
+            ).pipe(
+              Effect.map((tasks) => Arr.some(tasks, (one) => one.id === opts.task)),
+              Effect.orElseSucceed(() => false),
+            );
+            if (found) {
+              yield* threadOutbox.rememberRoute("task", opts.task, peer.installation, peer.name);
+              return { installation: peer.installation, name: peer.name };
+            }
+          }
+        }
+        const targetRun = parseRunTargetId(opts.target);
+        if (targetRun !== null) {
+          if ((yield* registry.view(targetRun)) !== null) {
+            return null;
+          }
+          const cached = yield* threadOutbox.routeOf("run", targetRun);
+          if (cached !== null) {
+            return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
+          }
+          for (const peer of paired) {
+            const found = yield* Effect.scoped(
+              connectPeer(dir, peer.name, {
+                as: "host",
+                client: machineName(),
+                stamp,
+              }).pipe(Effect.flatMap((remote) => remote.run({ runId: targetRun }))),
+            ).pipe(
+              Effect.map((run) => run !== null),
+              Effect.orElseSucceed(() => false),
+            );
+            if (found) {
+              yield* threadOutbox.rememberRoute("run", targetRun, peer.installation, peer.name);
+              return { installation: peer.installation, name: peer.name };
+            }
+          }
+        }
+        return null;
+      });
+      const recordRemoteWait = (actor: ThreadActor, thread: string, waitingOn: string) =>
+        actor.run === null
+          ? Effect.void
+          : Effect.gen(function* () {
+              const since = yield* nowIso;
+              yield* runRecords.setControl(
+                THREAD_WAIT,
+                actor.run!,
+                encodeThreadWait({ thread, waitingOn, since }),
+                actor.agent ?? "",
+              );
+            });
       const idleHerdr = new Herdr(env);
       const wasBusy = (status: AgentStatus | undefined) =>
         status === "working" || status === "blocked";
@@ -6989,43 +7442,132 @@ export const frontDoorHandlers = (
               ([report, log]) => ({ ...report, log }),
             ),
           ),
-        threadAsk: ({ request, ...input }, { client }) =>
+        threadAsk: ({ request, preferredThread, ...input }, { client }) =>
           Effect.gen(function* () {
             const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({
+                ...(input.thread !== undefined && { thread: input.thread }),
+                ...(input.task !== undefined && { task: input.task }),
+                target: input.to,
+              });
+              if (remoteOwner !== null) {
+                const chosenThread =
+                  input.thread ?? preferredThread ?? (yield* newPreferredThreadId);
+                yield* threadOutbox.rememberRoute(
+                  "thread",
+                  chosenThread,
+                  remoteOwner.installation,
+                  remoteOwner.name,
+                );
+                if (input.task !== undefined && input.task !== "") {
+                  yield* threadOutbox.rememberRoute(
+                    "task",
+                    input.task,
+                    remoteOwner.installation,
+                    remoteOwner.name,
+                  );
+                }
+                const payload = {
+                  ...input,
+                  request,
+                  ...(input.thread === undefined && { preferredThread: chosenThread }),
+                };
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadAsk(payload)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  const res = remoteRes.success;
+                  yield* threadOutbox.rememberRoute(
+                    "thread",
+                    res.thread,
+                    remoteOwner.installation,
+                    remoteOwner.name,
+                  );
+                  if (res.status === "waiting") {
+                    yield* recordRemoteWait(actor, res.thread, res.waitingOn);
+                  }
+                  return res;
+                }
+                if (isTransientPeerError(remoteRes.failure)) {
+                  const enqueued = yield* threadOutbox.enqueue({
+                    request,
+                    peerInstallation: remoteOwner.installation,
+                    peerName: remoteOwner.name,
+                    operation: "ask",
+                    thread: chosenThread,
+                    task: input.task ?? null,
+                    senderOrigin: actor.origin,
+                    senderRun: actor.run,
+                    senderAgent: actor.agent,
+                    payload: encodeOutboxAsk(payload),
+                  });
+                  const queuedThread = enqueued.thread ?? chosenThread;
+                  yield* recordRemoteWait(actor, queuedThread, input.to);
+                  const queued: AskResult = {
+                    status: "waiting",
+                    thread: queuedThread,
+                    seq: 0,
+                    turn: 1,
+                    waitingOn: input.to,
+                  };
+                  return queued;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure) ||
+                  Schema.is(RequestConflict)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
             let task = input.task;
             let project = input.project;
             if (actor.run !== null) {
               const view = yield* registry.view(actor.run);
-              const callerTask = view?.task ?? null;
-              const callerProject =
-                callerTask !== null
-                  ? yield* projectIdOfTask(callerTask).pipe(Effect.provideContext(hosted))
-                  : "";
-              if (project !== undefined && project !== "" && project !== callerProject) {
-                return yield* new ThreadCrossProject({
-                  fromProject: callerProject || "unsorted",
-                  targetProject: project,
-                  target: input.to,
-                  reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
-                });
-              }
-              if (task !== undefined && task !== "") {
-                const suppliedTaskProject = yield* projectIdOfTask(task).pipe(
+              if (view !== null) {
+                const callerTask = view.task;
+                const callerProject = yield* projectIdOfTask(callerTask).pipe(
                   Effect.provideContext(hosted),
                 );
-                if (suppliedTaskProject !== callerProject) {
+                if (project !== undefined && project !== "" && project !== callerProject) {
                   return yield* new ThreadCrossProject({
                     fromProject: callerProject || "unsorted",
-                    targetProject: suppliedTaskProject || "unsorted",
+                    targetProject: project,
                     target: input.to,
-                    reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot ask under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                    reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
                   });
                 }
-              } else if (callerTask !== null) {
-                task = callerTask;
-              }
-              if (project === undefined) {
-                project = callerProject;
+                if (task !== undefined && task !== "") {
+                  const suppliedTaskProject = yield* projectIdOfTask(task).pipe(
+                    Effect.provideContext(hosted),
+                  );
+                  if (suppliedTaskProject !== callerProject) {
+                    return yield* new ThreadCrossProject({
+                      fromProject: callerProject || "unsorted",
+                      targetProject: suppliedTaskProject || "unsorted",
+                      target: input.to,
+                      reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot ask under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                    });
+                  }
+                } else if (callerTask !== null) {
+                  task = callerTask;
+                }
+                if (project === undefined) {
+                  project = callerProject;
+                }
+              } else if (project === undefined && task !== undefined) {
+                const taskProject = yield* projectIdOfTask(task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (taskProject !== "") {
+                  project = taskProject;
+                }
               }
             } else if (project === undefined && task !== undefined) {
               const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
@@ -7039,99 +7581,275 @@ export const frontDoorHandlers = (
                 ...(task !== undefined && { task }),
                 ...(project !== undefined && { project }),
               },
-              { request, actor },
+              {
+                request,
+                actor,
+                ...(preferredThread !== undefined && { preferredThread }),
+              },
             );
           }),
         threadReply: ({ request, ...input }, { client }) =>
-          collaboration.reply(input, { request, actor: threadActorOf(client) }).pipe(
-            Effect.tap((replied) =>
-              Effect.gen(function* () {
-                const listed = yield* collaboration.threads({ thread: replied.thread, limit: 1 });
-                const record = listed.threads[0]?.thread;
-                const decisionName = record?.decision ?? null;
-                if (
-                  record === undefined ||
-                  decisionName === null ||
-                  !Str.startsWith("thread:")(decisionName)
-                ) {
-                  return;
-                }
-                const candidates: Array<string> = [];
-                if (record.requester.run !== null) {
-                  candidates.push(record.requester.run);
-                }
-                if (record.task !== null) {
-                  const allRuns = yield* hostStore.runs;
-                  for (const one of allRuns) {
-                    if (one.task === record.task && !Arr.contains(candidates, one.run)) {
-                      candidates.push(one.run);
-                    }
-                  }
-                }
-                const answerer = actorOf(whoOf(client), request);
-                for (const candidateRun of candidates) {
-                  const asked = yield* hostStore.asked(candidateRun);
-                  if (
-                    Arr.some(
-                      asked,
-                      (row) =>
-                        row.decision === decisionName &&
-                        row.answer === null &&
-                        row.superseded === null,
-                    )
-                  ) {
-                    yield* hostStore.settle({
-                      run: candidateRun,
-                      decision: decisionName,
-                      value: input.answer,
-                      request: `${request}:thread-reply`,
-                      answerer,
-                    });
-                    break;
-                  }
-                }
-              }).pipe(Effect.ignore),
-            ),
-          ),
-        threadEscalate: ({ request, ...input }, { client }) =>
-          collaboration.escalate(input, { request, actor: threadActorOf(client) }),
-        threadNotify: ({ request, ...input }, { client }) =>
           Effect.gen(function* () {
             const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({ thread: input.thread });
+              if (remoteOwner !== null) {
+                const payload = { ...input, request };
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadReply(payload)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (isTransientPeerError(remoteRes.failure)) {
+                  yield* threadOutbox.enqueue({
+                    request,
+                    peerInstallation: remoteOwner.installation,
+                    peerName: remoteOwner.name,
+                    operation: "reply",
+                    thread: input.thread,
+                    senderOrigin: actor.origin,
+                    senderRun: actor.run,
+                    senderAgent: actor.agent,
+                    payload: encodeOutboxReply(payload),
+                  });
+                  const queued: ReplyResult = {
+                    status: "answered",
+                    thread: input.thread,
+                    seq: 0,
+                    turn: 0,
+                    woke: false,
+                  };
+                  return queued;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure) ||
+                  Schema.is(RequestConflict)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            return yield* collaboration.reply(input, { request, actor }).pipe(
+              Effect.tap((replied) =>
+                Effect.gen(function* () {
+                  const listed = yield* collaboration.threads({ thread: replied.thread, limit: 1 });
+                  const record = listed.threads[0]?.thread;
+                  const decisionName = record?.decision ?? null;
+                  if (
+                    record === undefined ||
+                    decisionName === null ||
+                    !Str.startsWith("thread:")(decisionName)
+                  ) {
+                    return;
+                  }
+                  const candidates: Array<string> = [];
+                  if (record.requester.run !== null) {
+                    candidates.push(record.requester.run);
+                  }
+                  if (record.task !== null) {
+                    const allRuns = yield* hostStore.runs;
+                    for (const one of allRuns) {
+                      if (one.task === record.task && !Arr.contains(candidates, one.run)) {
+                        candidates.push(one.run);
+                      }
+                    }
+                  }
+                  const answerer = actorOf(whoOf(client), request);
+                  for (const candidateRun of candidates) {
+                    const asked = yield* hostStore.asked(candidateRun);
+                    if (
+                      Arr.some(
+                        asked,
+                        (row) =>
+                          row.decision === decisionName &&
+                          row.answer === null &&
+                          row.superseded === null,
+                      )
+                    ) {
+                      yield* hostStore.settle({
+                        run: candidateRun,
+                        decision: decisionName,
+                        value: input.answer,
+                        request: `${request}:thread-reply`,
+                        answerer,
+                      });
+                      break;
+                    }
+                  }
+                }).pipe(Effect.ignore),
+              ),
+            );
+          }),
+        threadEscalate: ({ request, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({ thread: input.thread });
+              if (remoteOwner !== null) {
+                const payload = { ...input, request };
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadEscalate(payload)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (isTransientPeerError(remoteRes.failure)) {
+                  yield* threadOutbox.enqueue({
+                    request,
+                    peerInstallation: remoteOwner.installation,
+                    peerName: remoteOwner.name,
+                    operation: "escalate",
+                    thread: input.thread,
+                    senderOrigin: actor.origin,
+                    senderRun: actor.run,
+                    senderAgent: actor.agent,
+                    payload: encodeOutboxEscalate(payload),
+                  });
+                  const queued: EscalateResult = {
+                    status: "escalated",
+                    thread: input.thread,
+                    seq: 0,
+                    turn: 0,
+                    hopCount: 0,
+                    owner: input.to,
+                    decision: null,
+                  };
+                  return queued;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure) ||
+                  Schema.is(RequestConflict)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            return yield* collaboration.escalate(input, { request, actor });
+          }),
+        threadNotify: ({ request, preferredThread, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({
+                ...(input.thread !== undefined && { thread: input.thread }),
+                ...(input.task !== undefined && { task: input.task }),
+                target: input.to,
+              });
+              if (remoteOwner !== null) {
+                const chosenThread =
+                  input.thread ?? preferredThread ?? (yield* newPreferredThreadId);
+                yield* threadOutbox.rememberRoute(
+                  "thread",
+                  chosenThread,
+                  remoteOwner.installation,
+                  remoteOwner.name,
+                );
+                if (input.task !== undefined && input.task !== "") {
+                  yield* threadOutbox.rememberRoute(
+                    "task",
+                    input.task,
+                    remoteOwner.installation,
+                    remoteOwner.name,
+                  );
+                }
+                const payload = {
+                  ...input,
+                  request,
+                  ...(input.thread === undefined && { preferredThread: chosenThread }),
+                };
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadNotify(payload)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (isTransientPeerError(remoteRes.failure)) {
+                  const enqueued = yield* threadOutbox.enqueue({
+                    request,
+                    peerInstallation: remoteOwner.installation,
+                    peerName: remoteOwner.name,
+                    operation: "notify",
+                    thread: chosenThread,
+                    task: input.task ?? null,
+                    senderOrigin: actor.origin,
+                    senderRun: actor.run,
+                    senderAgent: actor.agent,
+                    payload: encodeOutboxNotify(payload),
+                  });
+                  const queued: NotifyResult = {
+                    status: "notified",
+                    thread: enqueued.thread ?? chosenThread,
+                    seq: 0,
+                    queued: true,
+                  };
+                  return queued;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure) ||
+                  Schema.is(RequestConflict)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
             let task = input.task;
             let project = input.project;
             if (actor.run !== null) {
               const view = yield* registry.view(actor.run);
-              const callerTask = view?.task ?? null;
-              const callerProject =
-                callerTask !== null
-                  ? yield* projectIdOfTask(callerTask).pipe(Effect.provideContext(hosted))
-                  : "";
-              if (project !== undefined && project !== "" && project !== callerProject) {
-                return yield* new ThreadCrossProject({
-                  fromProject: callerProject || "unsorted",
-                  targetProject: project,
-                  target: input.to,
-                  reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
-                });
-              }
-              if (task !== undefined && task !== "") {
-                const suppliedTaskProject = yield* projectIdOfTask(task).pipe(
+              if (view !== null) {
+                const callerTask = view.task;
+                const callerProject = yield* projectIdOfTask(callerTask).pipe(
                   Effect.provideContext(hosted),
                 );
-                if (suppliedTaskProject !== callerProject) {
+                if (project !== undefined && project !== "" && project !== callerProject) {
                   return yield* new ThreadCrossProject({
                     fromProject: callerProject || "unsorted",
-                    targetProject: suppliedTaskProject || "unsorted",
+                    targetProject: project,
                     target: input.to,
-                    reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot notify under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                    reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
                   });
                 }
-              } else if (callerTask !== null) {
-                task = callerTask;
-              }
-              if (project === undefined) {
-                project = callerProject;
+                if (task !== undefined && task !== "") {
+                  const suppliedTaskProject = yield* projectIdOfTask(task).pipe(
+                    Effect.provideContext(hosted),
+                  );
+                  if (suppliedTaskProject !== callerProject) {
+                    return yield* new ThreadCrossProject({
+                      fromProject: callerProject || "unsorted",
+                      targetProject: suppliedTaskProject || "unsorted",
+                      target: input.to,
+                      reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot notify under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                    });
+                  }
+                } else if (callerTask !== null) {
+                  task = callerTask;
+                }
+                if (project === undefined) {
+                  project = callerProject;
+                }
+              } else if (project === undefined && task !== undefined) {
+                const taskProject = yield* projectIdOfTask(task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (taskProject !== "") {
+                  project = taskProject;
+                }
               }
             } else if (project === undefined && task !== undefined) {
               const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
@@ -7180,11 +7898,68 @@ export const frontDoorHandlers = (
                 ...(task !== undefined && { task }),
                 ...(project !== undefined && { project }),
               },
-              { request, actor },
+              {
+                request,
+                actor,
+                ...(preferredThread !== undefined && { preferredThread }),
+              },
             );
           }),
-        threadList: (input) => collaboration.threads(input),
-        taskRoom: (input) => collaboration.taskRoom(input),
+        threadList: (input, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote && (input.thread !== undefined || input.task !== undefined)) {
+              const remoteOwner = yield* resolveRemoteOwner({
+                ...(input.thread !== undefined && { thread: input.thread }),
+                ...(input.task !== undefined && { task: input.task }),
+              });
+              if (remoteOwner !== null) {
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadList(input)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            return yield* collaboration.threads(input);
+          }),
+        taskRoom: (input, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({ task: input.task });
+              if (remoteOwner !== null) {
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.taskRoom(input)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            return yield* collaboration.taskRoom(input);
+          }),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {
@@ -8315,6 +9090,7 @@ const own = (
     const reconnects = yield* Ref.make(0);
     // WARNING: Kept until the reports layer takes them, so a link up before it starts is not missed.
     const linked = yield* Queue.unbounded<Peer>();
+    const outboxLinked = yield* Queue.unbounded<Peer>();
     const peers = yield* syncer(
       startPeers({
         reconnected: Ref.update(reconnects, (count) => count + 1),
@@ -8346,7 +9122,11 @@ const own = (
           Effect.orElseSucceed(() => null),
           Effect.provideContext(bun),
         ),
-        linked: (peer) => Queue.offer(linked, peer).pipe(Effect.asVoid),
+        linked: (peer) =>
+          Queue.offer(linked, peer).pipe(
+            Effect.andThen(Queue.offer(outboxLinked, peer)),
+            Effect.asVoid,
+          ),
         tell: (peer) =>
           Effect.scoped(
             connectPeer(dir, peer.name, {
@@ -8382,6 +9162,7 @@ const own = (
                   toasted,
                   Ref.get(reconnects),
                   peers.userDirMoved,
+                  outboxLinked,
                 ),
                 sideJobsLayer(panels, peers, dir, installation, stamp),
                 doorFeedLayer(door, panels),

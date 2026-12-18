@@ -97,8 +97,10 @@ interface RawThreadRow {
   readonly requester_name: string;
   readonly requester_run: string | null;
   readonly requester_agent: string | null;
+  readonly requester_machine: string | null;
   readonly waiting_run: string | null;
   readonly waiting_agent: string | null;
+  readonly waiting_machine: string | null;
   readonly turn_count: number;
   readonly hop_count: number;
   readonly last_seq: number;
@@ -185,9 +187,11 @@ const toThreadRecord: (row: RawThreadRow) => ThreadRecord = (row) => ({
     name: row.requester_name,
     run: row.requester_run,
     agent: row.requester_agent,
+    ...(row.requester_machine !== null && { machine: row.requester_machine }),
   },
   waitingRun: row.waiting_run,
   waitingAgent: row.waiting_agent,
+  ...(row.waiting_machine !== null && { waitingMachine: row.waiting_machine }),
   turnCount: row.turn_count,
   hopCount: row.hop_count,
   lastSeq: row.last_seq,
@@ -304,6 +308,7 @@ export interface ThreadDeliverer {
     readonly grant?: string | null;
     readonly requesterRun?: string | null;
     readonly requesterAgent?: string | null;
+    readonly requesterMachine?: string | null;
     readonly isReminder?: boolean;
     readonly allowFallback?: boolean;
     readonly warmOnly?: boolean;
@@ -316,6 +321,7 @@ export interface ThreadDeliverer {
 export interface AskContext {
   readonly request: string;
   readonly actor: ThreadActor;
+  readonly preferredThread?: string;
 }
 
 export interface ReplyContext {
@@ -333,6 +339,7 @@ export interface EscalateContext {
 export interface NotifyContext {
   readonly request: string;
   readonly actor: ThreadActor;
+  readonly preferredThread?: string;
 }
 
 export interface CollaborationApi {
@@ -523,7 +530,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
           SELECT id, task, project, subject, status, delivery_state, owner,
                  owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                  requester_origin, requester_name, requester_run, requester_agent,
-                 waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                 requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                  created_at, updated_at
           FROM collie_threads
           WHERE id = ${id}
@@ -542,8 +549,12 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
           ORDER BY seq ASC
         `.pipe(Effect.map(Arr.map(toThreadMessage)), Effect.orDie);
 
-      const syncWaitControl = (runId: string | null, agent: string | null) =>
-        runId === null
+      const syncWaitControl = (
+        runId: string | null,
+        agent: string | null,
+        machine?: string | null,
+      ) =>
+        runId === null || (machine !== undefined && machine !== null)
           ? Effect.void
           : Effect.gen(function* () {
               const key = agent ?? "";
@@ -554,7 +565,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               }>`
                 SELECT id, owner, updated_at
                 FROM collie_threads
-                WHERE waiting_run = ${runId} AND waiting_agent = ${agent}
+                WHERE waiting_run = ${runId} AND waiting_agent = ${agent} AND waiting_machine IS NULL
                 LIMIT 1
               `.pipe(Effect.orDie);
               const next = open[0];
@@ -616,7 +627,13 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
           input.grant !== undefined && Str.trim(input.grant) !== "" ? Str.trim(input.grant) : null;
         const inputLockedGrant = grant !== null && isLocked(grant);
         const now = yield* nowIso;
-        const createdId = input.thread === undefined ? yield* newThreadId : input.thread;
+        const createdId =
+          input.thread !== undefined
+            ? input.thread
+            : ctx.preferredThread !== undefined
+              ? ctx.preferredThread
+              : yield* newThreadId;
+        const actorMachine = ctx.actor.machine ?? null;
 
         const recordStep = sql
           .withTransaction(
@@ -737,13 +754,14 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     id, task, project, subject, status, delivery_state, owner,
                     owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                     requester_origin, requester_name, requester_run, requester_agent,
-                    waiting_run, waiting_agent, turn_count, hop_count, last_seq,
-                    created_at, updated_at
+                    requester_machine, waiting_run, waiting_agent, waiting_machine,
+                    turn_count, hop_count, last_seq, created_at, updated_at
                   ) VALUES (
                     ${createdId}, ${task}, ${project}, ${subject}, ${"open"}, ${"queued"}, ${effectiveTo},
                     ${initialRung}, ${null}, ${0}, ${null}, ${effectiveGrant},
                     ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
-                    ${null}, ${null}, ${nextTurn}, ${0}, ${msg.seq}, ${now}, ${now}
+                    ${actorMachine}, ${null}, ${null}, ${null},
+                    ${nextTurn}, ${0}, ${msg.seq}, ${now}, ${now}
                   )
                 `.pipe(Effect.orDie);
               } else {
@@ -759,6 +777,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                       grant_kind = ${effectiveGrant},
                       waiting_run = ${null},
                       waiting_agent = ${null},
+                      waiting_machine = ${null},
                       turn_count = ${nextTurn},
                       last_seq = ${msg.seq},
                       updated_at = ${now}
@@ -854,6 +873,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                           hop_count = ${nextHop},
                           waiting_run = ${ctx.actor.run},
                           waiting_agent = ${ctx.actor.agent},
+                          waiting_machine = ${actorMachine},
                           last_seq = ${inserted[0]!.seq},
                           updated_at = ${escalatedAt}
                       WHERE id = ${existing.id}
@@ -869,7 +889,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   }),
                 )
                 .pipe(Effect.orDie);
-              yield* syncWaitControl(ctx.actor.run, ctx.actor.agent);
+              yield* syncWaitControl(ctx.actor.run, ctx.actor.agent, actorMachine);
               const updated = (yield* readThread(existing.id)) ?? existing;
               const capEvent: ThreadEvent = { _tag: "Message", thread: updated, message: capMsg };
               yield* PubSub.publish(bus, capEvent);
@@ -1032,6 +1052,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                       SET status = ${"waiting"},
                           waiting_run = ${ctx.actor.run},
                           waiting_agent = ${ctx.actor.agent},
+                          waiting_machine = ${actorMachine},
                           last_seq = ${waitSeq},
                           updated_at = ${waitingAt}
                       WHERE id = ${recorded.thread.id}
@@ -1040,7 +1061,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   }),
                 )
                 .pipe(Effect.orDie);
-              yield* syncWaitControl(ctx.actor.run, ctx.actor.agent);
+              yield* syncWaitControl(ctx.actor.run, ctx.actor.agent, actorMachine);
               const res: AskResult = {
                 status: "waiting",
                 thread: recorded.thread.id,
@@ -1132,6 +1153,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                         SET status = CASE WHEN status = 'open' THEN 'waiting' ELSE status END,
                             waiting_run = ${ctx.actor.run},
                             waiting_agent = ${ctx.actor.agent},
+                            waiting_machine = ${actorMachine},
                             last_seq = ${waitSeq},
                             updated_at = ${waitingAt}
                         WHERE id = ${recorded.thread.id}
@@ -1159,7 +1181,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               return res;
             }
 
-            yield* syncWaitControl(ctx.actor.run, ctx.actor.agent);
+            yield* syncWaitControl(ctx.actor.run, ctx.actor.agent, actorMachine);
             const res: AskResult = {
               status: "waiting",
               thread: recorded.thread.id,
@@ -1542,6 +1564,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                         owner_agent = ${null},
                         waiting_run = ${null},
                         waiting_agent = ${null},
+                        waiting_machine = ${null},
                         last_seq = ${msg.seq},
                         updated_at = ${now}
                     WHERE id = ${threadId}
@@ -1552,6 +1575,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     duplicate: false,
                     previousWaitingRun: existing.waitingRun,
                     previousWaitingAgent: existing.waitingAgent,
+                    previousWaitingMachine:
+                      existing.waitingMachine ?? existing.requester.machine ?? null,
                     recordedDecision,
                     recordedSpec,
                     specComparison,
@@ -1601,7 +1626,11 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
             }
 
             if (settled.previousWaitingRun !== null) {
-              yield* syncWaitControl(settled.previousWaitingRun, settled.previousWaitingAgent);
+              yield* syncWaitControl(
+                settled.previousWaitingRun,
+                settled.previousWaitingAgent,
+                settled.previousWaitingMachine,
+              );
             }
 
             const settledEvent: ThreadEvent = {
@@ -1622,6 +1651,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
             } else if (!settled.duplicate) {
               const wakeRun = settled.previousWaitingRun ?? settled.thread.requester.run;
               const wakeAgent = settled.previousWaitingAgent ?? settled.thread.requester.agent;
+              const wakeMachine =
+                settled.previousWaitingMachine ?? settled.thread.requester.machine ?? null;
               if (wakeRun !== null) {
                 const target =
                   wakeAgent !== null ? `run:${wakeRun}:${wakeAgent}` : `run:${wakeRun}`;
@@ -1634,6 +1665,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     thread: threadId,
                     task: settled.thread.task,
                     project: settled.thread.project,
+                    ...(wakeMachine !== null && { requesterMachine: wakeMachine }),
                   })
                   .pipe(Effect.result);
                 woke = Result.isSuccess(sent) && sent.success.delivered;
@@ -1789,6 +1821,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     decision = ${nextDecision},
                     waiting_run = ${sentRung === "human" ? waitingRun : existing.waitingRun},
                     waiting_agent = ${sentRung === "human" ? waitingAgent : existing.waitingAgent},
+                    waiting_machine = ${sentRung === "human" ? (existing.waitingMachine ?? existing.requester.machine ?? null) : (existing.waitingMachine ?? null)},
                     last_seq = ${inserted[0]!.seq},
                     updated_at = ${now}
                 WHERE id = ${threadId}
@@ -1857,7 +1890,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
           SELECT id, task, project, subject, status, delivery_state, owner,
                  owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                  requester_origin, requester_name, requester_run, requester_agent,
-                 waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                 requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                  created_at, updated_at
           FROM collie_threads
           WHERE owner_agent = ${agent}
@@ -1946,6 +1979,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                           owner_agent = ${null},
                           waiting_run = ${null},
                           waiting_agent = ${null},
+                          waiting_machine = ${null},
                           last_seq = ${outSeq},
                           updated_at = ${timedOutAt}
                       WHERE id = ${current.id}
@@ -1953,8 +1987,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   }),
                 )
                 .pipe(Effect.orDie);
+              const wakeMachine = current.waitingMachine ?? current.requester.machine ?? null;
               if (current.waitingRun !== null) {
-                yield* syncWaitControl(current.waitingRun, current.waitingAgent);
+                yield* syncWaitControl(current.waitingRun, current.waitingAgent, wakeMachine);
               }
               const key = waiterKey(current.id, current.turnCount);
               const inlineWaiter = (yield* Ref.get(waiters)).get(key);
@@ -1975,6 +2010,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                       thread: current.id,
                       task: current.task,
                       project: current.project,
+                      ...(wakeMachine !== null && { requesterMachine: wakeMachine }),
                     })
                     .pipe(Effect.ignore);
                 }
@@ -1995,7 +2031,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                 SELECT id, task, project, subject, status, delivery_state, owner,
                        owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
-                       waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                       requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                        created_at, updated_at
                 FROM collie_threads
                 WHERE id = ${input.thread} AND last_seq > ${lastSeq}
@@ -2007,7 +2043,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                 SELECT id, task, project, subject, status, delivery_state, owner,
                        owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
-                       waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                       requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                        created_at, updated_at
                 FROM collie_threads
                 WHERE task = ${input.task} AND status = ${statuses[0]!} AND last_seq > ${lastSeq}
@@ -2020,7 +2056,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                 SELECT id, task, project, subject, status, delivery_state, owner,
                        owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
-                       waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                       requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                        created_at, updated_at
                 FROM collie_threads
                 WHERE project = ${input.project} AND status = ${statuses[0]!} AND last_seq > ${lastSeq}
@@ -2039,7 +2075,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                 SELECT id, task, project, subject, status, delivery_state, owner,
                        owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
-                       waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                       requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                        created_at, updated_at
                 FROM collie_threads
                 WHERE last_seq > ${lastSeq}
@@ -2057,7 +2093,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                 SELECT id, task, project, subject, status, delivery_state, owner,
                        owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                        requester_origin, requester_name, requester_run, requester_agent,
-                       waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                       requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                        created_at, updated_at
                 FROM collie_threads
                 WHERE status = ${statuses[0]!} AND last_seq > ${lastSeq}
@@ -2085,7 +2121,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               SELECT id, task, project, subject, status, delivery_state, owner,
                      owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                      requester_origin, requester_name, requester_run, requester_agent,
-                     waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                     requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                      created_at, updated_at
               FROM collie_threads
               WHERE ${sql.and(clauses)}
@@ -2153,7 +2189,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
         if (suppliedThread === "") {
           return yield* new ThreadInvalidInput({ reason: "`thread` must not be empty." });
         }
-        const newId = suppliedThread === null ? yield* newThreadId : null;
+        const newId =
+          suppliedThread === null ? (ctx.preferredThread ?? (yield* newThreadId)) : null;
+        const actorMachine = ctx.actor.machine ?? null;
         const lockKey = suppliedThread ?? newId!;
         return yield* withThreadLock(
           lockKey,
@@ -2221,13 +2259,14 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                         id, task, project, subject, status, delivery_state, owner,
                         owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                         requester_origin, requester_name, requester_run, requester_agent,
-                        waiting_run, waiting_agent, turn_count, hop_count, last_seq,
-                        created_at, updated_at
+                        requester_machine, waiting_run, waiting_agent, waiting_machine,
+                        turn_count, hop_count, last_seq, created_at, updated_at
                       ) VALUES (
                         ${threadId}, ${task}, ${project}, ${subject}, ${"closed"}, ${"queued"},
                         ${to}, ${rung}, ${null}, ${0}, ${null}, ${null},
                         ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
-                        ${null}, ${null}, ${0}, ${0}, ${msg.seq}, ${now}, ${now}
+                        ${actorMachine}, ${null}, ${null}, ${null},
+                        ${0}, ${0}, ${msg.seq}, ${now}, ${now}
                       )
                     `;
                     const thread = (yield* readThread(threadId))!;
@@ -2245,7 +2284,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     return { _tag: "not_found" as const, thread: suppliedThread };
                   }
                   const callerProject = Str.trim(input.project ?? "");
-                  if (input.project !== undefined && existing.project !== callerProject) {
+                  const existingProject = Str.trim(existing.project ?? "");
+                  if (input.project !== undefined && existingProject !== callerProject) {
                     return {
                       _tag: "cross_project" as const,
                       fromProject: callerProject || "unsorted",
@@ -2423,7 +2463,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
             SELECT id, task, project, subject, status, delivery_state, owner,
                    owner_rung, owner_agent, reminded_turn, decision, grant_kind,
                    requester_origin, requester_name, requester_run, requester_agent,
-                   waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                   requester_machine, waiting_run, waiting_agent, waiting_machine, turn_count, hop_count, last_seq,
                    created_at, updated_at
             FROM collie_threads
             WHERE id IN ${sql.in(threadIds)}

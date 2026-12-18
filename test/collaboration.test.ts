@@ -36,6 +36,7 @@ const makeTestLayer = (
       readonly text: string;
       readonly request: string;
       readonly thread: string;
+      readonly requesterMachine?: string | null;
     }) => Effect.Effect<{ readonly delivered: boolean; readonly resolvedTarget: string }>;
   },
 ) => {
@@ -2267,7 +2268,7 @@ test("migration 70_collaboration_task_room backfills pre-existing Decisions, Spe
           )
         `;
 
-        yield* sql`DELETE FROM collie_migrations WHERE migration_id = 70`;
+        yield* sql`DELETE FROM collie_migrations WHERE migration_id >= 70`;
         yield* migrate(undefined);
 
         const room = yield* collab.taskRoom({ task, lastSeq: 0 });
@@ -2277,6 +2278,95 @@ test("migration 70_collaboration_task_room backfills pre-existing Decisions, Spe
           "RunMilestone",
           "ThreadMessage",
         ]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("remote asker preserves requester machine, respects preferredThread idempotently, and propagates requesterMachine on reply wake", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<
+        RecordedDelivery & { readonly requesterMachine?: string | null | undefined }
+      > = [];
+      const layer = makeTestLayer(deliveries, {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            deliveries.push({
+              target: opts.target,
+              text: opts.text,
+              request: opts.request,
+              thread: opts.thread,
+              requesterMachine: opts.requesterMachine,
+            });
+            return { delivered: true, resolvedTarget: opts.target };
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const remoteActor = {
+          origin: "agent",
+          name: "remote-builder",
+          run: "run-remote-1",
+          agent: "remote-builder",
+          machine: "inst-remote-a",
+        };
+        const first = yield* collab.ask(
+          {
+            to: "run:run-owner-1",
+            question: "Can we deploy?",
+            task: "task-owner-1",
+            waitSeconds: 0,
+          },
+          {
+            request: "req-remote-ask-1",
+            actor: remoteActor,
+            preferredThread: "thr-preferred-remote-1",
+          },
+        );
+        expect(first.status).toBe("waiting");
+        expect(first.thread).toBe("thr-preferred-remote-1");
+
+        const replayed = yield* collab.ask(
+          {
+            to: "run:run-owner-1",
+            question: "Can we deploy?",
+            task: "task-owner-1",
+            waitSeconds: 0,
+          },
+          {
+            request: "req-remote-ask-1",
+            actor: remoteActor,
+            preferredThread: "thr-preferred-remote-1",
+          },
+        );
+        expect(replayed.thread).toBe("thr-preferred-remote-1");
+        expect(replayed.seq).toBe(first.seq);
+
+        const listed = yield* collab.threads({ thread: "thr-preferred-remote-1" });
+        expect(listed.threads).toHaveLength(1);
+        expect(listed.threads[0]?.thread.requester.machine).toBe("inst-remote-a");
+        expect(listed.threads[0]?.thread.waitingMachine).toBe("inst-remote-a");
+
+        const localWait = yield* waitingOnThreadOf("run-remote-1", "remote-builder");
+        expect(localWait).toBeNull();
+
+        const replied = yield* collab.reply(
+          { thread: "thr-preferred-remote-1", answer: "Yes, deploy now." },
+          {
+            request: "req-owner-reply-1",
+            actor: {
+              origin: "agent",
+              name: "owner-agent",
+              run: "run-owner-1",
+              agent: "owner-agent",
+            },
+          },
+        );
+        expect(replied.woke).toBe(true);
+        const wake = deliveries.at(-1);
+        expect(wake?.target).toBe("run:run-remote-1:remote-builder");
+        expect(wake?.requesterMachine).toBe("inst-remote-a");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));
