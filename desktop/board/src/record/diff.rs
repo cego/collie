@@ -19,7 +19,9 @@ use rune_kit::diff::{
     Annotation, DiffMode, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side, parse,
 };
 use rune_kit::{Button, ButtonVariant, Checkbox, Kit, SegmentedControl, TextInput};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -271,7 +273,7 @@ pub struct RowFacts {
     pub drafts: usize,
 }
 
-pub fn row_facts(file: &File, drafts: &[String]) -> RowFacts {
+fn facts_with_drafts(file: &File, drafts: usize) -> RowFacts {
     RowFacts {
         status: match file.status {
             FileStatus::Added => "A",
@@ -279,8 +281,12 @@ pub fn row_facts(file: &File, drafts: &[String]) -> RowFacts {
             FileStatus::Deleted => "D",
         },
         lines: file.added.map(|added| (added, file.removed.unwrap_or(0))),
-        drafts: drafts.iter().filter(|p| **p == file.path).count(),
+        drafts,
     }
+}
+
+pub fn row_facts(file: &File, drafts: &[String]) -> RowFacts {
+    facts_with_drafts(file, drafts.iter().filter(|p| **p == file.path).count())
 }
 
 /// The Diff tab's own state; the drafts are the Run's, in `Records`.
@@ -317,6 +323,9 @@ pub struct DiffTab {
     pub source: Option<Change>,
     /// A change's patches, read whole with it, by path.
     pub patches: HashMap<String, String>,
+    parsed: HashMap<String, Vec<FileDiff>>,
+    files_version: u64,
+    tree_memo: RefCell<Option<(u64, String, Rc<Vec<TreeNode>>)>>,
     /// Why the forge shows a file's diff no further, by path.
     pub omitted: HashMap<String, String>,
     /// What is said of the whole diff: it is being read, could not be, or is cut short.
@@ -415,6 +424,9 @@ impl DiffTab {
             pressed: None,
             source: None,
             patches: HashMap::new(),
+            parsed: HashMap::new(),
+            files_version: 0,
+            tree_memo: RefCell::new(None),
             omitted: HashMap::new(),
             said: None,
             recorded: None,
@@ -479,6 +491,7 @@ impl DiffTab {
         let mut tab = DiffTab {
             base,
             files: files_of(&diff_tree(&files)),
+            files_version: 1,
             built: false,
             ..DiffTab::new(Vec::new())
         };
@@ -622,9 +635,16 @@ impl DiffTab {
     /// Closes each file not chosen open, and each whose patch is not read yet.
     fn apply_choices(&mut self, read: &HashSet<String>) {
         for file in &self.files {
+            let open = file_open(file, &self.choices);
+            let collapse = if read.contains(&file.path) {
+                !open
+            } else if !open {
+                true
+            } else {
+                continue;
+            };
             if let Some(index) = self.state.file_index(&file.path) {
-                let open = file_open(file, &self.choices) && read.contains(&file.path);
-                self.state.set_collapsed(index, !open);
+                self.state.set_collapsed(index, collapse);
             }
         }
     }
@@ -773,7 +793,8 @@ impl App {
                 continue;
             };
             let read = !tab.state.files()[at].hunks.is_empty();
-            let open = !tab.state.collapsed(at);
+            let parsed = tab.parsed.contains_key(&file.path);
+            let open = (read || parsed) && !tab.state.collapsed(at);
             if open || read {
                 tab.choices.insert(file.path.clone(), open);
             }
@@ -801,6 +822,7 @@ impl App {
             .find(|tab| tab.source.is_none());
         if let (Some(tab), Some(path)) = (branch, item.strip_prefix("diff:")) {
             tab.reading.remove(path);
+            tab.parsed.remove(path);
         }
         if self.diff.as_ref().is_some_and(|tab| tab.source.is_some()) {
             return;
@@ -817,14 +839,28 @@ impl App {
         let mut drawn = Vec::new();
         let mut read = HashSet::new();
         for file in &tab.files {
-            let patch = match &tab.source {
-                Some(_) => tab.patches.get(&file.path).cloned(),
-                None => match record.items.get(&format!("diff:{}", file.path)) {
-                    Some(super::Item::Read(bytes)) => Some(String::from_utf8_lossy(bytes).into()),
-                    _ => None,
-                },
+            let parsed = if let Some(cached) = tab.parsed.get(&file.path) {
+                cached.clone()
+            } else {
+                let patch = match &tab.source {
+                    Some(_) => tab.patches.get(&file.path).cloned(),
+                    None => match record.items.get(&format!("diff:{}", file.path)) {
+                        Some(super::Item::Read(bytes)) => {
+                            Some(String::from_utf8_lossy(bytes).into_owned())
+                        }
+                        _ => None,
+                    },
+                };
+                let parsed = match patch {
+                    Some(patch) => {
+                        let parsed = parse(&patch);
+                        tab.parsed.insert(file.path.clone(), parsed.clone());
+                        parsed
+                    }
+                    None => Vec::new(),
+                };
+                parsed
             };
-            let parsed = patch.map(|patch| parse(&patch)).unwrap_or_default();
             if parsed.is_empty() {
                 drawn.push(unread(file));
             } else {
@@ -1616,6 +1652,9 @@ impl App {
         tab.start = diff.start;
         let files: Vec<File> = diff.files.iter().map(file_of).collect();
         tab.files = files_of(&diff_tree(&files));
+        tab.parsed.clear();
+        tab.files_version += 1;
+        *tab.tree_memo.borrow_mut() = None;
         tab.patches = diff
             .files
             .iter()
@@ -1726,22 +1765,31 @@ pub fn viewed_key(record: &super::Record, source: &Option<Change>) -> (String, S
     }
 }
 
-fn tree_rows(app: &App, nodes: &[TreeNode], depth: usize, k: &Kit, out: &mut Vec<El>) {
-    let Some(record) = &app.record.open else {
-        return;
-    };
-    let Some(tab) = &app.diff else { return };
-    let ticks = app.record.viewed.get(&viewed_key(record, &tab.source));
-    let drafted: Vec<String> = app
-        .record
-        .drafts_of(record)
-        .iter()
-        .filter_map(|d| match &d.anchor {
-            Anchor::Diff { path, of, .. } if *of == tab.source => Some(path.clone()),
-            _ => None,
-        })
-        .collect();
-    let active = tab.active();
+fn filtered_tree(tab: &DiffTab) -> Rc<Vec<TreeNode>> {
+    let text = tab.filter.text.clone();
+    if let Some((version, cached, tree)) = &*tab.tree_memo.borrow()
+        && *version == tab.files_version
+        && *cached == text
+    {
+        return Rc::clone(tree);
+    }
+    let tree = Rc::new(filter_tree(&diff_tree(&tab.files), &text));
+    *tab.tree_memo.borrow_mut() = Some((tab.files_version, text, Rc::clone(&tree)));
+    tree
+}
+
+struct TreeContext<'a> {
+    tab: &'a DiffTab,
+    ticks: Option<&'a Ticks>,
+    drafted: HashMap<String, usize>,
+    active: Option<String>,
+    filtering: bool,
+}
+
+fn tree_rows(nodes: &[TreeNode], depth: usize, k: &Kit, ctx: &TreeContext, out: &mut Vec<El>) {
+    let tab = ctx.tab;
+    let ticks = ctx.ticks;
+    let active = &ctx.active;
     for node in nodes {
         let indent = 8.0 + 12.0 * depth.min(4) as f32;
         match node {
@@ -1750,7 +1798,7 @@ fn tree_rows(app: &App, nodes: &[TreeNode], depth: usize, k: &Kit, out: &mut Vec
                 label,
                 children,
             } => {
-                let open = folder_open(key, &tab.closed, !tab.filter.text.trim().is_empty());
+                let open = folder_open(key, &tab.closed, ctx.filtering);
                 let folder = key.clone();
                 out.push(
                     row()
@@ -1787,11 +1835,11 @@ fn tree_rows(app: &App, nodes: &[TreeNode], depth: usize, k: &Kit, out: &mut Vec
                         ),
                 );
                 if open {
-                    tree_rows(app, children, depth + 1, k, out);
+                    tree_rows(children, depth + 1, k, ctx, out);
                 }
             }
             TreeNode::File { key, label, file } => {
-                let facts = row_facts(file, &drafted);
+                let facts = facts_with_drafts(file, ctx.drafted.get(key).copied().unwrap_or(0));
                 let viewed = ticks.is_some_and(|t| is_viewed(t, file, &tab.base));
                 let mark = match file.status {
                     FileStatus::Added => k.c.success.icon,
@@ -2102,14 +2150,24 @@ pub fn view(app: &App, k: &Kit) -> El {
         .build(k)
         .key("diff-filter")
         .w_full();
+    let mut drafted = HashMap::new();
+    for draft in app.record.drafts_of(record) {
+        if let Anchor::Diff { path, of, .. } = &draft.anchor
+            && *of == tab.source
+        {
+            *drafted.entry(path.clone()).or_insert(0) += 1;
+        }
+    }
+    let tree = filtered_tree(tab);
+    let ctx = TreeContext {
+        tab,
+        ticks: Some(&ticks),
+        drafted,
+        active: tab.active(),
+        filtering: !tab.filter.text.trim().is_empty(),
+    };
     let mut rows = Vec::new();
-    tree_rows(
-        app,
-        &filter_tree(&diff_tree(&tab.files), &tab.filter.text),
-        0,
-        k,
-        &mut rows,
-    );
+    tree_rows(&tree, 0, k, &ctx, &mut rows);
     let tree = col()
         .key("diff-tree")
         .role("group")

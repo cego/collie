@@ -1804,6 +1804,196 @@ fn a_host_that_repeats_its_cursor_is_not_asked_again_and_says_so() {
 }
 
 #[test]
+fn seen_pages_stops_a_cursor_cycle_instead_of_looping() {
+    use collie_desktop_board::pages::artefacts::STUCK;
+
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    let plan = item("i-pc", "r-1", "a1", "plan.md", "text/markdown", b"# Plan\n");
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("mk-pc", plan)], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(
+        &mut runtime,
+        "artefacts-task-i-pc:t-1/artefacts-seen-all",
+        &mut at,
+    );
+    for next in ["b", "a"] {
+        harness
+            .fake
+            .will_answer("artefactSearch", Ok(page(vec![], json!(next), vec![])));
+    }
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], json!("a"), vec![])));
+    settle(&harness, &mut runtime);
+    let asked = harness.fake.asked_of("artefactSearch");
+    assert_eq!(
+        asked[1..],
+        [
+            json!({"run": "i-pc:r-1", "unseen": true}),
+            json!({"run": "i-pc:r-1", "unseen": true, "cursor": "a"}),
+            json!({"run": "i-pc:r-1", "unseen": true, "cursor": "b"}),
+        ]
+    );
+    assert_eq!(runtime.state.pages.artefacts.failed.as_deref(), Some(STUCK));
+}
+
+#[test]
+fn seen_pages_stops_at_its_page_limit() {
+    use collie_desktop_board::pages::artefacts::MAX_PAGES;
+
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    let plan = item("i-pc", "r-1", "a1", "plan.md", "text/markdown", b"# Plan\n");
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("mk-pc", plan)], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(
+        &mut runtime,
+        "artefacts-task-i-pc:t-1/artefacts-seen-all",
+        &mut at,
+    );
+    for page_no in 2..=MAX_PAGES {
+        harness.fake.will_answer(
+            "artefactSearch",
+            Ok(page(vec![], json!(format!("page-{page_no}")), vec![])),
+        );
+    }
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], json!("page-1"), vec![])));
+    settle(&harness, &mut runtime);
+    let asked = harness.fake.asked_of("artefactSearch");
+    assert_eq!(asked.len(), 1 + MAX_PAGES);
+    assert!(runtime.state.pages.artefacts.failed.is_some());
+}
+
+#[test]
+fn task_name_pagination_stops_a_cursor_cycle_instead_of_looping() {
+    use collie_desktop_board::pages::artefacts::STUCK;
+
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("refunds");
+        app.search_artefacts();
+    });
+    for next in ["a", "b", "a"] {
+        harness
+            .fake
+            .will_answer("artefactSearch", Ok(page(vec![], json!(next), vec![])));
+    }
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    let asked = harness.fake.asked_of("artefactSearch");
+    assert_eq!(
+        asked[2..],
+        [
+            json!({"run": "i-pc:r-1"}),
+            json!({"run": "i-pc:r-1", "cursor": "a"}),
+            json!({"run": "i-pc:r-1", "cursor": "b"}),
+        ]
+    );
+    assert_eq!(runtime.state.pages.artefacts.failed.as_deref(), Some(STUCK));
+    runtime.frame_at(1000.0);
+    assert!(!said(&runtime, "Searching each Machine"));
+}
+
+#[test]
+fn task_name_pagination_stops_at_its_page_limit() {
+    use collie_desktop_board::pages::artefacts::MAX_PAGES;
+
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("refunds");
+        app.search_artefacts();
+    });
+    for page_no in 1..=MAX_PAGES {
+        harness.fake.will_answer(
+            "artefactSearch",
+            Ok(page(vec![], json!(format!("page-{page_no}")), vec![])),
+        );
+    }
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    let asked = harness.fake.asked_of("artefactSearch");
+    assert_eq!(asked.len(), 2 + MAX_PAGES);
+    assert!(runtime.state.pages.artefacts.failed.is_some());
+    runtime.frame_at(1000.0);
+    assert!(!said(&runtime, "Searching each Machine"));
+}
+
+#[test]
+fn a_name_search_bounds_its_task_rpc_fan_out() {
+    use collie_desktop_board::pages::artefacts::{TASK_SEARCH_AT_ONCE, TASK_SEARCH_MAX};
+
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    let tasks: Vec<Value> = (0..TASK_SEARCH_MAX + 8)
+        .map(|i| {
+            let runs: Vec<String> = (0..3).map(|n| format!("r-{i}-{n}")).collect();
+            let refs: Vec<&str> = runs.iter().map(String::as_str).collect();
+            task_with(&format!("t-{i}"), &format!("Refunds {i}"), &refs)
+        })
+        .collect();
+    board_of(&mut app, "i-pc", "local", "mk-pc", tasks);
+    app.open_page(Page::Artefacts);
+    let mut runtime = runtime(app);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("refunds");
+        app.search_artefacts();
+    });
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    let asked = harness.fake.asked_of("artefactSearch");
+    let concurrent = asked.len() - 2;
+    assert!(
+        concurrent <= TASK_SEARCH_AT_ONCE,
+        "started {concurrent} task searches at once"
+    );
+    assert_eq!(concurrent, TASK_SEARCH_AT_ONCE);
+    let mut answered = 0;
+    while harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])))
+    {
+        settle(&harness, &mut runtime);
+        answered += 1;
+        assert!(answered <= TASK_SEARCH_MAX * 2, "fan-out did not settle");
+    }
+    let total = harness.fake.asked_of("artefactSearch").len() - 2;
+    assert_eq!(total, TASK_SEARCH_MAX);
+    runtime.frame_at(1000.0);
+    assert!(!said(&runtime, "Searching each Machine"));
+}
+
+#[test]
 fn load_more_keeps_task_name_results_still_on_their_way() {
     let harness = Harness::<App>::new();
     let mut runtime = refunds_page(&harness, &["r-1"]);

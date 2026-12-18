@@ -1834,6 +1834,158 @@ fn a_file_the_run_has_not_changed_again_keeps_its_patch_when_the_diff_is_read_ag
 }
 
 #[test]
+fn streaming_many_file_parts_keeps_parsed_files_selection_and_filtered_rows_and_invalidates_a_changed_patch()
+ {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("diff"),
+        )
+    });
+    let paths: Vec<String> = (1..=8).map(|n| format!("src/f{n}.rs")).collect();
+    let files: Vec<Value> = paths.iter().map(|path| small(path)).collect();
+    harness
+        .fake
+        .push("runDetail", Ok(several_files(json!(files))));
+    settle(&mut runtime, &harness, 100.0);
+    for path in &paths {
+        let patch = json!({
+            "ref": format!("diff:{path}"),
+            "encoding": "utf8",
+            "content": PATCH.replace("src/a.rs", path),
+            "size": PATCH.replace("src/a.rs", path).len(),
+        });
+        harness.fake.answer("runFile", Ok(patch));
+        settle(&mut runtime, &harness, 200.0);
+    }
+    runtime.update(|app, _| {
+        let tab = app.diff.as_mut().unwrap();
+        let file = tab.state.file_index("src/f1.rs").unwrap();
+        tab.state.set_selection(Some(LineRange {
+            file,
+            start: LineRef::new(Side::New, 2),
+            end: LineRef::new(Side::New, 2),
+        }));
+        tab.filter = TextEdit::new("f1.rs");
+    });
+    runtime.frame_at(300.0);
+    {
+        let tab = runtime.state.diff.as_ref().unwrap();
+        assert_eq!(tab.state.files().len(), paths.len());
+        for (file, path) in tab.state.files().iter().zip(&paths) {
+            assert_eq!(file.path(), path);
+            assert_eq!(file.hunks.len(), 1);
+            let lines: Vec<&str> = file.hunks[0]
+                .lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect();
+            assert_eq!(lines, ["fn a() {}", "old", "new"]);
+        }
+        let selected = tab.state.selection().unwrap();
+        assert_eq!(
+            (
+                tab.state.files()[selected.file].path(),
+                selected.start.side,
+                selected.start.line
+            ),
+            ("src/f1.rs", Side::New, 2)
+        );
+    }
+    let shown = keys(&runtime);
+    assert!(shown.iter().any(|key| key == "tree-file-src/f1.rs"));
+    assert!(!shown.iter().any(|key| key == "tree-file-src/f2.rs"));
+
+    let changed = "diff --git a/src/f3.rs b/src/f3.rs\n--- a/src/f3.rs\n+++ b/src/f3.rs\n@@ -1,2 +1,2 @@\n fn a() {}\n-old\n+changed\n";
+    harness.fake.will_answer(
+        "runFile",
+        Ok(json!({
+            "ref": "diff:src/f3.rs",
+            "encoding": "utf8",
+            "content": changed,
+            "size": changed.len(),
+        })),
+    );
+    runtime.update(|app, _| {
+        let tab = app.diff.as_mut().unwrap();
+        tab.state.set_selection(None);
+        tab.filter = TextEdit::new("");
+        let file = tab.state.file_index("src/f1.rs").unwrap();
+        tab.state.set_selection(Some(LineRange {
+            file,
+            start: LineRef::new(Side::New, 2),
+            end: LineRef::new(Side::New, 2),
+        }));
+        app.reread_item("diff:src/f3.rs");
+    });
+    settle(&mut runtime, &harness, 400.0);
+    runtime.frame_at(500.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert_eq!(tab.state.files().len(), paths.len());
+    let f3 = &tab.state.files()[tab.state.file_index("src/f3.rs").unwrap()];
+    assert!(
+        f3.hunks[0].lines.iter().any(|line| line.text == "changed"),
+        "changed patch parsed"
+    );
+    let f4 = &tab.state.files()[tab.state.file_index("src/f4.rs").unwrap()];
+    assert!(
+        f4.hunks[0].lines.iter().any(|line| line.text == "new"),
+        "other cached file kept"
+    );
+    let selected = tab.state.selection().unwrap();
+    assert_eq!(
+        (
+            tab.state.files()[selected.file].path(),
+            selected.start.side,
+            selected.start.line
+        ),
+        ("src/f1.rs", Side::New, 2)
+    );
+
+    let revised = "diff --git a/src/f3.rs b/src/f3.rs\n--- a/src/f3.rs\n+++ b/src/f3.rs\n@@ -1,2 +1,2 @@\n fn a() {}\n-old\n+revised\n";
+    harness.fake.will_answer(
+        "runFile",
+        Ok(json!({
+            "ref": "diff:src/f3.rs",
+            "encoding": "utf8",
+            "content": revised,
+            "size": revised.len(),
+        })),
+    );
+    let revised_files: Vec<Value> = paths
+        .iter()
+        .map(|path| {
+            if path == "src/f3.rs" {
+                json!({"path": path, "status": "modified", "added": 2, "removed": 2})
+            } else {
+                small(path)
+            }
+        })
+        .collect();
+    harness
+        .fake
+        .push("runDetail", Ok(several_files(json!(revised_files))));
+    settle(&mut runtime, &harness, 600.0);
+    runtime.frame_at(700.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert_eq!(tab.state.files().len(), paths.len());
+    let f3 = &tab.state.files()[tab.state.file_index("src/f3.rs").unwrap()];
+    assert!(
+        f3.hunks[0].lines.iter().any(|line| line.text == "revised"),
+        "new diff revision reparsed its changed file"
+    );
+    let f4 = &tab.state.files()[tab.state.file_index("src/f4.rs").unwrap()];
+    assert!(
+        f4.hunks[0].lines.iter().any(|line| line.text == "new"),
+        "new diff revision kept its unchanged cached file"
+    );
+}
+
+#[test]
 fn a_cards_flow_strip_opens_its_record_on_flow_with_the_active_step_chosen_never_its_terminal() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);

@@ -956,7 +956,7 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             toolbar
                 .trailing(titlebar::bell(app, k, &mut layer))
                 .trailing(titlebar::status_button(app, k, &fit, &mut layer))
-                .trailing(titlebar::chat_toggle(app, k))
+                .trailing(titlebar::chat_toggle(app, k, &fit))
         })
         .titlebar_inset(cx.titlebar_inset())
         .reduced_motion(cx.is_reduced_motion())
