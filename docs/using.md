@@ -874,7 +874,10 @@ them. Raising the setting keeps Tasks still in Done for longer. Archived Tasks s
 Only landed work is archived: a Task that still owes a merge request stays on the
 board however old it is. A Task is archived once: the host does not work its
 card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
-branch or merge request puts it back on the board. The forge is not polled about an archived
+branch or merge request puts it back on the board. A Run that asks a question (through the engine
+or a harness), raises a proposal or escalation, or starts work again (launching an agent, entering
+a step, starting a check, or an agent turning working or blocked) also unarchives its Task, so an
+archive never hides open questions or active work. The forge is not polled about an archived
 Task's merge request; when you open its detail and the read finds it reopened, the Task is
 back on the board.
 You can archive a Finished Task by hand before its Done-days pass, with `collie task archive

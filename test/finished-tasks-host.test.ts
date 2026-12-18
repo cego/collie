@@ -16,6 +16,10 @@ import { migrations } from "../src/store";
 import { TaskSchema } from "../src/task";
 import { proves } from "./support/world";
 import { task as card, taskMr } from "./support/task";
+import { hostedOver } from "./agent-questions.test-utils";
+import { launchesOf } from "../src/launches";
+import { isSettled } from "../src/lifecycle";
+import { stopHost, until } from "./support/host";
 
 test("the door pages a Machine's archived Tasks newest first, in the Flock and in their Project", () =>
   proves(
@@ -309,3 +313,79 @@ test("an archived Project carries when it was archived, and a Live one carries n
       }),
     [],
   ));
+
+for (const [by, nextState] of [
+  ["age", "working"],
+  ["hand", "blocked"],
+] as const) {
+  test(`a live agent turning ${nextState} unarchives its ${by}-archived Task onto the board; idle or done does not`, () =>
+    proves(
+      `collie-roster-unarchive-${by}-${nextState}-`,
+      (world, core) =>
+        Effect.gen(function* () {
+          const { client } = yield* hostedOver(world, core, [{ verdict: "built" }]);
+          const door = yield* frontDoor(socketOf(world.state));
+          const [created] = yield* door.act({
+            actions: [{ kind: "create_task", instruction: "Handle duplicate refunds" }],
+            request: `create-${by}-${nextState}`,
+          });
+          const task = created?.task ?? "";
+          const { runId } = yield* client
+            .start({
+              project: world.project,
+              id: "told",
+              request: `start-${by}-${nextState}`,
+              input: { work: "it" },
+              task,
+            })
+            .pipe(Effect.orDie);
+          const launched = (yield* until(
+            () =>
+              launchesOf([runId]).pipe(
+                Effect.map((map) => map.get(runId)?.[0]),
+                Effect.provide(recordsAt(world.state)),
+              ),
+            (one) => one !== undefined,
+          ))!;
+          yield* until(
+            () => client.run({ runId }).pipe(Effect.orDie),
+            (one) => one !== null && isSettled(one),
+          );
+          const boardIds = () =>
+            door
+              .boardFresh()
+              .pipe(
+                Effect.map((snap) =>
+                  snap._tag === "Snapshot" ? Arr.map(snap.tasks, (one) => one.id) : [],
+                ),
+              );
+          yield* until(boardIds, (ids) => ids.includes(task));
+
+          if (by === "hand") {
+            const [done] = yield* door.act({
+              actions: [{ kind: "task_archive", task }],
+              request: `archive-${by}-${nextState}`,
+            });
+            expect(done?.state).toBe("applied");
+          } else {
+            yield* CardRows.use((rows) => rows.write([], [], [{ task, at: 1000 }])).pipe(
+              Effect.provide(recordsAt(world.state)),
+            );
+          }
+          yield* until(boardIds, (ids) => !ids.includes(task));
+          expect(Arr.map((yield* door.finishedTasks({})).tasks, (one) => one.task)).toContain(task);
+
+          yield* core.report(launched.agent, "done");
+          yield* core.report(launched.agent, "idle");
+          expect(yield* boardIds()).not.toContain(task);
+          expect(Arr.map((yield* door.finishedTasks({})).tasks, (one) => one.task)).toContain(task);
+
+          yield* core.report(launched.agent, nextState);
+          yield* until(boardIds, (ids) => ids.includes(task));
+          expect(Arr.map((yield* door.finishedTasks({})).tasks, (one) => one.task)).not.toContain(
+            task,
+          );
+        }).pipe(Effect.ensuring(stopHost(world.state))),
+      ["told.workflow.ts"],
+    ));
+}
