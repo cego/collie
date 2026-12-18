@@ -1,6 +1,5 @@
-import * as Str from "effect/String";
-import { pipe } from "effect/Function";
-import { Effect, FileSystem, Random } from "effect";
+import { Effect, FileSystem, Path, Random } from "effect";
+import type { PlatformError } from "effect";
 
 export interface AtomicWriteOptions {
   readonly mode?: number;
@@ -9,32 +8,21 @@ export interface AtomicWriteOptions {
 
 let nextSeq = 0;
 
-const parentDir = (file: string) => {
-  const slash = pipe(file, Str.lastIndexOf("/"));
-  if (slash._tag === "None") {
-    return ".";
-  }
-  return slash.value === 0 ? "/" : pipe(file, Str.slice(0, slash.value));
-};
-
-export const atomicWriteString = Effect.fn("AtomicWrite.writeString")(function* (
+const writeAtomic = Effect.fn("AtomicWrite.writeString")(function* (
   file: string,
   content: string,
-  options?: AtomicWriteOptions,
+  mode: number | undefined,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  if (options?.makeDirectory) {
-    yield* fs.makeDirectory(parentDir(file), { recursive: true });
-  }
   const rand = (yield* Random.nextInt) >>> 0;
   const tmp = `${file}.${process.pid}.${++nextSeq}.${rand}.tmp`;
   let renamed = false;
   yield* Effect.gen(function* () {
-    yield* options?.mode !== undefined
-      ? fs.writeFileString(tmp, content, { mode: options.mode })
+    yield* mode !== undefined
+      ? fs.writeFileString(tmp, content, { mode })
       : fs.writeFileString(tmp, content);
-    if (options?.mode !== undefined) {
-      yield* fs.chmod(tmp, options.mode);
+    if (mode !== undefined) {
+      yield* fs.chmod(tmp, mode);
     }
     yield* fs.rename(tmp, file);
     renamed = true;
@@ -46,3 +34,25 @@ export const atomicWriteString = Effect.fn("AtomicWrite.writeString")(function* 
     ),
   );
 });
+
+export function atomicWriteString(
+  file: string,
+  content: string,
+  options?: { readonly mode?: number; readonly makeDirectory?: false },
+): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem>;
+export function atomicWriteString(
+  file: string,
+  content: string,
+  options: AtomicWriteOptions,
+): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path>;
+export function atomicWriteString(file: string, content: string, options?: AtomicWriteOptions) {
+  if (!options?.makeDirectory) {
+    return writeAtomic(file, content, options?.mode);
+  }
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+    yield* writeAtomic(file, content, options.mode);
+  });
+}

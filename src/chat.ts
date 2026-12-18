@@ -349,7 +349,7 @@ export default function (pi) {
   // nobody writes to again.
   try {
     watch(NEWS_DIR, { persistent: false }, (_event, name) => {
-      // The journal itself, never the \`news.jsonl.<pid>.tmp\` a trim renames over it:
+      // The journal itself, never a trim's temporary file:
       // one appended item must not be delivered twice.
       if (name === null || name === undefined || String(name) === NEWS_FILE) deliver();
     });

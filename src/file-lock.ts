@@ -56,9 +56,22 @@ const nextLockToken = Effect.gen(function* () {
   return `${globalThis.process.pid}-${++nextTokenSeq}-${hi.toString(16)}-${lo.toString(16)}`;
 });
 
+let cachedOwnStart: { readonly pid: number; readonly start: string } | null = null;
+
+const ownStartTime = Effect.fn("ownStartTime")(function* (me: number) {
+  if (cachedOwnStart !== null && cachedOwnStart.pid === me) {
+    return cachedOwnStart.start;
+  }
+  const start = yield* processStartTime(me);
+  if (start !== null) {
+    cachedOwnStart = { pid: me, start };
+  }
+  return start;
+});
+
 const ownClaim = Effect.fn("ownClaim")(function* (token: string) {
   const me = yield* currentPid;
-  const holder: LockHolder = { pid: me, start: yield* processStartTime(me), token };
+  const holder: LockHolder = { pid: me, start: yield* ownStartTime(me), token };
   return `${yield* Schema.encodeEffect(LockHolderJson)(holder)}\n`;
 });
 
@@ -226,7 +239,7 @@ export const holdsLock = Effect.fn("holdsLock")(function* (lock: string, token?:
     return false;
   }
   if (holder.start !== null) {
-    const start = yield* processStartTime(me);
+    const start = yield* ownStartTime(me);
     if (start !== null && start !== holder.start) {
       return false;
     }

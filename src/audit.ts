@@ -2,7 +2,8 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
-import { Effect, FileSystem, Random, Schema, Semaphore, flow, Result } from "effect";
+import { Effect, FileSystem, Schema, Semaphore, flow, Result } from "effect";
+import { atomicWriteString } from "./atomic-write";
 import { FrontDoor, RequestConflict, Where } from "./board-model";
 import { voiceOf } from "./proposals";
 import type { Voice } from "./proposals";
@@ -125,7 +126,6 @@ interface TrailLock {
 const AUDIT_LINE_CACHE_MAX = 512;
 const trailLocks = new Map<string, TrailLock>();
 const knownLineCounts = new Map<string, { readonly stamp: string; readonly lines: number }>();
-let nextTmp = 0;
 
 const setKnownLines = (key: string, stamp: string, lines: number) => {
   if (knownLineCounts.has(key)) {
@@ -208,43 +208,31 @@ export const trimAudit = Effect.fn("Audit.trim")(function* (runDir: string, keep
         }
         return;
       }
-      const fs = yield* FileSystem.FileSystem;
       const encode = flow(Schema.encodeResult(AuditJson), Result.getOrThrow);
       const kept = bound === 0 ? [] : Arr.takeRight(lines, bound);
-      const tmp = `${file}.${process.pid}.${++nextTmp}.${yield* Random.nextInt}.tmp`;
-      let renamed = false;
-      yield* fs
-        .writeFileString(
-          tmp,
-          Arr.join(
-            Arr.map(kept, (line) => `${encode(line)}\n`),
-            "",
-          ),
-        )
-        .pipe(
-          Effect.andThen(fs.rename(tmp, file)),
-          Effect.andThen(
-            Effect.gen(function* () {
-              renamed = true;
-              const afterStamp = yield* fileStatStamp(file);
-              if (afterStamp !== null) {
-                setKnownLines(key, afterStamp, kept.length);
-              } else {
-                knownLineCounts.delete(key);
-              }
-            }),
-          ),
-          Effect.onError(() =>
-            Effect.sync(() => {
+      yield* atomicWriteString(
+        file,
+        Arr.join(
+          Arr.map(kept, (line) => `${encode(line)}\n`),
+          "",
+        ),
+      ).pipe(
+        Effect.andThen(
+          Effect.gen(function* () {
+            const afterStamp = yield* fileStatStamp(file);
+            if (afterStamp !== null) {
+              setKnownLines(key, afterStamp, kept.length);
+            } else {
               knownLineCounts.delete(key);
-            }),
-          ),
-          Effect.ensuring(
-            Effect.suspend(() =>
-              renamed ? Effect.void : fs.remove(tmp, { force: true }).pipe(Effect.ignore),
-            ),
-          ),
-        );
+            }
+          }),
+        ),
+        Effect.onError(() =>
+          Effect.sync(() => {
+            knownLineCounts.delete(key);
+          }),
+        ),
+      );
     }),
   );
 });
