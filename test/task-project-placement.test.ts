@@ -236,6 +236,7 @@ test("unreachable peer Project refusal leaves create_task and start unsettled so
           };
           const [downCreate] = yield* doorB.act(retryCreate);
           expect(downCreate?.state).toBe("failed");
+          expect(downCreate?.note).toStartWith("pending:");
           expect(downCreate?.task).toBeUndefined();
 
           const retryStart = {
@@ -252,6 +253,7 @@ test("unreachable peer Project refusal leaves create_task and start unsettled so
           };
           const [downStart] = yield* doorB.act(retryStart);
           expect(downStart?.state).toBe("failed");
+          expect(downStart?.note).toStartWith("pending:");
           expect(downStart?.run).toBeUndefined();
           expect((yield* boardOf(doorB)).tasks.length).toBe(0);
 
