@@ -4688,6 +4688,8 @@ scenario(
         const freshPrompt = yield* asked(runId, "01-first.round-3");
         expect(freshPrompt).toContain("You take over 01-first.round-3");
         expect(freshPrompt).toContain("Fresh-agent recovery after no-progress:");
+        expect(freshPrompt).toContain("Files touched across prior rounds: work");
+        expect(freshPrompt).toContain("touched: work");
         expect(freshPrompt).toContain("check:unit");
         expect(freshPrompt).toContain("made the first");
         expect(yield* parkedWhy(runId)).toBe("");
@@ -4748,6 +4750,7 @@ scenario(
         yield* rig.queueOutputs([
           slicedAs("made the first"),
           { ...CLEAN_SYNTHESIS, supported: true },
+          slicedAs("attempted notes", committing("notes.md")),
           slicedAs("still no conclusion"),
           {
             ...concluded,
@@ -4774,13 +4777,16 @@ scenario(
         expect(yield* implementedOn(runId)).toEqual([
           ["01-first.md", build],
           ["gate.round-2", build],
-          ["gate.round-3", fresh],
+          ["gate.round-3", build],
+          ["gate.round-4", fresh],
           ["mr", agentName(runId, "deliver", null, 1)],
         ]);
         expect(yield* quietBefore(runId, build, fresh)).toBe(true);
-        const freshPrompt = yield* asked(runId, "gate.round-3");
-        expect(freshPrompt).toContain("You take over gate.round-3");
+        const freshPrompt = yield* asked(runId, "gate.round-4");
+        expect(freshPrompt).toContain("You take over gate.round-4");
         expect(freshPrompt).toContain("Fresh-agent recovery after no-progress:");
+        expect(freshPrompt).toContain("Files touched across prior rounds: notes.md");
+        expect(freshPrompt).toContain("touched: notes.md");
         expect(freshPrompt).toContain("the investigation reports no conclusion");
         expect(freshPrompt).toContain("still no conclusion");
       }),

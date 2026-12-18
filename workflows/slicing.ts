@@ -1803,7 +1803,7 @@ export const slicePath = (ask: {
             });
         let last = ticket.file;
         let rounds: Array<Round> = [];
-        let since = "";
+        let since = base;
         let handed: ReadonlyArray<Handed> = [];
         let reviews = 0;
         const notes = [noteOf(built)];
