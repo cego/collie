@@ -193,113 +193,267 @@ pub fn sort_evidence(files: &[EvidenceItem]) -> Sorted {
 /// Nothing the report may fetch, first in its head so it holds before its own scripts run.
 const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'";
 
-fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'-'
+fn is_html_space(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | 0x0c | b'\r' | b' ')
+}
+
+fn is_tag_delimiter(byte: u8) -> bool {
+    is_html_space(byte) || matches!(byte, b'>' | b'/')
 }
 
 fn tag_name(bytes: &[u8], start: usize) -> &[u8] {
     let mut end = start;
-    while end < bytes.len() && is_name_byte(bytes[end]) {
+    while end < bytes.len() && !is_tag_delimiter(bytes[end]) {
         end += 1;
     }
     &bytes[start..end]
 }
 
-fn tag_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut quote = None;
+fn scan_tag(bytes: &[u8], start: usize) -> Option<usize> {
+    #[derive(Clone, Copy)]
+    enum State {
+        TagName,
+        BeforeAttrName,
+        AttrName,
+        AfterAttrName,
+        BeforeAttrValue,
+        DoubleQuoted,
+        SingleQuoted,
+        Unquoted,
+        AfterQuoted,
+        SelfClosing,
+    }
+    let mut state = State::TagName;
     let mut at = start + 1;
     while at < bytes.len() {
         let byte = bytes[at];
-        match quote {
-            Some(open) if byte == open => quote = None,
-            Some(_) => {}
-            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
-            None if byte == b'>' => return Some(at + 1),
-            None => {}
+        match state {
+            State::TagName => {
+                if byte == b'>' {
+                    return Some(at + 1);
+                }
+                if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if is_html_space(byte) {
+                    state = State::BeforeAttrName;
+                    at += 1;
+                } else {
+                    at += 1;
+                }
+            }
+            State::BeforeAttrName => {
+                if is_html_space(byte) {
+                    at += 1;
+                } else if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    state = State::AttrName;
+                }
+            }
+            State::AttrName => {
+                if is_html_space(byte) {
+                    state = State::AfterAttrName;
+                    at += 1;
+                } else if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else if byte == b'=' {
+                    state = State::BeforeAttrValue;
+                    at += 1;
+                } else {
+                    at += 1;
+                }
+            }
+            State::AfterAttrName => {
+                if is_html_space(byte) {
+                    at += 1;
+                } else if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if byte == b'=' {
+                    state = State::BeforeAttrValue;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    state = State::AttrName;
+                }
+            }
+            State::BeforeAttrValue => {
+                if is_html_space(byte) {
+                    at += 1;
+                } else if byte == b'"' {
+                    state = State::DoubleQuoted;
+                    at += 1;
+                } else if byte == b'\'' {
+                    state = State::SingleQuoted;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    state = State::Unquoted;
+                }
+            }
+            State::DoubleQuoted => {
+                if byte == b'"' {
+                    state = State::AfterQuoted;
+                }
+                at += 1;
+            }
+            State::SingleQuoted => {
+                if byte == b'\'' {
+                    state = State::AfterQuoted;
+                }
+                at += 1;
+            }
+            State::Unquoted => {
+                if is_html_space(byte) {
+                    state = State::BeforeAttrName;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    at += 1;
+                }
+            }
+            State::AfterQuoted => {
+                if is_html_space(byte) {
+                    state = State::BeforeAttrName;
+                    at += 1;
+                } else if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    state = State::BeforeAttrName;
+                }
+            }
+            State::SelfClosing => {
+                if byte == b'>' {
+                    return Some(at + 1);
+                }
+                state = State::BeforeAttrName;
+            }
         }
-        at += 1;
     }
     None
 }
 
-fn find_ignore_case(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
-    if from >= bytes.len() || needle.is_empty() {
-        return None;
+fn skip_comment(bytes: &[u8], start: usize) -> usize {
+    #[derive(Clone, Copy)]
+    enum State {
+        Start,
+        StartDash,
+        Body,
+        EndDash,
+        End,
+        EndBang,
     }
-    bytes[from..]
-        .windows(needle.len())
-        .position(|window| window.eq_ignore_ascii_case(needle))
-        .map(|at| at + from)
-}
-
-fn skip_raw_text(bytes: &[u8], from: usize, name: &[u8]) -> usize {
-    let mut at = from;
-    while let Some(open) = find_ignore_case(bytes, at, b"</") {
-        let start = open + 2;
-        let found = tag_name(bytes, start);
-        let ahead = start + found.len();
-        if found.eq_ignore_ascii_case(name)
-            && ahead < bytes.len()
-            && (bytes[ahead].is_ascii_whitespace() || matches!(bytes[ahead], b'>' | b'/'))
-        {
-            return tag_end(bytes, open).unwrap_or(bytes.len());
+    let mut state = State::Start;
+    let mut at = start;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match state {
+            State::Start => match byte {
+                b'>' => return at + 1,
+                b'-' => state = State::StartDash,
+                _ => state = State::Body,
+            },
+            State::StartDash => match byte {
+                b'>' => return at + 1,
+                b'-' => state = State::End,
+                _ => state = State::Body,
+            },
+            State::Body => {
+                if byte == b'-' {
+                    state = State::EndDash;
+                }
+            }
+            State::EndDash => {
+                if byte == b'-' {
+                    state = State::End;
+                } else {
+                    state = State::Body;
+                }
+            }
+            State::End => match byte {
+                b'>' => return at + 1,
+                b'!' => state = State::EndBang,
+                b'-' => state = State::End,
+                _ => state = State::Body,
+            },
+            State::EndBang => match byte {
+                b'>' => return at + 1,
+                b'-' => state = State::EndDash,
+                _ => state = State::Body,
+            },
         }
-        at = open + 2;
+        at += 1;
     }
     bytes.len()
 }
 
+fn skip_bogus(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|&byte| byte == b'>')
+        .map_or(bytes.len(), |offset| start + offset + 1)
+}
+
 fn csp_at(html: &str) -> usize {
     let bytes = html.as_bytes();
-    let mut at = 0;
+    let mut at = if bytes.starts_with(b"\xEF\xBB\xBF") {
+        3
+    } else {
+        0
+    };
     while at < bytes.len() {
-        if bytes[at] != b'<' {
+        let byte = bytes[at];
+        if is_html_space(byte) {
             at += 1;
             continue;
         }
-        if bytes[at..].starts_with(b"<!--") {
-            at = find_ignore_case(bytes, at + 4, b"-->").map_or(bytes.len(), |end| end + 3);
-            continue;
+        if byte != b'<' {
+            return at;
         }
-        if bytes[at..].starts_with(b"<![CDATA[") {
-            at = find_ignore_case(bytes, at + 9, b"]]>").map_or(bytes.len(), |end| end + 3);
+        if bytes[at..].starts_with(b"<!--") {
+            at = skip_comment(bytes, at + 4);
             continue;
         }
         let Some(&next) = bytes.get(at + 1) else {
             break;
         };
-        if next == b'!' || next == b'?' || next == b'/' {
-            let Some(end) = tag_end(bytes, at) else {
+        if next == b'!' || next == b'?' {
+            at = skip_bogus(bytes, at + 2);
+            continue;
+        }
+        if next == b'/' {
+            return at;
+        }
+        if !next.is_ascii_alphabetic() {
+            return at;
+        }
+        let name = tag_name(bytes, at + 1);
+        let ahead = at + 1 + name.len();
+        let bounded = ahead < bytes.len() && is_tag_delimiter(bytes[ahead]);
+        if bounded && name.eq_ignore_ascii_case(b"head") {
+            return scan_tag(bytes, at).unwrap_or(0);
+        }
+        if bounded && name.eq_ignore_ascii_case(b"html") {
+            let Some(end) = scan_tag(bytes, at) else {
                 break;
             };
             at = end;
             continue;
         }
-        if !next.is_ascii_alphabetic() {
-            at += 1;
-            continue;
-        }
-        let name = tag_name(bytes, at + 1);
-        if name.eq_ignore_ascii_case(b"head") {
-            return tag_end(bytes, at).unwrap_or(0);
-        }
-        if [b"script".as_slice(), b"base", b"link"]
-            .iter()
-            .any(|early| name.eq_ignore_ascii_case(early))
-        {
-            return at;
-        }
-        let Some(end) = tag_end(bytes, at) else {
-            break;
-        };
-        if [b"style".as_slice(), b"textarea", b"title", b"xmp"]
-            .iter()
-            .any(|raw| name.eq_ignore_ascii_case(raw))
-        {
-            at = skip_raw_text(bytes, end, name);
-        } else {
-            at = end;
-        }
+        return at;
     }
     0
 }
@@ -429,13 +583,8 @@ fn resolve_root() -> io::Result<PathBuf> {
 }
 
 /// The canonical private directory a Run's evidence files are written aside under.
-pub fn aside_root() -> PathBuf {
-    resolve_root().unwrap_or_else(|_| {
-        root_candidates()
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| std::env::temp_dir().join("collie-desktop-evidence"))
-    })
+pub fn aside_root() -> io::Result<PathBuf> {
+    resolve_root()
 }
 
 fn safe_component(raw: &str, fallback: &str) -> String {
@@ -498,11 +647,11 @@ fn open_child_dir(parent: &File, name: &str) -> io::Result<File> {
 }
 
 /// Where an evidence file of a Run is written to open aside, under this user's private root.
-pub fn aside(installation: &str, run: &str, name: &str) -> PathBuf {
-    aside_root()
+pub fn aside(installation: &str, run: &str, name: &str) -> io::Result<PathBuf> {
+    Ok(aside_root()?
         .join(safe_component(installation, "_"))
         .join(safe_component(run, "_"))
-        .join(safe_name(name))
+        .join(safe_name(name)))
 }
 
 /// Writes an evidence file privately under the root, without following symlinks.

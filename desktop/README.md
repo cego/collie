@@ -457,10 +457,10 @@ step actions, notes, questions and proposals are sent through `act` under a requ
 refused one says why and offers Try again with the same request. A gesture on a Machine out of
 reach is still sent, marked `unsent`, so the host says so. Evidence draws images in place; a
 report is confined by Desktop's CSP (including `base-uri 'none'` and `form-action 'none'`, placed
-ahead of any early script) and opened in the browser from a `0600` file written aside under a
-private `0700` per-user root whose canonical path Core receives as
-`COLLIE_DESKTOP_EVIDENCE_DIR`, through `openLink`, never drawn (D2 in ADR-0066); a video opens
-the same way. A
+ahead of any early content, script or resource) and opened in the browser from a `0600` file
+written aside under a private `0700` per-user root; when that root verifies, Core receives its
+canonical path as `COLLIE_DESKTOP_EVIDENCE_DIR`, through `openLink`, never drawn (D2 in
+ADR-0066); a video opens the same way. A
 check's output, a kept log or a handoff note opens under its row on a press, Enter or Space,
 read from `runFile` the first time, as `EvidenceText.vue` does. A record attaches its Run's pane
 only while Agents is the tab shown, and leaves it as the tab is left.
