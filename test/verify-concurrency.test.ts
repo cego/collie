@@ -330,3 +330,60 @@ test("collect removes a waiter asker if interrupted during echo.said", () =>
       expect(record.answered).toBeUndefined();
     }),
   ));
+
+test("packageRoots starts a fresh flight when the git index stamp changes during an older flight", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearVerifyCache();
+      const fs = yield* FileSystem.FileSystem;
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const repo = yield* makeRepo;
+      const runDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-verify-stamp-" });
+      const execA = yield* makeTool(runDir, "tool-a", "exit 0 # a");
+      const execB = yield* makeTool(runDir, "tool-b", "exit 0 # b");
+
+      const firstStarted = yield* Deferred.make<void>();
+      const firstGate = yield* Deferred.make<void>();
+      let lsFilesCalls = 0;
+
+      const gatedSpawner = ChildProcessSpawner.make((command) => {
+        if (
+          command._tag === "StandardCommand" &&
+          command.command === "git" &&
+          command.args[0] === "ls-files"
+        ) {
+          lsFilesCalls += 1;
+          if (lsFilesCalls === 1) {
+            return Effect.gen(function* () {
+              yield* Deferred.succeed(firstStarted, undefined);
+              yield* Deferred.await(firstGate);
+              return yield* realSpawner.spawn(command);
+            });
+          }
+        }
+        return realSpawner.spawn(command);
+      });
+
+      yield* Effect.gen(function* () {
+        const older = yield* Effect.forkChild(environmentOf(execA, repo));
+        yield* Deferred.await(firstStarted);
+
+        yield* fs.makeDirectory(`${repo}/packages/added`, { recursive: true });
+        yield* fs.writeFileString(`${repo}/packages/added/package.json`, "{}\n");
+        yield* fs.makeDirectory(`${repo}/packages/added/node_modules/pkg-c`, { recursive: true });
+        yield* shell("git", ["add", "-A"], repo);
+
+        const newerEnv = yield* environmentOf(execB, repo).pipe(Effect.timeout("2 seconds"));
+        expect(lsFilesCalls).toBe(2);
+        expect(newerEnv).toBeString();
+
+        yield* Deferred.succeed(firstGate, undefined);
+        yield* Fiber.join(older);
+
+        const cachedEnv = yield* environmentOf(execB, repo);
+        expect(cachedEnv).toBe(newerEnv);
+        expect(lsFilesCalls).toBe(2);
+        expect(verifyCacheSizes().packageRoots).toBe(1);
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, gatedSpawner));
+    }),
+  ));

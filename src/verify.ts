@@ -421,7 +421,6 @@ const INSTALLED_LOCKFILES = [
 const digests = new Map<string, string>();
 
 interface PackageRootsCacheEntry {
-  readonly indexStamp: string;
   readonly roots: ReadonlyArray<string>;
   readonly cache: boolean;
 }
@@ -510,17 +509,15 @@ const packageRoots = Effect.fn("Verify.packageRoots")(function* (cwd: string) {
       const listed = yield* git(["ls-files", "-z", "--", ":(glob)**/package.json"], root);
       if (listed.code !== 0) {
         const fallback: ReadonlyArray<string> = [cwd];
-        return { indexStamp, roots: fallback, cache: false };
+        return { roots: fallback, cache: false };
       }
       const files = Arr.filter(Str.split(listed.stdout, "\0"), (file) => file !== "");
       const roots: ReadonlyArray<string> = Arr.map(files, (file) =>
         path.join(root, path.dirname(file)),
       );
-      return { indexStamp, roots, cache: true };
+      return { roots, cache: true };
     }),
-    {
-      isValid: (cached) => Effect.succeed(cached.indexStamp === indexStamp),
-    },
+    { stamp: indexStamp },
   );
   return entry.roots;
 });

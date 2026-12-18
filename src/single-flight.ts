@@ -7,6 +7,7 @@ export interface SingleFlightCacheOptions<V> {
 }
 
 export interface SingleFlightGetOptions<V, VR = never> {
+  readonly stamp?: string;
   readonly isValid?: (value: V) => Effect.Effect<boolean, never, VR>;
 }
 
@@ -24,12 +25,14 @@ export interface SingleFlightCache<V, E = never> {
 
 interface CacheEntry<V> {
   readonly value: V;
+  readonly stamp: string | undefined;
   readonly storedAt: number;
   readonly expiresAt: number;
 }
 
 interface Flight<V, E> {
   readonly generation: number;
+  readonly stamp: string | undefined;
   readonly deferred: Deferred.Deferred<V, E>;
   fiber: Fiber.Fiber<void, never> | null;
   waiters: number;
@@ -53,13 +56,14 @@ export const singleFlightCache = <V, E = never>(options: SingleFlightCacheOption
     }
   };
 
-  const store = (key: string, value: V, doneAt: number) => {
+  const store = (key: string, value: V, doneAt: number, stamp: string | undefined) => {
     if (capacity !== undefined && capacity <= 0) {
       return;
     }
     entries.delete(key);
     entries.set(key, {
       value,
+      stamp,
       storedAt: doneAt,
       expiresAt: Number.isFinite(ttlMs) ? doneAt + ttlMs : Number.POSITIVE_INFINITY,
     });
@@ -87,12 +91,14 @@ export const singleFlightCache = <V, E = never>(options: SingleFlightCacheOption
   ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        const stamp = getOptions?.stamp;
         if (ttlMs !== 0) {
           const cached = entries.get(key);
           if (cached !== undefined) {
             const now = Number.isFinite(ttlMs) ? yield* Clock.currentTimeMillis : 0;
             const fresh =
-              !Number.isFinite(ttlMs) || (now >= cached.storedAt && now < cached.expiresAt);
+              (!Number.isFinite(ttlMs) || (now >= cached.storedAt && now < cached.expiresAt)) &&
+              (stamp === undefined || cached.stamp === stamp);
             if (!fresh) {
               if (entries.get(key) === cached) {
                 entries.delete(key);
@@ -116,12 +122,18 @@ export const singleFlightCache = <V, E = never>(options: SingleFlightCacheOption
         }
 
         let flight = inFlight.get(key);
+        if (flight !== undefined && stamp !== undefined && flight.stamp !== stamp) {
+          flight.invalidated = true;
+          inFlight.delete(key);
+          flight = undefined;
+        }
         if (flight !== undefined) {
           flight.waiters += 1;
         } else {
           const flightGeneration = generation;
           const created: Flight<V, E> = {
             generation: flightGeneration,
+            stamp,
             deferred: Deferred.makeUnsafe<V, E>(),
             fiber: null,
             waiters: 1,
@@ -146,7 +158,7 @@ export const singleFlightCache = <V, E = never>(options: SingleFlightCacheOption
                   ) {
                     const doneAt = Number.isFinite(ttlMs) ? yield* Clock.currentTimeMillis : 0;
                     if (!created.invalidated && created.generation === generation) {
-                      store(key, exit.value, doneAt);
+                      store(key, exit.value, doneAt, created.stamp);
                     }
                   }
                   Deferred.doneUnsafe(created.deferred, exit);
