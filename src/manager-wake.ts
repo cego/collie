@@ -777,9 +777,12 @@ export const managersHear = Effect.fn("ManagerWake.hear")(function* (
   env: PluginEnv,
   runs: ReadonlyArray<{ readonly id: string; readonly project: string | null }>,
   heard: ReadonlyArray<string>,
+  active?: ReadonlySet<string>,
 ) {
   const owners = new Set<string>();
+  const seen = new Set<string>();
   for (const run of runs) {
+    seen.add(run.id);
     if (run.project !== null && projectOfRun.get(run.id) !== run.project) {
       owners.add(run.project);
     }
@@ -789,6 +792,14 @@ export const managersHear = Effect.fn("ManagerWake.hear")(function* (
     const owner = ownerOf(run);
     if (owner !== null) {
       owners.add(owner);
+    }
+  }
+  const keep = active ?? (runs.length > 0 || heard.length === 0 ? seen : undefined);
+  if (keep !== undefined) {
+    for (const id of projectOfRun.keys()) {
+      if (!keep.has(id)) {
+        projectOfRun.delete(id);
+      }
     }
   }
   for (const project of owners) {

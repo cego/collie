@@ -186,6 +186,7 @@ const news = Effect.fn("SideJobs.news")(function* (
   const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project ?? null]));
   const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   const roots = rootsOf(runs);
+  const activeRunIds = new Set(Arr.map(runs, (run) => run.id));
   for (const { herd } of sessions) {
     if (herd === null) {
       continue;
@@ -203,7 +204,7 @@ const news = Effect.fn("SideJobs.news")(function* (
       return { id: run.id, project: ref === null || elsewhere.has(run.id) ? null : ref.id };
     });
     const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots);
-    yield* managersHear(env, owners, heard);
+    yield* managersHear(env, owners, heard, activeRunIds);
     if (here !== null && elsewhere.size > 0) {
       yield* forwardHeard(env, here, yield* newsPath(env.stateDir, herd), elsewhere, heard);
     }

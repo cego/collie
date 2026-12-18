@@ -1,4 +1,5 @@
 import { syncerClock } from "./costs";
+import { evictRunOutputs } from "./output-submit";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
 import {
@@ -3499,6 +3500,7 @@ const TERMINAL = "terminal.json";
 const ended = (runId: string, status: typeof RunStatus.Type) =>
   Effect.gen(function* () {
     if (status.status === "complete" || status.status === "failed") {
+      yield* evictRunOutputs(runId);
       // WARNING: the host runs every Run with its records; a module's own Layer cannot ask for them.
       const records = yield* Effect.serviceOption(RunRecords);
       if (Option.isNone(records)) {
@@ -14037,12 +14039,14 @@ const makeRegistry: (
     view,
     retire: (runs, still) =>
       Effect.flatMap(Effect.context<MessageStorage.MessageStorage>(), (storage) =>
-        store.retire(
-          runs,
-          (row) =>
-            forgetExecution(row.generation, row.execution).pipe(Effect.provideContext(storage)),
-          still,
-        ),
+        store
+          .retire(
+            runs,
+            (row) =>
+              forgetExecution(row.generation, row.execution).pipe(Effect.provideContext(storage)),
+            still,
+          )
+          .pipe(Effect.tap(() => Effect.forEach(runs, evictRunOutputs, { discard: true }))),
       ),
     forgetClaim: (slug: string) =>
       Effect.gen(function* () {

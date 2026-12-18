@@ -6,6 +6,7 @@ import type { ProjectSuggestion } from "./board-model";
 import { configValue, gitlabHostOf, readConfig } from "./config";
 import type { PluginEnv } from "./env";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
+import { LruMap } from "./lru";
 import { dismissedSuggestions, isArchived, listProjects } from "./project";
 import { projectsRoot } from "./projects";
 import { checkoutsOfTasks, membershipOf, unsortedTasks } from "./task";
@@ -17,8 +18,11 @@ interface Checkout {
   readonly main: string | null;
 }
 
+const KNOWN_CHECKOUTS_MAX = 512;
 // WARNING: read again only when another Run is recorded at the path, so an origin changed in place waits for one.
-const known = new Map<string, { readonly runs: number; readonly read: Checkout | null }>();
+const known = new LruMap<string, { readonly runs: number; readonly read: Checkout | null }>(
+  KNOWN_CHECKOUTS_MAX,
+);
 
 const realPath = (path: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) =>

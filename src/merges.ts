@@ -373,9 +373,20 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     }
   }
   const ids = [...new Set(Arr.map(resolved, (one) => one.id))];
+  const activeIds = new Set(ids);
   for (const id of opts.states.keys()) {
-    if (!ids.includes(id)) {
+    if (!activeIds.has(id)) {
       opts.states.delete(id);
+    }
+  }
+  for (const id of opts.panels.keys()) {
+    if (!activeIds.has(id)) {
+      opts.panels.delete(id);
+    }
+  }
+  for (const id of opts.checked.keys()) {
+    if (!activeIds.has(id)) {
+      opts.checked.delete(id);
     }
   }
   // WARNING: Earlier hosts' answers are merged in, so a fresh host does not re-ask what already landed.

@@ -1338,7 +1338,7 @@ export type HostClient = RpcClient.RpcClient<
 
 const serialization = RpcSerialization.layerNdjson;
 
-// WARNING: One entry per connection, never removed: prune on disconnect if hosts live for months.
+// WARNING: One entry per open connection; pruned on door disconnect.
 type Declared = Map<
   number,
   {
@@ -1350,6 +1350,19 @@ type Declared = Map<
     readonly step?: string;
   }
 >;
+
+export const bindDeclaredDisconnects = (
+  door: Pick<EngineEnd, "onGone">,
+  declared: Map<number, unknown>,
+) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      door.onGone((conn) => {
+        declared.delete(conn);
+      }),
+    ),
+    (unsubscribe) => Effect.sync(unsubscribe),
+  );
 
 class Voiced extends Rpc.ServerClient {
   constructor(
@@ -7347,6 +7360,7 @@ const own = (
     }));
     const panels: MrPanels = new Map();
     const declared: Declared = new Map();
+    yield* bindDeclaredDisconnects(door, declared);
     const stamp = yield* (yield* SecureRandom.SecureRandom).uuidV4();
     const toasted = yield* PubSub.unbounded<Toasted>();
     const reconnects = yield* Ref.make(0);
