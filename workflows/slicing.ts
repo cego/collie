@@ -355,7 +355,6 @@ const Checked = Schema.Struct({
       kind: Schema.optionalKey(Schema.Literal("finding")),
       forge: Schema.optionalKey(Schema.Boolean),
       tests: Schema.optionalKey(Schema.Array(text)),
-      count: Schema.optionalKey(Schema.Finite),
       digest: Schema.optionalKey(text),
     }),
   ),
@@ -444,13 +443,10 @@ const noteOf = (built: Built) =>
     "\n",
   );
 
-const failureOf = ({ key, files, tests, count, digest }: Failed) => {
+const failureOf = ({ key, files, tests, digest }: Failed) => {
   let out: Failure = { key, files };
   if (tests !== undefined) {
     out = { ...out, tests };
-  }
-  if (count !== undefined) {
-    out = { ...out, count };
   }
   if (digest !== undefined) {
     out = { ...out, digest };
@@ -1548,7 +1544,7 @@ export const slicePath = (ask: {
               }. Read its output with \`collie run read ${runId} verification:${ran.id}\`.`,
             };
             if (testIds.length > 0) {
-              failures.push({ ...entry, tests: testIds, count: testIds.length });
+              failures.push({ ...entry, tests: testIds });
             } else {
               failures.push(entry);
             }

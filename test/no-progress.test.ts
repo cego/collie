@@ -78,7 +78,6 @@ test("editing production, helper, fixture, or config files when a Check cites on
     key: "check:unit",
     files: ["test/foo.test.ts"],
     tests: ["test/foo.test.ts: handles input"],
-    count: 1,
     digest: "fail:1",
   };
   for (const edited of [
@@ -111,7 +110,6 @@ test("shrinking or turning over the failing test set under the same Check name c
     key: "check:unit",
     files: ["test/foo.test.ts"],
     tests,
-    count: tests.length,
     digest: "fail:1",
   });
   expect(
@@ -149,7 +147,6 @@ test("identical non-shrinking failing test signatures repeating across consecuti
     key: "check:unit",
     files: ["test/foo.test.ts"],
     tests: ["test/foo.test.ts: t1", "test/foo.test.ts: t2"],
-    count: 2,
     digest: "fail:1",
   };
   expect(

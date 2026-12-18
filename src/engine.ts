@@ -2769,7 +2769,6 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly files: ReadonlyArray<string> | null;
     readonly kind?: "finding";
     readonly tests?: ReadonlyArray<string>;
-    readonly count?: number;
     readonly digest?: string;
   }
 

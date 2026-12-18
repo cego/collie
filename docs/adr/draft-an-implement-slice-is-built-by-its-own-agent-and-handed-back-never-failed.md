@@ -28,7 +28,7 @@
 
 A Run stops only on **No progress** (Q23) or on a decision only the user can make. Transient failures (rate limits, network, a harness crash, herdr not ready) are retried with backoff for up to an hour each and never count as a round (Q28).
 
-**No progress** evaluates structured progress metadata alongside cited files (failing test identifiers and counts, Check result/exit digests, and blocking review finding sets):
+**No progress** evaluates structured progress metadata alongside cited files (failing test identifiers, Check result/exit digests, and blocking review finding sets):
 
 - When a Check cites only test files or a review finding cites a single file, any non-empty workspace edit (production code, helpers, fixtures, tests, or configuration) counts as a meaningful attempt rather than stopping at round 2.
 - Shrinking or turning over the failing test set or blocking review finding set across rounds resets the repeated-failure stagnation counter even when the coarse Check name stays the same.

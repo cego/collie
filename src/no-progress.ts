@@ -5,7 +5,6 @@ export interface Failure {
   readonly files: ReadonlyArray<string> | null;
   readonly kind?: "finding";
   readonly tests?: ReadonlyArray<string>;
-  readonly count?: number;
   readonly digest?: string;
 }
 
@@ -39,9 +38,6 @@ const failureProgressed = (earlier: Failure, current: Failure) => {
       }
     }
     return false;
-  }
-  if (earlier.count !== undefined && current.count !== undefined && current.count < earlier.count) {
-    return true;
   }
   if (
     earlier.digest !== undefined &&
