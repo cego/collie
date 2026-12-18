@@ -1806,7 +1806,7 @@ const runRelease =
                       ...(reply.kind !== undefined && { kind: reply.kind }),
                     }),
                   });
-                  if (typeof outcome !== "string") {
+                  if (outcome !== "posted" && outcome !== "already") {
                     return yield* new WorkflowError({ reason: outcome.message });
                   }
                 }

@@ -89,9 +89,9 @@ test("PublicAnswerSchema and PublicAnswered reject Collie leaks in note while al
     commit: "deadbeef",
     note: "Renamed the helper to match the module's naming convention.",
   };
-  expect(Schema.decodeUnknownResult(PublicAnswerSchema)(cleanAnswer)._tag).toBe("Success");
+  expect(Schema.decodeResult(PublicAnswerSchema)(cleanAnswer)._tag).toBe("Success");
   expect(
-    Schema.decodeUnknownResult(PublicAnswered)({ verdict: "clean", answers: [cleanAnswer] })._tag,
+    Schema.decodeResult(PublicAnswered)({ verdict: "clean", answers: [cleanAnswer] })._tag,
   ).toBe("Success");
 
   for (const note of [
@@ -100,20 +100,20 @@ test("PublicAnswerSchema and PublicAnswered reject Collie leaks in note while al
     "Collie's review-step rule keeps this name.",
   ]) {
     const leakingAnswer = { ...cleanAnswer, note };
-    const refusedAnswer = Schema.decodeUnknownResult(PublicAnswerSchema)(leakingAnswer);
+    const refusedAnswer = Schema.decodeResult(PublicAnswerSchema)(leakingAnswer);
     expect(refusedAnswer._tag).toBe("Failure");
     if (refusedAnswer._tag === "Failure") {
       expect(refusedAnswer.failure.message).toContain("this text names Collie or its process");
     }
-    const refusedBatch = Schema.decodeUnknownResult(PublicAnswered)({
+    const refusedBatch = Schema.decodeResult(PublicAnswered)({
       verdict: "clean",
       answers: [leakingAnswer],
     });
     expect(refusedBatch._tag).toBe("Failure");
-    expect(Schema.decodeUnknownResult(AnswerSchema)(leakingAnswer)._tag).toBe("Success");
-    expect(
-      Schema.decodeUnknownResult(Answered)({ verdict: "clean", answers: [leakingAnswer] })._tag,
-    ).toBe("Success");
+    expect(Schema.decodeResult(AnswerSchema)(leakingAnswer)._tag).toBe("Success");
+    expect(Schema.decodeResult(Answered)({ verdict: "clean", answers: [leakingAnswer] })._tag).toBe(
+      "Success",
+    );
   }
 });
 
