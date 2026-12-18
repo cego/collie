@@ -710,7 +710,7 @@ describe("GitHub bounded newest-first deployment pagination", () => {
             .pipe(Effect.provide(direct.http)),
         ).toBe("listed");
         expect(direct.envPages.get("production")).toEqual([1]);
-        expect(direct.globalPages).toEqual([]);
+        expect(direct.globalPages).toEqual([1]);
 
         const fallback = runScenario(true);
         expect(
@@ -729,6 +729,82 @@ describe("GitHub bounded newest-first deployment pagination", () => {
         ).toBe(null);
         expect(live.envPages.get("production")).toEqual([1]);
         expect(live.globalPages).toEqual([1]);
+      }),
+    );
+  });
+
+  test("productionWait and liveTier still find listed custom-named production_environment:true environments alongside tier-named and preview environments", () => {
+    const customDeployment = {
+      id: 900,
+      sha: TARGET_SHA,
+      environment: "customer-live",
+      production_environment: true,
+    };
+    const previewPage = (page: number) =>
+      Array.from({ length: 100 }, (_, idx) => ({
+        id: 10_000 - page * 100 - idx,
+        sha: OTHER_SHA,
+        environment: "preview",
+        production_environment: false,
+      }));
+    const makeHttp = (globalPage: (page: number) => ReadonlyArray<Schema.Json>) =>
+      forgeHttpTest(okRun("gh-token\n"), (input) => {
+        const url = new URL(input);
+        if (pipe(url.pathname, Str.endsWith("/environments"))) {
+          return jsonResponse({
+            environments: [{ name: "production" }, { name: "customer-live" }, { name: "preview" }],
+          });
+        }
+        if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+          const env = url.searchParams.get("environment");
+          const page = Number(url.searchParams.get("page") ?? "1");
+          if (env === "production") {
+            return jsonResponse(
+              page === 1
+                ? [
+                    {
+                      id: 5,
+                      sha: OTHER_SHA,
+                      environment: "production",
+                      production_environment: true,
+                    },
+                  ]
+                : [],
+            );
+          }
+          if (env !== null) {
+            return jsonResponse([]);
+          }
+          return jsonResponse([...globalPage(page)]);
+        }
+        if (pipe(url.pathname, Str.endsWith("/statuses"))) {
+          return jsonResponse([{ state: "success" }]);
+        }
+        if (pipe(url.pathname, Str.includes("/compare/"))) {
+          return jsonResponse({ status: "behind" });
+        }
+        return jsonResponse({}, 404);
+      });
+
+    return runEffect(
+      Effect.gen(function* () {
+        expect(
+          yield* FORGES.github
+            .productionWait(githubRef(), TARGET_SHA, "/w", okRun("gh-token\n"))
+            .pipe(Effect.provide(makeHttp((page) => (page === 1 ? [customDeployment] : [])))),
+        ).toBe("carries");
+
+        expect(
+          yield* FORGES.github
+            .liveTier(githubRef(), TARGET_SHA, "/w", okRun("gh-token\n"))
+            .pipe(
+              Effect.provide(
+                makeHttp((page) =>
+                  page === 1 ? previewPage(1) : page === 2 ? [customDeployment] : [],
+                ),
+              ),
+            ),
+        ).toBe("production");
       }),
     );
   });

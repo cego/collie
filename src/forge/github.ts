@@ -1872,11 +1872,10 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
     }
     const repo = `repos/${mrPath(ref)}`;
     const { names } = yield* listEnvironments(repo, cwd);
-    const tierNames = Arr.filter([...names], (name) => tierOf(name, false) !== null);
     const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
     const checked = new Set<string>();
     for (const tier of ["production", "staging"] as const) {
-      for (const name of tierNames) {
+      for (const name of names) {
         if (tierOf(name, false) !== tier) {
           continue;
         }
@@ -1908,11 +1907,11 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
       }
       for (const deployment of listed.value) {
         const tier = tierOf(deployment.environment, deployment.production_environment === true);
-        if (
-          tier === null ||
-          checked.has(deployment.environment) ||
-          live.has(deployment.environment)
-        ) {
+        if (tier === null) {
+          checked.add(deployment.environment);
+          continue;
+        }
+        if (checked.has(deployment.environment) || live.has(deployment.environment)) {
           continue;
         }
         const statuses = yield* rest(
@@ -1932,7 +1931,7 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
       }
       if (
         listed.value.length < PAGE ||
-        (tierNames.length > 0 && Arr.every(tierNames, (env) => checked.has(env) || live.has(env)))
+        (names.size > 0 && Arr.every([...names], (env) => checked.has(env) || live.has(env)))
       ) {
         break;
       }
@@ -2013,11 +2012,13 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
     if (complete && names.size === 0) {
       return "none";
     }
-    const productionNames = Arr.filter([...names], (name) => tierOf(name, false) === "production");
-    const named = productionNames.length > 0;
+    const named = Arr.some([...names], (name) => tierOf(name, false) === "production");
     let sawProduction = false;
     const checked = new Set<string>();
-    for (const name of productionNames) {
+    for (const name of names) {
+      if (tierOf(name, false) !== "production") {
+        continue;
+      }
       const found = yield* latestSuccessfulFor(repo, name, cwd);
       if (!found.ok) {
         continue;
@@ -2033,11 +2034,7 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
         return "carries";
       }
     }
-    if (
-      !complete ||
-      productionNames.length === 0 ||
-      Arr.some(productionNames, (name) => !checked.has(name))
-    ) {
+    if (!complete || names.size === 0 || Arr.some([...names], (name) => !checked.has(name))) {
       const live = new Set<string>();
       for (let page = 1; page <= DEPLOYMENT_MAX_PAGES; page++) {
         const listed = yield* rest(
@@ -2059,7 +2056,11 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
             sawProduction = true;
           }
           const tier = tierOf(deployment.environment, deployment.production_environment === true);
-          if (tier !== "production" || live.has(deployment.environment)) {
+          if (tier !== "production") {
+            checked.add(deployment.environment);
+            continue;
+          }
+          if (live.has(deployment.environment)) {
             continue;
           }
           const statuses = yield* rest(
@@ -2076,8 +2077,7 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
         }
         if (
           listed.value.length < PAGE ||
-          (productionNames.length > 0 &&
-            Arr.every(productionNames, (env) => checked.has(env) || live.has(env)))
+          (names.size > 0 && Arr.every([...names], (env) => checked.has(env) || live.has(env)))
         ) {
           break;
         }
