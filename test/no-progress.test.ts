@@ -95,7 +95,11 @@ test("editing production, helper, fixture, or config files when a Check cites on
 });
 
 test("editing a helper when a single review finding file is cited does not stop at round 2, while an empty diff stops", () => {
-  const finding = { key: "review:src/api.ts:missing-check", files: ["src/api.ts"] };
+  const finding = {
+    key: "review:src/api.ts:missing-check",
+    kind: "finding" as const,
+    files: ["src/api.ts"],
+  };
   expect(noProgress([round("a", [finding]), round("b", [finding], ["src/helper.ts"])])).toBeNull();
   expect(noProgress([round("a", [finding]), round("a", [finding], [])])).toBe(
     "review:src/api.ts:missing-check failed again at a, and nothing since a changed src/api.ts",
@@ -159,10 +163,10 @@ test("identical non-shrinking failing test signatures repeating across consecuti
 });
 
 test("shrinking the blocking review finding set across rounds counts as progress, while identical findings stop", () => {
-  const f1 = { key: "review:f1", files: ["src/a.ts"] };
-  const f2 = { key: "review:f2", files: ["src/b.ts"] };
-  const f3 = { key: "review:f3", files: ["src/c.ts"] };
-  const f4 = { key: "review:f4", files: ["src/d.ts"] };
+  const f1 = { key: "review:f1", kind: "finding" as const, files: ["src/a.ts"] };
+  const f2 = { key: "review:f2", kind: "finding" as const, files: ["src/b.ts"] };
+  const f3 = { key: "review:f3", kind: "finding" as const, files: ["src/c.ts"] };
+  const f4 = { key: "review:f4", kind: "finding" as const, files: ["src/d.ts"] };
   expect(
     noProgress([
       round("a", [f1, f2, f3, f4]),

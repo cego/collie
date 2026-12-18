@@ -352,6 +352,7 @@ const Checked = Schema.Struct({
       key: text,
       files: Schema.NullOr(Schema.Array(text)),
       said: text,
+      kind: Schema.optionalKey(Schema.Literal("finding")),
       forge: Schema.optionalKey(Schema.Boolean),
       tests: Schema.optionalKey(Schema.Array(text)),
       count: Schema.optionalKey(Schema.Finite),
@@ -420,6 +421,7 @@ const DISPUTE_OPTIONS = [
 const handedBack = (one: Handed, why = "") =>
   ({
     key: `review:${findingKey(one.finding)}`,
+    kind: "finding",
     files: one.finding.file === undefined ? null : [one.finding.file],
     said: `${why}${pipe(formatFindings([one.finding]), Str.replace(/^- /, `[${one.label}] `))}`,
   }) satisfies Failed;

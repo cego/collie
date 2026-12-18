@@ -2767,6 +2767,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export interface Failure {
     readonly key: string;
     readonly files: ReadonlyArray<string> | null;
+    readonly kind?: "finding";
     readonly tests?: ReadonlyArray<string>;
     readonly count?: number;
     readonly digest?: string;

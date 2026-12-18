@@ -1,9 +1,9 @@
 import * as Arr from "effect/Array";
-import * as Str from "effect/String";
 
 export interface Failure {
   readonly key: string;
   readonly files: ReadonlyArray<string> | null;
+  readonly kind?: "finding";
   readonly tests?: ReadonlyArray<string>;
   readonly count?: number;
   readonly digest?: string;
@@ -20,8 +20,7 @@ export const MAX_ROUNDS = 6;
 
 const TEST_FILE = /(?:^|\/)(?:tests?|__tests__)\/|(?:^|\/)test_[^/]+$|[._](?:test|spec)\.[^/]+$/i;
 const isTestFile = (path: string) => TEST_FILE.test(path);
-const isReviewKey = (key: string) =>
-  Str.startsWith("review:")(key) || Str.startsWith("ruled:")(key);
+const isFinding = (failure: Failure) => failure.kind === "finding";
 
 const failureProgressed = (earlier: Failure, current: Failure) => {
   const prevTests =
@@ -74,19 +73,19 @@ const reviewSetStagnated = (before: ReadonlyArray<Failure>, last: ReadonlyArray<
 };
 
 const returned = (before: Round, last: Round) => {
-  const nonReviewStagnated = Arr.some(last.failures, (failure) => {
-    if (isReviewKey(failure.key)) {
+  const nonFindingStagnated = Arr.some(last.failures, (failure) => {
+    if (isFinding(failure)) {
       return false;
     }
     const earlier = Arr.findFirst(before.failures, (other) => other.key === failure.key);
     return earlier._tag === "Some" && !failureProgressed(earlier.value, failure);
   });
-  if (nonReviewStagnated) {
+  if (nonFindingStagnated) {
     return true;
   }
   return reviewSetStagnated(
-    Arr.filter(before.failures, (one) => isReviewKey(one.key)),
-    Arr.filter(last.failures, (one) => isReviewKey(one.key)),
+    Arr.filter(before.failures, isFinding),
+    Arr.filter(last.failures, isFinding),
   );
 };
 
@@ -105,7 +104,7 @@ export const noProgress = (rounds: ReadonlyArray<Round>) => {
         Arr.every(named, isTestFile) ||
         (earlier.value.tests !== undefined && earlier.value.tests.length > 0) ||
         (failure.tests !== undefined && failure.tests.length > 0) ||
-        (isReviewKey(failure.key) && named.length === 1);
+        (isFinding(failure) && named.length === 1);
       const untouched = workspaceCounts
         ? changed.size === 0
         : Arr.every(named, (path) => !changed.has(path));

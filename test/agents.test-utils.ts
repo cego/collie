@@ -5381,7 +5381,11 @@ export const register = (share: number) => {
         const fs = yield* FileSystem.FileSystem;
         yield* rig.queueOutputs([null, { verdict: "clean", note: "recovered on codex" }]);
         yield* interrupted("r1", parked("r1"), {
-          ...claudeOut,
+          readings: Effect.succeed([]),
+          ownReading: (agent) =>
+            agent === agentFor("r1")
+              ? claudeOut.readings.pipe(Effect.map((rs) => rs[0] ?? null))
+              : Effect.succeed(null),
           fallbacks: Effect.succeed([]),
           collectMs: 2000,
         });
@@ -6766,10 +6770,22 @@ export const register = (share: number) => {
           windows: [{ ...exhausted.windows[0]!, usedPercent: 0, reached: false }],
         };
         let machine: UsageReading = { ...available, at: isoAt(now - 60_000) };
-        const result = yield* session(
+        const codexOpts = {
+          herdr,
+          harness: "codex" as const,
+          model: "default",
+          ports: managed.ports,
+          readyMs: 1000,
+          fallbacks: Effect.succeed([]),
+          readings: Effect.sync(() => [machine]),
+          ownReading: (agent: string) =>
+            Effect.succeed(agent === agentFor("r1") ? exhausted : null),
+          collectMs: 2000,
+        };
+        yield* session(
           Effect.gen(function* () {
-            const waiting = yield* Effect.forkChild(started("r1"));
-            yield* until(parkedSays("before writing"));
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(parkedSays("waiting for reset at"));
             herdr.stale = true;
             managed.state.reachable = false;
             managed.children[0]!.kill();
@@ -6777,31 +6793,16 @@ export const register = (share: number) => {
             yield* spend(20_000);
             expect(everyLaunch(yield* rig.calls())).toHaveLength(1);
             expect(managed.children).toHaveLength(1);
-
-            machine = {
-              ...available,
-              at: isoAt(yield* Clock.currentTimeMillis),
-              windows: [{ ...available.windows[0]!, resetsAt: isoAt(now + 7_200_000) }],
-            };
-            yield* TestClock.adjust("1 minute");
-            return yield* Fiber.join(waiting).pipe(Effect.timeoutOption("2 minutes"));
           }),
-          {
-            herdr,
-            harness: "codex",
-            model: "default",
-            ports: managed.ports,
-            readyMs: 1000,
-            fallbacks: Effect.succeed([]),
-            readings: Effect.sync(() => [machine]),
-            ownReading: (agent) => Effect.succeed(agent === agentFor("r1") ? exhausted : null),
-            collectMs: 2000,
-          },
+          codexOpts,
         );
-        expect(result._tag).toBe("Some");
-        expect(
-          result._tag === "Some" && result.value._tag === "Success" && result.value.success.note,
-        ).toBe("after usage recovered");
+        machine = {
+          ...available,
+          at: isoAt(yield* Clock.currentTimeMillis),
+          windows: [{ ...available.windows[0]!, resetsAt: isoAt(now + 7_200_000) }],
+        };
+        const result = yield* releasedInto("r1", codexOpts);
+        expect(result._tag === "Success" && result.success.note).toBe("after usage recovered");
         const calls = yield* rig.calls();
         expect(harnessesStarted(calls)).toEqual(["codex", "codex"]);
         expect(closedPanes(calls)).toHaveLength(1);
@@ -6852,25 +6853,26 @@ export const register = (share: number) => {
           problem: null,
         };
         let fallbacks: ReadonlyArray<string> = [];
-        const result = yield* session(
+        const codexOpts = {
+          harness: "codex" as const,
+          model: "default",
+          ports,
+          fallbacks: Effect.sync(() => fallbacks),
+          readings: Effect.succeed([{ ...exhausted, windows: [] }]),
+          ownReading: (agent: string) =>
+            Effect.succeed(agent === agentFor("r1") ? exhausted : null),
+          collectMs: 2000,
+        };
+        yield* session(
           Effect.gen(function* () {
-            const waiting = yield* Effect.forkChild(started("r1"));
-            yield* until(parkedSays("before writing"));
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(parkedSays("waiting for reset at"));
             expect(harnessesStarted(yield* rig.calls())).toEqual(["codex"]);
-            fallbacks = ["claude/opus"];
-            yield* TestClock.adjust("1 minute");
-            return yield* Fiber.join(waiting);
           }),
-          {
-            harness: "codex",
-            model: "default",
-            ports,
-            fallbacks: Effect.sync(() => fallbacks),
-            readings: Effect.succeed([{ ...exhausted, windows: [] }]),
-            ownReading: (agent) => Effect.succeed(agent === agentFor("r1") ? exhausted : null),
-            collectMs: 2000,
-          },
+          codexOpts,
         );
+        fallbacks = ["claude/opus"];
+        const result = yield* releasedInto("r1", codexOpts);
         expect(result._tag === "Success" && result.success.note).toBe("finished during retirement");
         const calls = yield* rig.calls();
         expect(everyLaunch(calls)).toHaveLength(1);
@@ -6882,7 +6884,7 @@ export const register = (share: number) => {
     ));
 
   for (const recovery of ["a newer matching reset", "its known reset passing"]) {
-    test(`a spent subscription recovers on ${recovery} without resuming the Run`, () =>
+    test(`a spent subscription recovers on ${recovery} when resumed from usage-reset`, () =>
       runEffect(
         Effect.gen(function* () {
           yield* rig.queueOutputs([
@@ -6916,36 +6918,37 @@ export const register = (share: number) => {
             windows: [{ ...exhausted.windows[0]!, usedPercent: 0, reached: false }],
           };
           let machine: UsageReading = { ...available, at: isoAt(now - 60_000) };
-          const result = yield* session(
+          const codexOpts = {
+            harness: "codex" as const,
+            model: "default",
+            fallbacks: Effect.succeed([]),
+            readings: Effect.sync(() => [machine]),
+            ownReading: (agent: string) =>
+              Effect.succeed(agent === agentFor("r1") ? exhausted : null),
+            collectMs: 2000,
+          };
+          yield* session(
             Effect.gen(function* () {
-              const waiting = yield* Effect.forkChild(started("r1"));
-              yield* until(parkedSays("before writing"));
+              yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+              yield* until(parkedSays("waiting for reset at"));
               expect(harnessesStarted(yield* rig.calls())).toEqual(["codex"]);
-              if (recovery === "its known reset passing") {
-                yield* TestClock.adjust("3 minutes");
-              } else {
-                machine = {
-                  ...available,
-                  at: isoAt(yield* Clock.currentTimeMillis),
-                  windows: [{ ...available.windows[0]!, resetsAt: isoAt(now + 7_200_000) }],
-                };
-                yield* TestClock.adjust("1 minute");
-              }
-              return yield* Fiber.join(waiting).pipe(Effect.timeoutOption("2 minutes"));
+              expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("usage-reset");
             }),
-            {
-              harness: "codex",
-              model: "default",
-              fallbacks: Effect.succeed([]),
-              readings: Effect.sync(() => [machine]),
-              ownReading: (agent) => Effect.succeed(agent === agentFor("r1") ? exhausted : null),
-              collectMs: 2000,
-            },
+            codexOpts,
           );
-          expect(result._tag).toBe("Some");
-          expect(
-            result._tag === "Some" && result.value._tag === "Success" && result.value.success.note,
-          ).toBe("the subscription has room again");
+          if (recovery === "its known reset passing") {
+            yield* TestClock.adjust("3 minutes");
+          } else {
+            machine = {
+              ...available,
+              at: isoAt(yield* Clock.currentTimeMillis),
+              windows: [{ ...available.windows[0]!, resetsAt: isoAt(now + 7_200_000) }],
+            };
+          }
+          const result = yield* releasedInto("r1", codexOpts);
+          expect(result._tag === "Success" && result.success.note).toBe(
+            "the subscription has room again",
+          );
           const calls = yield* rig.calls();
           expect(harnessesStarted(calls)).toEqual(["codex", "codex"]);
           expect(closedPanes(calls)).toHaveLength(1);
@@ -7236,36 +7239,38 @@ export const register = (share: number) => {
           problem: "The agent's usage source could not be read",
           windows: [{ ...fresh.windows[0]!, usedPercent: 100, reached: true, resetsAt: reset }],
         };
-        let usageReads = 0;
         const recovering = {
           ...onCodex,
           collectMs: 2000,
-          readings: Clock.currentTimeMillis.pipe(
-            Effect.map((at) => {
-              usageReads++;
-              return [{ ...fresh, at: isoAt(at) }];
-            }),
-          ),
+          readings: Clock.currentTimeMillis.pipe(Effect.map((at) => [{ ...fresh, at: isoAt(at) }])),
           ownReading: (agent: string) => Effect.succeed(agent === successor ? unreadable : null),
         };
         for (let replay = 0; replay < 2; replay++) {
+          if (replay > 0) {
+            yield* control(PARKED, "r1", false);
+          }
           yield* session(
             Effect.gen(function* () {
-              yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+              const payload = { runId: "r1", input: { skip: false } };
+              if (replay > 0) {
+                const engine = yield* WorkflowEngine.WorkflowEngine;
+                yield* engine.resume(work, yield* work.executionId(payload));
+              } else {
+                yield* work.execute(payload, { discard: true });
+              }
               const parked = yield* until(parkedSays(`${successor} ran out`)).pipe(
                 Effect.timeoutOption("2 minutes"),
               );
               expect({
                 parked: Option.isSome(parked),
+                cause: yield* controlOf(PARK_CAUSE, "r1"),
                 launches: harnessesStarted(yield* rig.calls()),
                 log: yield* read(`${dir}/agents/r1/agents.log`),
-              }).toMatchObject({ parked: true, launches: ["codex", "codex"] });
-              for (let poll = 0; poll < 2; poll++) {
-                const before = usageReads;
-                yield* TestClock.adjust("1 minute");
-                yield* until(Effect.sync(() => usageReads > before));
-              }
-              expect(harnessesStarted(yield* rig.calls())).toEqual(["codex", "codex"]);
+              }).toMatchObject({
+                parked: true,
+                cause: "usage-reset",
+                launches: ["codex", "codex"],
+              });
               expect(sent(yield* rig.calls(), "Your task for this step")).toBe(2);
               const launched = Option.getOrThrow(
                 Arr.findFirst(yield* launchesAt(dir, "r1"), (one) => one.agent === successor),
