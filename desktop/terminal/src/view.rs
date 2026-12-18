@@ -4,7 +4,9 @@
 //! that tracks the mouse asks.
 
 use crate::config::{CursorShape, Look};
-use crate::input::{Held, KeyAction, Pointer, Screen, key_action, links_in, pane_where};
+use crate::input::{
+    Held, KeyAction, Pointer, Screen, is_web_url, key_action, links_in, pane_where,
+};
 use crate::keys::typed;
 use crate::paint::Painter;
 use crate::pane::Pane;
@@ -749,6 +751,7 @@ impl Tab {
         let at = usize::from(x);
         if row.get(at)?.link
             && let Some(url) = vt.hyperlink_at(x, y)
+            && is_web_url(&url)
         {
             let same =
                 |c: usize| row[c].link && vt.hyperlink_at(c as u16, y).as_deref() == Some(&url);

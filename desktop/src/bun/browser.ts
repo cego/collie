@@ -5,6 +5,7 @@ import { pipe as pipe_ } from "effect/Function";
 import { homedir } from "node:os";
 import { Effect, FileSystem } from "effect";
 import { output } from "./machine";
+import { isWebUrl } from "./url";
 
 const CHROMIUM = /chrom|brave|(^|[.-])edge|vivaldi/i;
 const FIELD_CODE = /^(%[a-zA-Z]|@@u?)$/;
@@ -54,18 +55,20 @@ const dataDirs = () => [
 ];
 
 export const appWindowFor = (url: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const id = Str.trim(
-      yield* output(["xdg-settings", "get", "default-web-browser"]).pipe(
-        Effect.timeout("2 seconds"),
-      ),
-    );
-    for (const dir of dataDirs()) {
-      const entry = yield* fs.readFileString(`${dir}/applications/${id}`).pipe(Effect.option);
-      if (entry._tag === "Some") {
-        return appWindow(id, entry.value, url);
-      }
-    }
-    return null;
-  }).pipe(Effect.orElseSucceed(() => null));
+  isWebUrl(url)
+    ? Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const id = Str.trim(
+          yield* output(["xdg-settings", "get", "default-web-browser"]).pipe(
+            Effect.timeout("2 seconds"),
+          ),
+        );
+        for (const dir of dataDirs()) {
+          const entry = yield* fs.readFileString(`${dir}/applications/${id}`).pipe(Effect.option);
+          if (entry._tag === "Some") {
+            return appWindow(id, entry.value, url);
+          }
+        }
+        return null;
+      }).pipe(Effect.orElseSucceed(() => null))
+    : Effect.succeed(null);

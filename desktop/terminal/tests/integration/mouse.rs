@@ -243,6 +243,35 @@ fn a_click_on_a_written_out_or_osc_8_link_opens_it_through_the_core() {
 }
 
 #[test]
+fn osc_8_links_with_disallowed_schemes_are_neither_hovered_nor_opened() {
+    for url in [
+        "file:///tmp/evidence.html",
+        "javascript:alert(1)",
+        "smb://server/share",
+        "custom://open",
+    ] {
+        let mut s = session(format!("\x1b]8;;{url}\x1b\\link\x1b]8;;\x1b\\").as_bytes());
+        let (x, y) = at(1, 0);
+        s.tab.moved(x, y, Mods::default());
+        assert_eq!(s.tab.hover, None, "hover for {url}");
+        click(&mut s.tab, Button::Left, (1, 0), 1);
+        assert_eq!(sent(s), Vec::<Value>::new(), "open for {url}");
+    }
+}
+
+#[test]
+fn osc_8_http_and_https_links_remain_hovered_and_clickable() {
+    for url in ["http://plain.test/", "https://secure.test/"] {
+        let mut s = session(format!("\x1b]8;;{url}\x1b\\link\x1b]8;;\x1b\\").as_bytes());
+        let (x, y) = at(1, 0);
+        s.tab.moved(x, y, Mods::default());
+        assert_eq!(s.tab.hover.as_ref().map(|one| one.url.as_str()), Some(url));
+        click(&mut s.tab, Button::Left, (1, 0), 1);
+        assert_eq!(sent(s), [json!({ "openLink": url })]);
+    }
+}
+
+#[test]
 fn a_wheel_notch_scrolls_three_lines_of_history_and_a_trackpad_by_its_travel() {
     let lines: String = (1..=30).map(|n| format!("line {n}\r\n")).collect();
     let mut s = session(lines.as_bytes());

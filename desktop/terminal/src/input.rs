@@ -107,6 +107,14 @@ pub struct Link {
     pub end: usize,
 }
 
+/// Whether `url` names a web link: the only schemes a terminal may open.
+pub fn is_web_url(url: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+    })
+}
+
 /// The web links in a drawn line, by the one-based columns they span.
 pub fn links_in(line: &str) -> Vec<Link> {
     let chars: Vec<char> = line.chars().collect();
