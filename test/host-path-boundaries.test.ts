@@ -386,6 +386,7 @@ test("grep enforces directory boundaries on sibling prefix directories", () =>
 
         const closedFile = `${world.home}/.claude/history.jsonl`;
         const closedFileSibling = `${world.home}/.claude/history.jsonl-extra`;
+        const datedFile = `${world.home}/.claude/notes-2026-12-18.txt`;
         yield* fs.writeFileString(
           closedFile,
           "SECRET_HISTORY_BEFORE\nPREFIX_NEEDLE_HISTORY_SECRET\nSECRET_HISTORY_AFTER\n",
@@ -393,6 +394,10 @@ test("grep enforces directory boundaries on sibling prefix directories", () =>
         yield* fs.writeFileString(
           closedFileSibling,
           "PUBLIC_HISTORY_BEFORE\nPREFIX_NEEDLE_HISTORY_PUBLIC\nPUBLIC_HISTORY_AFTER\n",
+        );
+        yield* fs.writeFileString(
+          datedFile,
+          "DATED_BEFORE\nPREFIX_NEEDLE_HISTORY_DATED\nDATED_AFTER\n",
         );
 
         for (const lineNumbers of [false, true]) {
@@ -417,6 +422,14 @@ test("grep enforces directory boundaries on sibling prefix directories", () =>
           expect(historyContext.text).toContain("history.jsonl-extra");
           expect(historyContext.text).toContain("PUBLIC_HISTORY_BEFORE");
           expect(historyContext.text).toContain("PREFIX_NEEDLE_HISTORY_PUBLIC");
+          expect(historyContext.text).toContain(
+            lineNumbers
+              ? `${datedFile}:2:PREFIX_NEEDLE_HISTORY_DATED`
+              : `${datedFile}:PREFIX_NEEDLE_HISTORY_DATED`,
+          );
+          expect(historyContext.text).toContain(
+            lineNumbers ? `${datedFile}-1-DATED_BEFORE` : `${datedFile}-DATED_BEFORE`,
+          );
           expect(historyContext.text).not.toContain("SECRET_HISTORY_BEFORE");
           expect(historyContext.text).not.toContain("PREFIX_NEEDLE_HISTORY_SECRET");
           expect(historyContext.text).not.toContain("SECRET_HISTORY_AFTER");

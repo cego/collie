@@ -165,8 +165,9 @@ export interface GrepAsked {
 const count = (flag: string, value: number | undefined) =>
   value === undefined ? [] : [flag, String(value)];
 
-const rgArgs = (asked: GrepAsked, mode: string) => [
+const rgArgs = (asked: GrepAsked, mode: string, nullPrefix = false) => [
   "--with-filename",
+  ...(nullPrefix ? ["--null"] : []),
   "--no-messages",
   "--max-columns",
   String(LINE_LIMIT),
@@ -187,11 +188,12 @@ const rgArgs = (asked: GrepAsked, mode: string) => [
   asked.pattern,
 ];
 
-const grepArgs = (asked: GrepAsked, mode: string) => [
+const grepArgs = (asked: GrepAsked, mode: string, nullPrefix = false) => [
   "-r",
   "-s",
   "-H",
   "-E",
+  ...(nullPrefix ? ["--null"] : []),
   ...(mode === "files_with_matches" ? ["-l"] : mode === "count" ? ["-c"] : []),
   ...(asked.ignoreCase ? ["-i"] : []),
   ...(mode === "content" && asked.lineNumbers ? ["-n"] : []),
@@ -248,8 +250,19 @@ export const grepFiles = Effect.fn("HostFiles.grep")(function* (
     (asked.before !== undefined || asked.after !== undefined || asked.context !== undefined);
   const forceLineNumbers = hasContext && shut.files.length > 0 && !asked.lineNumbers;
   const searchAsked = forceLineNumbers ? { ...asked, lineNumbers: true } : asked;
+  const splitNull = (line: string) =>
+    Option.map(
+      pipe_(line, Str.indexOf("\0")),
+      (at) => [pipe_(line, Str.slice(0, at)), pipe_(line, Str.slice(at + 1))] as const,
+    );
   // WARNING: A line names its file first, then a separator that varies with the mode.
-  const keep = (line: string) => !lineWithin(line, shut, hasContext);
+  const keep = (line: string) =>
+    forceLineNumbers
+      ? Option.match(splitNull(line), {
+          onNone: () => true,
+          onSome: ([file]) => !within(file, shut.roots),
+        })
+      : !lineWithin(line, shut, hasContext);
   const rg = Bun.which("rg");
   // WARNING: A file is no working directory: a search of one file runs beside it.
   const cwd = (yield* (yield* FileSystem.FileSystem).stat(root).pipe(
@@ -261,17 +274,35 @@ export const grepFiles = Effect.fn("HostFiles.grep")(function* (
   const limit = Math.min(asked.headLimit ?? FOUND_LIMIT, FOUND_LIMIT);
   const found = yield* (
     rg === null
-      ? searched("grep", [...grepArgs(searchAsked, mode), root], cwd, limit, bound, keep)
-      : searched(rg, [...rgArgs(searchAsked, mode), root], cwd, limit, bound, keep)
+      ? searched(
+          "grep",
+          [...grepArgs(searchAsked, mode, forceLineNumbers), root],
+          cwd,
+          limit,
+          bound,
+          keep,
+        )
+      : searched(
+          rg,
+          [...rgArgs(searchAsked, mode, forceLineNumbers), root],
+          cwd,
+          limit,
+          bound,
+          keep,
+        )
   ).pipe(Effect.mapError((cause) => refused(`the search of ${root} failed: ${String(cause)}`)));
   // WARNING: Exit 1 is nothing matched; above it with matches, some files could not be read.
   if (found.code > 1 && found.lines.length === 0) {
     return yield* refused(`the search of ${root} failed (exit ${found.code})`);
   }
   const stripLineNumber = (line: string) =>
-    line === "--" || !pipe_(line, Str.startsWith(root))
-      ? line
-      : `${root}${pipe_(line, Str.slice(root.length), Str.replace(/([:-])\d+\1/, "$1"))}`;
+    Option.match(splitNull(line), {
+      onNone: () => line,
+      onSome: ([file, rest]) => {
+        const matched = /^(\d+)([:-])([\s\S]*)$/.exec(rest);
+        return matched === null ? `${file}:${rest}` : `${file}${matched[2]}${matched[3]}`;
+      },
+    });
   return {
     text: Arr.join(
       Arr.map(found.lines, (line) =>
