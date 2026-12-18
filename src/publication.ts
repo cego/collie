@@ -15,6 +15,7 @@ import { Foreground } from "./foreground";
 import { boardDiff } from "./board-stream";
 import type { Board, BoardHead } from "./board-stream";
 import { stringifyJson } from "./json";
+import { singleFlightCache } from "./single-flight";
 
 export const Wired = Schema.Struct({ wire: Schema.String });
 export type Wired = typeof Wired.Type;
@@ -46,16 +47,19 @@ export const keptByRevision = <S extends Schema.Top & Schema.Codec<S["Type"], un
   capacity: number,
   encode: (value: S["Type"]) => string = encoderOf(schema),
 ) => {
-  const kept = new Map<string, { readonly revision: string; readonly wired: Wired }>();
-  const reading = new Map<
-    string,
-    { readonly revision: string; readonly wired: Deferred.Deferred<Wired, void> }
-  >();
+  const cache = singleFlightCache<{ readonly revision: string; readonly wired: Wired }, void>({
+    capacity,
+  });
+  const active = new Map<string, { readonly revision: string; waiters: number }>();
   const reused: <E, R>(
     key: string,
     revision: string | null,
     reply: Effect.Effect<S["Type"], E, R>,
-  ) => Effect.Effect<Wired, E, R> = (key, revision, reply) =>
+  ) => Effect.Effect<Wired, E, R> = <E, R>(
+    key: string,
+    revision: string | null,
+    reply: Effect.Effect<S["Type"], E, R>,
+  ) =>
     Effect.suspend(() => {
       const encoded = Effect.map(reply, (value) => {
         const wired: Wired = { wire: encode(value) };
@@ -64,31 +68,40 @@ export const keptByRevision = <S extends Schema.Top & Schema.Codec<S["Type"], un
       if (revision === null) {
         return encoded;
       }
-      const held = kept.get(key);
-      if (held?.revision === revision) {
-        return Effect.succeed(held.wired);
+      const existing = active.get(key);
+      if (existing !== undefined && existing.revision !== revision) {
+        cache.delete(key);
+        active.delete(key);
       }
-      const pending = reading.get(key);
-      if (pending?.revision === revision) {
-        return Deferred.await(pending.wired).pipe(Effect.catch(() => reused(key, revision, reply)));
-      }
-      const wired = Deferred.makeUnsafe<Wired, void>();
-      reading.set(key, { revision, wired });
-      return encoded.pipe(
-        Effect.onExit((exit) => {
-          const current = reading.get(key)?.wired === wired;
-          if (current) {
-            reading.delete(key);
-          }
-          if (Exit.isSuccess(exit)) {
-            if (current) {
-              keep(kept, capacity, key, { revision, wired: exit.value });
-            }
-            return Deferred.succeed(wired, exit.value);
-          }
-          return Deferred.fail(wired, undefined);
-        }),
+      const slot = active.get(key) ?? { revision, waiters: 0 };
+      slot.waiters += 1;
+      active.set(key, slot);
+      let failed: { readonly has: true; readonly error: E } | { readonly has: false } = {
+        has: false,
+      };
+      const compute = Effect.map(encoded, (wired) => ({ revision, wired })).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            failed = { has: true, error };
+          }).pipe(Effect.andThen(Effect.fail(undefined))),
+        ),
       );
+      return cache
+        .get(key, compute, { isValid: (cached) => Effect.succeed(cached.revision === revision) })
+        .pipe(
+          Effect.map((entry) => entry.wired),
+          Effect.ensuring(
+            Effect.sync(() => {
+              slot.waiters -= 1;
+              if (slot.waiters === 0 && active.get(key) === slot) {
+                active.delete(key);
+              }
+            }),
+          ),
+          Effect.catch(() =>
+            failed.has ? Effect.fail(failed.error) : reused(key, revision, reply),
+          ),
+        );
     });
   return reused;
 };

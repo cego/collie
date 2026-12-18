@@ -3,7 +3,13 @@ import { Deferred, Effect, Exit, Fiber, FileSystem } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { TestClock } from "effect/testing";
 import { shell } from "../src/mr";
-import { clearVerifyCache, collect, environmentOf, installedAt } from "../src/verify";
+import {
+  clearVerifyCache,
+  collect,
+  environmentOf,
+  installedAt,
+  verifyCacheSizes,
+} from "../src/verify";
 import { runEffect } from "./support/effect";
 import { until } from "./support/host";
 
@@ -243,6 +249,80 @@ test("collect exits waiter promptly on waiter interruption without looping, whil
 
       yield* Fiber.interrupt(silentWaiter).pipe(Effect.timeout("500 millis"));
       expect(Exit.hasInterrupts(yield* Fiber.await(silentWaiter))).toBe(true);
+
+      yield* fs.writeFileString(releaseFile, "");
+      const record = yield* Fiber.join(leader);
+      expect(record.result).toBe("pass");
+      expect(record.answered).toBeUndefined();
+    }),
+  ));
+
+test("packageRoots replaces its entry per root when the git index changes instead of leaking per stamp", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearVerifyCache();
+      const fs = yield* FileSystem.FileSystem;
+      const repo = yield* makeRepo;
+      const runDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-verify-roots-" });
+      const exec = yield* makeTool(runDir, "tool", "exit 0");
+
+      yield* environmentOf(exec, repo);
+      expect(verifyCacheSizes().packageRoots).toBe(1);
+
+      yield* fs.makeDirectory(`${repo}/packages/a`, { recursive: true });
+      yield* fs.writeFileString(`${repo}/packages/a/package.json`, "{}\n");
+      yield* shell("git", ["add", "-A"], repo);
+
+      yield* environmentOf(exec, repo);
+      expect(verifyCacheSizes().packageRoots).toBe(1);
+
+      yield* fs.makeDirectory(`${repo}/packages/b`, { recursive: true });
+      yield* fs.writeFileString(`${repo}/packages/b/package.json`, "{}\n");
+      yield* shell("git", ["add", "-A"], repo);
+
+      yield* environmentOf(exec, repo);
+      expect(verifyCacheSizes().packageRoots).toBe(1);
+    }),
+  ));
+
+test("collect removes a waiter asker if interrupted during echo.said", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearVerifyCache();
+      const fs = yield* FileSystem.FileSystem;
+      const repo = yield* makeRepo;
+      const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "collie-verify-echo-" });
+      const runDir = `${tmp}/run`;
+      const startedFile = `${tmp}/started`;
+      const releaseFile = `${tmp}/release`;
+
+      const what = {
+        run: "r1",
+        name: "slow-echo-check",
+        executable: "sh",
+        argv: [
+          "-c",
+          `touch ${startedFile}; while [ ! -f ${releaseFile} ]; do sleep 0.02; done; exit 0`,
+        ],
+        cwd: repo,
+        by: "collie" as const,
+      };
+
+      const leader = yield* Effect.forkScoped(collect(runDir, what));
+      yield* until(() => fs.exists(startedFile), Boolean);
+
+      const inEcho = yield* Deferred.make<void>();
+      const waiter = yield* Effect.forkChild(
+        collect(runDir, what, {
+          stdout: () => Effect.void,
+          stderr: () => Effect.void,
+          said: () => Deferred.succeed(inEcho, undefined).pipe(Effect.andThen(Effect.never)),
+        }),
+      );
+      yield* Deferred.await(inEcho);
+
+      yield* Fiber.interrupt(waiter).pipe(Effect.timeout("500 millis"));
+      expect(Exit.hasInterrupts(yield* Fiber.await(waiter))).toBe(true);
 
       yield* fs.writeFileString(releaseFile, "");
       const record = yield* Fiber.join(leader);

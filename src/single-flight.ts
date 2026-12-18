@@ -19,6 +19,7 @@ export interface SingleFlightCache<V, E = never> {
   readonly delete: (key: string) => void;
   readonly deleteWhere: (predicate: (key: string) => boolean) => void;
   readonly clear: () => void;
+  readonly size: () => number;
 }
 
 interface CacheEntry<V> {
@@ -201,5 +202,6 @@ export const singleFlightCache = <V, E = never>(options: SingleFlightCacheOption
       entries.clear();
       inFlight.clear();
     },
+    size: () => entries.size,
   } satisfies SingleFlightCache<V, E>;
 };

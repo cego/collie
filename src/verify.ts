@@ -421,6 +421,7 @@ const INSTALLED_LOCKFILES = [
 const digests = new Map<string, string>();
 
 interface PackageRootsCacheEntry {
+  readonly indexStamp: string;
   readonly roots: ReadonlyArray<string>;
   readonly cache: boolean;
 }
@@ -450,6 +451,11 @@ export const clearVerifyCache = () => {
   installedCache.clear();
   environmentInFlight.clear();
 };
+
+export const verifyCacheSizes = () => ({
+  packageRoots: packageRootsCache.size(),
+  installed: installedCache.size(),
+});
 
 const lstatStamp = (at: string) =>
   Effect.tryPromise(() => lstat(at)).pipe(
@@ -499,19 +505,22 @@ const packageRoots = Effect.fn("Verify.packageRoots")(function* (cwd: string) {
   const root = place.root;
   const indexStamp = yield* lstatStamp(place.index);
   const entry = yield* packageRootsCache.get(
-    `${root}\0${indexStamp}`,
+    root,
     Effect.gen(function* () {
       const listed = yield* git(["ls-files", "-z", "--", ":(glob)**/package.json"], root);
       if (listed.code !== 0) {
         const fallback: ReadonlyArray<string> = [cwd];
-        return { roots: fallback, cache: false };
+        return { indexStamp, roots: fallback, cache: false };
       }
       const files = Arr.filter(Str.split(listed.stdout, "\0"), (file) => file !== "");
       const roots: ReadonlyArray<string> = Arr.map(files, (file) =>
         path.join(root, path.dirname(file)),
       );
-      return { roots, cache: true };
+      return { indexStamp, roots, cache: true };
     }),
+    {
+      isValid: (cached) => Effect.succeed(cached.indexStamp === indexStamp),
+    },
   );
   return entry.roots;
 });
@@ -1117,19 +1126,27 @@ export const collect = Effect.fn("Verify.collect")(function* (
       break;
     }
     const asker = askerOf(what);
-    running.joined.push(asker);
-    if (echo?.said !== undefined) {
-      yield* echo.said(`"${what.name}" is already running on this tree: waiting on it`);
-    }
-    const outcome = yield* Deferred.await(running.done).pipe(
-      Effect.onInterrupt(() =>
-        Effect.sync(() => {
-          const idx = running.joined.indexOf(asker);
-          if (idx >= 0) {
-            running.joined.splice(idx, 1);
-          }
-        }),
-      ),
+    const outcome = yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        running.joined.push(asker);
+        return yield* restore(
+          Effect.gen(function* () {
+            if (echo?.said !== undefined) {
+              yield* echo.said(`"${what.name}" is already running on this tree: waiting on it`);
+            }
+            return yield* Deferred.await(running.done);
+          }),
+        ).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              const idx = running.joined.indexOf(asker);
+              if (idx >= 0) {
+                running.joined.splice(idx, 1);
+              }
+            }),
+          ),
+        );
+      }),
     );
     // WARNING: where the run it waited on was interrupted, it runs anew.
     if (outcome !== "interrupted") {
