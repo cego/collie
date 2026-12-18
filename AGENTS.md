@@ -84,6 +84,11 @@ here are in [`src/README.md`](src/README.md).
   `describe` in `src/run-actions.ts`, `proposeDescription` in `src/operations.ts`,
   `projectAbout` in `src/proposals.ts`, `renderBriefing` in `src/task-context.ts`,
   `projectFocus` in `desktop/src/bun/flock-tools.ts`, `test/project-description.test.ts`.
+- **Connection renewal, health alerts** → [ADR-draft-a-connection-renews-on-the-host-and-alerts-when-broken](docs/adr/draft-a-connection-renews-on-the-host-and-alerts-when-broken.md),
+  [`docs/internals.md`](docs/internals.md#connections-on-the-host), `src/slack-grant.ts`,
+  `src/connection-refresh.ts`, `src/connection-health.ts`, `probeDocker` in `src/connection-probes.ts`,
+  `containerRegistryAuthError` in `src/verify-model.ts`, `test/connection-refresh.test.ts`,
+  `test/slack-peer-sync.test.ts`, `test/connection-health.test.ts`, `test/connection-caller-hooks.test.ts`.
 - **Backlog, finished Linear issues** → [ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md),
   [ADR-draft-a-finished-issue-is-moved-on-the-humans-confirmation](docs/adr/draft-a-finished-issue-is-moved-on-the-humans-confirmation.md),
   `src/backlog.ts`, `src/linear.ts`, `src/proposals.ts`, `productionWait` in `src/forge/forge.ts`.

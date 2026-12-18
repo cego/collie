@@ -1508,6 +1508,121 @@ only once a Collie release carrying the queued merge is installed on every Machi
 releases cego/collie. Release runs on the installed Collie, and an older one's REST merge
 cannot land a head on a branch that requires a queue.
 
+## Connections on the host
+
+A Machine's host owns its [Connections](../CONTEXT.md)' renewal and health, so both go on
+with Desktop closed
+([ADR-draft-a-connection-renews-on-the-host-and-alerts-when-broken](adr/draft-a-connection-renews-on-the-host-and-alerts-when-broken.md)).
+
+**Slack's grant.** `SlackGrantRecord` (`src/slack-grant-model.ts`, pure, so Desktop shares it) is
+either a `grant` — `sessionId` minted at each interactive sign-in, `signedInAt`,
+`generation` (1 at sign-in, one more per renewal), `updatedAt`, and the client id, tokens,
+expiry, user, team and scopes — or a `signed_out` tombstone with `signedOutAt`.
+`compareSlackGrantRecords` is the one total order every host, peer and Desktop applies: the
+later of `signedInAt` and `signedOutAt` wins, a tie going to the sign-out; within one sign-in,
+`sessionId`, then `generation`, then `expiresAt`, then `updatedAt`. `src/slack-grant.ts`
+keeps it in `$XDG_CONFIG_HOME/collie/slack-user-grant.json`, written atomically at `0600` and
+only when the record is newer than the one on disk; a grant rewrites `slack-user.env` in the
+same step so `collie doctor` and older readers see the current token, and a tombstone removes
+it. One semaphore per grant file serializes every write and renewal, so the 5-minute round
+and an on-demand caller never spend the single-use refresh token twice; `renewSlackGrant`
+given the refresh token its caller saw does nothing when another renewal already replaced it.
+Tokens are cut from every error (`redactSlackTokens`).
+
+`probeSlack` and `slackUserToken` (`src/slack-credentials.ts`) read the grant first: an
+expired one is renewed before `auth.test`, and a `token_expired` from `auth.test` renews once
+and asks again. A Machine with only `slack-user.env` is read as before and cannot renew.
+`SLACK_FIX` names signing in again in Desktop, never opening Desktop to renew.
+
+**Renewal windows and peers.** `connectionRefresh` (`src/connection-refresh.ts`) runs as a
+syncer on `CONNECTION_REFRESH_EVERY` (5 minutes, `src/syncers/connections.ts`), first at
+start. `isSlackRenewalLeader` makes the host whose installation id sorts first among itself and
+its live peers the leader, renewing at `SLACK_RENEW_BEFORE_MS` (60 minutes) before expiry;
+every other host waits for `SLACK_FALLBACK_RENEW_BEFORE_MS` (25 minutes), so it renews only if
+the leader's grant has not arrived. A renewed or newly taken record is pushed to every live
+peer (`pushSlackGrant` in `src/peers.ts`, skipping the peer it came from). Each peer link,
+when it connects, syncs the grant after settings and definitions (`syncSlackGrant`): it reads
+the peer's `slackGrant`, keeps the newer, and gives the peer its own with `setSlackGrant` when
+that is newer. When Slack refuses a refresh token (`invalid_refresh_token`, `token_revoked`,
+`invalid_grant`), `renewSlackGrant` asks the live peers (`querySlackGrants`) and adopts the
+newest record newer than its own, which is how a partition that let two hosts renew heals
+itself; only with none does Slack read `broken`. The same round renews a glab OAuth2 login
+within `GITLAB_OAUTH_RENEW_BEFORE_MS` (30 minutes) of glab's `oauth2_expiry_date` with
+`login.refresh` (`refreshGitlabOAuthOnce`), skipped where an environment token is set, and
+clears the 30-second probe cache.
+
+Desktop (`desktop/src/bun/slack-user.ts`) keeps the interactive PKCE sign-in and sign-out,
+which mint a new `sessionId` or a tombstone and hand it to each host with
+`giveSlackGrantToHost`: it reads the host's record and sends its own only when newer, falling
+back to the old `slack-user.env` give on a host without the RPC. It has no renewal timer.
+`adoptFromHosts` takes the newest record the connected hosts hold before it reads channels
+or gives a Machine what it lacks.
+
+**The `docker` probe.** `probeDocker` (`src/connection-probes.ts`) reads
+`${DOCKER_CONFIG:-$HOME/.docker}/config.json` and nothing else: no socket, no network. No file,
+or no `auths`, `credsStore` or `credHelpers`, is `absent`; an unreadable file or bad JSON is
+`broken` with the file's path. Each inline `auth` is decoded to `user:password` and, where the
+password is a three-part JWT with a numeric `exp`, an `exp` in the past makes the reading
+`broken`, naming each expired registry and its expiry, with `docker login <host>` for each.
+Otherwise it is `ok`, naming the registries, the credential store and the nearest expiry. A
+password, base64 blob or JWT never reaches a reading.
+
+`containerRegistryAuthError` (`src/verify-model.ts`) classifies a failed `Verification` from its
+stdout and stderr tails. It needs both a container context (`Error response from daemon:`,
+`docker:`, `podman:`, buildkit's `failed to solve:`, a `/v2/` URL and the like) and an
+authentication signal (`unauthorized`, `authentication required`, `no basic auth credentials`,
+`Go to … to get your CLI password`, `token expired` and the like), so an ordinary failing test
+that prints "unauthorized" is not taken for one. It names the registry where the output does,
+and the fix. The host's `verify` reports a match to `ConnectionHealth`; `checksAt` in
+`workflows/release.workflow.ts`, the gate loop in `workflows/delivering.ts` and
+`workflows/tune-up.workflow.ts` park the Run as `login-missing` on it before any fix round.
+That cause never heals, so no Heal is started.
+
+**`ConnectionHealth`.** One host service (`src/connection-health.ts`) owns each Connection's
+state, persisted without secrets in `connection-health.json` in the state directory:
+`seenOk`, `state`, `since`, `detail`, `fix`, `consecutiveTransient`, the `runId` that
+raised it and the `since` it already notified. Readings come through `observe` with a source
+— `sweep` from `connectionHealthMonitor` every 5 minutes, `read` from the `connections` RPC,
+`setSlackGrant` and `host.connection(id)`, `caller` from a failure — and `reportFailure`,
+which clears the probe cache and probes that Connection again: an `ok` probe wins only when the
+reported reason was transient, otherwise the caller's reason and fix stand. The rules:
+
+- `ok` sets `seenOk`, clears `since` and the transient count, and so ends the alert.
+- `broken` opens an alert at once unless `isTransientConnectionError` (a timeout, refused or
+  reset connection, a 5xx, and no auth or config word) holds for a sweep or read; that opens
+  one only on the second in a row.
+- `absent` opens one only when `seenOk` was set, an alert is already open, or a caller reported it.
+- `clearIntentional("slack")`, on a `signed_out` record, forgets the entry, so a sign-out
+  raises nothing and clears an open alert.
+
+`since` holds for the whole episode, so a later reading changes the detail without
+re-notifying. The episode's first entry publishes a `Toasted` (`connection-broken`, sound
+`request`, honouring `notifications.connection-broken`) with an empty `runId` when no Run raised
+it; Desktop's `formatToastBody` then shows only the Machine. `news` in `src/side-jobs.ts` writes
+each active alert to every live Herd's News under `connection:<id>:<since>` with `decision`
+significance and holds it, so recovery supersedes it; a change to the alerts runs a News pass of
+its own. The Slack notifier skips `connection-broken` about Slack.
+
+**Callers.** `forgeHttpLayerWith({onAuthFailure})` (`src/forge/http.ts`) calls back when a request
+is still refused after its one re-read and retry, or a login that was ready is gone; the host
+wires it to `reportFailure` for `gitlab` or `github`, and `withForgeHttp` lets a caller
+inherit the host's layer rather than build one without the hook. In `src/engine.ts`, the host's
+Slack calls — the notifier, `shareForApproval`, `slackTarget` and `reconcileReviewSlack`'s
+`onConnectionFailure` — report `slack` only on `isSlackAuthFailure`, so a correlation miss stays a
+Run note; Helle's claim, holder and release calls report `helle` on `isHelleConnectionFailure`
+(a credentials error, 401 or 403); and every `host.connection(id)` reading is observed with
+the Run's id. A Run that falls back still raises the alert.
+
+**Protocol.** The front door gains three RPCs and `PROTOCOL` stays 4. `connectionAlerts`
+streams `ReadonlyArray<ConnectionAlert>` — the current list, then each change — to any actor;
+Desktop and `collie board` (`boardSnapshotFrom`) take an older host's missing stream as no
+alerts. `slackGrant` and `setSlackGrant` carry tokens, so the host refuses every actor but
+`host` (a paired peer over its pinned-TLS link) and `desktop`; each call is audited in
+`slack-grant` with only the record's kind, session, generation and times, trimmed to 50.
+`ConnectionId` gains `docker`, which an older client's `HostConnections` decode drops.
+Desktop forwards each Machine's alerts as the `ConnectionAlerts` `FlockItem`, and sends an
+empty one when that Machine's route is removed, merged or loses the stream.
+
 ## Definitions and layers
 
 `discovery.ts` owns where a workflow module is found: project `.collie/workflows/`, then the

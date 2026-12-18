@@ -3530,7 +3530,8 @@ An absent or broken Connection does not fail this command. Failure to reach its 
   Claude uses `.claude.json` and `.mcp.json`, Codex uses `config.toml`, and OpenCode uses
   `opencode.json` or `opencode.jsonc`. Their config-directory environment overrides apply.
 - **Helle:** the existing credentials and `/me` check, with the token owner's user id.
-- **Slack:** the human's own sign-in, which Desktop gives each Machine as `slack-user.env`;
+- **Slack:** the human's own sign-in, which Desktop gives each Machine's host as a grant the
+  host renews and writes to `slack-user.env`;
   Slack's `auth.test` has to name the same user and team, and not a bot. A Machine with only an
   older Collie's bot token reads `absent`, and its fix is to sign in to Slack.
 - **Docker:** registry logins in `~/.docker/config.json` (or `DOCKER_CONFIG`), naming each
