@@ -5203,6 +5203,11 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* runsOut(agentFor("r1"));
+            yield* until(
+              read(`${dir}/agents/r1/agents.log`).pipe(
+                Effect.map(Str.includes("nothing has room")),
+              ),
+            );
             yield* recordClaudeEvent(
               yield* controlDir(rig.pluginEnv().stateDir, agentFor("r1")),
               flow(
