@@ -636,16 +636,15 @@ impl DiffTab {
     }
 
     /// Closes each file not chosen open; an unread file chosen open shows only its header.
-    fn apply_choices(&mut self, read: &HashSet<String>) {
+    fn apply_choices(&mut self) {
         for file in &self.files {
             let Some(index) = self.state.file_index(&file.path) else {
                 continue;
             };
             let open = file_open(file, &self.choices);
-            if open && !read.contains(&file.path) {
-                continue;
+            if self.state.collapsed(index) != !open {
+                self.state.set_collapsed(index, !open);
             }
-            self.state.set_collapsed(index, !open);
         }
     }
 }
@@ -851,8 +850,16 @@ impl App {
             return;
         };
         let mut drawn = Vec::new();
-        let mut read = HashSet::new();
         tab.unread.clear();
+        for file in &tab.files {
+            let Some(at) = tab.state.file_index(&file.path) else {
+                continue;
+            };
+            let open = !tab.state.collapsed(at);
+            if open != file_open(file, &tab.choices) {
+                tab.choices.insert(file.path.clone(), open);
+            }
+        }
         for file in &tab.files {
             let parsed = if let Some(cached) = tab.parsed.get(&file.path) {
                 cached.clone()
@@ -880,17 +887,7 @@ impl App {
                 tab.unread.insert(file.path.clone());
                 drawn.push(unread(file, file_open(file, &tab.choices)));
             } else {
-                read.insert(file.path.clone());
                 drawn.extend(parsed);
-            }
-        }
-        for file in &tab.files {
-            let Some(at) = tab.state.file_index(&file.path) else {
-                continue;
-            };
-            let open = !tab.state.collapsed(at);
-            if open != file_open(file, &tab.choices) {
-                tab.choices.insert(file.path.clone(), open);
             }
         }
         // Setting the files lets go of the lines selected; they are chosen again where kept.
@@ -905,7 +902,7 @@ impl App {
             tab.state.set_selection(Some(LineRange { file, ..range }));
         }
         tab.built = true;
-        tab.apply_choices(&read);
+        tab.apply_choices();
         let drafts = self.record.notes_of(record);
         tab.annotate(&drafts);
     }
@@ -1473,7 +1470,7 @@ impl App {
     fn choices_changed(&mut self) {
         let read = self.read_files();
         let Some(tab) = &mut self.diff else { return };
-        tab.apply_choices(&read);
+        tab.apply_choices();
         let wanted: Vec<String> = tab
             .files
             .iter()
@@ -1506,6 +1503,7 @@ impl App {
         let read = self.read_files().contains(path);
         let Some(tab) = &mut self.diff else { return };
         if !read {
+            tab.state.set_collapsed(index, false);
             tab.state.scroll_to_file(index, tx);
             self.want_file(path);
             return;

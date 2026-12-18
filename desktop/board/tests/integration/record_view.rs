@@ -1949,6 +1949,75 @@ fn an_unread_small_file_stays_open_and_a_header_collapse_while_queued_is_kept() 
 }
 
 #[test]
+fn opening_a_collapsed_unread_file_from_tree_show_or_expand_all_keeps_it_open_when_its_patch_arrives()
+ {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("diff"),
+        )
+    });
+    let big =
+        |path: &str| json!({"path": path, "status": "modified", "added": 4000, "removed": 10});
+    harness.fake.push(
+        "runDetail",
+        Ok(several_files(json!([
+            big("src/tree.rs"),
+            big("src/show.rs"),
+            big("src/all.rs")
+        ]))),
+    );
+    settle(&mut runtime, &harness, 100.0);
+    assert!(
+        read_asked(&harness).is_empty(),
+        "collapsed unread files are not read until opened"
+    );
+    let arrived = |runtime: &Runtime<App>, path: &str| {
+        let tab = runtime.state.diff.as_ref().unwrap();
+        let index = tab.state.file_index(path).unwrap();
+        let shown = tab.state.files()[index]
+            .hunks
+            .iter()
+            .any(|hunk| hunk.lines.iter().any(|line| line.text == "new"));
+        (index, shown, tab.state.collapsed(index))
+    };
+
+    tap(&mut runtime, "tree-file-src/tree.rs", 200.0);
+    assert_eq!(read_asked(&harness), ["diff:src/tree.rs"]);
+    harness.fake.answer("runFile", Ok(patch_of("src/tree.rs")));
+    settle(&mut runtime, &harness, 300.0);
+    let (_, shown, collapsed) = arrived(&runtime, "src/tree.rs");
+    assert!(shown, "the tree file's patch arrived");
+    assert!(!collapsed, "the tree file stays open");
+
+    tap(&mut runtime, "show-src/show.rs", 400.0);
+    assert_eq!(
+        read_asked(&harness),
+        ["diff:src/tree.rs", "diff:src/show.rs"]
+    );
+    harness.fake.answer("runFile", Ok(patch_of("src/show.rs")));
+    settle(&mut runtime, &harness, 500.0);
+    let (_, shown, collapsed) = arrived(&runtime, "src/show.rs");
+    assert!(shown, "the show file's patch arrived");
+    assert!(!collapsed, "the show file stays open");
+
+    tap(&mut runtime, "diff-expand", 600.0);
+    assert_eq!(
+        read_asked(&harness),
+        ["diff:src/tree.rs", "diff:src/show.rs", "diff:src/all.rs"]
+    );
+    harness.fake.answer("runFile", Ok(patch_of("src/all.rs")));
+    settle(&mut runtime, &harness, 700.0);
+    let (_, shown, collapsed) = arrived(&runtime, "src/all.rs");
+    assert!(shown, "the expand-all file's patch arrived");
+    assert!(!collapsed, "the expand-all file stays open");
+}
+
+#[test]
 fn streaming_many_file_parts_keeps_parsed_files_selection_and_filtered_rows_and_invalidates_a_changed_patch()
  {
     let harness = Harness::<App>::new();
