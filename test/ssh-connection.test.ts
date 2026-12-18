@@ -8,8 +8,14 @@ import { Clock, Deferred, Effect, Fiber, FileSystem, Option } from "effect";
 import { TestClock } from "effect/testing";
 import type { Duration } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { controlPath, controlPathOf, openConnection, sshConnection } from "../src/ssh-connection";
-import { remoteCollie, riderArgv } from "../src/ssh-argv";
+import {
+  controlPath,
+  controlPathOf,
+  openConnection,
+  resolvedHost,
+  sshConnection,
+} from "../src/ssh-connection";
+import { muxArgv, remoteCollie, riderArgv, viaCommand, viaTarget } from "../src/ssh-argv";
 import { withLock } from "../src/lock";
 import { runEffect } from "./support/effect";
 import { freePort, portOf, silentMaster, writeFakeSsh, socketDir } from "./support/fake-ssh";
@@ -387,6 +393,7 @@ test("a session built from the rider argv rides an open master and never logs in
         "-o",
         "ProxyCommand=false",
         "-T",
+        "--",
         vm.target,
         "true",
       ]);
@@ -398,3 +405,104 @@ test("a command for a Machine's login shell is quoted word by word", () => {
     `exec "\${SHELL:-/bin/sh}" -lc 'exec collie "$@"' collie machine 'it'\\''s'`,
   );
 });
+
+test("SSH argv builders place -- directly before targets so leading-dash targets cannot inject options", () => {
+  const injected = "-oProxyCommand=id";
+  const path = "/tmp/ssh-ctl";
+
+  expect(riderArgv(path, injected, "true")).toEqual([
+    "ssh",
+    "-S",
+    path,
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ProxyCommand=false",
+    "-T",
+    "--",
+    injected,
+    "true",
+  ]);
+
+  expect(viaTarget(viaCommand(path, "mk@vm-mk"))).toBe("mk@vm-mk");
+  expect(viaTarget(viaCommand(path, injected))).toBe(injected);
+  expect(viaCommand(path, injected)).toEndWith(` -T -- '${injected}'`);
+
+  expect(muxArgv("ssh", path, "check", injected)).toEqual([
+    "ssh",
+    "-F",
+    "/dev/null",
+    "-S",
+    path,
+    "-O",
+    "check",
+    "--",
+    injected,
+  ]);
+  expect(muxArgv("ssh", path, "forward", injected, "-L", "127.0.0.1:1000:127.0.0.1:2000")).toEqual([
+    "ssh",
+    "-F",
+    "/dev/null",
+    "-S",
+    path,
+    "-O",
+    "forward",
+    "-L",
+    "127.0.0.1:1000:127.0.0.1:2000",
+    "--",
+    injected,
+  ]);
+});
+
+test("resolvedHost passes -- before the target to ssh -G", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* socketDir("ssh-resolve-");
+      const log = `${dir}/argv.txt`;
+      const fakeSsh = `${dir}/ssh`;
+      yield* fs.writeFileString(
+        fakeSsh,
+        `#!/bin/sh\nprintf -- '%s\\n' "$@" > '${log}'\necho 'hostname 10.0.0.5'\n`,
+        { mode: 0o755 },
+      );
+      const injected = "-oProxyCommand=id";
+      expect(yield* resolvedHost(injected, fakeSsh)).toBe("10.0.0.5");
+      const recorded = Arr.filter(
+        Str.split(yield* fs.readFileString(log), "\n"),
+        (line) => line !== "",
+      );
+      expect(recorded).toEqual(["-G", "--", injected]);
+    }),
+  ));
+
+test("openConnection passes -- before the target when opening the SSH master", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* socketDir("ssh-open-");
+      const log = `${dir}/argv.txt`;
+      const fakeSsh = `${dir}/ssh`;
+      yield* fs.writeFileString(
+        fakeSsh,
+        `#!/bin/sh\nprintf -- '%s\\n' "$@" >> '${log}'\necho '---' >> '${log}'\nexit 255\n`,
+        { mode: 0o755 },
+      );
+      const injected = { label: "bad", target: "-oProxyCommand=id" };
+      yield* openConnection(`${dir}/state`, injected, {
+        ssh: fakeSsh,
+        said: () => Effect.void,
+        bound: "1 second",
+      }).pipe(Effect.flip);
+      const blocks = Arr.filter(
+        Str.split(yield* fs.readFileString(log), "---\n"),
+        (block) => block !== "",
+      );
+      const masterCall = Arr.findFirst(blocks, (block) => pipe(block, Str.startsWith("-M\n")));
+      expect(Option.isSome(masterCall)).toBe(true);
+      if (Option.isSome(masterCall)) {
+        const argv = Arr.filter(Str.split(masterCall.value, "\n"), (line) => line !== "");
+        expect(argv.slice(-2)).toEqual(["--", injected.target]);
+      }
+    }),
+  ));

@@ -1,23 +1,48 @@
 import * as Struct from "effect/Struct";
-import * as Str from "effect/String";
-import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { isBoolean, isNumber, isString } from "./schema";
 
+type SecretRule = readonly [RegExp, string | ((groups: ReadonlyArray<string>) => string), string];
+
 // WARNING: deliberately over-eager: a false positive costs a retype, a false negative writes a live credential to disk.
-const SECRETS: ReadonlyArray<readonly [RegExp, string, string]> = [
-  [/\bglpat-[A-Za-z0-9_-]{16,}/g, "<gitlab token>", "<gitlab token>"],
+const SECRETS: ReadonlyArray<SecretRule> = [
+  [
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    "<private key>",
+    "<private key>",
+  ],
+  [
+    /\b(?:glpat|gloas|glrt|glcbt|gldt|glimt|glptt|glagent)-[A-Za-z0-9_-]{16,}/g,
+    "<gitlab token>",
+    "<gitlab token>",
+  ],
   [/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "<github token>", "<github token>"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, "<github token>", "<github token>"],
+  [/\blin_api_[A-Za-z0-9_-]{16,}/g, "<linear token>", "<linear token>"],
   [/\bsk-[A-Za-z0-9_-]{16,}/g, "<api key>", "<api key>"],
-  [/\bAKIA[0-9A-Z]{16}\b/g, "<aws key id>", "<aws key id>"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "<aws key id>", "<aws key id>"],
+  [/\bAIza[0-9A-Za-z_-]{20,}/g, "<google api key>", "<google api key>"],
   [/\b(?:xoxe\.)?xox[abposre]-[A-Za-z0-9-]{10,}/g, "<slack token>", "<slack token>"],
   [/\bey[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, "<jwt>", "<jwt>"],
-  [/\b[Bb]earer\s+[A-Za-z0-9._~+/-]{20,}=*/g, "Bearer <token>", "<bearer token>"],
   [
-    /\b([A-Za-z_][A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|APIKEY|API_KEY))\s*[=:]\s*\S+/g,
-    "$1=<redacted>",
+    /([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]*):([^/\s@]+)@/gi,
+    (groups) => `${groups[1] ?? ""}<redacted>@`,
+    "<url credentials>",
+  ],
+  [
+    /\b(authorization["']?\s*:\s*["']?)(bearer|basic)\s+(?!<)[A-Za-z0-9._~+/-]+=*/gi,
+    (groups) => `${groups[1] ?? ""}${groups[2] ?? ""} <token>`,
+    "<authorization header>",
+  ],
+  [/\bbearer\s+[A-Za-z0-9._~+/-]{20,}=*/gi, "Bearer <token>", "<bearer token>"],
+  [
+    /(["']?\b[A-Za-z0-9_-]*(?:token|secret(?:[_-]?key)?|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key)\b["']?\s*[=:]\s*)(?:(["'])((?!<)(?:\\.|(?!\2)[^\\\r\n])+)\2|(?!(?:true|false|null)(?=[\s,;)}\]"']|$))(?!<)[^\s,;)}\]"']+)/gi,
+    (groups) => {
+      const prefix = groups[1] ?? "";
+      const quote = groups[2] ?? "";
+      return quote !== "" ? `${prefix}${quote}<redacted>${quote}` : `${prefix}<redacted>`;
+    },
     "<named secret>",
   ],
 ];
@@ -48,7 +73,10 @@ export function scrub(text: string) {
     // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This replacement depends on each match; Effect String accepts only string replacements.
     out = out.replace(looksLike, (...match) => {
       removed.push(kind);
-      return pipe(replacement, Str.replace("$1", String(match[1])));
+      if (isString(replacement)) {
+        return replacement;
+      }
+      return replacement(Arr.map(match, (one) => (isString(one) ? one : "")));
     });
   }
   return { text: out, removed };

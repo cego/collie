@@ -8,7 +8,7 @@ import { branchesLayer } from "./branches";
 import type { Branches } from "./branches";
 import { connectionRowsLayer } from "./connection-rows";
 import type { ConnectionRows } from "./connection-rows";
-import { Config, Context, Effect, Layer } from "effect";
+import { Config, Context, Effect, FileSystem, Layer, Option } from "effect";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -90,6 +90,10 @@ export const hostDatabase = (stateDir: string, options?: { readonly readonly?: b
     Layer.tap((context) =>
       Effect.gen(function* () {
         const sql = Context.get(context, SqlClient.SqlClient);
+        const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+        if (!options?.readonly && Option.isSome(fs)) {
+          yield* fs.value.chmod(`${stateDir}/host.db`, 0o600).pipe(Effect.ignore);
+        }
         if (!options?.readonly && (yield* fastSqlite)) {
           // WARNING: never a journal_mode change: it needs the file to itself, and a second connection in this process waits out its busy timeout.
           yield* sql.unsafe("PRAGMA synchronous = OFF");

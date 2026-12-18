@@ -336,7 +336,7 @@ and background are the app's text and surface, which the view sets (`Tab::set_su
   bracketed when asked, focus is reported under mode 1004, a notch scrolls three lines of
   history, a trackpad its travel, and a full-screen program gets arrows (mode 1007). Links,
   OSC 8 or written out, are underlined under the pointer and a click opens them through the
-  core's `openLink`.
+  core's `openLink`; only `http:` and `https:` links are offered.
 - The view needs the display scale: call `terminal_at(tab, lens, cx.env().scale)`.
   `examples/replay.rs` draws a fixture headlessly (`FONT=<family>` for another face), and
   `fixtures/terminal/styles.ndjson` holds every attribute and glyph class for comparing with
@@ -456,8 +456,12 @@ does. `board/src/flow/` ports `flow-actions.ts` and `flow-inspector.ts`: the nex
 step actions, notes, questions and proposals are sent through `act` under a request id, and a
 refused one says why and offers Try again with the same request. A gesture on a Machine out of
 reach is still sent, marked `unsent`, so the host says so. Evidence draws images in place; a
-report is confined by Desktop's CSP and opened in the browser from a file through `openLink`,
-never drawn (D2 in ADR-0066); a video opens the same way. A
+report is confined by Desktop's CSP (including `base-uri 'none'` and `form-action 'none'`, placed
+ahead of any early content, script or resource) and opened in the browser from a `0600` file
+written aside under a private `0700` per-user root; when that root verifies, Core receives its
+canonical path as `COLLIE_DESKTOP_EVIDENCE_DIR` and `openLink` opens `file://` only for a regular
+file whose realpath stays inside that root, alongside `http:` and `https:`, never drawn (D2 in
+ADR-0066); a video opens the same way. A
 check's output, a kept log or a handoff note opens under its row on a press, Enter or Space,
 read from `runFile` the first time, as `EvidenceText.vue` does. A record attaches its Run's pane
 only while Agents is the tab shown, and leaves it as the tab is left.

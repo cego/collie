@@ -24,6 +24,7 @@ import {
   addedOnceTested,
   doctorOn,
   onboardThrough,
+  place,
   platformOf,
   ranWith,
   sshHosts,
@@ -884,5 +885,188 @@ test("a reach test that hears nothing is stopped at its bound", () =>
         },
       ]);
       expect(added).toEqual([]);
+    }),
+  ));
+
+const keepSignedRunner = (dir: string, version: string, platform: string, bytes: Uint8Array) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const key = pair();
+    const asset = `collie-${platform}`;
+    const runnerDir = `${dir}/${version}`;
+    yield* fs.makeDirectory(runnerDir, { recursive: true });
+    yield* fs.writeFile(`${runnerDir}/${asset}`, bytes);
+    yield* fs.writeFileString(`${runnerDir}/${asset}.sig`, signRelease(bytes, key.privateKey));
+    return key.publicKey;
+  });
+
+test("onboardThrough quotes metacharacter Machine names and versions in emitted remote scripts without breaking $HOME expansion", () =>
+  run(
+    Effect.gen(function* () {
+      const dir = yield* scratch;
+      const bytes = new TextEncoder().encode(ONBOARDED);
+      const cases = [
+        {
+          version: "0.40.0$(id)",
+          quotedVersion: "'0.40.0$(id)'",
+          machine: "vm$(id)",
+          quotedError: "'the runner changed on its way to vm$(id)'",
+        },
+        {
+          version: "0.40.0`id`",
+          quotedVersion: "'0.40.0`id`'",
+          machine: "vm`id`",
+          quotedError: "'the runner changed on its way to vm`id`'",
+        },
+        {
+          version: '0.40.0"; rm -rf / #',
+          quotedVersion: `'0.40.0"; rm -rf / #'`,
+          machine: 'vm"; rm -rf / #',
+          quotedError: `'the runner changed on its way to vm"; rm -rf / #'`,
+        },
+        {
+          version: "0.40.0's box",
+          quotedVersion: String.raw`'0.40.0'\''s box'`,
+          machine: "vm's box",
+          quotedError: String.raw`'the runner changed on its way to vm'\''s box'`,
+        },
+      ] as const;
+
+      for (const one of cases) {
+        const runners = `${dir}/runners-${cases.indexOf(one)}`;
+        const key = yield* keepSignedRunner(runners, one.version, "linux-x64", bytes);
+        const scripts: Array<string> = [];
+        const route: ShellRoute = {
+          ...localRoute([], one.machine),
+          sh: (script) => {
+            scripts.push(script);
+            if (script === "uname -sm") {
+              return Effect.succeed(["/bin/sh", "-c", "echo 'Linux x86_64'"]);
+            }
+            if (pipe_(script, Str.startsWith("exec "))) {
+              return Effect.succeed(["/bin/sh", "-c", `echo '{"ok":true}'`]);
+            }
+            return Effect.succeed(["/bin/sh", "-c", "exit 0"]);
+          },
+        };
+        const last = yield* onboardThrough(
+          route,
+          { version: one.version, releases: "http://127.0.0.1:1", runners, key },
+          () => Effect.void,
+        );
+        expect(last.ready).toBe(true);
+        const expectedPath = `"$HOME/.cache/collie/runners/collie-"${one.quotedVersion}`;
+        const [, checkScript, uploadScript, execScript] = scripts;
+        expect(checkScript).toContain(`< ${expectedPath} 2>/dev/null`);
+        expect(uploadScript).toContain(`f=${expectedPath};`);
+        expect(uploadScript).toContain(`${one.quotedError} >&2;`);
+        expect(execScript).toBe(`exec ${expectedPath} --json onboard --to ${one.quotedVersion}`);
+      }
+    }),
+  ));
+
+test("onboardThrough executes safely against /bin/sh with metacharacter version and Machine name payloads", () =>
+  run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* scratch;
+      const home = `${dir}/home`;
+      const pwned = `${dir}/pwned`;
+      yield* fs.makeDirectory(home);
+      const platform = platformOf(Str.trim(yield* Effect.promise(() => Bun.$`uname -sm`.text())))!;
+      const version = `0.40.0 $(touch $PWN) \`touch $PWN\` 'q' "; touch $PWN #`;
+      const machine = `vm $(touch $PWN) \`touch $PWN\` 'q' "; touch $PWN #`;
+      const bytes = new TextEncoder().encode(ONBOARDED);
+      const runners = `${dir}/runners`;
+      const key = yield* keepSignedRunner(runners, version, platform, bytes);
+      const envSh = (script: string) =>
+        Effect.succeed(["/usr/bin/env", `HOME=${home}`, `PWN=${pwned}`, "/bin/sh", "-c", script]);
+
+      const onboarded = yield* onboardThrough(
+        { ...localRoute([], machine), sh: envSh },
+        { version, releases: "http://127.0.0.1:1", runners, key },
+        () => Effect.void,
+      );
+      expect(onboarded.ready).toBe(true);
+      expect(yield* fs.readFile(`${home}/.cache/collie/runners/collie-${version}`)).toEqual(bytes);
+      expect(yield* fs.exists(pwned)).toBe(false);
+
+      const home2 = `${dir}/home2`;
+      yield* fs.makeDirectory(home2);
+      const truncated = yield* onboardThrough(
+        {
+          ...localRoute([], machine),
+          sh: (script) =>
+            Effect.succeed([
+              "/bin/sh",
+              "-c",
+              `head -c 16 | /usr/bin/env HOME='${home2}' PWN='${pwned}' /bin/sh -c "$0"`,
+              script,
+            ]),
+          execute: (script, stdin) =>
+            Effect.flatMap(
+              Effect.succeed([
+                "/usr/bin/env",
+                `HOME=${home2}`,
+                `PWN=${pwned}`,
+                "/bin/sh",
+                "-c",
+                script,
+              ]),
+              (command) => ranWith(command, stdin),
+            ),
+        },
+        { version, releases: "http://127.0.0.1:1", runners, key },
+        () => Effect.void,
+      );
+      expect(truncated.ready).toBe(false);
+      expect(truncated.steps[0]).toMatchObject({
+        step: "runner",
+        status: "failed",
+        detail: `the runner changed on its way to ${machine}`,
+      });
+      expect(yield* fs.exists(pwned)).toBe(false);
+    }),
+  ));
+
+test("place quotes metacharacter checksums in emitted remote scripts and refuses injected payloads against /bin/sh", () =>
+  run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* scratch;
+      const home = `${dir}/home`;
+      const pwned = `${dir}/pwned-sha`;
+      yield* fs.makeDirectory(home);
+      const bytes = new TextEncoder().encode("#!/bin/sh\necho hi\n");
+      const cases = [
+        { sha256: "$(id)", quoted: "'$(id)'" },
+        { sha256: "`id`", quoted: "'`id`'" },
+        { sha256: '"; rm -rf / #', quoted: `'"; rm -rf / #'` },
+        { sha256: "a'b", quoted: String.raw`'a'\''b'` },
+      ] as const;
+
+      for (const one of cases) {
+        const scripts: Array<string> = [];
+        const route: ShellRoute = {
+          ...localRoute([], "vm-mk"),
+          sh: (script) => {
+            scripts.push(script);
+            return Effect.succeed(["/bin/sh", "-c", "exit 0"]);
+          },
+        };
+        yield* place(route, "0.40.0", { bytes, sha256: one.sha256 });
+        const [, uploadScript] = scripts;
+        expect(uploadScript).toContain(`| cut -c1-64)" = ${one.quoted} ]`);
+      }
+
+      const envSh = (script: string) =>
+        Effect.succeed(["/usr/bin/env", `HOME=${home}`, `PWN=${pwned}`, "/bin/sh", "-c", script]);
+      const maliciousSha = `$(touch $PWN) \`touch $PWN\` 'q' "; touch $PWN #`;
+      const failed = yield* place({ ...localRoute([], "vm-mk"), sh: envSh }, "0.40.0", {
+        bytes,
+        sha256: maliciousSha,
+      }).pipe(Effect.flip);
+      expect(failed).toBe("the runner changed on its way to vm-mk");
+      expect(yield* fs.exists(pwned)).toBe(false);
     }),
   ));

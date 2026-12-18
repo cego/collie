@@ -54,6 +54,7 @@ import { RELEASE_PUBLIC_KEY } from "../../../src/signing";
 import { pruneDesktop, sweepSshControls } from "../../../src/desktop";
 import { PeerView } from "../../../src/peers-model";
 import { appWindowFor } from "./browser";
+import { linkHandlers, openerArgv } from "./links";
 import { applicationMenu } from "./menu";
 import { clipboardPaths } from "../shared/attachments";
 import { readAttachment, stageAttachment, stagePath } from "./attachments";
@@ -254,26 +255,42 @@ const Collie = (shell: ReadonlyArray<string>) =>
 
 const OPENER = process.platform === "darwin" ? "open" : "xdg-open";
 
-const openUrl = (url: string) =>
-  Effect.sync(() => {
-    if (which(OPENER) === null) {
-      return Utils.openExternal(url);
+const openers = linkHandlers({
+  opener: OPENER,
+  which,
+  spawn: (argv, detached) => {
+    if (detached) {
+      Bun.spawn([...argv], {
+        env: childEnv(),
+        cwd: CHILD_CWD,
+        stdio: ["ignore", "ignore", "ignore"],
+        detached: true,
+      }).unref();
+      return;
     }
-    Bun.spawn([OPENER, url], {
+    Bun.spawn([...argv], {
       env: childEnv(),
       cwd: CHILD_CWD,
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
+      stdio: ["ignore", "ignore", "ignore"],
     });
-  });
+  },
+  external: (url) => Utils.openExternal(url),
+  appWindow: appWindowFor,
+  evidenceDir: Bun.env.COLLIE_DESKTOP_EVIDENCE_DIR,
+});
+
+const openUrl = (url: string) => openers.openUrl(url).pipe(Effect.asVoid);
 
 const openSlack = Effect.gen(function* () {
   if (which(OPENER) === null) {
     return yield* openUrl(SLACK_WEB);
   }
+  const argv = openerArgv(OPENER, SLACK_APP);
+  if (argv === null) {
+    return yield* openUrl(SLACK_WEB);
+  }
   // WARNING: never killed; still running means the app took the link.
-  const child = Bun.spawn([OPENER, SLACK_APP], {
+  const child = Bun.spawn([...argv], {
     env: childEnv(),
     cwd: CHILD_CWD,
     stdio: ["ignore", "ignore", "ignore"],
@@ -1469,21 +1486,7 @@ const main = Effect.gen(function* () {
         return { at, command: Result.getOrThrow(CommandLine.join(attach)), opened };
       }),
     ...terminals,
-    openLink: ({ url }) =>
-      appWindowFor(url).pipe(
-        Effect.flatMap(Effect.fromNullishOr),
-        Effect.flatMap((command) =>
-          Effect.try(() =>
-            Bun.spawn(command, {
-              env: childEnv(),
-              cwd: CHILD_CWD,
-              stdio: ["ignore", "ignore", "ignore"],
-              detached: true,
-            }).unref(),
-          ),
-        ),
-        Effect.catch(() => openUrl(url)),
-      ),
+    openLink: ({ url }) => openers.openLink(url).pipe(Effect.asVoid),
     offers: ({ installation, runId }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => offersOn(door, runId))),
     cardDetail: ({ installation, task }) =>

@@ -439,6 +439,7 @@ import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
 import { reason } from "./naming";
 import { planOwnerOf, planSent } from "./plan-sent";
 import { editString, globFiles, grepFiles, readPart, writeWhole } from "./host-files";
+import { checkPathBoundary } from "./path-boundaries";
 import { receive, uploadsDir } from "./uploads";
 import { ownInventory, readOwnWords, SESSION_STORES } from "./own-words";
 import {
@@ -496,6 +497,7 @@ import { processesAgainAfter } from "./syncers/processes";
 export const BUILD: string = Bun.env.COLLIE_TEST_BUILD ?? manifest.version;
 
 export const socketOf = (dir: string) => `${dir}/host.sock`;
+const SHELL_ORIGINS: ReadonlySet<FrontDoor> = new Set(["host", "desktop", "cli", "cli-tty"]);
 const lockOf = hostLockOf;
 const logOf = (dir: string) => `${dir}/host.log`;
 export const outputOf = (dir: string) => `${dir}/host.out`;
@@ -3614,6 +3616,10 @@ export const frontDoorHandlers = (
         whoOf(client).origin === "desktop"
           ? []
           : Arr.map(SESSION_STORES, (store) => `${env.home}/${store}`);
+      const fileBoundary = (client: { readonly id: number }) => ({
+        closed: closedTo(client),
+        stateDir: env.stateDir,
+      });
       // WARNING: An agent settled while Collie waits on its Output is told its verify ended, or it waits forever.
       const toldVerifyEnded = (client: { readonly id: number }, verified: Verification) => {
         const asker = whoOf(client);
@@ -4856,36 +4862,43 @@ export const frontDoorHandlers = (
             ),
           ).pipe(Effect.provideContext(bun)),
         shell: ({ script, stdin, request }, { client }) =>
-          plainly(
-            recordingShell
-              .withPermits(1)(
-                once(
-                  `${env.stateDir}/shell`,
-                  {
-                    operation: "shell",
-                    request,
-                    ...whoOf(client),
-                    asked: {
-                      script,
-                      stdinHash: stdin === undefined ? null : sha256Hex(stdin),
-                    },
-                    result: ShellResult,
-                  },
-                  runShell(script, stdin),
-                ),
-              )
-              .pipe(
-                Effect.timeoutOrElse({
-                  duration: "10 minutes",
-                  orElse: () =>
-                    Effect.fail(
-                      new HostRefused({
-                        reason: "the shell did not finish within 10 minutes",
-                      }),
+          SHELL_ORIGINS.has(whoOf(client).origin)
+            ? plainly(
+                recordingShell
+                  .withPermits(1)(
+                    once(
+                      `${env.stateDir}/shell`,
+                      {
+                        operation: "shell",
+                        request,
+                        ...whoOf(client),
+                        asked: {
+                          script,
+                          stdinHash: stdin === undefined ? null : sha256Hex(stdin),
+                        },
+                        result: ShellResult,
+                      },
+                      runShell(script, stdin),
                     ),
+                  )
+                  .pipe(
+                    Effect.timeoutOrElse({
+                      duration: "10 minutes",
+                      orElse: () =>
+                        Effect.fail(
+                          new HostRefused({
+                            reason: "the shell did not finish within 10 minutes",
+                          }),
+                        ),
+                    }),
+                  ),
+              )
+            : Effect.fail(
+                new HostRefused({
+                  reason:
+                    "the Host's shell is refused to agents, chats, boards, drivers and evaluators: it would bypass harness permission review and reach paired remote Machines",
                 }),
               ),
-          ),
         reviewIntake: ({ claim }) => answerIntake(shared.requested.claimed, claim, machineName()),
         settings: () =>
           sharedSettings(env.userDir).pipe(
@@ -5064,16 +5077,23 @@ export const frontDoorHandlers = (
             ),
           ),
         slackChoices: () => Effect.fail(new HostRefused({ reason: SLACK_BOT_RETIRED })),
-        connectionLogin: ({ id }) =>
-          readConnectionLogin(env, id).pipe(
-            Effect.mapError(
-              () =>
+        connectionLogin: ({ id }, { client }) =>
+          whoOf(client).origin === "desktop"
+            ? readConnectionLogin(env, id).pipe(
+                Effect.mapError(
+                  () =>
+                    new HostRefused({
+                      reason: `Could not read ${id}'s login; sign in on this Machine`,
+                    }),
+                ),
+                Effect.provideContext(bun),
+              )
+            : Effect.fail(
                 new HostRefused({
-                  reason: `Could not read ${id}'s login; sign in on this Machine`,
+                  reason:
+                    "a Connection's login is given only to Desktop, on the human's click there; no command, board, chat or agent reads it",
                 }),
-            ),
-            Effect.provideContext(bun),
-          ),
+              ),
         cleanup: () => plainly(judge(listed, env.stateDir)),
         schedules: () => schedules.list,
         changeSchedule: ({ change, request }, { client }) =>
@@ -5222,12 +5242,12 @@ export const frontDoorHandlers = (
             }),
           ),
         readFile: ({ path, offset, length }, { client }) =>
-          readPart(path, offset, length, closedTo(client)).pipe(Effect.provideContext(bun)),
+          readPart(path, offset, length, fileBoundary(client)).pipe(Effect.provideContext(bun)),
         glob: ({ pattern, path }, { client }) =>
-          refusedPlainly(globFiles(pattern, path ?? env.home, undefined, closedTo(client))),
+          refusedPlainly(globFiles(pattern, path ?? env.home, undefined, fileBoundary(client))),
         grep: ({ path, ...asked }, { client }) =>
           refusedPlainly(
-            grepFiles({ ...asked, path: path ?? env.home }, undefined, closedTo(client)),
+            grepFiles({ ...asked, path: path ?? env.home }, undefined, fileBoundary(client)),
           ),
         writeFile: ({ path, content, request }, { client }) =>
           refusedPlainly(
@@ -5242,7 +5262,7 @@ export const frontDoorHandlers = (
                 },
                 result: Written,
               },
-              writeWhole(path, content, env.stateDir),
+              writeWhole(path, content, fileBoundary(client)),
             ),
           ),
         editFile: ({ path, oldString, newString, replaceAll, request }, { client }) =>
@@ -5260,7 +5280,7 @@ export const frontDoorHandlers = (
                 },
                 result: Edited,
               },
-              editString({ path, oldString, newString, replaceAll }, env.stateDir),
+              editString({ path, oldString, newString, replaceAll }, fileBoundary(client)),
             ),
           ),
         confirm: ({ proposal, hash, request, text, skip, ...pick }, { client }) =>
@@ -6724,37 +6744,53 @@ export const frontDoorHandlers = (
         artefactRegister: ({ runId, project, request, ...input }, { client }) =>
           ownerAsked({ runId, project }).pipe(
             Effect.flatMap((owner) =>
-              artefacts
-                .register(
-                  owner.facts,
-                  installation,
-                  input,
-                  request,
-                  actorOf(whoOf(client), request),
-                )
-                .pipe(
-                  Effect.tap((answer) =>
-                    answer.fresh
-                      ? recordAudit(owner.trail, {
-                          operation: "artefact-register",
-                          request,
-                          ...whoOf(client),
-                          asked: parseJson(Schema.Json, stringifyJson(input)),
-                          result: Artefact,
-                          value: answer.item,
-                        }).pipe(Effect.orDie)
-                      : Effect.void,
-                  ),
-                  Effect.map(({ item }) => ({
-                    address: { installation, ...owner.address, id: item.id },
-                    item,
-                    retained: {
-                      revision: item.revision,
-                      digest: item.digest,
-                      size: item.size,
+              Effect.gen(function* () {
+                if (input.path !== undefined && (yield* Path.Path).isAbsolute(input.path)) {
+                  yield* checkPathBoundary(
+                    input.path,
+                    {
+                      closed: closedTo(client),
+                      stateDir: env.stateDir,
+                      allowInState: [
+                        uploadsDir(env.stateDir),
+                        ...(owner.run !== undefined ? [owner.run.dir] : []),
+                      ],
                     },
-                  })),
-                ),
+                    "artefact",
+                  );
+                }
+                return yield* artefacts
+                  .register(
+                    owner.facts,
+                    installation,
+                    input,
+                    request,
+                    actorOf(whoOf(client), request),
+                  )
+                  .pipe(
+                    Effect.tap((answer) =>
+                      answer.fresh
+                        ? recordAudit(owner.trail, {
+                            operation: "artefact-register",
+                            request,
+                            ...whoOf(client),
+                            asked: parseJson(Schema.Json, stringifyJson(input)),
+                            result: Artefact,
+                            value: answer.item,
+                          }).pipe(Effect.orDie)
+                        : Effect.void,
+                    ),
+                    Effect.map(({ item }) => ({
+                      address: { installation, ...owner.address, id: item.id },
+                      item,
+                      retained: {
+                        revision: item.revision,
+                        digest: item.digest,
+                        size: item.size,
+                      },
+                    })),
+                  );
+              }),
             ),
             Effect.provideContext(bun),
           ),
@@ -6945,9 +6981,10 @@ export const serve: (
 ) => Effect.Effect<void, never, PlatformServices | Scope.Scope> = (named) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    yield* fs.makeDirectory(named, { recursive: true });
+    yield* fs.makeDirectory(named, { recursive: true, mode: 0o700 });
     // WARNING: Resolved before the chdir below moves where a relative path points.
     const dir = yield* fs.realPath(named);
+    yield* fs.chmod(dir, 0o700);
     yield* Effect.sync(() => {
       process.chdir(dir);
       leaveLauncher();
@@ -7658,7 +7695,8 @@ export const restartHost = Effect.fn("Host.restart")(function* (
     ),
   );
   const fs = yield* FileSystem.FileSystem;
-  return yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+  return yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
+    Effect.andThen(fs.chmod(dir, 0o700)),
     Effect.andThen(withLock(marker, busy, restarting(dir, options), RESTART_TURN)),
     Effect.catchTags({
       PlatformError: (cause) => Effect.fail(unavailable(dir, String(cause))),
@@ -8089,7 +8127,8 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(HOST_START_TIMEOUT);
   // WARNING: The marker is claimed before deciding to spawn, so a restart never races a client's host.
   for (;;) {
-    const started = yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+    const started = yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
+      Effect.andThen(fs.chmod(dir, 0o700)),
       Effect.andThen(
         withLock(
           marker,
@@ -8253,9 +8292,10 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
   const env = yield* currentEnv.pipe(Effect.orDie);
   const { pluginRoot, userDir } = env;
   return yield* Effect.gen(function* () {
-    yield* fs.makeDirectory(named, { recursive: true });
+    yield* fs.makeDirectory(named, { recursive: true, mode: 0o700 });
     // WARNING: Resolved before the host starts in it, so a relative path would name somewhere else.
     const dir = yield* fs.realPath(named);
+    yield* fs.chmod(dir, 0o700);
     yield* rotateInPlace(outputOf(dir));
     // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
     const spawnEnv = withoutLauncher(

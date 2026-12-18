@@ -5,7 +5,13 @@
 use collie_desktop_protocol::generated::{
     EvidenceItem, Expect, Ticket, Verification, VerificationResult,
 };
-use std::path::PathBuf;
+use std::ffi::CString;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::path::{Path, PathBuf};
 
 const MEDIA: [(&str, &str); 11] = [
     ("png", "image/png"),
@@ -185,41 +191,514 @@ pub fn sort_evidence(files: &[EvidenceItem]) -> Sorted {
 }
 
 /// Nothing the report may fetch, first in its head so it holds before its own scripts run.
-const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
+const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'";
+
+fn is_html_space(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | 0x0c | b'\r' | b' ')
+}
+
+fn is_tag_delimiter(byte: u8) -> bool {
+    is_html_space(byte) || matches!(byte, b'>' | b'/')
+}
+
+fn tag_name(bytes: &[u8], start: usize) -> &[u8] {
+    let mut end = start;
+    while end < bytes.len() && !is_tag_delimiter(bytes[end]) {
+        end += 1;
+    }
+    &bytes[start..end]
+}
+
+fn scan_tag(bytes: &[u8], start: usize) -> Option<usize> {
+    #[derive(Clone, Copy)]
+    enum State {
+        TagName,
+        BeforeAttrName,
+        AttrName,
+        AfterAttrName,
+        BeforeAttrValue,
+        DoubleQuoted,
+        SingleQuoted,
+        Unquoted,
+        AfterQuoted,
+        SelfClosing,
+    }
+    let mut state = State::TagName;
+    let mut at = start + 1;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match state {
+            State::TagName => {
+                if byte == b'>' {
+                    return Some(at + 1);
+                }
+                if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if is_html_space(byte) {
+                    state = State::BeforeAttrName;
+                    at += 1;
+                } else {
+                    at += 1;
+                }
+            }
+            State::BeforeAttrName => {
+                if is_html_space(byte) {
+                    at += 1;
+                } else if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    if byte == b'=' {
+                        at += 1;
+                    }
+                    state = State::AttrName;
+                }
+            }
+            State::AttrName => {
+                if is_html_space(byte) {
+                    state = State::AfterAttrName;
+                    at += 1;
+                } else if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else if byte == b'=' {
+                    state = State::BeforeAttrValue;
+                    at += 1;
+                } else {
+                    at += 1;
+                }
+            }
+            State::AfterAttrName => {
+                if is_html_space(byte) {
+                    at += 1;
+                } else if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if byte == b'=' {
+                    state = State::BeforeAttrValue;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    state = State::AttrName;
+                }
+            }
+            State::BeforeAttrValue => {
+                if is_html_space(byte) {
+                    at += 1;
+                } else if byte == b'"' {
+                    state = State::DoubleQuoted;
+                    at += 1;
+                } else if byte == b'\'' {
+                    state = State::SingleQuoted;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    state = State::Unquoted;
+                }
+            }
+            State::DoubleQuoted => {
+                if byte == b'"' {
+                    state = State::AfterQuoted;
+                }
+                at += 1;
+            }
+            State::SingleQuoted => {
+                if byte == b'\'' {
+                    state = State::AfterQuoted;
+                }
+                at += 1;
+            }
+            State::Unquoted => {
+                if is_html_space(byte) {
+                    state = State::BeforeAttrName;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    at += 1;
+                }
+            }
+            State::AfterQuoted => {
+                if is_html_space(byte) {
+                    state = State::BeforeAttrName;
+                    at += 1;
+                } else if byte == b'/' {
+                    state = State::SelfClosing;
+                    at += 1;
+                } else if byte == b'>' {
+                    return Some(at + 1);
+                } else {
+                    state = State::BeforeAttrName;
+                }
+            }
+            State::SelfClosing => {
+                if byte == b'>' {
+                    return Some(at + 1);
+                }
+                state = State::BeforeAttrName;
+            }
+        }
+    }
+    None
+}
+
+fn skip_comment(bytes: &[u8], start: usize) -> usize {
+    #[derive(Clone, Copy)]
+    enum State {
+        Start,
+        StartDash,
+        Body,
+        EndDash,
+        End,
+        EndBang,
+    }
+    let mut state = State::Start;
+    let mut at = start;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match state {
+            State::Start => match byte {
+                b'>' => return at + 1,
+                b'-' => state = State::StartDash,
+                _ => state = State::Body,
+            },
+            State::StartDash => match byte {
+                b'>' => return at + 1,
+                b'-' => state = State::End,
+                _ => state = State::Body,
+            },
+            State::Body => {
+                if byte == b'-' {
+                    state = State::EndDash;
+                }
+            }
+            State::EndDash => {
+                if byte == b'-' {
+                    state = State::End;
+                } else {
+                    state = State::Body;
+                }
+            }
+            State::End => match byte {
+                b'>' => return at + 1,
+                b'!' => state = State::EndBang,
+                b'-' => state = State::End,
+                _ => state = State::Body,
+            },
+            State::EndBang => match byte {
+                b'>' => return at + 1,
+                b'-' => state = State::EndDash,
+                _ => state = State::Body,
+            },
+        }
+        at += 1;
+    }
+    bytes.len()
+}
+
+fn skip_bogus(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|&byte| byte == b'>')
+        .map_or(bytes.len(), |offset| start + offset + 1)
+}
+
+fn csp_at(html: &str) -> usize {
+    let bytes = html.as_bytes();
+    let mut at = if bytes.starts_with(b"\xEF\xBB\xBF") {
+        3
+    } else {
+        0
+    };
+    while at < bytes.len() {
+        let byte = bytes[at];
+        if is_html_space(byte) {
+            at += 1;
+            continue;
+        }
+        if byte != b'<' {
+            return at;
+        }
+        if bytes[at..].starts_with(b"<!--") {
+            at = skip_comment(bytes, at + 4);
+            continue;
+        }
+        let Some(&next) = bytes.get(at + 1) else {
+            break;
+        };
+        if next == b'!' || next == b'?' {
+            at = skip_bogus(bytes, at + 2);
+            continue;
+        }
+        if next == b'/' {
+            return at;
+        }
+        if !next.is_ascii_alphabetic() {
+            return at;
+        }
+        let name = tag_name(bytes, at + 1);
+        let ahead = at + 1 + name.len();
+        let bounded = ahead < bytes.len() && is_tag_delimiter(bytes[ahead]);
+        if bounded && name.eq_ignore_ascii_case(b"head") {
+            return scan_tag(bytes, at).unwrap_or(0);
+        }
+        if bounded && name.eq_ignore_ascii_case(b"html") {
+            let Some(end) = scan_tag(bytes, at) else {
+                break;
+            };
+            at = end;
+            continue;
+        }
+        return at;
+    }
+    0
+}
 
 /// A report with the policy that confines it first in its head.
 pub fn confined(html: &str) -> String {
     let meta = format!("<meta http-equiv=\"Content-Security-Policy\" content=\"{POLICY}\">");
-    let lower = html.to_ascii_lowercase();
-    let head = lower
-        .find("<head")
-        .and_then(|at| lower[at..].find('>').map(|end| at + end + 1));
-    match head {
-        Some(at) => format!("{}{meta}{}", &html[..at], &html[at..]),
-        None => format!("<!doctype html><head>{meta}</head>{html}"),
+    let at = csp_at(html);
+    format!("{}{meta}{}", &html[..at], &html[at..])
+}
+
+fn euid() -> u32 {
+    // SAFETY: geteuid has no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+fn c_path(path: &Path) -> io::Result<CString> {
+    CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains a NUL byte"))
+}
+
+fn open_dir(path: &Path) -> io::Result<File> {
+    let path = c_path(path)?;
+    // SAFETY: the C string is valid and the descriptor is owned by the returned File.
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: open returned a fresh descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn chmod(file: &File, mode: u32) -> io::Result<()> {
+    // SAFETY: the descriptor belongs to file.
+    if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn trusted_base(path: &Path, private_only: bool) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != euid() {
+        return false;
+    }
+    let mode = meta.mode() & 0o777;
+    if private_only {
+        mode & 0o077 == 0
+    } else {
+        mode & 0o022 == 0
     }
 }
 
-/// Where an evidence file of a Run is written to open aside: under the system's temp
-/// directory, by installation and Run, its name kept to its last segment.
-pub fn aside(installation: &str, run: &str, name: &str) -> PathBuf {
-    let safe = |s: &str| -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
+fn root_candidates() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        && trusted_base(&dir, true)
+    {
+        roots.push(dir.join("collie-desktop-evidence"));
+    }
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        && trusted_base(&dir, false)
+    {
+        roots.push(dir.join("collie-desktop-evidence"));
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        && trusted_base(&home, false)
+    {
+        roots.push(home.join(".cache").join("collie-desktop-evidence"));
+    }
+    roots.push(std::env::temp_dir().join(format!("collie-desktop-evidence-{}", euid())));
+    roots
+}
+
+fn ensure_private_root(candidate: &Path) -> io::Result<PathBuf> {
+    match fs::symlink_metadata(candidate) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != euid() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "evidence root is not a private directory owned by this user",
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(candidate)?;
+        }
+        Err(error) => return Err(error),
+    }
+    let root = open_dir(candidate)?;
+    let meta = root.metadata()?;
+    if !meta.is_dir() || meta.uid() != euid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "evidence root is not a private directory owned by this user",
+        ));
+    }
+    chmod(&root, 0o700)?;
+    fs::canonicalize(candidate)
+}
+
+fn resolve_root() -> io::Result<PathBuf> {
+    let mut last = None;
+    for candidate in root_candidates() {
+        match ensure_private_root(&candidate) {
+            Ok(root) => return Ok(root),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no private evidence directory")))
+}
+
+/// The canonical private directory a Run's evidence files are written aside under.
+pub fn aside_root() -> io::Result<PathBuf> {
+    resolve_root()
+}
+
+fn safe_component(raw: &str, fallback: &str) -> String {
+    let mapped: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if mapped.is_empty() || mapped == "." || mapped == ".." {
+        fallback.to_string()
+    } else {
+        mapped
+    }
+}
+
+fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    safe_component(last, "evidence")
+}
+
+fn open_child_dir(parent: &File, name: &str) -> io::Result<File> {
+    let name = CString::new(name)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid evidence path"))?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the C string and parent descriptor are valid.
+    let mut fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+        // SAFETY: the C string and parent descriptor are valid.
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+        // SAFETY: the C string and parent descriptor are valid.
+        fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    // SAFETY: openat returned a fresh descriptor.
+    let dir = unsafe { File::from_raw_fd(fd) };
+    if dir.metadata()?.uid() != euid() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "evidence directory belongs to another user",
+        ));
+    }
+    chmod(&dir, 0o700)?;
+    Ok(dir)
+}
+
+/// Where an evidence file of a Run is written to open aside, under this user's private root.
+pub fn aside(installation: &str, run: &str, name: &str) -> io::Result<PathBuf> {
+    Ok(aside_root()?
+        .join(safe_component(installation, "_"))
+        .join(safe_component(run, "_"))
+        .join(safe_name(name)))
+}
+
+/// Writes an evidence file privately under the root, without following symlinks.
+pub fn write_aside(installation: &str, run: &str, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let root = resolve_root()?;
+    let installation_name = safe_component(installation, "_");
+    let run_name = safe_component(run, "_");
+    let file_name = safe_name(name);
+    let root_dir = open_dir(&root)?;
+    let installation_dir = open_child_dir(&root_dir, &installation_name)?;
+    let run_dir = open_child_dir(&installation_dir, &run_name)?;
+    let c_file = CString::new(file_name.as_str())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid evidence file name"))?;
+    // SAFETY: the C string and run directory descriptor are valid.
+    let fd = unsafe {
+        libc::openat(
+            run_dir.as_raw_fd(),
+            c_file.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
     };
-    let file = name.rsplit('/').next().unwrap_or(name);
-    std::env::temp_dir()
-        .join("collie-desktop-evidence")
-        .join(safe(installation))
-        .join(safe(run))
-        .join(safe(file))
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a fresh descriptor.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    chmod(&file, 0o600)?;
+    file.write_all(bytes)?;
+    let path = root
+        .join(&installation_name)
+        .join(&run_name)
+        .join(&file_name);
+    let canonical_root = fs::canonicalize(&root)?;
+    let canonical = fs::canonicalize(&path)?;
+    if !canonical.starts_with(&canonical_root) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "evidence path escapes its root",
+        ));
+    }
+    Ok(path)
 }
 
 /// `3 of 5 tickets done`; none for a plan without tickets.

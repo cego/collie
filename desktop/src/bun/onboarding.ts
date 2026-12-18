@@ -60,12 +60,18 @@ export const shOn = (route: ShellRoute, script: string, stdin?: Uint8Array) =>
   route.execute?.(script, stdin) ??
   Effect.flatMap(route.sh(script), (command) => ranWith(command, stdin));
 
+const shQuote = (word: string) => Result.getOrThrow(CommandLine.quote(word));
+
 // WARNING: sha256sum on Linux, shasum on macOS.
 const SHA256 = "{ sha256sum 2>/dev/null || shasum -a 256; }";
 
-const placedAt = (version: string) => `"$HOME/.cache/collie/runners/collie-${version}"`;
+const placedAt = (version: string) => `"$HOME/.cache/collie/runners/collie-"${shQuote(version)}`;
 
-const place = (route: ShellRoute, version: string, runner: { bytes: Uint8Array; sha256: string }) =>
+export const place = (
+  route: ShellRoute,
+  version: string,
+  runner: { bytes: Uint8Array; sha256: string },
+) =>
   Effect.gen(function* () {
     const file = placedAt(version);
     const there = yield* shOn(route, `${SHA256} < ${file} 2>/dev/null`);
@@ -77,7 +83,7 @@ const place = (route: ShellRoute, version: string, runner: { bytes: Uint8Array; 
       Arr.join(
         [
           `set -e; mkdir -p "$HOME/.cache/collie/runners"; f=${file}; cat > "$f.new"`,
-          `[ "$(${SHA256} < "$f.new" | cut -c1-64)" = ${runner.sha256} ] || { rm -f "$f.new"; echo "the runner changed on its way to ${route.machine.name}" >&2; exit 1; }`,
+          `[ "$(${SHA256} < "$f.new" | cut -c1-64)" = ${shQuote(runner.sha256)} ] || { rm -f "$f.new"; printf '%s\\n' ${shQuote(`the runner changed on its way to ${route.machine.name}`)} >&2; exit 1; }`,
           `chmod +x "$f.new"; mv "$f.new" "$f"`,
         ],
         "; ",
@@ -238,7 +244,7 @@ export const onboardThrough = Effect.fn("Desktop.onboardThrough")(function* (
               ...Arr.flatMap(skip, (step) => ["--skip", step]),
               ...(gitlabHost === undefined ? [] : ["--gitlab-host", gitlabHost]),
             ],
-            (word) => Result.getOrThrow(CommandLine.quote(word)),
+            shQuote,
           ),
         ],
         " ",

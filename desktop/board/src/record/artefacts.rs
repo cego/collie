@@ -517,9 +517,9 @@ impl App {
                 let verified = bytes.len() == item.size as usize && format!("{:x}", Sha256::digest(&bytes)) == item.digest;
                 let mut content = if verified { prepare(&item, &bytes) } else { Err("The retained file's size or digest does not match this revision. Refresh and try again.".into()) };
                 if content.is_ok() && item.media_type.starts_with("video/") {
-                    let path = super::evidence::aside(&key.installation, key.owner.id(), &format!("{}-r{}-{}", item.id, item.revision, item.title.rsplit('/').next().unwrap_or("file")));
-                    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, &bytes));
-                    content = written.map_err(|e| format!("The retained video could not be staged: {e}")).map(|_| {
+                    let name = format!("{}-r{}-{}", item.id, item.revision, item.title.rsplit('/').next().unwrap_or("file"));
+                    let written = super::evidence::write_aside(&key.installation, key.owner.id(), &name, &bytes);
+                    content = written.map_err(|e| format!("The retained video could not be staged: {e}")).map(|path| {
                         let posted = Arc::new(AtomicBool::new(false));
                         let changes = core.clone();
                         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -616,15 +616,13 @@ impl App {
         let Some(bytes) = collection.bytes.clone() else {
             return;
         };
-        let path = super::evidence::aside(
-            installation,
-            owner.id(),
-            &format!(
-                "{}-r{}-{}",
-                item.id,
-                item.revision,
-                item.title.rsplit('/').next().unwrap_or("file")
-            ),
+        let installation = installation.to_string();
+        let run_id = owner.id().to_string();
+        let name = format!(
+            "{}-r{}-{}",
+            item.id,
+            item.revision,
+            item.title.rsplit('/').next().unwrap_or("file")
         );
         let report = super::evidence::is_report(&item.title);
         let key = selection(self, shelf).unwrap();
@@ -632,25 +630,22 @@ impl App {
             return;
         };
         std::thread::spawn(move || {
-            let written = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|_| {
-                    if report {
-                        std::fs::write(
-                            &path,
-                            super::evidence::confined(&String::from_utf8_lossy(&bytes)),
-                        )
-                    } else {
-                        std::fs::write(&path, bytes.as_slice())
-                    }
-                });
+            let written = if report {
+                super::evidence::write_aside(
+                    &installation,
+                    &run_id,
+                    &name,
+                    super::evidence::confined(&String::from_utf8_lossy(&bytes)).as_bytes(),
+                )
+            } else {
+                super::evidence::write_aside(&installation, &run_id, &name, bytes.as_slice())
+            };
             core.post(move |app: &mut App| {
                 if !key.current(app) {
                     return;
                 }
                 match written {
-                    Ok(()) => app.open_link_in_record(format!("file://{}", path.display())),
+                    Ok(path) => app.open_link_in_record(format!("file://{}", path.display())),
                     Err(why) => {
                         app.artefacts_mut(key.shelf).unwrap().failed =
                             Some(format!("Open failed: {why}"))

@@ -7,7 +7,15 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { mediaTypeOf } from "./attachments";
 import { HostRefused, PART_BYTES } from "./board-model";
 import type { HostFile } from "./board-model";
-import { SESSIONS_CLOSED } from "./own-words";
+import { isString } from "./schema";
+import {
+  checkPathBoundary,
+  hasBoundary,
+  lineWithin,
+  searchFilter,
+  within,
+} from "./path-boundaries";
+import type { PathBoundary } from "./path-boundaries";
 
 export const FOUND_LIMIT = 100;
 export const SEARCH_LIMIT = 10_000;
@@ -16,21 +24,17 @@ export const LINE_LIMIT = 500;
 
 const refused = (reason: string) => new HostRefused({ reason });
 
-const absolute = Effect.fn("HostFiles.absolute")(function* (path: string) {
-  const paths = yield* Path.Path;
-  return paths.isAbsolute(path)
-    ? paths.normalize(path)
-    : yield* refused(`${path} is not absolute: a path on a Machine is named from its root`);
-});
+const toBoundary = (input: PathBoundary | string) =>
+  isString(input) ? ({ stateDir: input } satisfies PathBoundary) : input;
 
 export const readPart = Effect.fn("HostFiles.read")(function* (
   asked: string,
   offset = 0,
   length = PART_BYTES,
-  closed: ReadonlyArray<string> = [],
+  boundary: PathBoundary = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* outside(asked, closed);
+  const { path } = yield* checkPathBoundary(asked, boundary, "read");
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const info = yield* fs.stat(path);
@@ -86,14 +90,14 @@ export const globFiles = Effect.fn("HostFiles.glob")(function* (
   pattern: string,
   dir: string,
   bound = SEARCH_LIMIT,
-  closed: ReadonlyArray<string> = [],
+  boundary: PathBoundary = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const root = yield* searchRoot(dir, closed);
-  const shut = yield* closedRoots(closed);
+  const root = yield* searchRoot(dir, boundary);
+  const shut = yield* searchFilter(boundary);
   const paths = yield* Path.Path;
   const matches = reaches(pattern);
-  const keep = (line: string) => matches(paths.relative(root, line)) && !within(line, shut);
+  const keep = (line: string) => matches(paths.relative(root, line)) && !within(line, shut.roots);
   const dotted = dotNames(pattern);
   yield* fs
     .readDirectory(root)
@@ -161,8 +165,9 @@ export interface GrepAsked {
 const count = (flag: string, value: number | undefined) =>
   value === undefined ? [] : [flag, String(value)];
 
-const rgArgs = (asked: GrepAsked, mode: string) => [
+const rgArgs = (asked: GrepAsked, mode: string, nullPrefix = false) => [
   "--with-filename",
+  ...(nullPrefix ? ["--null"] : []),
   "--no-messages",
   "--max-columns",
   String(LINE_LIMIT),
@@ -183,11 +188,12 @@ const rgArgs = (asked: GrepAsked, mode: string) => [
   asked.pattern,
 ];
 
-const grepArgs = (asked: GrepAsked, mode: string) => [
+const grepArgs = (asked: GrepAsked, mode: string, nullPrefix = false) => [
   "-r",
   "-s",
   "-H",
   "-E",
+  ...(nullPrefix ? ["--null"] : []),
   ...(mode === "files_with_matches" ? ["-l"] : mode === "count" ? ["-c"] : []),
   ...(asked.ignoreCase ? ["-i"] : []),
   ...(mode === "content" && asked.lineNumbers ? ["-n"] : []),
@@ -234,13 +240,29 @@ const searched = (
 export const grepFiles = Effect.fn("HostFiles.grep")(function* (
   asked: GrepAsked,
   bound = SEARCH_LIMIT,
-  closed: ReadonlyArray<string> = [],
+  boundary: PathBoundary = {},
 ) {
-  const root = yield* searchRoot(asked.path, closed);
-  const shut = yield* closedRoots(closed);
-  // WARNING: A line names its file first, then a separator that varies with the mode.
-  const keep = (line: string) => !Arr.some(shut, (one) => pipe_(line, Str.startsWith(one)));
+  const root = yield* searchRoot(asked.path, boundary);
+  const shut = yield* searchFilter(boundary);
   const mode = asked.outputMode ?? "files_with_matches";
+  const hasContext =
+    mode === "content" &&
+    (asked.before !== undefined || asked.after !== undefined || asked.context !== undefined);
+  const forceLineNumbers = hasContext && shut.files.length > 0 && !asked.lineNumbers;
+  const searchAsked = forceLineNumbers ? { ...asked, lineNumbers: true } : asked;
+  const splitNull = (line: string) =>
+    Option.map(
+      pipe_(line, Str.indexOf("\0")),
+      (at) => [pipe_(line, Str.slice(0, at)), pipe_(line, Str.slice(at + 1))] as const,
+    );
+  // WARNING: A line names its file first, then a separator that varies with the mode.
+  const keep = (line: string) =>
+    forceLineNumbers
+      ? Option.match(splitNull(line), {
+          onNone: () => true,
+          onSome: ([file]) => !within(file, shut.roots),
+        })
+      : !lineWithin(line, shut, hasContext);
   const rg = Bun.which("rg");
   // WARNING: A file is no working directory: a search of one file runs beside it.
   const cwd = (yield* (yield* FileSystem.FileSystem).stat(root).pipe(
@@ -252,105 +274,62 @@ export const grepFiles = Effect.fn("HostFiles.grep")(function* (
   const limit = Math.min(asked.headLimit ?? FOUND_LIMIT, FOUND_LIMIT);
   const found = yield* (
     rg === null
-      ? searched("grep", [...grepArgs(asked, mode), root], cwd, limit, bound, keep)
-      : searched(rg, [...rgArgs(asked, mode), root], cwd, limit, bound, keep)
+      ? searched(
+          "grep",
+          [...grepArgs(searchAsked, mode, forceLineNumbers), root],
+          cwd,
+          limit,
+          bound,
+          keep,
+        )
+      : searched(
+          rg,
+          [...rgArgs(searchAsked, mode, forceLineNumbers), root],
+          cwd,
+          limit,
+          bound,
+          keep,
+        )
   ).pipe(Effect.mapError((cause) => refused(`the search of ${root} failed: ${String(cause)}`)));
   // WARNING: Exit 1 is nothing matched; above it with matches, some files could not be read.
   if (found.code > 1 && found.lines.length === 0) {
     return yield* refused(`the search of ${root} failed (exit ${found.code})`);
   }
+  const stripLineNumber = (line: string) =>
+    Option.match(splitNull(line), {
+      onNone: () => line,
+      onSome: ([file, rest]) => {
+        const matched = /^(\d+)([:-])([\s\S]*)$/.exec(rest);
+        return matched === null ? `${file}:${rest}` : `${file}${matched[2]}${matched[3]}`;
+      },
+    });
   return {
     text: Arr.join(
-      Arr.map(found.lines, (line) => pipe_(line, Str.slice(0, LINE_LIMIT))),
+      Arr.map(found.lines, (line) =>
+        pipe_(forceLineNumbers ? stripLineNumber(line) : line, Str.slice(0, LINE_LIMIT)),
+      ),
       "\n",
     ),
     omitted: found.omitted,
   };
 });
 
-const realOf: (
-  path: string,
-) => Effect.Effect<string, HostRefused, FileSystem.FileSystem | Path.Path> = Effect.fn(
-  "HostFiles.realOf",
-)(function* (path: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const paths = yield* Path.Path;
-  let existing = path;
-  let rest = "";
-  for (let links = 0; ;) {
-    const real = yield* fs.realPath(existing).pipe(Effect.option);
-    if (real._tag === "Some") {
-      return rest === "" ? real.value : paths.join(real.value, rest);
-    }
-    // WARNING: A dangling link is where a write through it lands.
-    const target = yield* fs.readLink(existing).pipe(Effect.option);
-    if (target._tag === "Some") {
-      if (++links > 40) {
-        return yield* refused(`${path} has too many links to follow`);
-      }
-      existing = paths.resolve(yield* realOf(paths.dirname(existing)), target.value);
-      continue;
-    }
-    const parent = paths.dirname(existing);
-    if (parent === existing) {
-      return path;
-    }
-    rest = rest === "" ? paths.basename(existing) : paths.join(paths.basename(existing), rest);
-    existing = parent;
-  }
-});
-
-const writable = Effect.fn("HostFiles.writable")(function* (asked: string, state: string) {
-  const paths = yield* Path.Path;
-  const path = yield* absolute(asked);
-  const real = yield* realOf(path);
-  const top = yield* realOf(state);
-  if (real === top || pipe_(real, Str.startsWith(`${top}${paths.sep}`))) {
-    return yield* refused(
-      `${path} is inside the host's state directory ${state}, which only its operations change`,
-    );
-  }
-  return path;
-});
-
-const within = (path: string, roots: ReadonlyArray<string>) =>
-  Arr.some(roots, (root) => path === root || pipe_(path, Str.startsWith(`${root}/`)));
-
-const closedRoots = Effect.fn("HostFiles.closedRoots")(function* (closed: ReadonlyArray<string>) {
-  return [...closed, ...(yield* Effect.forEach(closed, realOf))];
-});
-
-const outside = Effect.fn("HostFiles.outside")(function* (
-  asked: string,
-  closed: ReadonlyArray<string>,
-) {
-  const path = yield* absolute(asked);
-  if (closed.length === 0) {
-    return path;
-  }
-  const shut = yield* closedRoots(closed);
-  if (within(path, shut) || within(yield* realOf(path), shut)) {
-    return yield* refused(`${path} ${SESSIONS_CLOSED}`);
-  }
-  return path;
-});
-
 const searchRoot = Effect.fn("HostFiles.searchRoot")(function* (
   asked: string,
-  closed: ReadonlyArray<string>,
+  boundary: PathBoundary,
 ) {
-  const path = yield* outside(asked, closed);
-  return closed.length === 0 ? path : yield* realOf(path);
+  const { path, real } = yield* checkPathBoundary(asked, boundary, "read");
+  return hasBoundary(boundary) ? real : path;
 });
 
 export const writeWhole = Effect.fn("HostFiles.write")(function* (
   asked: string,
   content: string,
-  state: string,
+  stateOrBoundary: string | PathBoundary,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
-  const path = yield* writable(asked, state);
+  const { path } = yield* checkPathBoundary(asked, toBoundary(stateOrBoundary), "write");
   yield* fs.makeDirectory(paths.dirname(path), { recursive: true });
   yield* fs.writeFileString(path, content);
   return { path, bytes: new TextEncoder().encode(content).length };
@@ -363,10 +342,10 @@ export const editString = Effect.fn("HostFiles.edit")(function* (
     readonly newString: string;
     readonly replaceAll?: boolean | undefined;
   },
-  state: string,
+  stateOrBoundary: string | PathBoundary,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* writable(asked.path, state);
+  const { path } = yield* checkPathBoundary(asked.path, toBoundary(stateOrBoundary), "write");
   if (asked.oldString === asked.newString) {
     return yield* refused("old_string and new_string are the same: there is nothing to change");
   }

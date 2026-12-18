@@ -231,6 +231,7 @@ const opened = Effect.fnUntraced(function* (
           "ServerAliveCountMax=3",
           "-o",
           "ConnectTimeout=15",
+          "--",
           machine.target,
         ],
         // WARNING: not its own process group, which a closing scope would end with the master in it.
@@ -275,7 +276,7 @@ export const resolvedHost = (target: string, ssh = "ssh") =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const said = yield* spawner.string(
-      ChildProcess.make(ssh, ["-G", target], {
+      ChildProcess.make(ssh, ["-G", "--", target], {
         stdin: "ignore",
         stderr: "ignore",
       }),

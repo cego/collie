@@ -1143,18 +1143,14 @@ impl App {
             return;
         };
         let name = item.split_once(':').map_or(item, |(_, name)| name);
-        let path = super::evidence::aside(&record.installation, &record.run, name);
         let bytes = if super::evidence::is_report(name) {
             super::evidence::confined(&String::from_utf8_lossy(bytes)).into_bytes()
         } else {
             bytes.clone()
         };
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|_| std::fs::write(&path, bytes));
+        let written = super::evidence::write_aside(&record.installation, &record.run, name, &bytes);
         match written {
-            Ok(()) => self.open_link_in_record(format!("file://{}", path.display())),
+            Ok(path) => self.open_link_in_record(format!("file://{}", path.display())),
             Err(why) => {
                 self.record.notice = Some(Notice {
                     said: format!("{name} could not be written aside to open: {why}"),
