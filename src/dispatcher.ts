@@ -192,6 +192,7 @@ export type SubmitOutcome =
       readonly ok: true;
       readonly id: string;
       readonly submission?: Submission;
+      readonly turn?: number;
     }
   | {
       readonly ok: false;
@@ -218,7 +219,7 @@ export interface Channel {
 export interface DispatcherDeps {
   readonly stateDir: string;
   readonly herdr: Pick<Herdr, "agentPrompt" | "agentList" | "agentSendKeys"> &
-    Partial<Pick<Herdr, "agentStatus">>;
+    Partial<Pick<Herdr, "agentStatus" | "promptedTurn">>;
   readonly log: (
     line: string,
   ) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path | PlatformServices>;
@@ -481,6 +482,10 @@ const send = Effect.fn("Dispatcher.send")(function* (
     );
     if (sent.success === "observed") {
       yield* appendLine({ ...line, state: "acknowledged", note: TURN_STARTED });
+      const turn = deps.herdr.promptedTurn?.(entry.agent);
+      return turn === undefined
+        ? { ok: true as const, id, submission: sent.success }
+        : { ok: true as const, id, submission: sent.success, turn };
     }
     return { ok: true as const, id, submission: sent.success };
   }
