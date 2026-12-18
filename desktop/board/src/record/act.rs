@@ -684,7 +684,8 @@ impl App {
         let Some(Ok(Some(read))) = &record.runs else {
             return;
         };
-        let later = super::runs::later_runs(read, &run);
+        let flow = self.flow.as_ref().map(|map| &map.flow);
+        let later = super::runs::later_runs(read, &run, flow);
         let Some((n, state)) = super::runs::numbered(read, &run).filter(|_| !later.is_empty())
         else {
             return;

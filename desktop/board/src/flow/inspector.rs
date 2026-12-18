@@ -2,7 +2,8 @@
 //! of its work it opens on. Copies of `inspectorOf` in `flow.ts`, `step-inspector.ts`,
 //! `step-timing.ts` and `step-steering.ts`, which stay their owners.
 
-use crate::record::when::{epoch_ms, minutes};
+use super::model::duration;
+use crate::record::when::epoch_ms;
 use collie_desktop_protocol::generated::{
     Agent, GlyphState, Node, NodeKind, NodeRun, Note, Place, Produces, Review, Verification, Wait,
 };
@@ -181,7 +182,7 @@ pub fn step_evidence<'a>(
 pub fn step_timing(node: &NodeRun, runs: &[NodeRun], now: f64) -> Option<String> {
     let usual = node.usual.flatten();
     let Some(started) = &node.started else {
-        return usual.map(|u| format!("usually {}", minutes(u)));
+        return usual.map(|u| format!("usually {}", duration(u)));
     };
     let elapsed = match &node.ended {
         None => {
@@ -192,24 +193,18 @@ pub fn step_timing(node: &NodeRun, runs: &[NodeRun], now: f64) -> Option<String>
                 .and_then(|r| r.started.as_deref())
                 .unwrap_or(started);
             let since = epoch_ms(active).map_or(0.0, |at| (now - at).max(0.0));
-            format!("{} so far", minutes(since))
+            format!("{} so far", duration(since))
         }
         Some(ended) => {
             let took = epoch_ms(ended)
                 .zip(epoch_ms(started))
                 .map_or(0.0, |(e, s)| e - s);
-            format!("{} total", minutes(took))
+            format!("{} total", duration(took))
         }
     };
     Some(match usual {
         None => elapsed,
-        Some(u) => {
-            let usually = minutes(u);
-            format!(
-                "{elapsed}, usually {}",
-                usually.strip_suffix(" min").unwrap_or(&usually)
-            )
-        }
+        Some(u) => format!("{elapsed}, usually {}", duration(u)),
     })
 }
 

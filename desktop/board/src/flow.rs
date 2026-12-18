@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod glyph;
 pub mod inspector;
+pub mod model;
 
 use collie_desktop_protocol::generated::{DetailFlow, DetailFlowCurrent, GlyphState, Lane, Node};
 use rune::{El, Key, KeyEvent, LineCap, LiveRegion, Mods, Path, Shape, canvas, col, row, text};

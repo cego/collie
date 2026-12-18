@@ -1622,7 +1622,7 @@ impl App {
             "taskRuns",
             json!({"installation": installation, "task": task}),
             move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| match read {
-                Ok(Some(read)) if !crate::record::runs::later_runs(&read, &run).is_empty() => {
+                Ok(Some(read)) if !crate::record::runs::later_runs(&read, &run, None).is_empty() => {
                     app.open_card(&key);
                     app.show_tab("flow");
                     if let Some(record) = app.record.open.as_mut().filter(|r| r.run == run) {

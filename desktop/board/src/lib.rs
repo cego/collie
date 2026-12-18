@@ -71,6 +71,8 @@ pub struct App {
     /// The record streams read for each drawn pane's own Run, by Run, each with its own serial.
     launch_reads: std::collections::HashMap<String, (u64, calls::Stop)>,
     launch_read_serial: u64,
+    /// The record stream read for the Change run chosen on Flow.
+    child: Option<record::ChildRead>,
     /// The open Run's record, and each Run's review comment drafts and viewed files.
     pub record: record::Records,
     pub timing: std::cell::RefCell<timing::Timing>,

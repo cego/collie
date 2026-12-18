@@ -206,6 +206,8 @@ pub struct Record {
     pub opening: Vec<String>,
     /// The run or link of the selected Step the inspector shows, by id.
     pub entry: Option<String>,
+    /// The micro-step chosen of the Change run `entry` names.
+    pub micro: Option<String>,
     /// The record's drawn width, which decides whether the drafts sit beside a tab or under it.
     pub width: f32,
     /// The plan reader's drawn width, which decides whether its drafts sit beside it or under it.
@@ -286,6 +288,7 @@ impl Record {
             whole_log: false,
             opening: Vec::new(),
             entry: None,
+            micro: None,
             width: 0.0,
             reader_width: 0.0,
             flow_height: 0.0,
@@ -845,6 +848,7 @@ impl App {
             record.stop_evidence();
         }
         self.read_launches();
+        self.follow_child();
         self.open_run = None;
         self.diff = None;
         self.kept_diff = None;
@@ -930,6 +934,7 @@ impl App {
             record.part = None;
             map.open_active();
         }
+        self.follow_child();
     }
 
     /// Whether `opened` is the open record's count, or its terminal's.
@@ -1294,6 +1299,7 @@ impl App {
     pub fn sync_pane(&mut self) {
         self.hold_drawn();
         self.read_launches();
+        self.follow_child();
     }
 
     fn hold_drawn(&mut self) {
@@ -1352,6 +1358,7 @@ impl App {
     pub fn choose_entry(&mut self, entry: Option<String>) {
         if let Some(record) = &mut self.record.open {
             record.entry = entry;
+            record.micro = None;
         }
         self.sync_pane();
     }
@@ -2165,4 +2172,130 @@ fn runs_said(launches: &[DetailAgent], agent: Option<&str>) -> Option<String> {
         ran.harness,
         ran.model.as_deref().unwrap_or("default")
     ))
+}
+
+/// A Change run chosen on Flow: its embedded summary at once, and its own record once read.
+pub struct ChildDetail<'a> {
+    pub change: flow::model::Change,
+    pub detail: Option<&'a Detail>,
+}
+
+/// The one read of a chosen Change run's record, beside the parent Run's.
+pub struct ChildRead {
+    run: String,
+    read: u64,
+    stop: Option<Stop>,
+    kept: Option<KeptRecord>,
+}
+
+impl App {
+    /// The chosen Step, or the Change run of it and the micro-step chosen.
+    pub fn flow_target(&self) -> Option<flow::model::Target> {
+        let record = self.record.open.as_ref()?;
+        let map = self.flow.as_ref()?;
+        let spot = map.inspected()?;
+        let node = flow::node_at(&map.flow, &spot)?;
+        let linked = record.entry.as_ref().filter(|entry| {
+            node.runs
+                .iter()
+                .any(|one| &one.id == *entry && one.link.clone().flatten().is_some())
+        });
+        Some(match linked {
+            Some(entry) => flow::model::Target::Change {
+                step: spot,
+                entry: entry.clone(),
+                micro: record.micro.clone(),
+            },
+            None => flow::model::Target::Step(spot),
+        })
+    }
+
+    /// Chooses `target` on Flow, reading the record of the Change run it is in, if any.
+    pub fn select(&mut self, target: flow::model::Target) {
+        let (spot, entry, micro) = match target {
+            flow::model::Target::Step(spot) => (spot, None, None),
+            flow::model::Target::Change { step, entry, micro } => (step, Some(entry), micro),
+        };
+        if let Some(map) = &mut self.flow {
+            map.focus = Some(spot.clone());
+            map.selected = Some(spot);
+        }
+        if let Some(record) = &mut self.record.open {
+            record.entry = entry;
+            record.micro = micro;
+        }
+        self.step_chosen();
+    }
+
+    fn chosen_change(&self) -> Option<flow::model::Change> {
+        let flow::model::Target::Change { step, entry, .. } = self.flow_target()? else {
+            return None;
+        };
+        let map = self.flow.as_ref()?;
+        let node = flow::node_at(&map.flow, &step)?;
+        let listed = node.runs.iter().find(|one| one.id == entry)?;
+        Some(flow::model::change_of(listed))
+    }
+
+    pub fn child_detail(&self) -> Option<ChildDetail<'_>> {
+        let change = self.chosen_change()?;
+        let detail = self
+            .child
+            .as_ref()
+            .filter(|read| Some(&read.run) == change.run.as_ref())
+            .and_then(|read| read.kept.as_ref()?.detail.as_ref());
+        Some(ChildDetail { change, detail })
+    }
+
+    /// Reads the chosen Change run's record, and no other: a read of one no longer chosen stops.
+    fn follow_child(&mut self) {
+        let wanted = self
+            .record
+            .open
+            .as_ref()
+            .zip(self.chosen_change().and_then(|change| change.run))
+            .map(|(record, run)| (record.installation.clone(), run));
+        if self.child.as_ref().map(|read| &read.run) == wanted.as_ref().map(|(_, run)| run) {
+            return;
+        }
+        if let Some(stop) = self.child.take().and_then(|read| read.stop) {
+            stop();
+        }
+        let (Some((installation, run)), Some(core)) = (wanted, self.core.clone()) else {
+            return;
+        };
+        self.launch_read_serial += 1;
+        let read = self.launch_read_serial;
+        let stop = core.stream_until(
+            "runDetail",
+            RunDetailPayload {
+                installation,
+                run_id: run.clone(),
+            },
+            move |app: &mut App, heard: Result<KeptRecord, _>| {
+                if let Ok(kept) = heard {
+                    app.child_heard(read, kept);
+                }
+            },
+            move |app: &mut App| {
+                if let Some(child) = app.child.as_mut().filter(|c| c.read == read) {
+                    child.stop = None;
+                }
+            },
+        );
+        self.child = Some(ChildRead {
+            run,
+            read,
+            stop: Some(stop),
+            kept: None,
+        });
+    }
+
+    fn child_heard(&mut self, read: u64, kept: KeptRecord) {
+        if let Some(child) = self.child.as_mut().filter(|c| c.read == read)
+            && kept.detail.as_ref().is_some_and(|d| d.id == child.run)
+        {
+            child.kept = Some(kept);
+        }
+    }
 }

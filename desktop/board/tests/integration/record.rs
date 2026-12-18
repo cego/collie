@@ -695,12 +695,12 @@ fn a_steps_timing_says_elapsed_and_usual_time_including_an_expected_step() {
     );
     assert_eq!(
         inspector::step_timing(&running, &[], now).as_deref(),
-        Some("9 min so far, usually 12")
+        Some("9m so far, usually 12m")
     );
     let next = node("next", json!({"usual": 120000}));
     assert_eq!(
         inspector::step_timing(&next, &[], now).as_deref(),
-        Some("usually 2 min")
+        Some("usually 2m")
     );
     let said = node(
         "x",

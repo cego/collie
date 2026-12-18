@@ -1773,7 +1773,7 @@ fn runs_and_map(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> El 
         if !acting {
             return shown;
         }
-        if !later_runs(read, &line.run).is_empty() {
+        if !later_runs(read, &line.run, Some(&map.flow)).is_empty() {
             let pick = line.run.clone();
             shown.push(
                 Button::new("Mark superseded by…")

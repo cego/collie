@@ -10,6 +10,8 @@ mod clock;
 mod comments;
 mod evidence;
 mod finished;
+mod flow_child;
+mod flow_model;
 mod flow_terminal;
 mod guidance;
 mod machines;

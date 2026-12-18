@@ -3,7 +3,8 @@
 
 use super::when::when_of;
 use collie_desktop_protocol::generated::{
-    ChangeDid, Offer, PushedHead, Settled, Task, TaskChangesSuccess, TaskRun, TaskRunsSuccess,
+    ChangeDid, DetailFlow, NodeKind, Offer, PushedHead, Settled, Task, TaskChangesSuccess, TaskRun,
+    TaskRunsSuccess,
 };
 
 /// A Disposition's words beside a Run's own status; `to` is the Run they choose, on the
@@ -146,6 +147,60 @@ pub fn run_lines(
         .collect()
 }
 
+/// The Task's standalone Runs: the one Flow draws, and every earlier one, newest first.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct History {
+    pub current: Option<String>,
+    pub earlier: Vec<String>,
+}
+
+/// The Runs a Flow's workflow Steps list as their Change runs, for a host that sends no `parent`.
+fn linked(flow: Option<&DetailFlow>) -> Vec<(&str, &str)> {
+    flow.map_or(&[][..], |f| f.lanes.as_slice())
+        .iter()
+        .flat_map(|lane| {
+            lane.nodes
+                .iter()
+                .filter(|node| node.kind == NodeKind::Workflow)
+                .flat_map(|node| &node.runs)
+                .filter_map(|entry| entry.link.as_ref()?.as_ref()?.run.as_deref())
+                .map(|child| (child, lane.run.as_str()))
+        })
+        .collect()
+}
+
+/// The standalone Run `one` belongs to: its own id, or its parent's for a Change run.
+fn standalone_of<'a>(one: &'a TaskRun, linked: &[(&'a str, &'a str)]) -> &'a str {
+    one.parent.as_deref().unwrap_or_else(|| {
+        linked
+            .iter()
+            .find(|(child, _)| *child == one.run)
+            .map_or(one.run.as_str(), |(_, parent)| parent)
+    })
+}
+
+pub fn history(read: &TaskRunsSuccess, open: &str, flow: Option<&DetailFlow>) -> History {
+    let linked = linked(flow);
+    let standalone: Vec<&TaskRun> = read
+        .runs
+        .iter()
+        .filter(|one| standalone_of(one, &linked) == one.run)
+        .collect();
+    let current = read
+        .runs
+        .iter()
+        .find(|one| one.run == open)
+        .map_or(open, |one| standalone_of(one, &linked));
+    History {
+        current: Some(current.to_string()),
+        earlier: standalone
+            .iter()
+            .filter(|one| one.run != current)
+            .map(|one| one.run.clone())
+            .collect(),
+    }
+}
+
 /// A Run of the Task the "Mark superseded by…" picker offers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Later {
@@ -163,13 +218,20 @@ pub fn numbered(read: &TaskRunsSuccess, run: &str) -> Option<(usize, String)> {
     Some((total_of(read) - at, read.runs[at].state.clone()))
 }
 
-/// The Task's Runs admitted after `run`, newest first: none for its newest.
-pub fn later_runs(read: &TaskRunsSuccess, run: &str) -> Vec<Later> {
+/// The Task's standalone Runs admitted after `run`, newest first: none for its newest, and none
+/// for a Change run, which no Run supersedes.
+pub fn later_runs(read: &TaskRunsSuccess, run: &str, flow: Option<&DetailFlow>) -> Vec<Later> {
     let total = total_of(read);
+    let linked = linked(flow);
+    let standalone = |one: &TaskRun| standalone_of(one, &linked) == one.run;
     let at = read.runs.iter().position(|one| one.run == run).unwrap_or(0);
+    if read.runs.get(at).is_some_and(|one| !standalone(one)) {
+        return Vec::new();
+    }
     read.runs[..at]
         .iter()
         .enumerate()
+        .filter(|(_, one)| standalone(one))
         .map(|(i, one)| Later {
             run: one.run.clone(),
             said: format!("Run {} · {} · {}", total - i, one.workflow, one.state),

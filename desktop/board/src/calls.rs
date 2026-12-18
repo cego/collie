@@ -243,7 +243,7 @@ impl Calls for Live {
 pub mod testing {
     use super::*;
 
-    type Subscriber = (String, Arc<Mutex<Option<(Each, Ended)>>>);
+    type Subscriber = (String, Value, Arc<Mutex<Option<(Each, Ended)>>>);
 
     #[derive(Default)]
     pub struct Fake {
@@ -305,12 +305,12 @@ pub mod testing {
 
         /// Sends `value` to every open stream of `tag`.
         pub fn push(&self, tag: &str, value: Result<Value, CallError>) {
-            for (_, each) in self
+            for (_, _, each) in self
                 .streams
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(t, _)| t == tag)
+                .filter(|(t, _, _)| t == tag)
             {
                 if let Some((each, _)) = each.lock().unwrap().as_mut() {
                     each(value.clone().map_err(Failure::from));
@@ -318,14 +318,39 @@ pub mod testing {
             }
         }
 
-        /// Ends every open stream of `tag` without an error, as the core ends one.
-        pub fn end(&self, tag: &str) {
-            for (_, each) in self
+        /// Sends `value` to each open stream of `tag` asked for `run`.
+        pub fn push_to(&self, tag: &str, run: &str, value: Result<Value, CallError>) {
+            for (_, _, each) in self
                 .streams
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(t, _)| t == tag)
+                .filter(|(t, payload, _)| t == tag && payload["runId"] == run)
+            {
+                if let Some((each, _)) = each.lock().unwrap().as_mut() {
+                    each(value.clone().map_err(Failure::from));
+                }
+            }
+        }
+
+        /// The payloads of the streams of `tag` neither stopped nor ended, oldest first.
+        pub fn open_of(&self, tag: &str) -> Vec<Value> {
+            let streams = self.streams.lock().unwrap();
+            streams
+                .iter()
+                .filter(|(t, _, each)| t == tag && each.lock().unwrap().is_some())
+                .map(|(_, payload, _)| payload.clone())
+                .collect()
+        }
+
+        /// Ends every open stream of `tag` without an error, as the core ends one.
+        pub fn end(&self, tag: &str) {
+            for (_, _, each) in self
+                .streams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(t, _, _)| t == tag)
             {
                 if let Some((_, ended)) = each.lock().unwrap().take() {
                     ended();
@@ -359,12 +384,15 @@ pub mod testing {
         }
 
         fn stream(&self, tag: &str, payload: Value, each: Each, ended: Ended) -> Stop {
-            self.asked.lock().unwrap().push((tag.into(), payload));
+            self.asked
+                .lock()
+                .unwrap()
+                .push((tag.into(), payload.clone()));
             let each = Arc::new(Mutex::new(Some((each, ended))));
             self.streams
                 .lock()
                 .unwrap()
-                .push((tag.into(), each.clone()));
+                .push((tag.into(), payload, each.clone()));
             Box::new(move || {
                 each.lock().unwrap().take();
             })
