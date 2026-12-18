@@ -410,7 +410,7 @@ const baseFor = Effect.fn("worktree.baseFor")(function* (
     if (opts.fetches) {
       yield* run(
         "git",
-        ["fetch", "--", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`],
+        ["fetch", "--", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
         cwd,
       );
     }
@@ -442,7 +442,7 @@ const stackedBase = Effect.fn("worktree.stackedBase")(function* (
   if (fetches) {
     yield* run(
       "git",
-      ["fetch", "--", "origin", `refs/heads/${blocker}:refs/remotes/origin/${blocker}`],
+      ["fetch", "--", "origin", `+refs/heads/${blocker}:refs/remotes/origin/${blocker}`],
       cwd,
     );
   }

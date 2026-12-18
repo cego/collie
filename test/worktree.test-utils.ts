@@ -3168,7 +3168,7 @@ export const register = (share: number) => {
           refused: "long-gone is not on the remote, so there is no reviewed work to fix",
         });
         expect(yield* asked()).toContain(
-          "fetch -- origin refs/heads/long-gone:refs/remotes/origin/long-gone",
+          "fetch -- origin +refs/heads/long-gone:refs/remotes/origin/long-gone",
         );
       }),
     ));

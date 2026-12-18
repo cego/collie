@@ -5,6 +5,7 @@ import { Effect, FileSystem, Result } from "effect";
 import { BunServices } from "@effect/platform-bun";
 import { branchFor, checkoutFor, pinnedCheckout } from "../src/worktree";
 import { Herdr } from "../src/herdr";
+import { shell } from "../src/mr";
 import type { Runner } from "../src/mr";
 import { muxArgv } from "../src/ssh-argv";
 import { machineConnect } from "../desktop/src/bun/machine";
@@ -124,10 +125,73 @@ test("branchFor fetches reviewed branches using full refspecs and -- separator",
       expect(Arr.filter(calls, (call) => call.args[0] === "fetch")).toEqual([
         {
           cmd: "git",
-          args: ["fetch", "--", "origin", "refs/heads/feat/valid:refs/remotes/origin/feat/valid"],
+          args: ["fetch", "--", "origin", "+refs/heads/feat/valid:refs/remotes/origin/feat/valid"],
         },
       ]);
     }),
+  ));
+
+test("branchFor force-updates stale origin/<blocker> when a stacked blocker was force-pushed", () =>
+  runOnPath(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-stacked-force-push-" });
+        const origin = `${dir}/origin.git`;
+        const pusher = `${dir}/pusher`;
+        const local = `${dir}/local`;
+        const gitEnv = {
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        };
+        const git = (cwd: string, args: Array<string>) =>
+          Effect.gen(function* () {
+            const ran = yield* shell("git", args, cwd, gitEnv);
+            expect(ran.code, `git ${Arr.join(args, " ")}: ${ran.stderr ?? ""}`).toBe(0);
+            return Str.trim(ran.stdout);
+          });
+
+        yield* fs.makeDirectory(origin, { recursive: true });
+        yield* git(origin, ["init", "--bare", "--initial-branch=master"]);
+
+        yield* git(dir, ["clone", origin, pusher]);
+        yield* fs.writeFileString(`${pusher}/file.txt`, "base\n");
+        yield* git(pusher, ["add", "file.txt"]);
+        yield* git(pusher, ["commit", "-m", "base"]);
+        yield* git(pusher, ["push", "-u", "origin", "master"]);
+
+        yield* git(pusher, ["checkout", "-b", "feat/task--blocker"]);
+        yield* fs.writeFileString(`${pusher}/file.txt`, "first\n");
+        yield* git(pusher, ["add", "file.txt"]);
+        yield* git(pusher, ["commit", "-m", "first blocker commit"]);
+        const firstSha = yield* git(pusher, ["rev-parse", "HEAD"]);
+        yield* git(pusher, ["push", "-u", "origin", "feat/task--blocker"]);
+
+        yield* git(dir, ["clone", origin, local]);
+        expect(yield* git(local, ["rev-parse", "origin/feat/task--blocker"])).toBe(firstSha);
+
+        yield* fs.writeFileString(`${pusher}/file.txt`, "rewritten\n");
+        yield* git(pusher, ["add", "file.txt"]);
+        yield* git(pusher, ["commit", "--amend", "-m", "rewritten blocker commit"]);
+        const rewrittenSha = yield* git(pusher, ["rev-parse", "HEAD"]);
+        expect(rewrittenSha).not.toBe(firstSha);
+        yield* git(pusher, ["push", "--force", "origin", "feat/task--blocker"]);
+
+        const plan = yield* branchFor({
+          cwd: local,
+          name: "run-stacked",
+          inputs: {},
+          explicit: "feat/task",
+          change: "child",
+          stackedOn: "blocker",
+        });
+        expect(plan.refused).toBeNull();
+        expect(plan.base).toBe("origin/feat/task--blocker");
+        expect(yield* git(local, ["rev-parse", "origin/feat/task--blocker"])).toBe(rewrittenSha);
+      }),
+    ),
   ));
 
 test("checkoutFor uses -- separators for git branch and git worktree add and rejects paths escaping opts.worktrees", () =>
