@@ -1046,6 +1046,41 @@ test("a held batch probes data_version once across reads, sees host writes at on
     }).pipe(Effect.scoped),
   ));
 
+test("a concurrent fiber's held batch does not hide external commits from another fiber", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const built = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      const one = Context.get(built, RunRecords);
+      yield* written(one, "run-a");
+      expect(yield* everyRead(one, "run-a")).toEqual(asWritten("run-a"));
+
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const fiber = yield* Effect.forkChild(
+        withHeldBatch(
+          Effect.gen(function* () {
+            yield* one.fact("run-a", "intent.json");
+            yield* Deferred.succeed(entered, undefined);
+            yield* Deferred.await(release);
+          }),
+        ).pipe(Effect.provide(built), Effect.provideService(HeldRecords, model.heldRecords)),
+      );
+      yield* Deferred.await(entered);
+
+      const other = yield* plainly();
+      yield* other.put("run-a", "intent.json", '{"v":3}');
+      const seen = yield* one.fact("run-a", "intent.json");
+
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(fiber);
+      expect(seen).toBe('{"v":3}');
+    }).pipe(Effect.scoped),
+  ));
+
 test("a held Run's journal decodes once per cached lines array and drops when a line is appended", () =>
   runEffect(
     Effect.gen(function* () {
