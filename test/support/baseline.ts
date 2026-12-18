@@ -5870,18 +5870,6 @@ const delivering = (runId: string) =>
     return { bin, plan };
   });
 
-const deliveredAsking = (runId: string) =>
-  Effect.gen(function* () {
-    const { bin, plan } = yield* delivering(runId);
-    const rows = yield* parked({
-      entry: shipped("implement"),
-      runId,
-      input: { plan },
-      decision: "next",
-    });
-    return { bin, plan, rows };
-  });
-
 const RELEASE_STARTED = {
   invocation: "release",
   workflow: "release",
@@ -5889,30 +5877,28 @@ const RELEASE_STARTED = {
 };
 
 scenario(
-  "implement asks what next once its merge request is open, and Finish ends with its URL",
+  "implement finishes directly with its merge request URL when then is empty without asking What next",
   () =>
     runEffect(
       Effect.gen(function* () {
         const runId = "r-impl-next";
-        const { bin, plan, rows } = yield* deliveredAsking(runId);
-        expect(optionsOf(rows, "next")).toEqual(["Release", "Stage", "Finish"]);
-        expect(recommendedOf(rows, "next")).toEqual({ recommended: "Release", shortfall: null });
-        expect(
-          Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "next"))?.prompt,
-        ).toContain(SLICES_MR);
-        expect(statesOf(yield* laneNow(runId, "waiting")).at(-1)).toEqual(["next", "needs-you"]);
+        const { bin, plan } = yield* delivering(runId);
 
-        const result = yield* answered({
+        const result = yield* ran({
           entry: shipped("implement"),
           runId,
           input: { plan },
-          decision: "next",
-          value: "Finish",
         });
         yield* bin.restore();
 
         expect(said(result)).toBe(SLICES_MR);
+        expect(yield* questions(runId)).toEqual([]);
         expect(started).toEqual([]);
+        expect(statesOf(yield* laneNow(runId, "succeeded"))).toEqual([
+          ["build", "done"],
+          ["checks", "done"],
+          ["merge-request", "done"],
+        ]);
       }),
     ),
 );
@@ -5954,43 +5940,51 @@ const deliveredShared = (runId: string) =>
     return { bin, plan };
   });
 
-for (const then of ["", "release"] as const) {
-  scenario(
-    `implement then=${then || "empty"} on a merge request into a Project's shared branch asks Merge or Finish, saying Release and Stage wait for its final merge request, and Merge starts the release with ship merge`,
-    () =>
-      runEffect(
-        Effect.gen(function* () {
-          const runId = `r-impl-shared-${then || "ask"}`;
-          const { bin, plan } = yield* deliveredShared(runId);
-          // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
-          const input = { plan, then };
-          const rows = yield* parked({
-            entry: shipped("implement"),
-            runId,
-            input,
-            decision: "next",
-          });
-          expect(optionsOf(rows, "next")).toEqual(["Merge", "Finish"]);
-          expect(
-            Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "next"))?.prompt,
-          ).toContain(`Release and Stage happen on ${SHARED_BRANCH}'s final merge request`);
+scenario(
+  "implement then=empty on a merge request into a Project's shared branch finishes directly without asking What next",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-impl-shared-ask";
+        const { bin, plan } = yield* deliveredShared(runId);
+        // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, then: "" },
+        });
+        yield* bin.restore();
 
-          yield* answered({
-            entry: shipped("implement"),
-            runId,
-            input,
-            decision: "next",
-            value: "Merge",
-          });
-          yield* bin.restore();
+        expect(said(result)).toBe(SLICES_MR);
+        expect(yield* questions(runId)).toEqual([]);
+        expect(started).toEqual([]);
+      }),
+    ),
+);
 
-          expect(started).toEqual([
-            { invocation: "release", workflow: "release", input: { mr: SLICES_MR, ship: "merge" } },
-          ]);
-        }),
-      ),
-  );
-}
+scenario(
+  "implement then=release on a merge request into a Project's shared branch starts release with ship merge without asking What next",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-impl-shared-release";
+        const { bin, plan } = yield* deliveredShared(runId);
+        // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, then: "release" },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(`${SLICES_MR}; done`);
+        expect(yield* questions(runId)).toEqual([]);
+        expect(started).toEqual([
+          { invocation: "release", workflow: "release", input: { mr: SLICES_MR, ship: "merge" } },
+        ]);
+      }),
+    ),
+);
 
 const KEPT = "feature/checkout-v2";
 // WARNING: the Run is placed on the shared branch by the host; here the checkout is put there by hand.
@@ -6249,18 +6243,18 @@ for (const kind of ["merge", "squash"] as const) {
           yield* freeze(runId, [
             { name: "unit", executable: "true", argv: [], cwd: rig.projectDir },
           ]);
-          const rows = yield* parked({
+          const result = yield* ran({
             entry: shipped("revert-merge"),
             runId,
             input: { mr: revertMrUrl },
-            decision: "next",
           });
           yield* bin.restore();
 
-          expect(optionsOf(rows, "next")).toEqual(["Merge", "Finish"]);
+          expect(yield* questions(runId)).toEqual([]);
           const opened = Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== REVERT_MR_IID);
           expect(opened).toHaveLength(1);
           const mr = opened[0]!;
+          expect(said(result)).toBe(`https://${mr.project}/-/merge_requests/${mr.iid}`);
           expect(mr.title).toBe("Revert !713: Add checkout");
           expect(mr.targetBranch).toBe(REVERT_BRANCH);
           expect(mr.body).toContain(revertMrUrl);
@@ -6301,11 +6295,10 @@ scenario(
           },
         ]);
         const running = yield* Effect.forkChild(
-          parked({
+          ran({
             entry: shipped("revert-merge"),
             runId,
             input: { mr: revertMrUrl },
-            decision: "next",
           }),
         );
         const agents = `${dir}/agents/${runId}`;
@@ -6324,13 +6317,15 @@ scenario(
           `${agents}/revert.json`,
           asJson({ summary: "kept the later line" }),
         );
-        const rows = yield* Fiber.join(running);
+        const result = yield* Fiber.join(running);
         yield* bin.restore();
 
-        expect(optionsOf(rows, "next")).toEqual(["Merge", "Finish"]);
-        expect(
-          Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== REVERT_MR_IID),
-        ).toHaveLength(1);
+        expect(yield* questions(runId)).toEqual([]);
+        const opened = Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== REVERT_MR_IID);
+        expect(opened).toHaveLength(1);
+        expect(said(result)).toBe(
+          `https://${opened[0]!.project}/-/merge_requests/${opened[0]!.iid}`,
+        );
         expect(yield* setup.git(setup.origin, "rev-parse", REVERT_BRANCH)).toBe(setup.before);
       }),
     ),
@@ -6435,227 +6430,18 @@ scenario(
     ),
 );
 
-scenario(
-  "implement offers Stage beside Release, waits for each Stage child in its checkout, then asks again until Finish",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        const runId = "r-impl-stage";
-        const { bin, plan } = yield* delivering(runId);
-        const staged = yield* Deferred.make<void>();
-        childWaits.set("stage-1", staged);
-        const status = yield* driven(
-          { entry: shipped("implement"), runId, input: { plan } },
-          (run) =>
-            Effect.gen(function* () {
-              const next = yield* goAsked(run.asked, "next");
-              expect(optionsOf([next], "next")).toEqual(["Release", "Stage", "Finish"]);
-              yield* run.answer("next", "Stage");
-              yield* until(
-                () => Effect.sync(() => started),
-                (now) => Arr.some(now, (child) => child.invocation === "stage-1"),
-              );
-              expect(Arr.map(yield* run.asked, (row) => row.decision)).not.toContain("next-2");
-              yield* Deferred.succeed(staged, undefined);
-              const again = yield* goAsked(run.asked, "next-2");
-              expect(optionsOf([again], "next-2")).toEqual(["Release", "Stage", "Finish"]);
-              yield* run.answer("next-2", "Stage");
-              const third = yield* goAsked(run.asked, "next-3");
-              expect(optionsOf([third], "next-3")).toEqual(["Release", "Stage", "Finish"]);
-              yield* run.answer("next-3", "Finish");
-              return yield* ended(run.status);
-            }),
-        );
-        yield* bin.restore();
-
-        expect(status.status).toBe("complete");
-        expect(outcomeText(status)).toBe(SLICES_MR);
-        expect(new Set(Arr.map(started, (child) => child.invocation))).toEqual(
-          new Set(["stage-1", "stage-2"]),
-        );
-        expect(started).toContainEqual({
-          invocation: "stage-1",
-          workflow: "stage",
-          input: { mr: SLICES_MR },
-        });
-        expect(started).toContainEqual({
-          invocation: "stage-2",
-          workflow: "stage",
-          input: { mr: SLICES_MR },
-        });
-        const log = yield* runLog(runId);
-        expect(log).toContain("stage-1: done");
-        expect(log).toContain("stage-2: done");
-      }),
-    ),
-);
-
-scenario(
-  "implement offers Stage again after a Stage child fails, records its reason and can Release from the next question",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        const runId = "r-impl-stage-fails";
-        const { bin, plan } = yield* delivering(runId);
-        failing = new Set(["stage-1"]);
-        const status = yield* driven(
-          { entry: shipped("implement"), runId, input: { plan } },
-          (run) =>
-            Effect.gen(function* () {
-              const next = yield* goAsked(run.asked, "next");
-              expect(next.prompt).toBe(`${SLICES_MR} is open. What next?`);
-              yield* run.answer("next", "Stage");
-              const resumed = yield* until(
-                () => Effect.all({ status: run.status, rows: run.asked }),
-                (now) =>
-                  now.status.status === "failed" ||
-                  Arr.some(now.rows, (row) => row.decision === "next-2" && row.answer === null),
-              );
-              expect(resumed.status.status).not.toBe("failed");
-              expect(optionsOf(resumed.rows, "next-2")).toEqual(["Release", "Stage", "Finish"]);
-              expect(
-                Option.getOrUndefined(
-                  Arr.findFirst(resumed.rows, (row) => row.decision === "next-2"),
-                )?.prompt,
-              ).toContain("stage-1 failed: stage-1 failed");
-              yield* run.answer("next-2", "Release");
-              return yield* ended(run.status);
-            }),
-        );
-        yield* bin.restore();
-
-        expect(status.status).toBe("complete");
-        expect(outcomeText(status)).toBe(`${SLICES_MR}; done`);
-        expect(started).toContainEqual({
-          invocation: "stage-1",
-          workflow: "stage",
-          input: { mr: SLICES_MR },
-        });
-        expect(yield* runLog(runId)).toContain("stage-1: stage-1 failed");
-        expect(started).toContainEqual(RELEASE_STARTED);
-      }),
-    ),
-);
-
-scenario(
-  "implement leaves Stage out of what next, saying why, while the checkout its failed Stage was refused is still held, and offers it again once a path is freed",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        const runId = "r-impl-stage-held";
-        const fs = yield* FileSystem.FileSystem;
-        const bin = yield* FakeBin.make(`${rig.root}/bin`);
-        const forge = yield* forgeOnPath(bin, "gitlab", {
-          installed: true,
-          loggedIn: [FORGE_HOST.gitlab],
-          login: "tester",
-          mrs: [
-            {
-              project: "gitlab.example.com/group/project",
-              iid: "7",
-              state: "open",
-              sourceBranch: "feature",
-            },
-          ],
-        });
-        yield* repository();
-        yield* workBranch();
-        yield* exec(["git", "branch", "feature"], { cwd: rig.projectDir });
-        const first = `${rig.root}/.collie/worktrees/${Str.split(rig.projectDir, "/").pop()}/feature`;
-        for (const slot of [first, `${first}-2`, `${first}-3`]) {
-          yield* fs.makeDirectory(slot, { recursive: true });
-        }
-        const plan = yield* planOf([{ file: "01-only.md", title: "the only one", checks: "unit" }]);
-        yield* approve(runId, ["unit"]);
-        yield* rig.queueOutputs([
-          slicedAs("made the only one"),
-          CLEAN_SYNTHESIS,
-          deliveredAs(forge, "passed", OPENED, "", "yes", {
-            name: "gitlab",
-            mr: { project: "gitlab.example.com/group/project", iid: "7", sourceBranch: "feature" },
-          }),
-        ]);
-        failing = new Set(["stage-1"]);
-        const stage = runDir(dir, `${runId}-stage-1`);
-        yield* fs.makeDirectory(stage, { recursive: true });
-        yield* fs.writeFileString(checkoutRefusedFile(stage), "every slot is held\n");
-        const held = Arr.join(
-          Arr.map(
-            [first, `${first}-2`, `${first}-3`],
-            (slot) => `${slot} is a checkout that does not say which repository it belongs to`,
-          ),
-          "; ",
-        );
-        const status = yield* driven(
-          { entry: shipped("implement"), runId, input: { plan } },
-          (run) =>
-            Effect.gen(function* () {
-              yield* goAsked(run.asked, "next");
-              yield* run.answer("next", "Stage");
-              const again = yield* goAsked(run.asked, "next-2");
-              expect(optionsOf([again], "next-2")).toEqual([
-                "Release",
-                "Check Stage again",
-                "Finish",
-              ]);
-              expect(again.prompt).toContain(
-                `Stage is not offered: no worktree for feature: ${held}; free one of them and retry.`,
-              );
-              yield* fs.remove(`${first}-3`, { recursive: true });
-              yield* run.answer("next-2", "Check Stage again");
-              const freed = yield* goAsked(run.asked, "next-3");
-              expect(optionsOf([freed], "next-3")).toEqual(["Release", "Stage", "Finish"]);
-              expect(freed.prompt).not.toContain("Stage is not offered");
-              yield* run.answer("next-3", "Finish");
-              return yield* ended(run.status);
-            }),
-        );
-        yield* bin.restore();
-
-        expect(status.status).toBe("complete");
-        expect(new Set(Arr.map(started, (child) => child.invocation))).toEqual(
-          new Set(["stage-1"]),
-        );
-      }),
-    ),
-);
-
-scenario(
-  "Release starts the release on the merge request where implement works, and ends with its result",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        const runId = "r-impl-release";
-        const { bin, plan } = yield* deliveredAsking(runId);
-
-        const result = yield* answered({
-          entry: shipped("implement"),
-          runId,
-          input: { plan },
-          decision: "next",
-          value: "Release",
-        });
-        yield* bin.restore();
-
-        expect(said(result)).toBe(`${SLICES_MR}; done`);
-        expect(started).toEqual([RELEASE_STARTED]);
-      }),
-    ),
-);
-
 scenario("a release that fails fails implement with the release's reason", () =>
   runEffect(
     Effect.gen(function* () {
       failing = new Set(["release"]);
       const runId = "r-impl-release-fails";
-      const { bin, plan } = yield* deliveredAsking(runId);
+      const { bin, plan } = yield* delivering(runId);
 
-      const result = yield* answered({
+      const result = yield* ran({
         entry: shipped("implement"),
         runId,
-        input: { plan },
-        decision: "next",
-        value: "Release",
+        // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+        input: { plan, then: "release" },
       });
       yield* bin.restore();
 
@@ -7187,7 +6973,7 @@ scenario(
 );
 
 scenario(
-  "an implement Run started on the path this release removed that was at What next replays the question, and builds nothing",
+  "an implement Run started on the path this release removed that was at What next finishes with its merge request, and builds nothing",
   () =>
     runEffect(
       Effect.gen(function* () {

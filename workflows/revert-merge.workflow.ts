@@ -6,7 +6,6 @@ import {
   Run,
   WorkflowError,
   agentWork,
-  ask,
   contentOf,
   defineWorkflow,
   owedLocally,
@@ -51,18 +50,6 @@ const checks = step({
   kind: "check",
   produces: "evidence",
 });
-const next = step({
-  id: "next",
-  title: "What next",
-  description: "Whether the revert merge request is merged, followed up or left as it is.",
-  kind: "question",
-});
-
-const MERGE = "Merge";
-const RELEASE = "Release";
-const STAGE = "Stage";
-const CHECK_STAGE = "Check Stage again";
-const FINISH = "Finish";
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -128,11 +115,26 @@ export default defineWorkflow({
     "Reverts a merged merge request on its target branch through a merge request of its own: cuts a branch from the target, reverts the merge sha, hands a conflict to its builder, runs its Checks, and publishes the revert merge request. It never merges or force-pushes.",
   input: Schema.Struct({
     mr: Schema.String.annotate({ description: "The merged merge request to revert" }),
+    // oxlint-disable-next-line unicorn/no-thenable -- The workflow input selects the next step using string values.
+    then: Schema.optionalKey(
+      Schema.Union([
+        Schema.Literal("").annotate({ title: "End at the merge request" }),
+        Schema.Literal("finish").annotate({ title: "End at the merge request" }),
+        Schema.Literal("release").annotate({ title: "Release it" }),
+      ]).annotate({
+        description:
+          "What follows the merge request: empty or finish to end there, release to release it on a human's go",
+      }),
+    ),
   }),
-  hints: { mr: "diff-target" },
+  hints: {
+    mr: "diff-target",
+    // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
+    then: "reach",
+  },
   output: Schema.String,
   agents: { roles: { implementer: IMPLEMENTER } },
-  path: [reverting, checks, next],
+  path: [reverting, checks],
   checkout: "branch",
   followUps: [
     {
@@ -384,21 +386,7 @@ export default defineWorkflow({
       });
       yield* host.mergeRequest(runId, mr);
 
-      const merging = yield* Activity.make({
-        name: "auto-merging",
-        success: Schema.NullOr(Schema.String),
-        execute: host
-          .autoMerging(cwd)
-          .pipe(
-            Effect.catch((failure) =>
-              Effect.as(
-                host.record(runId, `whether ${mr} merges itself is unknown: ${failure.reason}`),
-                null,
-              ),
-            ),
-          ),
-      });
-      if (merging !== null) {
+      if ((input.then ?? "") !== "release") {
         return mr;
       }
 
@@ -407,87 +395,11 @@ export default defineWorkflow({
         success: Schema.NullOr(Schema.String),
         execute: Effect.map(host.sharedTarget(mr, cwd), (one) => one?.branch ?? null),
       });
-      if (shared !== null) {
-        const chosen = yield* next(
-          ask({
-            name: "next",
-            prompt: `${mr} merges into ${shared}: Release and Stage happen on ${shared}'s final merge request. What next?`,
-            options: [{ id: MERGE, recommended: true }, FINISH],
-          }),
-          { round: 1 },
-        );
-        if (chosen !== MERGE) {
-          return mr;
-        }
-        const children = yield* Children;
-        const child = yield* children.start({
-          invocation: "release",
-          workflow: "release",
-          input: { mr, ship: "merge" },
-        });
-        return `${mr}; ${String(yield* children.result(child))}`;
-      }
-
-      let stageFailed = "";
-      let failedStage = "";
-      const stageRefusal = (name: string) =>
-        failedStage === ""
-          ? Effect.succeed(null)
-          : Activity.make({
-              name,
-              success: Schema.NullOr(Schema.String),
-              execute: host.reviewedRefusal(runId, failedStage, mr),
-            });
-      for (let n = 1; ; n++) {
-        const refused = yield* stageRefusal(`stage-refused-${n}`);
-        const chosen = yield* next(
-          ask({
-            name: n === 1 ? "next" : `next-${n}`,
-            prompt: `${mr} is open.${stageFailed}${
-              refused === null ? "" : ` Stage is not offered: ${refused}.`
-            } What next?`,
-            options: [
-              { id: RELEASE, recommended: true },
-              refused === null ? STAGE : CHECK_STAGE,
-              FINISH,
-            ],
-          }),
-          { round: n },
-        );
-        if (chosen === CHECK_STAGE) {
-          continue;
-        }
-        if (chosen === STAGE && (yield* stageRefusal(`stage-picked-${n}`)) !== null) {
-          continue;
-        }
-        if (chosen === STAGE) {
-          const children = yield* Children;
-          const invocation = `stage-${n}`;
-          const child = yield* children.start({ invocation, workflow: "stage", input: { mr } });
-          const result = yield* children.result(child).pipe(
-            Effect.match({
-              onSuccess: (value) => ({ said: String(value), failed: "" }),
-              onFailure: (failure) => ({
-                said: failure.reason,
-                failed: ` ${invocation} failed: ${failure.reason}.`,
-              }),
-            }),
-          );
-          stageFailed = result.failed;
-          failedStage = result.failed === "" ? "" : child.runId;
-          yield* host.record(runId, `${invocation}: ${result.said}`);
-          continue;
-        }
-        if (chosen !== RELEASE) {
-          return mr;
-        }
-        break;
-      }
       const children = yield* Children;
       const child = yield* children.start({
         invocation: "release",
         workflow: "release",
-        input: { mr },
+        input: shared !== null ? { mr, ship: "merge" } : { mr },
       });
       return `${mr}; ${String(yield* children.result(child))}`;
     }),
