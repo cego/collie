@@ -66,6 +66,20 @@ export const attentionFor = Effect.fn("attention.attentionFor")(function* (run: 
         actions: after,
       } satisfies Attention;
     case "waiting":
+      if (run.park?.cause === "usage-reset") {
+        const resetsAt = run.usage?.resetsAt ?? null;
+        return {
+          category: "none",
+          reason: "usage_reset",
+          explanation:
+            resetsAt !== null
+              ? `${run.id} is waiting for subscription usage to reset at ${resetsAt}.`
+              : run.note !== null
+                ? `${run.id} is waiting for subscription usage to reset (${run.note}).`
+                : `${run.id} is waiting for subscription usage to reset.`,
+          actions: ["show", "stop"],
+        } satisfies Attention;
+      }
       return {
         category: "interrupted",
         reason: "parked",

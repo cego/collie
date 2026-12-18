@@ -4213,6 +4213,7 @@ export const frontDoorHandlers = (
           reconnects,
           panels,
           targetBranch: registry.targetBranch,
+          readings: usage.readings,
           resume: (view, request, park) =>
             auditedControl(view.runId, "resume", request, { origin: "host" })((known) =>
               Effect.gen(function* () {
@@ -4239,6 +4240,7 @@ export const frontDoorHandlers = (
           env,
           herdr,
           views: registry.scoped({ _tag: "live" }),
+          readings: usage.readings,
           start: (view, healer, request, park) =>
             Effect.gen(function* () {
               const admitted = yield* registry.start({

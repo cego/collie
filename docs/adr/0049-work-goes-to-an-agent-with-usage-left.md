@@ -53,16 +53,23 @@ The operation is additive, so `PROTOCOL` stays. The CLI shows it with `collie us
 chat runs that command, a workflow reads it from its `Host`, and the choice of agent uses
 it.
 
-**D4. Usage chooses where work runs, never whether it runs.** No reading refuses, holds or
-delays work. A subscription is **Exhausted** when one of its windows that applies to the
+**D4. Usage chooses where work runs, and suspends in `usage-reset` only when every candidate is genuinely Exhausted with a known reset.**
+_Amended 2026-12-18: total genuine Subscription exhaustion with a known `resetsAt` suspends in a rechecking `usage-reset` park rather than launching a doomed agent._
+A subscription is **Exhausted** when one of its windows that applies to the
 model is used up and the reset is still ahead. Used up means fully used, or reported as
 reached by its source: Claude's `locked_reason`, Codex's `rateLimitReachedType`, or Codex
 saying ordinary included usage is not allowed. A spend limit on credits beyond included
 usage does not make a subscription Exhausted by itself; Codex reports it through those
 signals once it blocks included work. A choice that draws on an Exhausted
-subscription moves to the next agent that has room. If every agent is Exhausted, the work
-starts on the agent it preferred, as before, and the Run's record says why. A
-subscription Collie cannot read counts as having room.
+subscription moves to the next agent that has room. When **every** candidate in the Run's
+preference and Fallback chain is genuinely Exhausted with a known future `resetsAt`, the Run
+records the earliest candidate `resetsAt` and chain in its `usage-reset` journal, sets its
+`usage` wait control, parks with cause `usage-reset` (`rechecks`, `neverHeals`, `needsYou: false`,
+Attention `category: "none"`), and suspends before spawning an agent or memoizing the exhausted
+choice so resuming re-evaluates fresh readings. By contrast, a subscription Collie cannot read
+still counts as having room, an Exhausted candidate without a known `resetsAt` still proceeds,
+and soft `upTo` percentage ceiling pressure with no below-ceiling fallback continues to launch on
+the preferred choice without parking.
 
 **D5. The fallback chain is the human's setting.** `fallbacks` is a list of `harness` or
 `harness/model` entries, such as `codex, pi/openai-codex/gpt-5.6-sol`. It is shared across
@@ -101,7 +108,11 @@ The new agent also takes the old agent's place for later work that names it. A
 conversation still cannot change harness (ADR-0030); the new agent is a new
 conversation. Each switch is its own Activity, so a replay never starts a third agent.
 Waiting for the reset is not offered while another agent has room. Waiting keeps the
-context, but it holds the Run for up to a week.
+context, but it holds the Run for up to a week. When no fallback candidate has room and every
+candidate in the chain is genuinely Exhausted with a known future `resetsAt`, Collie marks
+`.usage-wait` on the spent incarnation, journals the earliest `resetsAt` and candidate chain,
+sets the Run's `usage` wait control, parks with cause `usage-reset`, and suspends cleanly
+instead of racing `collecting`'s two-hour `idle-budget` timer or spawning a Heal.
 
 **D9. Only running out moves work.** These do not move it:
 

@@ -612,14 +612,28 @@ export function roomFor(readings: ReadonlyArray<UsageReading>, now: number) {
   return (choice: ChoiceLike, upTo: number | undefined) => {
     const used = usedFor(readings, choice, now);
     if (used === null) {
-      const returned: { readonly room: true } | { readonly room: false; readonly why: string } = {
+      const returned:
+        | { readonly room: true }
+        | {
+            readonly room: false;
+            readonly why: string;
+            readonly exhausted: boolean;
+            readonly resetsAt: string | null;
+          } = {
         room: true,
       };
       return returned;
     }
     const over = upTo !== undefined && used.usedPercent >= upTo;
     if (!used.exhausted && !over) {
-      const returned: { readonly room: true } | { readonly room: false; readonly why: string } = {
+      const returned:
+        | { readonly room: true }
+        | {
+            readonly room: false;
+            readonly why: string;
+            readonly exhausted: boolean;
+            readonly resetsAt: string | null;
+          } = {
         room: true,
       };
       return returned;
@@ -629,9 +643,18 @@ export function roomFor(readings: ReadonlyArray<UsageReading>, now: number) {
       ...(used.exhausted ? [] : [`over its ${upTo}%`]),
       ...(used.resetsAt === null ? [] : [`resets ${resetClock(used.resetsAt, now)}`]),
     ];
-    const returned: { readonly room: true } | { readonly room: false; readonly why: string } = {
+    const returned:
+      | { readonly room: true }
+      | {
+          readonly room: false;
+          readonly why: string;
+          readonly exhausted: boolean;
+          readonly resetsAt: string | null;
+        } = {
       room: false,
       why: Arr.join(parts, ", "),
+      exhausted: used.exhausted,
+      resetsAt: used.resetsAt,
     };
     return returned;
   };

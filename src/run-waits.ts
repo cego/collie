@@ -66,12 +66,17 @@ export const runWaits = Effect.fn("RunWaits.of")(function* (
       Option.getOrUndefined(
         Arr.findFirst(agents, (agent) => agent.run === run.id && agent.status === "blocked"),
       ) ?? null,
-    parked: run.state === "waiting" && run.asking.length === 0 ? { reason: run.parked } : null,
+    parked:
+      run.state === "waiting" && run.asking.length === 0 && run.park?.cause !== "usage-reset"
+        ? { reason: run.parked }
+        : null,
     // WARNING: a hold on a Run that ended holds nothing, and a finished Run refuses its release.
     held: run.held && !settled(run),
     memory: yield* memoryWaitOf(run.id),
     awaiting: run.awaiting,
-    usage: run.usage ?? null,
+    usage:
+      run.usage ??
+      (run.park?.cause === "usage-reset" ? { account: "subscription", resetsAt: null } : null),
   };
   return waits;
 });

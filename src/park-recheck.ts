@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
-import { Effect, Result, Schema } from "effect";
+import { Clock, Effect, Option, Result, Schema } from "effect";
 import { RunRecords } from "./run-records";
 import { mrRefOf } from "./board-model";
 import { forgeOf } from "./forge/forge";
@@ -16,12 +16,17 @@ import type { ParkCause } from "./park-cause";
 import { readStepLines } from "./steps";
 import { isSettledDelivery, newestById, readLedger } from "./steering";
 import { keptFor, readControl } from "./compaction";
+import type { CompactionPorts, ReadyContext } from "./compaction";
+import { COMPACTION_PORTS } from "./compactors";
 import { stillRunning } from "./processes";
 import { planRevision } from "./hand-over";
 import { defaultBase } from "./inputs";
 import { chosenTargetOf, forgeTargetOf, mergeRequestIn } from "./target-branch";
 import type { TargetUnreadable } from "./target-branch";
 import { diffTargetOf, ontoOf } from "./strategies";
+import { epochMs } from "./time";
+import { roomFor, subscriptionOf } from "./usage-model";
+import type { UsageReading } from "./usage-model";
 
 const Conflict = Schema.fromJsonString(
   Schema.Struct({
@@ -122,6 +127,45 @@ const unsettledJournal = (dir: string) => runJournal(dir, "unsettled-deliveries.
 export const rememberUnsettled = (dir: string, held: typeof UnsettledDelivery.Type) =>
   appendRunJournal(unsettledJournal(dir), UnsettledDelivery, held);
 
+const NotReady = Schema.fromJsonString(
+  Schema.Struct({
+    agent: Schema.String,
+    terminal: Schema.NullOr(Schema.String),
+  }),
+);
+
+const notReadyJournal = (dir: string) => runJournal(dir, "agent-not-ready.jsonl");
+
+export const rememberNotReady = (dir: string, target: typeof NotReady.Type) =>
+  appendRunJournal(notReadyJournal(dir), NotReady, target);
+
+export const UsageResetTarget = Schema.Struct({
+  resetsAt: Schema.String,
+  account: Schema.String,
+  candidates: Schema.Array(Schema.Struct({ harness: Schema.String, model: Schema.String })),
+});
+export type UsageResetTarget = typeof UsageResetTarget.Type;
+
+const UsageResetTargetJson = Schema.fromJsonString(UsageResetTarget);
+const usageResetJournal = (dir: string) => runJournal(dir, "usage-reset.jsonl");
+
+export const rememberUsageReset = (dir: string, target: UsageResetTarget) =>
+  appendRunJournal(usageResetJournal(dir), UsageResetTargetJson, target);
+
+export const lastUsageReset = (dir: string) =>
+  Effect.map(
+    readRunJournal(usageResetJournal(dir), UsageResetTargetJson).pipe(
+      Effect.orElseSucceed(() => []),
+    ),
+    (entries) => entries.at(-1),
+  );
+
+const lastNotReady = (dir: string) =>
+  Effect.map(
+    readRunJournal(notReadyJournal(dir), NotReady).pipe(Effect.orElseSucceed(() => [])),
+    (entries) => entries.at(-1),
+  );
+
 const lastUnsettled = (dir: string) =>
   Effect.map(
     readRunJournal(unsettledJournal(dir), UnsettledDelivery).pipe(Effect.orElseSucceed(() => [])),
@@ -158,6 +202,10 @@ export const parkEvidence = (
         const held = yield* lastUnsettled(dir);
         return held === undefined ? [] : [held.delivery];
       }
+      case "usage-reset": {
+        const target = yield* lastUsageReset(dir);
+        return target === undefined ? [] : [target.resetsAt];
+      }
       default: {
         const step = Arr.findLast(yield* readStepLines(dir), (line) => line.kind === "enter");
         const head = yield* shell("git", ["rev-parse", "HEAD"], cwd);
@@ -170,7 +218,8 @@ export const parkEvidence = (
     }
   });
 
-const reply = (cleared: boolean, note: string, error = false) => ({ cleared, note, error });
+const reply = (cleared: boolean, note: string, error = false, nextAt?: number) =>
+  nextAt === undefined ? { cleared, note, error } : { cleared, note, error, nextAt };
 
 const lastCiTargets = (stateDir: string, runId: string) =>
   Effect.map(
@@ -192,9 +241,11 @@ export const recheckPark = (
   view: Pick<RunView, "park" | "cwd" | "runId" | "mr" | "branch"> &
     Partial<Pick<RunView, "input" | "strategies">>,
   stateDir: string,
-  herdr: Pick<Herdr, "agentList">,
+  herdr: Pick<Herdr, "agentList"> & Partial<Pick<Herdr, "terminalRead">>,
   target?: Effect.Effect<string | null, TargetUnreadable>,
   conflicts = conflictFacts([view.runId]),
+  ports: CompactionPorts = COMPACTION_PORTS,
+  readings?: Effect.Effect<ReadonlyArray<UsageReading>>,
 ) =>
   Effect.gen(function* () {
     switch (view.park?.cause) {
@@ -458,12 +509,88 @@ export const recheckPark = (
           ? reply(true, `origin lists ${branch}`)
           : reply(false, `origin lists no ${ref}`, true);
       }
-      case "herdr-unavailable":
-      case "agent-not-ready": {
+      case "herdr-unavailable": {
         const read = yield* herdr.agentList().pipe(Effect.result);
         return read._tag === "Success"
           ? reply(true, "core listed its agents")
           : reply(false, herdrFailureReason(read.failure), true);
+      }
+      case "agent-not-ready": {
+        const read = yield* herdr.agentList().pipe(Effect.result);
+        if (read._tag === "Failure") {
+          return reply(false, herdrFailureReason(read.failure), true);
+        }
+        const parked = yield* lastNotReady(`${stateDir}/runs/${view.runId}`);
+        if (parked === undefined) {
+          return reply(true, "core listed its agents");
+        }
+        const live = Arr.findFirst(
+          read.success,
+          (one) =>
+            one.name === parked.agent &&
+            (parked.terminal === null || one.terminalId === parked.terminal),
+        );
+        if (Option.isNone(live)) {
+          return reply(true, `${parked.agent}'s terminal is gone and can be relaunched`);
+        }
+        const record = yield* readControl(stateDir, parked.agent);
+        const ready = record === null ? undefined : ports[record.harness]?.ready;
+        if (record === null || ready === undefined) {
+          return reply(true, `${parked.agent} is listed by core`);
+        }
+        const terminalRead = herdr.terminalRead;
+        const readyCtx: ReadyContext =
+          terminalRead === undefined
+            ? record
+            : {
+                ...record,
+                readPane: () =>
+                  terminalRead.call(herdr, parked.agent).pipe(Effect.orElseSucceed(() => null)),
+              };
+        const probed = yield* ready(readyCtx).pipe(
+          Effect.timeoutOption(2000),
+          Effect.map(Option.getOrElse(() => false)),
+          Effect.result,
+        );
+        if (probed._tag === "Failure") {
+          return reply(false, `${parked.agent} is still not ready (${String(probed.failure)})`);
+        }
+        return probed.success
+          ? reply(true, `${parked.agent} is ready`)
+          : reply(false, `${parked.agent} is still not ready`);
+      }
+      case "usage-reset": {
+        const target = yield* lastUsageReset(`${stateDir}/runs/${view.runId}`);
+        const now = yield* Clock.currentTimeMillis;
+        if (target === undefined) {
+          return reply(true, "no usage-reset target recorded");
+        }
+        const resetsAtMs = epochMs(target.resetsAt);
+        if (Number.isFinite(resetsAtMs) && now >= resetsAtMs) {
+          return reply(true, `usage reset at ${target.resetsAt} has passed`);
+        }
+        const current = yield* readings ?? Effect.succeed([]);
+        const room = roomFor(current, now);
+        const hasReading = (candidate: { readonly harness: string; readonly model: string }) => {
+          const sub = subscriptionOf(candidate);
+          return sub !== null && Arr.some(current, (one) => one.subscription === sub);
+        };
+        const available = Arr.findFirst(
+          target.candidates,
+          (candidate) => hasReading(candidate) && room(candidate, undefined).room,
+        );
+        if (Option.isSome(available)) {
+          return reply(
+            true,
+            `${available.value.harness}/${available.value.model} now has usage room`,
+          );
+        }
+        return reply(
+          false,
+          `waiting for usage reset at ${target.resetsAt}`,
+          false,
+          Number.isFinite(resetsAtMs) ? resetsAtMs : undefined,
+        );
       }
       default:
         return reply(false, "cause has no recheck");

@@ -2,7 +2,7 @@ import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { expect } from "bun:test";
 import { shardedTest } from "./support/sharded";
-import { Config, Effect, FileSystem, Schema, flow, Result } from "effect";
+import { Cause, Config, Effect, FileSystem, Schema, flow, Result } from "effect";
 import { connect, frontDoor, ownerOf, socketOf } from "../src/host";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
@@ -34,8 +34,12 @@ import {
   recheckPark,
   rememberFailedCi,
   rememberNotQuiet,
+  rememberNotReady,
   rememberStaleHandOver,
 } from "../src/park-recheck";
+import { installControls } from "../src/compaction";
+import type { CompactionPorts } from "../src/compaction";
+import { COMPACTION_PORTS } from "../src/compactors";
 import { processOf, startedOf } from "../src/processes";
 import { Herdr } from "../src/herdr";
 import { Rig } from "./support/recorder";
@@ -1714,6 +1718,88 @@ export const register = (share: number) => {
               note: "core listed its agents",
               error: false,
             });
+          }),
+        (rig) => rig.close(),
+      ).pipe(Effect.provide(forgeHttpOnPath)),
+    ));
+
+  test("an agent-not-ready park stays parked while its live incarnation fails readiness, and clears once ready or gone", () =>
+    runEffect(
+      Effect.acquireUseRelease(
+        Rig.make(),
+        (rig) =>
+          Effect.gen(function* () {
+            yield* rig.startCore();
+            const herdr = new Herdr(rig.pluginEnv());
+            const agent = "r1-review";
+            yield* herdr.agentLaunch({
+              name: agent,
+              argv: ["claude"],
+              cwd: rig.projectDir,
+              env: {},
+              labels: { run: "r1" },
+            });
+            const listed = Arr.findFirst(yield* herdr.agentList(), (one) => one.name === agent);
+            expect(listed._tag).toBe("Some");
+            if (listed._tag !== "Some") {
+              return;
+            }
+            let probe: "no" | "fail" | "yes" = "no";
+            const ports: CompactionPorts = {
+              ...COMPACTION_PORTS,
+              claude: {
+                ...COMPACTION_PORTS.claude!,
+                gate: Effect.void,
+                ready: () =>
+                  probe === "fail"
+                    ? Effect.fail(new Cause.NoSuchElementError("no prompt yet"))
+                    : Effect.succeed(probe === "yes"),
+              },
+            };
+            yield* installControls(
+              {
+                ports,
+                stateDir: rig.root,
+                configured: 1000,
+                log: () => Effect.void,
+                herdr,
+              },
+              {
+                agent,
+                harness: "claude",
+                cwd: rig.projectDir,
+                runLog: `${rig.root}/runs/r1/agents.log`,
+              },
+            );
+            yield* rememberNotReady(`${rig.root}/runs/r1`, {
+              agent,
+              terminal: listed.value.terminalId,
+            });
+            const recheck = recheckPark(
+              {
+                runId: "r1",
+                cwd: rig.projectDir,
+                branch: null,
+                mr: null,
+                park: { cause: "agent-not-ready", kind: "rechecks" },
+              },
+              rig.root,
+              herdr,
+              undefined,
+              Effect.succeed(new Map()),
+              ports,
+            );
+
+            expect(yield* recheck).toMatchObject({ cleared: false, error: false });
+            probe = "fail";
+            expect(yield* recheck).toMatchObject({ cleared: false, error: false });
+            probe = "yes";
+            expect(yield* recheck).toMatchObject({ cleared: true, error: false });
+
+            probe = "no";
+            expect(yield* recheck).toMatchObject({ cleared: false, error: false });
+            yield* herdr.terminalKill(listed.value.paneId);
+            expect(yield* recheck).toMatchObject({ cleared: true, error: false });
           }),
         (rig) => rig.close(),
       ).pipe(Effect.provide(forgeHttpOnPath)),

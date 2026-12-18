@@ -94,6 +94,14 @@ As of `cego/collie@c3005804` (0.123.1), on vm-mk:
     or the merge request merged or closed. A Review wait's own poll and the Run's CI fix round
     can still clear it, so it never goes to a Heal. `herdr-unavailable` rechecks by listing
     agents on core as a launch does, so it clears only when a launch's first call would succeed.
+    `agent-not-ready` covers harness startup readiness timeouts during launch (`awaitReady`) and
+    `unavailable` send refusals while a terminal is still starting; before parking, the host
+    records the parked agent incarnation (`agent` and `terminal`) in `agent-not-ready.jsonl`. Its
+    recheck lists agents on core and verifies that specific incarnation: while the parked
+    terminal is live and its harness readiness probe does not succeed, the park stays waiting
+    without reporting a recheck error; it clears only once that incarnation's readiness probe
+    succeeds or the parked terminal is gone from core and can be cleanly relaunched (falling back
+    to core listing when no incarnation record exists).
     `predecessor-not-quiet` rechecks what a stopped agent left running in its pane, as the
     Run's `not-quiet.jsonl` records it, and clears once none of it is still running and no
     control record of that agent is kept
@@ -101,22 +109,34 @@ As of `cego/collie@c3005804` (0.123.1), on vm-mk:
     rechecks a Fallback's checkout, as the Run's `hand-over-stale.jsonl` records it, and
     clears once its head and plan revision are the same at two readings
     ([ADR-0049](0049-work-goes-to-an-agent-with-usage-left.md), "Amended 2026-11-20").
+    `usage-reset` records the earliest candidate `resetsAt` and candidate chain in
+    `usage-reset.jsonl` when every candidate in a Run's preference and Fallback chain is genuinely
+    Exhausted with a known future `resetsAt` (either before launch or when a running agent hits
+    `RanOut` with no fallback room). Its recheck reads live host Usage readings and clears as soon
+    as `now >= earliestResetsAt` or fresh readings show room on any candidate in the chain; while
+    waiting it returns `error: false`, reports `needsYou: false`, Attention `category: "none"`
+    naming the reset timestamp, and a `usage` wait, and clearing the park on resume also clears the
+    Run's `usage` wait control.
   - **`needs you`:** what the host cannot do about it alone, such as an Output still
     absent after two reminders, a failure that parks its Step for correcting (`step-failed`,
     [ADR-draft-a-fixable-failure-parks-its-step](draft-a-fixable-failure-parks-its-step.md)),
     or an `unknown` cause.
-  - **`delivery-unsettled`:** an Output reminder held behind an earlier copy of itself whose
-    fate nobody knows. Before parking, the host settles that copy as sent where the agent's
-    own submit record shows it landed, and so counts the reminder sent; it checks once more
-    after a poll. It rechecks the copy's state in its ledger, and never heals.
+  - **`delivery-unsettled`:** a delivery blocked behind an unsettled (`reserved` or `unknown`)
+    reservation at any delivery boundary — step launch (`launching`), hand-off (`handOff`),
+    uncertain-step recovery (`uncertainStep`), confirmation resends (`confirmed`), repair
+    delivery (`repair`), and Output reminders (`remind`). For Output reminders, before parking,
+    the host settles that copy as sent where the agent's own submit record shows it landed, and
+    so counts the reminder sent; it checks once more after a poll. At every delivery site, before
+    parking, the host journals the blocking delivery and terminal in `unsettled-deliveries.jsonl`.
+    It rechecks the delivery's state in its ledger until it settles, and never heals.
   - **`never heals`:** set on a cause only a person can act on, such as a missing login, a
     force-push, a human's dirty checkout, or a Review wait held by requested changes or a
     forge that will not merge (`review-blocked`), whose own poll leaves the park once that is
     repaired, or a production wait whose forge lists no production environment
     (`production-absent`). That park goes straight to you, without a Heal (D7). It is also set on
     `herdr-unavailable`: a Heal launches its agent through core too, so it cannot run while
-    core cannot list agents. And it is set on `predecessor-not-quiet` and `hand-over-stale`,
-    whose rechecks clear them.
+    core cannot list agents. And it is set on `agent-not-ready`, `delivery-unsettled`,
+    `predecessor-not-quiet`, `hand-over-stale` and `usage-reset`, whose rechecks clear them.
 - **What it shows:** the cause, each recovery action taken, and that action's outcome. The
   Run's record shows them, and so do the card, `run show` and chat's reads.
 - **Its identity:** `<cause>-<hash>` of the Run, the cause and the evidence that cause is
@@ -159,16 +179,23 @@ As of `cego/collie@c3005804` (0.123.1), on vm-mk:
 
 - **Who rechecks:** a host side-job rechecks each suspended park whose cause `rechecks`.
   It uses exponential backoff from 1 minute to 1 hour, and starts again from 1 minute on
-  the matching event (a Machine reconnecting, a pipeline update, a host start).
+  the matching event (a Machine reconnecting, a pipeline update, a host start). For
+  `usage-reset`, the next scheduled recheck is also clamped to `earliestResetsAt` so waiting Runs
+  wake promptly at reset instead of overshooting by up to an hour, while still keeping regular
+  polling intervals so earlier manual upgrades or alternate-subscription resets are picked up.
 - **How a cleared park resumes:** through the same `resume` executor a person uses. The
   Actor is `host` and the request id is `recover:<run>:<park>:<n>`, so a repeat is the
   same control (ADR-0017, ADR-draft-an-admitted-control-runs-to-its-end). The Step then
-  checks again itself; a recheck never stands in for the Step's own gate.
-- **Budget:** three automatic resumes per Run per cause. A park that comes back with the
-  same cause after its third resume goes to a Heal (D7), and then to you, saying what was
-  tried. At most
+  checks again itself; a recheck never stands in for the Step's own gate. Clearing a `usage-reset`
+  park on resume clears both `PARKED` and the Run's `usage` wait control.
+- **Budget:** three automatic resumes per Run per cause, except `target-conflict` and
+  `usage-reset` (which spans multiple provider reset windows without escalating to `needs-you`).
+  A park that comes back with the same cause after its third resume goes to a Heal (D7), and then
+  to you, saying what was tried. At most
   two automatic resumes run at once per Machine, and none starts while the Machine is Short
-  of memory.
+  of memory. In `healParks`, starting Heals for other parks is also deferred while the Machine's
+  healer chain itself has zero usage room (genuine exhaustion with a future `resetsAt`), keeping
+  claims pending until room returns rather than launching doomed Heals against an exhausted pool.
 - **Setting:** `recovery.resume`, default `on`. Asking a person to resume a Run whose
   cause provably cleared protects nothing (invariant 1, ADR-0037).
 

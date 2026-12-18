@@ -284,6 +284,29 @@ const openQuestions = (
 
 const quietFor = Effect.sleep("1 second");
 
+const agentIdleOnBoard = (
+  client: Effect.Success<ReturnType<typeof hostedOver>>["client"],
+  runId: string,
+  agent: string,
+) =>
+  client.board().pipe(
+    Stream.filter((message) => {
+      const tasks =
+        message._tag === "Snapshot"
+          ? message.tasks
+          : message._tag === "Upsert"
+            ? [message.task]
+            : [];
+      return Arr.some(
+        tasks,
+        (task) =>
+          task.runs.includes(runId) &&
+          Arr.some(task.agents, (one) => one.name === agent && one.status === "idle"),
+      );
+    }),
+    Stream.runHead,
+  );
+
 test("a board change that names neither a Run nor its agent tends none of its questions and reads none of its queue", () =>
   proves(
     "collie-unnamed-change-",
@@ -355,12 +378,14 @@ test("a turn on an agent, with a message typed into its pane since it asked, set
           () => client.run({ runId }).pipe(Effect.orDie),
           (one) => one !== null && isSettled(one),
         );
+        yield* agentIdleOnBoard(client, runId, launched.agent);
         yield* recordClaudeEvent(
           control,
           asking("toolu_1", threeWays("Which region, before it was typed?", "Region")),
         ).pipe(Effect.orDie);
         const [asked] = yield* openOf(client, runId);
         expect(asked?.prompt).toContain("Which region, before it was typed?");
+        yield* quietFor;
 
         yield* writeEvent(control, { session: "s-1", kind: "submit", reason: "external" }).pipe(
           Effect.orDie,

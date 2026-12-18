@@ -4774,8 +4774,7 @@ sentence, `Falls back to codex/gpt-5.5 high`, and `collie usage` adds a line per
 of an unfinished Run, `fallback <agent> of <run> is on claude/opus xhigh, falls back to codex/default`
 (`fallbacks` under `--json`). Nowhere to go, and nothing is named. The agent that ran out is stopped first, listed by core or
 not, and its successor starts only once it is **Quiet**; one that will not stop parks the
-work, naming its thread, turn and server, and a resume tries again. Usage never refuses,
-holds or delays work: only an agent that may still be writing does.
+work, naming its thread, turn and server, and a resume tries again. Unreadable usage or a soft `up_to` ceiling never refuses, holds or delays work; only genuine exhaustion across the whole chain with a known reset time parks the Run in `usage-reset` until reset or earlier room, and an agent that may still be writing holds until it is **Quiet**.
 
 `notifications` turns a kind of toast off: `{"run-done": false}`, and a kind left out is on.
 The host raises one when a run finishes (`run-done`), fails (`run-failed`), asks you
@@ -5928,9 +5927,7 @@ that dies on an error its harness will not retry — an expired login, a refused
 server error after the harness's own retries — parks the Run at once, quoting the
 harness's message, and leaves the agent open. Fix the harness and tell the agent to carry
 on; Collie keeps collecting its Output, and the Run goes on when it is written. pi and
-Claude Code report such a stop; Codex and OpenCode do not yet. Where nothing has room, the
-agent is left where it is, and the Run waits for it, parking after its collection time with
-when each Subscription resets.
+Claude Code report such a stop; Codex and OpenCode do not yet. Where every candidate in the chain is **Exhausted** with a known future reset time, the Run parks immediately in `usage-reset` — before spawning an agent if nothing has started yet, or leaving the running agent where it is without escalating to an idle-budget park or a Heal if it ran out mid-work — and wakes automatically at the earliest reset time or earlier when fresh usage readings show room. If no reset time is known, the Run keeps waiting as before.
 
 That wait rechecks the fallback chain. A Subscription that ran out becomes eligible again
 when its recorded limits reset, or when a reading no more than five minutes old for the same
@@ -5954,7 +5951,7 @@ Output while its agent is being stopped for a fallback, Collie keeps that Output
 old agent is proved quiet and starts no replacement. That decision is recorded, so replay
 does not start the work again.
 
-Usage is data: it never refuses, holds or delays work.
+Unreadable usage and soft `up_to` ceilings are advisory and never refuse, hold or delay work; only genuine full-chain exhaustion with a known reset time suspends work in a non-interrupting `usage-reset` park until reset or returning room.
 
 ## Troubleshooting
 

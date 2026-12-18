@@ -179,10 +179,7 @@ way, and owes no further review for it; with nothing to land, the carried findin
 dropped with a line in the record. A finding the agent disputes asks you:
 **Reviewer stands** hands it back, **Builder stands** drops it for the rest of the Run, and **Hold**
 parks the Run until a resume asks again. The Slice is accepted when its Checks pass at its
-pushed head and the review is clean. The Run parks `no-progress` when the same
-failure comes back with nothing it points at changed, after 3 rounds that each bring back a
-failure from the round before, or after 6 rounds; a resume, or a finding dropped by
-**Builder stands**, gives the Slice a fresh budget. Once every Slice is accepted, the agent
+pushed head and the review is clean. `no-progress` triggers when the same failure comes back with nothing relevant changed (any workspace edit counts when a Check names no files, cites only test files, or reports failing tests, or when a single review finding file is cited), after 3 consecutive rounds that each bring back a non-shrinking failure or blocking finding set from the round before (shrinking or turning over failing tests or blocking findings resets the streak), or after 6 rounds. On the first trigger in a Slice or the whole-change gate, Collie retires the wedged builder and hands over to one fresh implementer incarnation with a diagnostic summary of prior rounds' failures and touched files; if that fresh incarnation also triggers `no-progress`, the Run parks `no-progress` (`needs-you`) without a second handover or an external Heal. A resume, or a finding dropped by **Builder stands**, gives the Slice a fresh budget. Once every Slice is accepted, the agent
 `deliver` takes over from the last builder with the trimmed Hand-over and opens the merge
 request (D4). Collie then waits for the pipeline at the pushed head, reading the merge
 request every 30 s for up to 2 hours. Forge errors are retried for up to an hour. A missing

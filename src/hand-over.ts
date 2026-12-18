@@ -58,6 +58,7 @@ export const HandOver = Schema.Struct({
   accepted: Schema.optionalKey(Strings),
   checks: Schema.optionalKey(Strings),
   notes: Schema.optionalKey(Strings),
+  diagnostic: Schema.optionalKey(Schema.String),
 });
 export type HandOver = typeof HandOver.Type;
 
@@ -73,6 +74,7 @@ export interface HandOverGiven {
   readonly said?: Outgoing;
   readonly accepted?: ReadonlyArray<string>;
   readonly slice?: true;
+  readonly diagnostic?: string;
 }
 
 export interface HandOverState {
@@ -202,6 +204,9 @@ export const buildHandOver = (state: HandOverState) => {
     record.accepted = given.accepted ?? [];
     record.checks = Arr.dedupe([...state.checks, ...(given.checks ?? [])]);
   }
+  if (given.diagnostic) {
+    record.diagnostic = given.diagnostic;
+  }
   if (state.notes !== undefined && state.notes.length > 0) {
     record.notes = state.notes;
   }
@@ -273,6 +278,7 @@ export const renderSliceHandOver = (record: HandOver) =>
       `## Hand-over (revision ${record.revision})`,
       `${record.incarnation === 0 ? "You start" : "You take over"} ${record.step}${record.ticket === null ? "" : ` (ticket ${record.ticket})`} of ${record.run}${record.incarnation === 0 ? "; no agent of this Run came before you" : ` from ${record.agent}`}.`,
       ...(record.selection ? [record.selection] : []),
+      ...(record.diagnostic ? [record.diagnostic] : []),
       ...listed("Accepted Slices:", record.accepted ?? []),
       `Checks: ${(record.checks ?? []).length === 0 ? "none named" : Arr.join(record.checks ?? [], ", ")}.`,
       `Checkout: branch ${record.branch ?? "none"}, head ${short(record.head)}.${

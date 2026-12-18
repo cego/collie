@@ -2362,6 +2362,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly accepted?: ReadonlyArray<string>;
     /** Render the trimmed Slice hand-over instead. */
     readonly slice?: true;
+    /** Concise diagnostic summary for a fresh-agent recovery hand-over. */
+    readonly diagnostic?: string;
   }
 
   /** A message handed to the live agent in this role of a Run this one came from, or null. */
@@ -2765,6 +2767,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export interface Failure {
     readonly key: string;
     readonly files: ReadonlyArray<string> | null;
+    readonly kind?: "finding";
+    readonly tests?: ReadonlyArray<string>;
+    readonly digest?: string;
   }
 
   /** One unaccepted round of a Slice: the head it ran on, what failed, and what changed since the last. */
@@ -6249,7 +6254,11 @@ export const hostLayer: (options: {
                   if ((yield* runRecords.control(PARKED, runId)) == null) {
                     return;
                   }
+                  const cause = parkCauseOf(yield* runRecords.control(PARK_CAUSE, runId));
                   yield* put(PARKED, null);
+                  if (cause === "usage-reset") {
+                    yield* put(USAGE, null);
+                  }
                   yield* store.announce;
                 })
               : Effect.gen(function* () {
@@ -10338,7 +10347,14 @@ const makeRegistry: (
   const parkedOf = (runId: string) =>
     Effect.map(runRecords.control(PARKED, runId), Option.fromNullishOr);
   const clearParked = (runId: string) =>
-    runRecords.setControl(PARKED, runId, null).pipe(Effect.andThen(store.announce));
+    Effect.gen(function* () {
+      const cause = parkCauseOf(yield* runRecords.control(PARK_CAUSE, runId));
+      yield* runRecords.setControl(PARKED, runId, null);
+      if (cause === "usage-reset") {
+        yield* runRecords.setControl(USAGE, runId, null);
+      }
+      yield* store.announce;
+    });
 
   const restoreParked = (runId: string, old: Option.Option<string>) =>
     Effect.gen(function* () {

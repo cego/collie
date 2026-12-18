@@ -608,6 +608,8 @@ pub enum Cause {
     AgentNotReady,
     #[serde(rename = "relaunch-refused")]
     RelaunchRefused,
+    #[serde(rename = "usage-reset")]
+    UsageReset,
     #[serde(rename = "unknown")]
     Unknown,
 }

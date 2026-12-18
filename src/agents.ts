@@ -184,6 +184,7 @@ import type {
   StartSession,
   PermissionMode,
   Preferences,
+  UsageExhausted,
 } from "./harness";
 import { Herdr, herdrFailureReason, isSettled, RUN_LABEL, HerdrError } from "./herdr";
 import { WorkSlice } from "./work-slice";
@@ -269,7 +270,8 @@ import {
   alreadySent,
   toldLine,
 } from "./steering";
-import { rememberUnsettled } from "./park-recheck";
+import { rememberNotReady, rememberUnsettled, rememberUsageReset } from "./park-recheck";
+import type { UsageResetTarget } from "./park-recheck";
 import type { Records } from "./records";
 import { RELAUNCH, RunRecords } from "./run-records";
 import { malformedIn, mentionedSkills, renderTemplate, skillMention, skillsIn } from "./template";
@@ -324,7 +326,9 @@ export const AgentChoiceSchema = Schema.Struct({
   next: Schema.optionalKey(RanOn),
   routing: Schema.optionalKey(RoutingProvenance),
 });
-export type ChosenAgent = typeof AgentChoiceSchema.Type;
+export type ChosenAgent = typeof AgentChoiceSchema.Type & {
+  readonly exhausted?: UsageExhausted;
+};
 
 export const RanOut = Schema.TaggedStruct("RanOut", {
   why: Schema.String,
@@ -542,6 +546,7 @@ export interface AgentsApi {
   readonly peekOutput: (launched: Launched) => Effect.Effect<string | null>;
   readonly usageWaiting: (launched: Launched, incident: RanOut | null) => Effect.Effect<void>;
   readonly usageIncident: (launched: Launched) => Effect.Effect<RanOut | null>;
+  readonly usageReset: (runId: string, target: UsageResetTarget) => Effect.Effect<void>;
   readonly endedWithoutOutput: (
     launched: Launched,
     may: Effect.Effect<boolean>,
@@ -836,7 +841,26 @@ export const agentWork: <
       name: `${work.operation}.agent`,
       success: AgentChoiceSchema,
       error: WorkflowError,
-      execute: held === null ? agents.choose(layers, chooseWork) : Effect.succeed(held),
+      execute:
+        held === null
+          ? Effect.gen(function* () {
+              const chosen = yield* agents.choose(layers, chooseWork);
+              if (chosen.exhausted !== undefined) {
+                yield* agents.usageReset(runId, chosen.exhausted);
+                yield* host.usageWait(runId, {
+                  account: chosen.exhausted.account,
+                  resetsAt: chosen.exhausted.resetsAt,
+                });
+                yield* host.parked(
+                  runId,
+                  `${work.operation}: every agent's subscription is exhausted (${chosen.why ?? "no room"}); waiting for reset at ${chosen.exhausted.resetsAt}`,
+                  "usage-reset",
+                );
+                return yield* Workflow.suspend(yield* WorkflowEngine.WorkflowInstance);
+              }
+              return chosen;
+            })
+          : Effect.succeed(held),
     });
     const fallbackWork: ChooseWork =
       chooseWork.domain === undefined && choice.routing !== undefined
@@ -1433,7 +1457,27 @@ export const agentWork: <
         name: `${work.operation}.fallback-${n}.agent`,
         success: AgentChoiceSchema,
         error: WorkflowError,
-        execute: agents.choose(layers, fallbackWork, spent),
+        execute: Effect.gen(function* () {
+          const chosen = yield* agents.choose(layers, fallbackWork, spent);
+          if (chosen.exhausted !== undefined) {
+            yield* agents.say(
+              runId,
+              `${work.operation}: ${said(on)} ran out (${out.why}); ${chosen.why ?? "no room"}`,
+            );
+            yield* agents.usageReset(runId, chosen.exhausted);
+            yield* host.usageWait(runId, {
+              account: chosen.exhausted.account,
+              resetsAt: chosen.exhausted.resetsAt,
+            });
+            yield* host.parked(
+              runId,
+              `${current.agent} ran out (${out.why}); waiting for reset at ${chosen.exhausted.resetsAt}`,
+              "usage-reset",
+            );
+            return yield* Workflow.suspend(yield* WorkflowEngine.WorkflowInstance);
+          }
+          return chosen;
+        }),
       });
       if (nothingHasRoom(next)) {
         const room = untilUsageRoom(
@@ -1810,6 +1854,8 @@ export const handOffWork: (given: {
 const TRANSIENT_CAUSES: ReadonlySet<ParkCause> = new Set([
   "herdr-unavailable",
   "forge-unavailable",
+  "agent-not-ready",
+  "delivery-unsettled",
 ]);
 
 // WARNING: the Activity is left unfinished so a resume runs it again: the launch finds its agent and the same delivery goes out.
@@ -3499,9 +3545,15 @@ const makeAgents: (
             host.readyMs ?? READY_TIMEOUT_MS,
           );
           if (late !== null) {
-            const pane = (yield* entryFor(ask, agent, null)).entry?.paneId ?? "unknown";
+            const found = (yield* entryFor(ask, agent, null)).entry;
+            const pane = found?.paneId ?? "unknown";
+            yield* rememberNotReady(`${host.dir}/runs/${ask.runId}`, {
+              agent,
+              terminal: found?.incarnation?.terminalId ?? launched.terminalId ?? null,
+            });
             return yield* new AgentParked({
               operation: ask.operation,
+              cause: "agent-not-ready",
               reason: `${agent} in pane ${pane} was started, but ${late}, so nothing was typed into it. Look at the pane; once it shows its prompt, \`collie run resume ${ask.runId}\`.`,
             });
           }
@@ -3552,6 +3604,12 @@ const makeAgents: (
           }
         }
         if (asked.refused) {
+          if (asked.code === "unavailable") {
+            yield* rememberNotReady(`${host.dir}/runs/${ask.runId}`, {
+              agent,
+              terminal: launched.terminalId ?? null,
+            });
+          }
           return yield* refusedWith(
             ask,
             `${agent} was not given its work (${asked.why})`,
@@ -3560,6 +3618,14 @@ const makeAgents: (
           );
         }
         if (!asked.sent) {
+          if (asked.blockedBy !== undefined) {
+            yield* rememberUnsettled(`${host.dir}/runs/${ask.runId}`, asked.blockedBy);
+            return yield* unsettled(
+              ask,
+              `${agent} was not given its work (${asked.why})`,
+              "delivery-unsettled",
+            );
+          }
           return yield* unsettled(ask, `${agent} was not given its work (${asked.why})`);
         }
         yield* log(
@@ -3630,9 +3696,18 @@ const makeAgents: (
           Effect.orElseSucceed(() => ({
             sent: false,
             why: "what was sent is not on file",
+            blockedBy: undefined,
           })),
         );
         if (!again.sent) {
+          if (again.blockedBy !== undefined) {
+            yield* rememberUnsettled(`${host.dir}/runs/${launched.runId}`, again.blockedBy);
+            return yield* new AgentParked({
+              operation: launched.operation,
+              cause: "delivery-unsettled",
+              reason: `${launched.agent} in pane ${found.entry.paneId} could not be sent ${kind === "step" ? "its step's prompt" : "its repair"} again (${again.why}). \`collie run resume ${launched.runId}\` tries again.`,
+            });
+          }
           return yield* new AgentParked({
             operation: launched.operation,
             reason: `${launched.agent} in pane ${found.entry.paneId} could not be sent ${kind === "step" ? "its step's prompt" : "its repair"} again (${again.why}). \`collie run resume ${launched.runId}\` tries again.`,
@@ -4066,12 +4141,26 @@ const makeAgents: (
             : `${launched.agent}: could not be asked to write it again (${sent.why})`,
         );
         if (sent.refused) {
+          if (sent.code === "unavailable") {
+            yield* rememberNotReady(`${host.dir}/runs/${launched.runId}`, {
+              agent: launched.agent,
+              terminal: launched.terminalId ?? null,
+            });
+          }
           return yield* refusedWith(
             launched,
             `${launched.agent} was not asked to write ${launched.operation}.json again (${sent.why})`,
             file,
             sent.code === "unavailable",
           );
+        }
+        if (!sent.sent && sent.blockedBy !== undefined) {
+          yield* rememberUnsettled(`${host.dir}/runs/${launched.runId}`, sent.blockedBy);
+          return yield* new AgentParked({
+            operation: launched.operation,
+            cause: "delivery-unsettled",
+            reason: `${launched.agent} was not asked to write ${launched.operation}.json again (${sent.why}). Collie rechecks it; \`collie run deliveries ${launched.runId} --reconcile ${sent.blockedBy.delivery} --as sent|not-sent\` settles it now.`,
+          });
         }
         return sent.sent;
       }).pipe(
@@ -4625,8 +4714,13 @@ const makeAgents: (
           (one.state === "unknown" || one.state === "reserved" || isUnobserved(one)),
       );
       if (Option.isSome(held)) {
+        yield* rememberUnsettled(`${host.dir}/runs/${ask.runId}`, {
+          terminal: held.value.incarnation,
+          delivery: held.value.id,
+        });
         return yield* new AgentParked({
           operation: ask.operation,
+          cause: "delivery-unsettled",
           reason: `${agent}: delivery ${held.value.id} remains ${held.value.state}; server loss does not say whether it was received. Settle it with \`collie run deliveries ${ask.runId} --reconcile ${held.value.id} --as sent|not-sent\`, then \`collie run resume ${ask.runId}\`.`,
         });
       }
@@ -4806,8 +4900,17 @@ const makeAgents: (
           return handed;
         }
         if (outcome.reason === "unknown" || outcome.reason === "blocked") {
+          const terminal = entry.incarnation?.terminalId;
+          const held =
+            outcome.id != null && terminal !== undefined
+              ? { terminal, delivery: outcome.id }
+              : undefined;
+          if (held !== undefined) {
+            yield* rememberUnsettled(`${host.dir}/runs/${options.runId}`, held);
+          }
           return yield* new AgentParked({
             operation: "handoff",
+            ...(held !== undefined && { cause: "delivery-unsettled" as const }),
             reason: `Nobody can say whether ${entry.agent} of ${entry.runId} was handed this (${outcome.detail}), so no second agent was started on it. \`collie run deliveries ${entry.runId}\` shows it; settle it with \`--reconcile <id> --as sent\` or \`--as not-sent\`, then \`collie run resume ${options.runId}\`.`,
           });
         }
@@ -5422,6 +5525,8 @@ const makeAgents: (
       ),
     handOverStale: (runId, seen) =>
       under(rememberStaleHandOver(`${host.dir}/runs/${runId}`, seen)).pipe(Effect.orDie),
+    usageReset: (runId, target) =>
+      under(rememberUsageReset(`${host.dir}/runs/${runId}`, target)).pipe(Effect.orDie),
     stepMessage: (ask) => {
       const prompt = promptFile(ask);
       const text = stepText(adapterFor(ask.harness ?? host.harness), ask, prompt);
@@ -5523,7 +5628,15 @@ const makeAgents: (
                 (one) => sameUsage(one.on, choice) && !usageRecovered(one, readings, now),
               ),
             );
-            return judged.room && ran !== undefined ? { room: false, why: ran.why } : judged;
+            if (ran !== undefined) {
+              return {
+                room: false,
+                why: judged.room ? ran.why : judged.why,
+                exhausted: true,
+                resetsAt: (judged.room ? null : judged.resetsAt) ?? ran.resetsAt ?? null,
+              };
+            }
+            return judged;
           };
           const foldedAbove = foldPreferences(layers);
           const explicitAbove =
@@ -5585,7 +5698,7 @@ const makeAgents: (
           if (!resolved.ok) {
             return yield* new WorkflowError({ reason: resolved.problem });
           }
-          const { choice, from, why, skipped } = resolved.chosen;
+          const { choice, from, why, skipped, exhausted } = resolved.chosen;
           const after = resolveWithRoom(
             [effectiveConfigured, ...effectiveLayers],
             effectiveFallbacks,
@@ -5615,6 +5728,9 @@ const makeAgents: (
           fellBack(chosen, from, why);
           if (next !== null) {
             chosen.next = { harness: next.harness, model: next.model, effort: next.effort };
+          }
+          if (exhausted !== undefined && epochMs(exhausted.resetsAt) > now) {
+            chosen.exhausted = exhausted;
           }
           return chosen;
         }),

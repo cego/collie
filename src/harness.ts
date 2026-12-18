@@ -38,6 +38,7 @@ export {
   type AgentChoice,
   type Room,
   type Chosen,
+  type UsageExhausted,
 } from "./harness-choice";
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number];
