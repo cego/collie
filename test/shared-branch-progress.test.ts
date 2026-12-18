@@ -193,9 +193,11 @@ test("readSharedBranches rejects non-zero git rev-list and git log exit codes", 
 
       const revListFailed = yield* readSharedBranches(env, project, [mergedView]).pipe(
         Effect.provide(
-          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, failingGit("rev-list")),
+          Layer.merge(
+            Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, failingGit("rev-list")),
+            memoryRecords,
+          ),
         ),
-        Effect.provide(memoryRecords),
       );
       expect(revListFailed).toHaveLength(1);
       expect(revListFailed[0]!.behind).toBeNull();
@@ -206,8 +208,12 @@ test("readSharedBranches rejects non-zero git rev-list and git log exit codes", 
       });
 
       const logFailed = yield* readSharedBranches(env, project, [mergedView]).pipe(
-        Effect.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, failingGit("log"))),
-        Effect.provide(memoryRecords),
+        Effect.provide(
+          Layer.merge(
+            Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, failingGit("log")),
+            memoryRecords,
+          ),
+        ),
       );
       expect(logFailed).toHaveLength(1);
       expect(logFailed[0]!.behind).toBeNull();

@@ -2,12 +2,13 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
+  Clock,
   Duration,
   Effect,
   Exit,
   Fiber,
   FileSystem,
-  Layer,
+  Option,
   Path,
   PlatformError,
   Result,
@@ -46,8 +47,8 @@ function forceKill(pid: number) {
 
 const waitUntil = (check: () => boolean, timeoutMs = 2000) =>
   Effect.gen(function* () {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    const deadline = (yield* Clock.currentTimeMillis) + timeoutMs;
+    while ((yield* Clock.currentTimeMillis) < deadline) {
       if (check()) {
         return true;
       }
@@ -58,8 +59,8 @@ const waitUntil = (check: () => boolean, timeoutMs = 2000) =>
 
 const readPidFile = (file: string, timeoutMs = 3000) =>
   Effect.gen(function* () {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    const deadline = (yield* Clock.currentTimeMillis) + timeoutMs;
+    while ((yield* Clock.currentTimeMillis) < deadline) {
       const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
       const pid = Number(Str.trim(text));
       if (Number.isInteger(pid) && pid > 0) {
@@ -218,7 +219,7 @@ setInterval(() => {}, 1000);
         dir,
         env: [`export PATH=${quotedBin}:"$PATH"`],
         session: "ses_existing",
-      }).pipe(Effect.provide(Layer.succeed(FileSystem.FileSystem, failingFs)), Effect.exit);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, failingFs), Effect.exit);
 
       expect(Exit.isFailure(exit)).toBe(true);
       const pid = yield* readPidFile(pidFile);
@@ -296,7 +297,7 @@ setInterval(() => {}, 1000);
           cwd: rig.projectDir,
           runLog: path.join(rig.root, "run.log"),
         },
-      ).pipe(Effect.provide(Layer.succeed(FileSystem.FileSystem, failingFs)), Effect.exit);
+      ).pipe(Effect.provideService(FileSystem.FileSystem, failingFs), Effect.exit);
 
       expect(Exit.isFailure(exit)).toBe(true);
       expect(spawnedPid).toBeGreaterThan(0);
@@ -368,8 +369,14 @@ test("stopCodex interrupts running turns before sending SIGTERM to the app-serve
         Arr.filter(Str.split(text, "\n"), (line) => line !== ""),
         (line) => decodeEvent(line),
       );
-      const interruptAt = recorded.findIndex((one) => one.method === "turn/interrupt");
-      const sigtermAt = recorded.findIndex((one) => one.signal === "SIGTERM");
+      const interruptAt = Option.getOrElse(
+        Arr.findFirstIndex(recorded, (one) => one.method === "turn/interrupt"),
+        () => -1,
+      );
+      const sigtermAt = Option.getOrElse(
+        Arr.findFirstIndex(recorded, (one) => one.signal === "SIGTERM"),
+        () => -1,
+      );
       expect(interruptAt).toBeGreaterThanOrEqual(0);
       expect(sigtermAt).toBeGreaterThanOrEqual(0);
       expect(interruptAt).toBeLessThan(sigtermAt);
@@ -444,7 +451,7 @@ setInterval(() => {}, 1000);
         { ports: COMPACTION_PORTS, stateDir, log: () => Effect.void },
         agent,
         2000,
-      ).pipe(Effect.provide(Layer.succeed(FileSystem.FileSystem, failingProcFs)));
+      ).pipe(Effect.provideService(FileSystem.FileSystem, failingProcFs));
 
       expect(reached).not.toBeNull();
       expect(reached!.state).not.toBe("quiet");
