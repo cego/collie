@@ -3904,8 +3904,8 @@ the fix; it never fails the run, since a laptop just woken is in that state.
 **Host herd**, where a host is running: the Herd it works for, or a `!` warning that
 [it has none](#the-local-workflow-host) and its judgements will be skipped. It never fails the run.
 
-The [Connection registry](#connections) adds optional `gitlab connection` and
-`github connection` lines. An absent login is a note and a broken login is a warning;
+The [Connection registry](#connections) adds optional `gitlab connection`,
+`github connection`, `slack connection` and `docker connection` lines. An absent login is a note and a broken login is a warning;
 neither line fails doctor. The separate forge prerequisite checks above still apply.
 
 Two other Connection lines keep their names. **Helle**, where a loaded

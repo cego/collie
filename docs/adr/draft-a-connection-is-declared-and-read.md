@@ -13,7 +13,9 @@ Desktop could not say which Machine had a login another could reuse.
 
 **D1. One registry reads each Connection on one Machine.**
 [Connection](../../CONTEXT.md) names the domain concept.
-The registry contains GitLab, GitHub, Linear, Helle and Slack.
+The registry contains GitLab, GitHub, Linear, Helle and Slack. _(Amended by
+[ADR-draft-a-connection-renews-on-the-host-and-alerts-when-broken](draft-a-connection-renews-on-the-host-and-alerts-when-broken.md)
+D7: it also reads Docker.)_
 Each probe returns either `{ state: "ok", account, detail }` or
 `{ state: "absent" | "broken", detail, fix }`.
 `absent` is not set up; `broken` is set up and not working.

@@ -2665,11 +2665,11 @@ when it connects. An older host without that call is given `slack-user.env` alon
 card reads **Posts as** you **in** your workspace. A grant missing these scopes asks you to
 **sign in again** in Connections. Renewing an older grant cannot add permissions.
 
-Each Machine reads it from `$XDG_CONFIG_HOME/collie/slack-user.env` (`~/.config/collie/slack-user.env` by default), readable by its owner alone.
-The file holds `SLACK_USER_TOKEN` (`xoxp-…`, or `xoxe.xoxp-…` when it rotates), `SLACK_USER_ID`, `SLACK_TEAM_ID`, and `SLACK_USER_SCOPES`.
+Each Machine reads `slack-user-grant.json` first and falls back to `slack-user.env`, both in `$XDG_CONFIG_HOME/collie/` (`~/.config/collie/` by default) and readable by their owner alone.
+`slack-user.env` holds `SLACK_USER_TOKEN` (`xoxp-…`, or `xoxe.xoxp-…` when it rotates), `SLACK_USER_ID`, `SLACK_TEAM_ID`, and `SLACK_USER_SCOPES`.
 Before it counts, the host asks Slack's `auth.test` who the token belongs to. Each Machine reads one of these:
 
-- **absent**: there is no file. A Machine without it is still healthy in `collie doctor`.
+- **absent**: there is neither file, or the grant records a sign-out. A Machine without it is still healthy in `collie doctor`.
   Where an older Collie left a bot token (`slack.env`, or `SLACK_BOT_TOKEN` in the host's
   environment), the reading says Collie no longer posts with it, and to sign in to Slack.
 - **ok**: Slack names the same user and team as the file, and the token is not a bot's. The card reads, for example, **Posts as sam in Example Co**.
@@ -4864,15 +4864,18 @@ after its repair), gets a parked run moving through a Heal before it needed you
 (`run-healed`), or records a merge request it opened
 (`mr-opened`); when a card is something you could go and try (`slice-ready`); and when
 Collie corrects a run's drift by itself (`correction-sent`) or gives up on it
-(`drift-unresolved`), or when a Machine's Connection login expires, breaks, or disappears
-(`connection-broken`) — each once per run and thing, however often the work is replayed or
-its host restarts Its title is the repository and what the task is called —
+(`drift-unresolved`) — each once per run and thing, however often the work is replayed or
+its host restarts. Its title is the repository and what the task is called —
 `collie · Offer banner fix finished` — or the run's id where it belongs to no task.
+When a Machine's Connection login expires, breaks or disappears (`connection-broken`), the
+host raises one per [Connection alert](#connection-alerts) episode instead, titled by the
+Connection, such as `Slack Connection broken`, with the detail and the fix as its body.
 The host sends each toast to every Desktop connected to it, over a paired link too, and
 Desktop shows it as an OS notification whose body starts with the Machine and the Run
-(`vm-mk · run-1a2b3c4d`). Clicking it does nothing: the shell reports no click. With no
-Desktop connected the toast is dropped, not kept for one that connects later; Slack, where
-it is set up, still gets it.
+(`vm-mk · run-1a2b3c4d`), or the Machine alone when no Run raised it. Clicking it does
+nothing: the shell reports no click. With no Desktop connected the toast is dropped, not kept
+for one that connects later; Slack, where it is set up, still gets a Run's toast, except one
+about the Slack Connection. A Connection alert's toast goes to Desktop only.
 
 `max_iterations`, `handoff_timeout_ms` and `quiet_ms` are still read and shown under
 Settings, but a run of a workflow module consults none of them: `implement` carries its own

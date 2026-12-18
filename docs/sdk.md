@@ -877,7 +877,7 @@ prose, so the same workflow is usable by somebody else.
 
 `host.connection(id)` reads this Machine's Connection registry in the Run's checkout.
 It returns `{ state: "ok", account, detail }` or `{ state: "absent" | "broken", detail, fix }`.
-The ids are `gitlab`, `github`, `linear`, `helle`, and `slack`.
+The ids are `gitlab`, `github`, `linear`, `helle`, `slack`, and `docker`.
 Read it inside an Activity when branching, so replay keeps the original reading:
 
 ```ts
@@ -1866,6 +1866,10 @@ work will be held to — `renderApproved` writes it out — and
 prompt to say what was proved. Use `renderEvidence(evidence, "public")` for published text:
 it lists repository commands and results, preserving earlier-tree and expected-failure qualifiers,
 and omits private check labels, collectors, and measurement records.
+`containerRegistryAuthError(verification)` reads a failed Verification's tail and returns
+`{ registry, detail, fix }` when it shows a container registry refusing a login (both a
+container tool's output and an auth signal), else `null`; `release`, `delivering` and
+`tune-up` park as `login-missing` on it instead of starting a fix round.
 `redact(text)` takes every credential-shaped value out
 of text you publish yourself, as Collie does before it files an issue. `renderRecordedChecks` writes the same journal for a
 reviewer — the latest of each check, by whom, whether on the tree in front of it, when,

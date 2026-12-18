@@ -1584,8 +1584,11 @@ state, persisted without secrets in `connection-health.json` in the state direct
 raised it and the `since` it already notified. Readings come through `observe` with a source
 — `sweep` from `connectionHealthMonitor` every 5 minutes, `read` from the `connections` RPC,
 `setSlackGrant` and `host.connection(id)`, `caller` from a failure — and `reportFailure`,
-which clears the probe cache and probes that Connection again: an `ok` probe wins only when the
-reported reason was transient, otherwise the caller's reason and fix stand. The rules:
+which clears the probe cache and probes that Connection again. A probe that reads `ok` stands only
+when the reported reason was transient; otherwise the caller's reason and fix stand as `broken`.
+A probe that reads `broken` or `absent` stands, except that a caller's non-empty fix replaces an
+empty probe fix or the generic `DOCKER_LOGIN_FIX`, with the caller's reason as the detail. A probe
+that fails leaves the caller's reading. The rules:
 
 - `ok` sets `seenOk`, clears `since` and the transient count, and so ends the alert.
 - `broken` opens an alert at once unless `isTransientConnectionError` (a timeout, refused or
@@ -1613,7 +1616,7 @@ Run note; Helle's claim, holder and release calls report `helle` on `isHelleConn
 (a credentials error, 401 or 403); and every `host.connection(id)` reading is observed with
 the Run's id. A Run that falls back still raises the alert.
 
-**Protocol.** The front door gains three RPCs and `PROTOCOL` stays 4. `connectionAlerts`
+**Protocol.** The front door gains three RPCs and `PROTOCOL` stays 5. `connectionAlerts`
 streams `ReadonlyArray<ConnectionAlert>` — the current list, then each change — to any actor;
 Desktop and `collie board` (`boardSnapshotFrom`) take an older host's missing stream as no
 alerts. `slackGrant` and `setSlackGrant` carry tokens, so the host refuses every actor but
@@ -2438,8 +2441,8 @@ its time.
     again every 5 s until its host answers;
   - reports (`src/syncers/reports.ts`): a reported Run's closure that failed, tried again from
     1 s doubling to 5 minutes, or at once when core's roster moves;
-  - the forge, git, workflow modules, usage, outages, harnesses, processes and the host's
-    output, each under `src/syncers/`;
+  - the forge, git, workflow modules, usage, outages, harnesses, processes, Connections'
+    renewal and health sweep, and the host's output, each under `src/syncers/`;
   - the board's one timer, for the earliest card `due`.
 - **A card is its face** (`src/card-face.ts`). The `faces` stream sends each card as
   its face shows it: `latestReport` holds only what the card draws of its latest report

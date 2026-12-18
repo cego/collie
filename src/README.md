@@ -186,11 +186,16 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `catalogue-model.ts`    | A Harness catalogue: its Schemas, one decoder per harness's output, Collie's table (pure)                                             |
 | `catalogue.ts`          | This Machine's Harness catalogue: each harness read on an interval, with its timeout and back-off                                     |
 | `connection-model.ts`   | Connection reading Schemas and the text the CLI and chat print (pure)                                                                 |
-| `connection-probes.ts`  | Linear MCP and Helle probes; reexports the forge adapters' probes                                                                     |
+| `connection-probes.ts`  | Linear MCP, Helle and offline Docker (`probeDocker`) probes; reexports the forge adapters' probes                                     |
 | `connection-login.ts`   | Reads a reusable login through its forge adapter for host-to-Desktop hand-over, without recording the token                           |
 | `slack.ts`              | Slack Web API adapter: identity, channels, messages, search, reactions, posts, permalinks, and user sign-in scopes                    |
-| `slack-credentials.ts`  | Checks each Machine's Slack user token, says when only an older bot token is left, and supplies the reading                           |
+| `slack-credentials.ts`  | Checks each Machine's Slack user token, the grant first, renewing it once when expired; says when only a bot token is left            |
+| `slack-grant-model.ts`  | A Slack grant record or sign-out, and which of two records is newer (pure)                                                            |
+| `slack-grant.ts`        | This Machine's Slack grant file, written atomically under a refresh-token guard; its renewal and peer sharing                         |
 | `connections.ts`        | The Connection registry: each probe isolated and bounded, shared by the host, doctor and workflow reads                               |
+| `connection-refresh.ts` | Renews Slack grants and glab OAuth2 logins ahead of expiry, leader first, every 5 minutes                                             |
+| `connection-health.ts`  | Each Connection's persisted health and alerts: hysteresis, one toast per episode, the alert stream                                    |
+| `text-board.ts`         | `collie board`'s text: its tasks under a strip of active Connection alerts (pure)                                                     |
 | `schedule-model.ts`     | A Schedule as every door reads it, and when an occurrence starts and which comes next (pure)                                          |
 | `schedules.ts`          | This Machine's Schedules: their records, the one write, and the `Schedule` workflow that fires them                                   |
 | `run-record.ts`         | Run records served by their owning host, including Outputs confined to the Run directory                                              |

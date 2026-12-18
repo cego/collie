@@ -1,6 +1,10 @@
 # A Connection renews on the host and alerts when broken
 
-**Status: accepted, built.** Builds on
+**Status: accepted, built.** Supersedes D3 of
+[ADR-draft-a-message-on-a-humans-say-is-posted-as-that-human](draft-a-message-on-a-humans-say-is-posted-as-that-human.md):
+each host renews the Slack grant, and Desktop no longer does. Amends D1 of
+[ADR-draft-a-connection-is-declared-and-read](draft-a-connection-is-declared-and-read.md):
+the registry also reads Docker. Builds on
 [ADR-draft-a-connection-is-declared-and-read](draft-a-connection-is-declared-and-read.md),
 [ADR-0057](0057-a-machine-reaches-another-over-a-paired-link.md) and
 [ADR-0015](0015-one-local-host-owns-a-state-directory.md).
@@ -67,7 +71,7 @@ superseded; a later failure is a new episode. An alert about Slack is not posted
 **D7. `docker` is a Connection read offline.** The probe reads
 `${DOCKER_CONFIG:-~/.docker}/config.json` and decodes JWT passwords' `exp`, so an expiring SSO
 registry login is seen before a Run pulls, with no daemon or network. No credential leaves the
-file. `PROTOCOL` stays 4: the RPCs are additive, an older client drops the unknown id, and an
+file. `PROTOCOL` stays 5: the RPCs are additive, an older client drops the unknown id, and an
 older host's missing stream reads as no alerts.
 
 ## Considered and not chosen
