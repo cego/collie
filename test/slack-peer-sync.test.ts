@@ -1,19 +1,44 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 setDefaultTimeout(30_000);
 import * as Arr from "effect/Array";
-import { Clock, Duration, Effect, Fiber, FileSystem, Queue, Schema, flow, Result } from "effect";
+import {
+  Clock,
+  ConfigProvider,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Queue,
+  Schema,
+  Scope,
+  flow,
+  Result,
+} from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import { TestClock } from "effect/testing";
 import { readAudit } from "../src/audit";
 import { connectionRefresh } from "../src/connection-refresh";
 import type { PluginEnv } from "../src/env";
 import { frontDoor, socketOf } from "../src/host";
+import { HostRefused } from "../src/board-model";
+import { MachineUnreachable } from "../src/peers-model";
 import type { Runner } from "../src/mr";
+import { startPeers } from "../src/peers";
+import type { PeerClient, Peers } from "../src/peers";
 import { slackApi, slackOAuth } from "../src/slack";
-import { slackUserEnvPath } from "../src/slack-credentials";
-import { probeSlack } from "../src/slack-credentials";
-import { readSlackGrantRecord, writeSlackGrantRecord } from "../src/slack-grant";
+import { probeSlack, slackUserEnvPath, slackUserToken } from "../src/slack-credentials";
+import {
+  decodeSlackGrantRecord,
+  readSlackGrantRecord,
+  renewSlackGrant,
+  writeSlackGrantRecord,
+} from "../src/slack-grant";
 import type { SlackGrant, SlackGrantRecord } from "../src/slack-grant";
 import { memoryRecords, runEffect } from "./support/effect";
+import { socketDir } from "./support/fake-ssh";
 import { stopHost, until } from "./support/host";
 import { twoMachines } from "./support/peers";
 import { fakeSlack } from "./support/slack";
@@ -25,6 +50,7 @@ import { slackUserSession } from "../desktop/src/bun/slack-user";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 
@@ -131,141 +157,255 @@ test("slackGrant and setSlackGrant refuse agent, chat, cli, and board actors whi
     ),
   ));
 
+interface PeerNode {
+  readonly name: string;
+  readonly installation: string;
+  readonly env: PluginEnv;
+  readonly scope: Scope.Closeable;
+  peers: Peers | null;
+  online: boolean;
+}
+
+const makePeerMesh = (
+  prefix: string,
+  specs: ReadonlyArray<{ readonly name: string; readonly installation: string }>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const nodes = new Map<string, PeerNode>();
+    const list: Array<PeerNode> = [];
+    for (const spec of specs) {
+      const dir = yield* socketDir(`${prefix}${spec.name}-`);
+      const env = makeEnv(dir);
+      yield* fs.makeDirectory(env.stateDir, { recursive: true });
+      yield* fs.makeDirectory(env.userDir, { recursive: true });
+      const nodeScope = yield* Scope.make();
+      yield* Effect.addFinalizer(() => Scope.close(nodeScope, Exit.void));
+      const node: PeerNode = {
+        name: spec.name,
+        installation: spec.installation,
+        env,
+        scope: nodeScope,
+        peers: null,
+        online: true,
+      };
+      nodes.set(spec.installation, node);
+      list.push(node);
+    }
+
+    for (const node of list) {
+      node.peers = yield* startPeers({
+        reconnected: Effect.void,
+        dir: node.env.stateDir,
+        userDir: node.env.userDir,
+        slackEnv: node.env,
+        build: "0.0.0-test",
+        installation: node.installation,
+        stamp: `stamp-${node.installation}`,
+        socket: `${node.env.stateDir}/host.sock`,
+        machines: Effect.succeed([]),
+        linked: () => Effect.void,
+        tell: () => Effect.void,
+        connect: (peer) => {
+          const target = nodes.get(peer.installation);
+          if (target === undefined || !target.online) {
+            return Effect.fail(
+              new MachineUnreachable({
+                machine: peer.name,
+                seen: "peer is offline",
+              }),
+            );
+          }
+          const client: PeerClient = {
+            identity: Effect.succeed({ build: "0.0.0-test" }),
+            shell: () => Effect.succeed({ code: 0, stdout: "", stderr: "" }),
+            refresh: () => Effect.succeed(true),
+            settings: Effect.succeed({ settings: [], flock: null }),
+            setSettings: () => Effect.succeed({ settings: [], flock: null }),
+            sharedDefinitions: Effect.succeed([]),
+            setSharedDefinitions: () => Effect.succeed([]),
+            slackGrant: readSlackGrantRecord(target.env).pipe(
+              Effect.mapError((cause) => new HostRefused({ reason: String(cause) })),
+              Effect.provideService(FileSystem.FileSystem, fs),
+            ),
+            setSlackGrant: ({ record }) =>
+              writeSlackGrantRecord(target.env, record).pipe(
+                Effect.tap((written) =>
+                  written.applied && target.peers !== null
+                    ? target.peers.pushSlackGrant(written.record, node.installation)
+                    : Effect.void,
+                ),
+                Effect.map((written) => written.record),
+                Effect.mapError((cause) => new HostRefused({ reason: String(cause) })),
+                Effect.provideService(FileSystem.FileSystem, fs),
+              ),
+          };
+          return Effect.succeed(client);
+        },
+      }).pipe(
+        Scope.provide(node.scope),
+        Effect.provide(
+          Layer.merge(
+            Reactivity.layer,
+            ConfigProvider.layer(ConfigProvider.fromUnknown({ COLLIE_PEER_PORT: "0" })),
+          ),
+        ),
+      );
+    }
+
+    const pair = (listener: PeerNode, dialler: PeerNode) =>
+      Effect.gen(function* () {
+        const invited = yield* listener.peers!.invite({
+          installation: dialler.installation,
+          name: dialler.name,
+          address: "127.0.0.1",
+        });
+        yield* dialler.peers!.add({
+          installation: listener.installation,
+          name: listener.name,
+          dials: "out",
+          url: `wss://127.0.0.1:${invited.port}`,
+          certificate: invited.certificate,
+          secret: invited.secret,
+        });
+        yield* until(
+          () =>
+            Effect.all([
+              listener.peers!.live(dialler.installation),
+              dialler.peers!.live(listener.installation),
+            ]),
+          ([a, b]) => a && b,
+        );
+      });
+
+    const takeOffline = (node: PeerNode) =>
+      Effect.gen(function* () {
+        node.online = false;
+        yield* Scope.close(node.scope, Exit.void);
+      });
+
+    const slackPeersOf = (node: PeerNode) => ({
+      installation: node.installation,
+      livePeerInstallations: node.peers!.liveInstallations,
+      queryPeers: node.peers!.querySlackGrants,
+      pushToPeers: (record: SlackGrantRecord) => node.peers!.pushSlackGrant(record),
+    });
+
+    return { list, pair, takeOffline, slackPeersOf };
+  });
+
 test("leader host renews at 60m and pushes generation to peer while non-leader stays idle until 25m and takes over when leader is offline", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const leaderHome = yield* fs.makeTempDirectoryScoped({ prefix: "collie-slack-leader-" });
-      const followerHome = yield* fs.makeTempDirectoryScoped({ prefix: "collie-slack-follower-" });
-      const leaderEnv = makeEnv(leaderHome);
-      const followerEnv = makeEnv(followerHome);
+      const mesh = yield* makePeerMesh("slack-ldr-", [
+        { name: "leader", installation: "inst-a" },
+        { name: "follower", installation: "inst-b" },
+      ]);
+      const [leader, follower] = mesh.list;
+      yield* mesh.pair(leader!, follower!);
+      const liveClock = yield* Clock.Clock;
 
       const fake = fakeSlack();
       const oauth = (params: Record<string, string>) => slackOAuth(params, fake.client);
-      const start = yield* Clock.currentTimeMillis;
-      const initial = makeGrant({
-        signedInAt: start,
-        updatedAt: start,
-        expiresAt: start + Duration.toMillis("12 hours"),
-      });
-      yield* writeSlackGrantRecord(leaderEnv, initial);
-      yield* writeSlackGrantRecord(followerEnv, initial);
 
-      let leaderOnline = true;
-      const leaderPeers = {
-        installation: "inst-a",
-        livePeerInstallations: Effect.succeed(["inst-b"]),
-        queryPeers: readSlackGrantRecord(followerEnv).pipe(
-          Effect.map((rec) => (rec === null ? [] : [rec])),
-          Effect.orElseSucceed(() => []),
-          Effect.provideService(FileSystem.FileSystem, fs),
-        ),
-        pushToPeers: (record: SlackGrantRecord) =>
-          writeSlackGrantRecord(followerEnv, record).pipe(
-            Effect.asVoid,
-            Effect.ignore,
-            Effect.provideService(FileSystem.FileSystem, fs),
-          ),
-      };
-      const followerPeers = {
-        installation: "inst-b",
-        livePeerInstallations: Effect.sync(() => (leaderOnline ? ["inst-a"] : [])),
-        queryPeers: Effect.suspend(() =>
-          leaderOnline
-            ? readSlackGrantRecord(leaderEnv).pipe(
-                Effect.map((rec) => (rec === null ? [] : [rec])),
-                Effect.orElseSucceed(() => []),
-                Effect.provideService(FileSystem.FileSystem, fs),
-              )
-            : Effect.succeed([]),
-        ),
-        pushToPeers: (record: SlackGrantRecord) =>
-          leaderOnline
-            ? writeSlackGrantRecord(leaderEnv, record).pipe(
-                Effect.asVoid,
-                Effect.ignore,
-                Effect.provideService(FileSystem.FileSystem, fs),
-              )
-            : Effect.void,
-      };
+      yield* Effect.gen(function* () {
+        const start = yield* Clock.currentTimeMillis;
+        const initial = makeGrant({
+          signedInAt: start,
+          updatedAt: start,
+          expiresAt: start + Duration.toMillis("12 hours"),
+        });
+        yield* writeSlackGrantRecord(leader!.env, initial);
+        yield* writeSlackGrantRecord(follower!.env, initial);
 
-      const leaderRounds = yield* Queue.unbounded<void>();
-      const followerRounds = yield* Queue.unbounded<void>();
-      const leaderNoGitlab: Runner<never> = () =>
-        Queue.offer(leaderRounds, undefined).pipe(Effect.as({ code: 1, stdout: "" }));
-      const followerNoGitlab: Runner<never> = () =>
-        Queue.offer(followerRounds, undefined).pipe(Effect.as({ code: 1, stdout: "" }));
+        const leaderRounds = yield* Queue.unbounded<void>();
+        const followerRounds = yield* Queue.unbounded<void>();
+        const leaderNoGitlab: Runner<never> = () =>
+          Queue.offer(leaderRounds, undefined).pipe(Effect.as({ code: 1, stdout: "" }));
+        const followerNoGitlab: Runner<never> = () =>
+          Queue.offer(followerRounds, undefined).pipe(Effect.as({ code: 1, stdout: "" }));
 
-      const followerFiber = yield* Effect.forkScoped(
-        connectionRefresh(followerEnv, {
-          run: followerNoGitlab,
-          oauth,
-          slackPeers: followerPeers,
-        }),
-      );
-      yield* Queue.take(followerRounds);
-      yield* TestClock.adjust("11 hours");
-      yield* Queue.take(followerRounds);
-      yield* TestClock.adjust("5 minutes");
-      yield* Queue.take(followerRounds);
-      expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(0);
-      yield* TestClock.adjust("25 minutes");
-      yield* Queue.take(followerRounds);
-      expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(0);
-      yield* TestClock.adjust("10 minutes");
-      yield* Queue.take(followerRounds);
-      expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
-      const afterFallback = yield* readSlackGrantRecord(followerEnv);
-      expect(afterFallback?.kind === "grant" ? afterFallback.generation : 0).toBe(2);
-      yield* Fiber.interrupt(followerFiber);
+        const followerFiber = yield* Effect.forkScoped(
+          connectionRefresh(follower!.env, {
+            run: followerNoGitlab,
+            oauth,
+            slackPeers: mesh.slackPeersOf(follower!),
+          }),
+        );
+        yield* Queue.take(followerRounds);
+        yield* TestClock.adjust("11 hours");
+        yield* Queue.take(followerRounds);
+        yield* TestClock.adjust("5 minutes");
+        yield* Queue.take(followerRounds);
+        expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(0);
+        yield* TestClock.adjust("25 minutes");
+        yield* Queue.take(followerRounds);
+        expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(0);
+        yield* TestClock.adjust("10 minutes");
+        yield* Queue.take(followerRounds);
+        expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
+        const afterFallback = yield* readSlackGrantRecord(follower!.env);
+        expect(afterFallback?.kind === "grant" ? afterFallback.generation : 0).toBe(2);
+        expect(yield* readSlackGrantRecord(leader!.env)).toEqual(afterFallback);
+        yield* Fiber.interrupt(followerFiber);
 
-      fake.calls.length = 0;
-      const leaderFiber = yield* Effect.forkScoped(
-        connectionRefresh(leaderEnv, { run: leaderNoGitlab, oauth, slackPeers: leaderPeers }),
-      );
-      const followerFiber2 = yield* Effect.forkScoped(
-        connectionRefresh(followerEnv, {
-          run: followerNoGitlab,
-          oauth,
-          slackPeers: followerPeers,
-        }),
-      );
-      yield* Queue.take(leaderRounds);
-      yield* Queue.take(followerRounds);
-      yield* TestClock.adjust("11 hours");
-      yield* Queue.take(leaderRounds);
-      yield* Queue.take(followerRounds);
-      yield* TestClock.adjust("5 minutes");
-      yield* Queue.take(leaderRounds);
-      yield* Queue.take(followerRounds);
-      expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
-      const leaderGen = yield* readSlackGrantRecord(leaderEnv);
-      const followerGen = yield* readSlackGrantRecord(followerEnv);
-      expect(leaderGen?.kind === "grant" ? leaderGen.generation : 0).toBe(3);
-      expect(followerGen).toEqual(leaderGen);
+        fake.calls.length = 0;
+        const leaderFiber = yield* Effect.forkScoped(
+          connectionRefresh(leader!.env, {
+            run: leaderNoGitlab,
+            oauth,
+            slackPeers: mesh.slackPeersOf(leader!),
+          }),
+        );
+        const followerFiber2 = yield* Effect.forkScoped(
+          connectionRefresh(follower!.env, {
+            run: followerNoGitlab,
+            oauth,
+            slackPeers: mesh.slackPeersOf(follower!),
+          }),
+        );
+        yield* Queue.take(leaderRounds);
+        yield* Queue.take(followerRounds);
+        yield* TestClock.adjust("11 hours");
+        yield* Queue.take(leaderRounds);
+        yield* Queue.take(followerRounds);
+        yield* TestClock.adjust("5 minutes");
+        yield* Queue.take(leaderRounds);
+        yield* Queue.take(followerRounds);
+        expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
+        const leaderGen = yield* readSlackGrantRecord(leader!.env);
+        const followerGen = yield* readSlackGrantRecord(follower!.env);
+        expect(leaderGen?.kind === "grant" ? leaderGen.generation : 0).toBe(3);
+        expect(followerGen).toEqual(leaderGen);
 
-      yield* Fiber.interrupt(leaderFiber);
-      leaderOnline = false;
-      fake.calls.length = 0;
-      yield* TestClock.adjust("11 hours");
-      yield* Queue.take(followerRounds);
-      yield* TestClock.adjust("5 minutes");
-      yield* Queue.take(followerRounds);
-      expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
-      const takeoverGen = yield* readSlackGrantRecord(followerEnv);
-      expect(takeoverGen?.kind === "grant" ? takeoverGen.generation : 0).toBe(4);
-      yield* Fiber.interrupt(followerFiber2);
-    }).pipe(Effect.provide(TestClock.layer())),
+        yield* Fiber.interrupt(leaderFiber);
+        yield* mesh.takeOffline(leader!);
+        yield* until(
+          () => follower!.peers!.liveInstallations,
+          (live) => !live.includes(leader!.installation),
+        ).pipe(Effect.provideService(Clock.Clock, liveClock));
+        fake.calls.length = 0;
+        yield* TestClock.adjust("11 hours");
+        yield* Queue.take(followerRounds);
+        yield* TestClock.adjust("5 minutes");
+        yield* Queue.take(followerRounds);
+        expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
+        const takeoverGen = yield* readSlackGrantRecord(follower!.env);
+        expect(takeoverGen?.kind === "grant" ? takeoverGen.generation : 0).toBe(4);
+        yield* Fiber.interrupt(followerFiber2);
+      }).pipe(Effect.provide(TestClock.layer()));
+    }),
   ));
 
-test("partition race invalid_refresh_token queries live peers, adopts newer active grant, and succeeds without marking Slack broken", () =>
+test("partition race invalid_refresh_token queries live peers, adopts newer active grant, pushes it to other live peers, and succeeds without marking Slack broken", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const peerAHome = yield* fs.makeTempDirectoryScoped({ prefix: "collie-slack-part-a-" });
-      const peerBHome = yield* fs.makeTempDirectoryScoped({ prefix: "collie-slack-part-b-" });
-      const envA = makeEnv(peerAHome);
-      const envB = makeEnv(peerBHome);
+      const mesh = yield* makePeerMesh("slack-prt-", [
+        { name: "alpha", installation: "inst-a" },
+        { name: "beta", installation: "inst-b" },
+        { name: "gamma", installation: "inst-c" },
+      ]);
+      const [alpha, beta, gamma] = mesh.list;
 
       const fake = fakeSlack();
       const now = yield* Clock.currentTimeMillis;
@@ -285,25 +425,80 @@ test("partition race invalid_refresh_token queries live peers, adopts newer acti
         accessToken: "xoxe.xoxp-1-access-2",
         refreshToken: "xoxe-1-refresh-2",
       });
-      yield* writeSlackGrantRecord(envA, gen2);
-      yield* writeSlackGrantRecord(envB, gen1);
+      yield* writeSlackGrantRecord(beta!.env, gen1);
+      yield* writeSlackGrantRecord(gamma!.env, gen1);
+
+      yield* mesh.pair(alpha!, beta!);
+      yield* mesh.pair(beta!, gamma!);
+      yield* writeSlackGrantRecord(alpha!.env, gen2);
 
       fake.refuse("invalid_refresh_token", "oauth.v2.access");
       const oauth = (params: Record<string, string>) => slackOAuth(params, fake.client);
-      const reading = yield* probeSlack(envB, (token) => slackApi(token, fake.client), oauth, {
-        queryPeers: readSlackGrantRecord(envA).pipe(
-          Effect.map((rec) => (rec === null ? [] : [rec])),
-          Effect.orElseSucceed(() => []),
-          Effect.provideService(FileSystem.FileSystem, fs),
-        ),
-      });
+      const reading = yield* probeSlack(
+        beta!.env,
+        (token) => slackApi(token, fake.client),
+        oauth,
+        mesh.slackPeersOf(beta!),
+      );
       expect(reading).toEqual({
         state: "ok",
         account: "Example Co",
         detail: "Posts as sam in Example Co",
       });
-      expect(yield* readSlackGrantRecord(envB)).toEqual(gen2);
-    }).pipe(Effect.provide(TestClock.layer())),
+      expect(yield* readSlackGrantRecord(beta!.env)).toEqual(gen2);
+      expect(yield* readSlackGrantRecord(gamma!.env)).toEqual(gen2);
+
+      const token = yield* slackUserToken(
+        beta!.env,
+        (t) => slackApi(t, fake.client),
+        oauth,
+        mesh.slackPeersOf(beta!),
+      );
+      expect(token).toBe(gen2.accessToken);
+    }),
+  ));
+
+test("grant writes from RPC and renewal are serialized so a concurrent stale write cannot overwrite a renewed grant", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "collie-slack-lock-" });
+      const env = makeEnv(home);
+      const now = yield* Clock.currentTimeMillis;
+      const gen1 = makeGrant({
+        signedInAt: now - Duration.toMillis("12 hours"),
+        updatedAt: now - Duration.toMillis("12 hours"),
+        expiresAt: now - Duration.toMillis("1 minute"),
+        generation: 1,
+      });
+      yield* writeSlackGrantRecord(env, gen1);
+
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const fake = fakeSlack();
+      const slowOauth = (params: Record<string, string>) =>
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(slackOAuth(params, fake.client)),
+        );
+
+      const renewFiber = yield* Effect.forkScoped(
+        renewSlackGrant(env, { force: true, oauth: slowOauth }),
+      );
+      yield* Deferred.await(entered);
+
+      const staleWriteFiber = yield* Effect.forkScoped(
+        writeSlackGrantRecord(env, { ...gen1, generation: 1, updatedAt: gen1.updatedAt + 1 }),
+      );
+      yield* Deferred.succeed(release, undefined);
+
+      const renewed = yield* Fiber.join(renewFiber);
+      const stale = yield* Fiber.join(staleWriteFiber);
+      expect(renewed?.renewed).toBe(true);
+      expect(stale.applied).toBe(false);
+      const stored = yield* readSlackGrantRecord(env);
+      expect(stored?.kind === "grant" ? stored.generation : 0).toBe(2);
+    }),
   ));
 
 test("signed_out tombstone propagates across paired hosts, removes slack-user.env, and is not resurrected when an offline peer with an older grant reconnects", () =>
@@ -369,6 +564,21 @@ test("Desktop sends new grants via setSlackGrant with legacy fallback, has no co
           yield* fs.makeDirectory(olderHome, { recursive: true });
 
           const fake = fakeSlack();
+          let revokedToken: string | null = null;
+          const strictClient = HttpClient.make((request) => {
+            if (
+              revokedToken !== null &&
+              request.headers.authorization === `Bearer ${revokedToken}`
+            ) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({ ok: false, error: "invalid_auth" }),
+                ),
+              );
+            }
+            return fake.client.execute(request);
+          });
           const keyring = credentialsFile(`${dir}/desktop`, `${dir}/no-keyring`);
           const hostDoor = yield* frontDoor(socketOf(first.world.state));
           yield* hostDoor.declare({ frontDoor: "desktop", from: { client: "test-desktop" } });
@@ -460,7 +670,7 @@ test("Desktop sends new grants via setSlackGrant with legacy fallback, has no co
                 ]).toString()}`,
               ).pipe(Effect.provide(FetchHttpClient.layer), Effect.orDie, Effect.asVoid);
             },
-            client: fake.client,
+            client: strictClient,
           });
 
           expect("keepSignedIn" in session).toBe(false);
@@ -484,10 +694,35 @@ test("Desktop sends new grants via setSlackGrant with legacy fallback, has no co
             refreshToken: "xoxe-1-refresh-99",
           };
           yield* hostDoor.setSlackGrant({ record: renewedOnHost, request: "host-renewed-4" });
+          revokedToken = onHost.accessToken;
           pushedToHost.length = 0;
 
+          const reconnectedGiven = yield* givenCredentials({
+            dir: `${dir}/given-reconnected`,
+            keyring,
+            skipped: () => Effect.succeed([]),
+            tell: () => Effect.void,
+            give: {
+              gitlab: () => Effect.succeed(null),
+              helle: () => Effect.succeed(null),
+              linear: () => Effect.succeed(null),
+              slack: (route, text) =>
+                giveSlackGrantToHost(
+                  route,
+                  text,
+                  route.machine.profile === "host" ? trackedDoor : olderDoor,
+                  nextReq,
+                ),
+            },
+          });
+
           yield* session.adoptFromHosts;
-          yield* given.giveLacking(hostRoute);
+          const storedKeyring = yield* keyring.lookup("slack-user-grant");
+          const adoptedRecord =
+            storedKeyring === null ? null : decodeSlackGrantRecord(storedKeyring);
+          expect(adoptedRecord).toEqual(renewedOnHost);
+
+          yield* reconnectedGiven.giveLacking(hostRoute);
           expect(pushedToHost).toEqual([]);
           expect(yield* readSlackGrantRecord(hostEnv)).toEqual(renewedOnHost);
 

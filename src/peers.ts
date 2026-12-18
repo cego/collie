@@ -638,42 +638,6 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
         Effect.provideContext(services),
       );
 
-  const syncSlackGrant = (peer: Peer) =>
-    link.slackEnv === undefined
-      ? Effect.void
-      : syncing
-          .withPermits(1)(
-            Effect.scoped(
-              Effect.gen(function* () {
-                const slackEnv = link.slackEnv!;
-                const door = yield* link.connect(peer);
-                const mine = yield* readSlackGrantRecord(slackEnv).pipe(
-                  Effect.orElseSucceed(() => null),
-                );
-                const theirs = yield* door.slackGrant;
-                if (theirs !== null && isNewerSlackGrantRecord(theirs, mine)) {
-                  const written = yield* writeSlackGrantRecord(slackEnv, theirs).pipe(
-                    Effect.orElseSucceed(() => null),
-                  );
-                  if (written?.applied) {
-                    clearConnectionProbeCache();
-                  }
-                } else if (mine !== null && isNewerSlackGrantRecord(mine, theirs)) {
-                  yield* door.setSlackGrant({
-                    record: mine,
-                    request: `sync-slack:${link.installation}:${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`,
-                  });
-                }
-              }),
-            ),
-          )
-          .pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning(`Slack grant not synced with ${peer.name}: ${reason(cause)}`),
-            ),
-            Effect.provideContext(services),
-          );
-
   const pushSlackGrant = (record: SlackGrantRecord, excludeInstallation?: string) =>
     Effect.forEach(
       Arr.filter(
@@ -698,6 +662,43 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
         ),
       { concurrency: "unbounded", discard: true },
     ).pipe(Effect.provideContext(services));
+
+  const syncSlackGrant = (peer: Peer) =>
+    link.slackEnv === undefined
+      ? Effect.void
+      : syncing
+          .withPermits(1)(
+            Effect.scoped(
+              Effect.gen(function* () {
+                const slackEnv = link.slackEnv!;
+                const door = yield* link.connect(peer);
+                const mine = yield* readSlackGrantRecord(slackEnv).pipe(
+                  Effect.orElseSucceed(() => null),
+                );
+                const theirs = yield* door.slackGrant;
+                if (theirs !== null && isNewerSlackGrantRecord(theirs, mine)) {
+                  const written = yield* writeSlackGrantRecord(slackEnv, theirs).pipe(
+                    Effect.orElseSucceed(() => null),
+                  );
+                  if (written?.applied) {
+                    clearConnectionProbeCache();
+                    yield* pushSlackGrant(written.record, peer.installation);
+                  }
+                } else if (mine !== null && isNewerSlackGrantRecord(mine, theirs)) {
+                  yield* door.setSlackGrant({
+                    record: mine,
+                    request: `sync-slack:${link.installation}:${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`,
+                  });
+                }
+              }),
+            ),
+          )
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning(`Slack grant not synced with ${peer.name}: ${reason(cause)}`),
+            ),
+            Effect.provideContext(services),
+          );
 
   const querySlackGrants = Effect.suspend(() =>
     Effect.forEach(

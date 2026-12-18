@@ -87,7 +87,19 @@ export const readSlackGrantRecord = (env: Pick<PluginEnv, "home" | "raw">) =>
     return decoded;
   });
 
-export const writeSlackGrantRecord = (
+const renewalLocks = new Map<string, Semaphore.Semaphore>();
+
+const lockFor = (file: string) => {
+  const existing = renewalLocks.get(file);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const created = Semaphore.makeUnsafe(1);
+  renewalLocks.set(file, created);
+  return created;
+};
+
+const writeSlackGrantRecordUnlocked = (
   env: Pick<PluginEnv, "home" | "raw">,
   record: SlackGrantRecord,
 ) =>
@@ -117,17 +129,10 @@ export const writeSlackGrantRecord = (
     return { applied: true as const, record };
   });
 
-const renewalLocks = new Map<string, Semaphore.Semaphore>();
-
-const lockFor = (file: string) => {
-  const existing = renewalLocks.get(file);
-  if (existing !== undefined) {
-    return existing;
-  }
-  const created = Semaphore.makeUnsafe(1);
-  renewalLocks.set(file, created);
-  return created;
-};
+export const writeSlackGrantRecord = (
+  env: Pick<PluginEnv, "home" | "raw">,
+  record: SlackGrantRecord,
+) => lockFor(slackGrantPath(env)).withPermits(1)(writeSlackGrantRecordUnlocked(env, record));
 
 const userTokens = (answer: typeof SlackOAuthAnswer.Type) => {
   const tokens = answer.authed_user ?? (answer.token_type === "user" ? answer : undefined);
@@ -207,7 +212,7 @@ export const renewSlackGrant = (
           const fromPeers = yield* options.queryPeers.pipe(Effect.orElseSucceed(() => []));
           const best = newestFromPeers(current, fromPeers);
           if (best !== null) {
-            const written = yield* writeSlackGrantRecord(env, best).pipe(
+            const written = yield* writeSlackGrantRecordUnlocked(env, best).pipe(
               Effect.mapError((reason) =>
                 redactSlackTokens(reason, [
                   current.accessToken,
@@ -216,6 +221,15 @@ export const renewSlackGrant = (
                 ]),
               ),
             );
+            if (written.applied && options.pushToPeers !== undefined) {
+              yield* options
+                .pushToPeers(written.record)
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Slack grant peer push failed", cause),
+                  ),
+                );
+            }
             if (written.record.kind === "signed_out") {
               return null;
             }
@@ -238,7 +252,7 @@ export const renewSlackGrant = (
         expiresAt: updatedAt + tokens.expiresIn * 1000,
         scopes: tokens.scope || current.scopes,
       };
-      const written = yield* writeSlackGrantRecord(env, next).pipe(
+      const written = yield* writeSlackGrantRecordUnlocked(env, next).pipe(
         Effect.mapError((reason) =>
           redactSlackTokens(reason, [
             current.accessToken,

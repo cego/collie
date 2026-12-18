@@ -204,6 +204,7 @@ import { HarnessCatalogues, catalogueLayer } from "./catalogue";
 import { clearConnectionProbeCache, connectionsOnMachine } from "./connections";
 import { recordHostConnectionNews } from "./environment-news";
 import { SLACK_BOT_RETIRED } from "./slack-credentials";
+import type { SlackPeerLookup } from "./slack-credentials";
 import { readSlackGrantRecord, writeSlackGrantRecord } from "./slack-grant";
 import type { SlackGrantRecord } from "./slack-grant";
 import { readConnectionLogin } from "./connection-login";
@@ -3448,6 +3449,7 @@ export const frontDoorHandlers = (
     record: SlackGrantRecord,
     excludeInstallation?: string,
   ) => Effect.Effect<void> = () => Effect.void,
+  slackPeers?: SlackPeerLookup,
 ) =>
   ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
@@ -5100,7 +5102,7 @@ export const frontDoorHandlers = (
           ),
         models: () => harnesses.catalogues,
         connections: () =>
-          connectionsOnMachine(env).pipe(
+          connectionsOnMachine(env, undefined, slackPeers).pipe(
             Effect.tap((readings) =>
               Effect.forEach(
                 readings,
@@ -7501,6 +7503,10 @@ const own = (
         Effect.provideService(Reactivity.Reactivity, Context.get(writer, Reactivity.Reactivity)),
       ),
     );
+    const slackPeerLookup: SlackPeerLookup = {
+      queryPeers: peers.querySlackGrants,
+      pushToPeers: (record) => peers.pushSlackGrant(record),
+    };
     // WARNING: scoped as Layer.launch is, so a stop ends the server before the rest of the host.
     return yield* Effect.scoped(
       Effect.gen(function* () {
@@ -7520,6 +7526,7 @@ const own = (
                   Ref.get(reconnects),
                   peers.userDirMoved,
                   peers.pushSlackGrant,
+                  slackPeerLookup,
                 ),
                 sideJobsLayer(panels, peers, dir, installation, stamp),
                 doorFeedLayer(door, panels),
@@ -7562,6 +7569,7 @@ const own = (
                           supersedeGraceMs: graceMs,
                           namesTasks: true,
                           placing: { herdr, env: { ...env, stateDir: dir } },
+                          slackPeers: slackPeerLookup,
                           keep:
                             runModel === undefined
                               ? undefined
@@ -7586,6 +7594,7 @@ const own = (
                     {
                       dir,
                       userDir: env.userDir,
+                      slackPeers: slackPeerLookup,
                       toast: (title, body, sound, runId) =>
                         PubSub.publish(toasted, {
                           runId,

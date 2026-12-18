@@ -219,7 +219,7 @@ const mergesEvery = Config.Duration("COLLIE_HOST_MERGES_EVERY").pipe(
 );
 const SWEEP_EVERY = "10 minutes";
 const BACKSTOP_MS = 5 * 60_000;
-export const connectionSync = (env: PluginEnv) =>
+export const connectionSync = (env: PluginEnv, slackPeers?: SlackPeerSync) =>
   everyOnGit(
     GIT_SYNC_EVERY,
     Effect.gen(function* () {
@@ -227,7 +227,12 @@ export const connectionSync = (env: PluginEnv) =>
       const now = yield* Clock.currentTimeMillis;
       for (const at of yield* rows.wanted) {
         if (at.read === 0 || now - at.read >= BACKSTOP_MS) {
-          const reading = yield* connectionOnMachine({ ...env, cwd: at.cwd }, at.id);
+          const reading = yield* connectionOnMachine(
+            { ...env, cwd: at.cwd },
+            at.id,
+            undefined,
+            slackPeers,
+          );
           yield* rows.put(at, reading, now);
           yield* recordHostConnectionNews(env, at.id, reading);
         }
@@ -1000,7 +1005,7 @@ export const sideJobs = <E, R>(opts: {
         ),
         sweepEvery(env.stateDir, opts.sweepers),
         syncer(gitSync(opts.boards, opts.recover)),
-        syncer(connectionSync(env)),
+        syncer(connectionSync(env, opts.slackPeers)),
         syncer(connectionRefresh(env, { slackPeers: opts.slackPeers })),
         everyOnModules(
           BACKSTOP_EVERY,

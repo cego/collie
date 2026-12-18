@@ -391,6 +391,7 @@ import { ConnectionRows } from "./connection-rows";
 import { Branches } from "./branches";
 import { isDirectMessage, slackApi, slackText } from "./slack";
 import { slackUserToken } from "./slack-credentials";
+import type { SlackPeerLookup } from "./slack-credentials";
 import {
   REVIEW_SLACK,
   reconcileReviewSlack,
@@ -4702,6 +4703,7 @@ export const hostLayer: (options: {
   readonly userDir?: string;
   readonly toast?: Toast;
   readonly slack?: typeof slackApi;
+  readonly slackPeers?: SlackPeerLookup;
   readonly herd?: Herd;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly placing?: { readonly herdr: Herdr; readonly env: PluginEnv };
@@ -4917,7 +4919,7 @@ export const hostLayer: (options: {
               }
               const { env } = yield* placing;
               const slack = options.slack ?? slackApi;
-              yield* slack(yield* slackUserToken(env, slack)).post(
+              yield* slack(yield* slackUserToken(env, slack, undefined, options.slackPeers)).post(
                 channel,
                 slackText(`${title}\n${body}`),
               );
@@ -6620,7 +6622,7 @@ export const hostLayer: (options: {
             const run = yield* Effect.serviceOption(Run);
             const cwd = Option.isSome(run) ? (yield* host.place(run.value.id)).cwd : env.cwd;
             return yield* under(
-              connectionOnMachine({ ...env, cwd }, id, options.slack).pipe(
+              connectionOnMachine({ ...env, cwd }, id, options.slack, options.slackPeers).pipe(
                 Effect.tap((reading) => recordHostConnectionNews(env, id, reading)),
               ),
             );
@@ -6644,7 +6646,7 @@ export const hostLayer: (options: {
               }
               const { env } = yield* placing;
               const slack = options.slack ?? slackApi;
-              const api = slack(yield* slackUserToken(env, slack));
+              const api = slack(yield* slackUserToken(env, slack, undefined, options.slackPeers));
               const posted = yield* api.post(asked.channel, `<${mr}|${slackText(title)}>`);
               const link = yield* api.permalink(posted.channel, posted.ts).pipe(Effect.result);
               return link._tag === "Success"
@@ -8486,7 +8488,7 @@ export const hostLayer: (options: {
             Effect.gen(function* () {
               const { env } = yield* placing;
               const slack = options.slack ?? slackApi;
-              const api = slack(yield* slackUserToken(env, slack));
+              const api = slack(yield* slackUserToken(env, slack, undefined, options.slackPeers));
               return yield* targetFromSlack(link, api, target);
             }),
           ).pipe(Effect.mapError((reason) => new WorkflowError({ reason }))),
@@ -8537,7 +8539,9 @@ export const hostLayer: (options: {
                 created,
                 permalink: asked.permalink,
                 wanted: asked.wanted,
-                api: slackUserToken(env, slack).pipe(Effect.map(slack)),
+                api: slackUserToken(env, slack, undefined, options.slackPeers).pipe(
+                  Effect.map(slack),
+                ),
               });
             }),
           ),
@@ -10074,6 +10078,7 @@ export interface RegistryOptions {
   readonly locate?: Locate;
   readonly userDir?: string;
   readonly placing?: { readonly herdr: Herdr; readonly env: PluginEnv };
+  readonly slackPeers?: SlackPeerLookup;
   readonly namesTasks?: boolean;
   readonly supersedeGraceMs?: number | undefined;
   readonly settleTries?: number | undefined;
@@ -10101,6 +10106,7 @@ export const foundationLayer: (options: {
   readonly userDir?: string;
   readonly toast?: Toast;
   readonly slack?: typeof slackApi;
+  readonly slackPeers?: SlackPeerLookup;
   readonly herd?: Herd;
   readonly readings?: Effect.Effect<ReadonlyArray<UsageReading>>;
   readonly messagePoll?: Duration.Input | undefined;
@@ -10166,6 +10172,7 @@ const makeRegistry: (
   const locate = options?.locate;
   const userDir = options?.userDir ?? dir;
   const catalogue = options?.catalogue;
+  const slackPeers = options?.slackPeers;
   const engine = yield* WorkflowEngine.WorkflowEngine;
   const touches = Option.getOrUndefined(yield* Effect.serviceOption(EngineTouches));
   const fs = yield* FileSystem.FileSystem;
@@ -13153,7 +13160,7 @@ const makeRegistry: (
         const reading =
           readings.get(id) ??
           (request !== undefined
-            ? yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
+            ? yield* connectionOnMachine({ ...placing.env, cwd }, id, undefined, slackPeers).pipe(
                 Effect.tap((read) =>
                   Effect.flatMap(Clock.currentTimeMillis, (at) =>
                     Context.get(bun, ConnectionRows).put({ id, cwd }, read, at),
@@ -13441,7 +13448,12 @@ const makeRegistry: (
         settled.input,
       );
       for (const id of needed) {
-        const reading = yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
+        const reading = yield* connectionOnMachine(
+          { ...placing.env, cwd },
+          id,
+          undefined,
+          slackPeers,
+        ).pipe(
           Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
           Effect.provideContext(bun),
         );
