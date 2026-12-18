@@ -37,7 +37,7 @@ import { ENVIRONMENT_NEWS_PREFIX, recordHostConnectionNews } from "./environment
 import { openFindings } from "./output";
 import type { Finding } from "./output";
 import { disputesIn, eventsIn, holding, idleAgain, readSaid, remember, rootsOf } from "./proactive";
-import { MANAGER_REPLY, managerTurns, managersHear } from "./manager-wake";
+import { MANAGER_REPLY, managerTurns, managersHear, pendingOwnRunsFor } from "./manager-wake";
 import { forwardHeard } from "./manager-forward";
 import { hostInstallation, readProject, releasePolicyOf } from "./project";
 import type { ProjectRef } from "./project";
@@ -202,13 +202,24 @@ export const news = Effect.fn("SideJobs.news")(function* (
     );
     const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots);
     const heardSet = new Set(heard);
+    const settledLocal = new Map<string, string>();
+    for (const run of mine) {
+      if (!settled(run) || heardSet.has(run.id)) {
+        continue;
+      }
+      const ref = run.task === null ? null : (projectOfTask.get(run.task) ?? null);
+      if (ref !== null && (here === null || ref.installation === here)) {
+        settledLocal.set(run.id, ref.id);
+      }
+    }
+    const stillPending = yield* pendingOwnRunsFor(env, settledLocal);
     const elsewhere = new Map<string, ProjectRef>();
     const owners = Arr.flatMap(mine, (run) => {
       const ref = run.task === null ? null : (projectOfTask.get(run.task) ?? null);
       if (ref !== null && here !== null && ref.installation !== here) {
         elsewhere.set(run.id, ref);
       }
-      if (settled(run) && !heardSet.has(run.id)) {
+      if (settled(run) && !heardSet.has(run.id) && !stillPending.has(run.id)) {
         return [];
       }
       return [

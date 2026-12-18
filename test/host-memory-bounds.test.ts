@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Predicate, Sink, Stream } from "effect";
@@ -6,12 +7,14 @@ import type { MrPanel, MrState } from "../src/board-model";
 import { questionsSince } from "../src/compactors";
 import { readEnv } from "../src/env";
 import { Herdr } from "../src/herdr";
-import { managersHear } from "../src/manager-wake";
+import { heldFor, managersHear } from "../src/manager-wake";
 import { settleMerges } from "../src/merges";
 import type { MrPanels } from "../src/merges";
+import { newsPath, settle } from "../src/news";
 import { Projects } from "../src/project";
 import { openingChat, sourceMarkOf, sourceMoved } from "../src/run-actions";
 import { news } from "../src/side-jobs";
+import { machineHerd } from "../src/steering";
 import { deriveSuggestions } from "../src/suggestions";
 import { newQueuedTask, writeTask } from "../src/task";
 import { clearVerifyCache, environmentOf, installedAt } from "../src/verify";
@@ -209,6 +212,102 @@ test("side-jobs news prunes projectOfRun on Run completion even while unarchived
         Effect.provideService(Projects, projectsStub),
       );
       expect(readCalls).toEqual(["proj-alpha"]);
+    }).pipe(Effect.provide(memoryRecords), Effect.scoped),
+  ));
+
+test("side-jobs news keeps projectOfRun while a completed Run's News is held, then prunes once settled", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-news-held-" });
+      const env = readEnv({
+        COLLIE_STATE_DIR: dir,
+        COLLIE_USER_DIR: dir,
+        COLLIE_CWD: dir,
+        HC_SOCKET: `${dir}/hc.sock`,
+      });
+      const herd = yield* machineHerd(env);
+      const readCalls: Array<string> = [];
+
+      const pausedProject = {
+        id: "proj-held",
+        name: "Held",
+        created_at: "2026-10-01T09:00:00Z",
+        wake: { paused: true },
+      };
+
+      const projectsStub = Projects.of({
+        get: (id) =>
+          Effect.sync(() => {
+            readCalls.push(id);
+            return id === "proj-held" ? pausedProject : null;
+          }),
+        list: Effect.succeed([pausedProject]),
+        put: (project) => Effect.succeed(project),
+        locked: (_id, effect) => effect,
+        dismissed: () => Effect.succeed([]),
+        dismiss: () => Effect.void,
+      });
+
+      yield* writeTask({
+        id: "task-held-1",
+        workspace: "w-held",
+        label: "project | Held",
+        cwd: dir,
+        herd,
+        project: { installation: "inst-here", id: "proj-held" },
+        created_at: "2026-10-01T09:00:00Z",
+      });
+      yield* fs.writeFileString(`${dir}/installation`, "inst-here\n");
+
+      const sessions = [{ herd, herdr: new Herdr(env) }];
+      const activeRun = runFacts({
+        id: "run-held-done-1",
+        dir: `${dir}/runs/run-held-done-1`,
+        task: "task-held-1",
+        state: "running",
+      });
+
+      yield* news(env, sessions, [activeRun], [], new Map()).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+
+      const completedRun = runFacts({
+        id: "run-held-done-1",
+        dir: `${dir}/runs/run-held-done-1`,
+        task: "task-held-1",
+        state: "succeeded",
+        finished: "2026-10-01T10:00:00Z",
+      });
+
+      yield* news(env, sessions, [completedRun], [], new Map()).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+
+      const afterFirstRound = yield* heldFor(env, "proj-held");
+      expect(Arr.map(afterFirstRound.items, (item) => item.run)).toEqual(["run-held-done-1"]);
+
+      yield* news(env, sessions, [completedRun], [], new Map()).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+
+      const afterSecondRound = yield* heldFor(env, "proj-held");
+      expect(Arr.map(afterSecondRound.items, (item) => item.run)).toEqual(["run-held-done-1"]);
+
+      const file = yield* newsPath(env.stateDir, herd);
+      for (const item of afterSecondRound.items) {
+        yield* settle(file, item.key, "read", "manager:proj-held");
+      }
+
+      yield* news(env, sessions, [completedRun], [], new Map()).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+
+      readCalls.length = 0;
+      yield* managersHear(env, [], ["run-held-done-1"]).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+      expect(readCalls).toEqual([]);
     }).pipe(Effect.provide(memoryRecords), Effect.scoped),
   ));
 
