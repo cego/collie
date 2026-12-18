@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Schema, flow, Result } from "effect";
-import { AgentChoiceSchema } from "../src/agents";
+import { AgentChoiceSchema, isProviderAuthStop, sameAuthProvider } from "../src/agents";
 import { foldCeiling, resolveWithRoom } from "../src/harness";
 import type { Preferences } from "../src/harness";
 import { parseSetting } from "../src/settings";
@@ -287,4 +287,163 @@ test("a choice recorded by an earlier build decodes, saying it fell back from no
       Result.getOrThrow,
     )({ harness: "claude", model: "opus", effort: null }),
   ).toEqual({ harness: "claude", model: "opus", effort: null });
+});
+
+describe("provider auth/permission stop classification", () => {
+  test("classifies provider auth and permission rejections", () => {
+    for (const message of [
+      "PERMISSION_DENIED",
+      "PERMISSION_DENIED (code 403)",
+      "UNAUTHENTICATED",
+      "401 UNAUTHENTICATED",
+      "403 Forbidden",
+      "401 Unauthorized",
+      "HTTP 401",
+      "HTTP 403",
+      "request failed with code 403",
+      "request failed with status 401",
+      "upstream rejected (403)",
+      "upstream rejected [401]",
+      "authentication_failed",
+      "authentication_error: invalid x-api-key",
+      "permission_error: caller lacks access",
+      "invalid_api_key",
+      "Error: invalid api key provided",
+      "Unauthorized request",
+      "Forbidden by policy",
+      "Access denied for this project",
+      "You are not logged in",
+      "bad credentials",
+      "invalid credentials",
+      "login expired",
+      "OAuth token has expired. Please run /login.",
+      "CodexApiError: Your authentication token has expired",
+      "Please run /login to continue",
+    ]) {
+      expect(isProviderAuthStop(message)).toBe(true);
+    }
+  });
+
+  test("does not classify non-auth errors or bare numbers in counts and line references", () => {
+    for (const message of [
+      "400 Invalid prompt: your prompt was flagged as potentially violating our usage policy",
+      "context limit reached at 4030 tokens",
+      "parse failure at line 403",
+      "4010 bytes remaining",
+      "429 Too Many Requests",
+      "500 Internal Server Error",
+      "503 Service Unavailable",
+      "overloaded_error: Overloaded",
+      "its turn ended on an error",
+    ]) {
+      expect(isProviderAuthStop(message)).toBe(false);
+    }
+  });
+});
+
+describe("permanent provider exclusion for auth stops", () => {
+  test("excludes every candidate on the same Subscription, including pi and opencode models", () => {
+    expect(
+      sameAuthProvider(
+        { harness: "claude", model: "opus" },
+        { harness: "pi", model: "anthropic/claude-sonnet-4" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAuthProvider(
+        { harness: "claude", model: "opus" },
+        { harness: "opencode", model: "anthropic/claude-opus-4" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAuthProvider(
+        { harness: "pi", model: "openai-codex/gpt-5.5" },
+        { harness: "codex", model: "gpt-5" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAuthProvider(
+        { harness: "codex", model: "gpt-5" },
+        { harness: "opencode", model: "openai-codex/gpt-5" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAuthProvider(
+        { harness: "antigravity", model: "gemini-4-neon" },
+        { harness: "antigravity", model: "claude-opus" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAuthProvider({ harness: "claude", model: "opus" }, { harness: "codex", model: "gpt-5" }),
+    ).toBe(false);
+    expect(
+      sameAuthProvider(
+        { harness: "antigravity", model: "claude-opus" },
+        { harness: "claude", model: "opus" },
+      ),
+    ).toBe(false);
+  });
+
+  test("excludes custom pi and opencode candidates sharing a provider prefix or same model across efforts", () => {
+    expect(
+      sameAuthProvider(
+        { harness: "pi", model: "google-antigravity/gemini-2.5-pro" },
+        { harness: "pi", model: "google-antigravity/claude-sonnet" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAuthProvider(
+        { harness: "pi", model: "google-antigravity/gemini-2.5-pro" },
+        { harness: "pi", model: "openrouter/qwen3" },
+      ),
+    ).toBe(false);
+    expect(
+      sameAuthProvider(
+        { harness: "pi", model: "google-antigravity/gemini-2.5-pro" },
+        { harness: "opencode", model: "google-antigravity/gemini-2.5-pro" },
+      ),
+    ).toBe(false);
+    expect(
+      sameAuthProvider(
+        { harness: "opencode", model: "openrouter/qwen3" },
+        { harness: "opencode", model: "openrouter/deepseek-v3" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAuthProvider(
+        { harness: "custom", model: "model-a" },
+        { harness: "custom", model: "model-a" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAuthProvider(
+        { harness: "custom", model: "model-a" },
+        { harness: "custom", model: "model-b" },
+      ),
+    ).toBe(false);
+  });
+
+  test("candidate selection skips rejected provider prefixes and same-model efforts", () => {
+    const rejected = { harness: "pi", model: "google-antigravity/gemini-2.5-pro" };
+    const result = resolveWithRoom(
+      [
+        {
+          harness: "pi",
+          model: "google-antigravity/gemini-2.5-pro",
+          effort: "high",
+          otherwise: [{ effort: "low" }],
+        },
+      ],
+      ["pi/google-antigravity/claude-sonnet", "pi/openrouter/qwen3"],
+      (candidate) =>
+        sameAuthProvider(rejected, candidate)
+          ? { room: false, why: "PERMISSION_DENIED (code 403)" }
+          : { room: true },
+    );
+    expect(result.ok && result.chosen.choice).toEqual({
+      harness: "pi",
+      model: "openrouter/qwen3",
+      effort: "high",
+    });
+  });
 });

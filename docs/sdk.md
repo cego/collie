@@ -408,10 +408,16 @@ const verdict =
   has an open Decision, a Hold or a Stop; once those clear, an agent still idle without its
   Output is. The Output is never taken from the agent's chat. The idle budget stays the
   backstop for an agent whose turn's end core cannot report.
-- **A turn its harness ends on an error it will not retry is told once to carry on.** When
-  the harness reports that it stopped the turn (a content-filter refusal, an expired login, an
-  API error it gives up on), Collie sends the agent one carry-on naming that error, and keeps
-  collecting. Only a stop logged once core was handed the carry-on attempt it took, even before core answers, parks the Run as `output-absent`, quoting the
+- **A turn its harness ends on an error it will not retry either falls back or is told once to
+  carry on.** When the harness reports a provider authentication or authorization rejection
+  (such as HTTP 401/403, `PERMISSION_DENIED`, `UNAUTHENTICATED`, or an expired login), Collie
+  skips the carry-on: during normal collection it moves the work through mid-work Fallback to
+  the next configured candidate with room (excluding the rejected Subscription or provider
+  prefix), or — when no candidate has room, or during Output repair — parks the Run at once as
+  `login-missing` (which never launches a Heal), quoting the harness and keeping collection
+  open. For any other error the harness will not retry (such as a content-filter refusal or an
+  API server error it gives up on), Collie sends the agent one carry-on naming that error, and
+  keeps collecting. Only a stop logged once core was handed the carry-on attempt it took, even before core answers, parks the Run as `output-absent`, quoting the
   harness; a carry-on that cannot be delivered parks it at once. A turn that ended on such a
   stop gets no Output reminder once the stop is logged, including while its carry-on waits to
   be sent. Collie waits for the harness to log the turn's end before it reminds; a stop

@@ -27,6 +27,8 @@ import type { World } from "./support/world";
 import { until } from "./support/host";
 import { hostRecords } from "./support/records";
 import { NOTIFIED, RunRecords } from "../src/run-records";
+import { controlDir } from "../src/compaction";
+import { recordClaudeEvent } from "../src/compactors";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 const reportReader = Option.getOrUndefined(
@@ -926,4 +928,51 @@ test("a host killed between starting a Heal and recording it starts no second He
         ]);
       }),
     ["parks-for.workflow.ts", "mender.workflow.ts"],
+  ));
+
+test("a Run parked on a mid-turn PERMISSION_DENIED (code 403) stop with no fallback parks as login-missing and launches no Heal", () =>
+  proves(
+    "collie-heal-auth-stop-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* queued(world, [{ writes: [], output: null, status: "working" }]);
+        const { runId, client } = yield* started(world, "agent", {
+          target: "worktree",
+          cwd: world.project,
+          skip: "false",
+        });
+        const launched = yield* launchOf(client, runId);
+        const control = yield* controlDir(world.state, launched.agent);
+        yield* recordClaudeEvent(
+          control,
+          asJson({
+            session_id: "s-auth",
+            hook_event_name: "StopFailure",
+            error: "authentication_failed",
+            error_details: "PERMISSION_DENIED (code 403)",
+          }),
+        ).pipe(Effect.orDie);
+        const view = yield* until(
+          () => client.run({ runId }).pipe(Effect.orDie),
+          (current) => current?.park != null,
+        );
+        expect(view?.park?.cause).toBe("login-missing");
+        expect(view?.park?.kind).toBe("needs-you");
+        const lines = yield* until(
+          () => client.runMetrics({ runId }).pipe(Effect.orDie),
+          (lines) => Arr.some(lines, (line) => line.action === "healed"),
+        );
+        expect(Arr.filter(lines, (line) => line.action === "healed")).toEqual([
+          expect.objectContaining({
+            outcome: "skipped",
+            note: "only a person can act on its cause",
+          }),
+        ]);
+        yield* until(
+          () => notified(world, runId),
+          (told) => told.includes("needs-you:parked:login-missing"),
+        );
+        expect(yield* healsOf(client, runId)).toEqual([]);
+      }),
+    ["agent.workflow.ts", "notes.md", "mender.workflow.ts"],
   ));
