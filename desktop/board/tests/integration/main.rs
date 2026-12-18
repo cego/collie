@@ -19,6 +19,7 @@ mod manager_rail;
 mod narrative_reports;
 mod notify;
 mod offer_form;
+mod open_project;
 mod overlays;
 mod overview;
 mod pane_files;

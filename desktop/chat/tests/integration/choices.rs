@@ -359,24 +359,28 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
             text: "First question".into(),
             files: vec![],
             about: None,
+            open: None,
         },
         Queued {
             id: 2,
             text: "Second\nquestion".into(),
             files: vec![first.clone()],
             about: Some(about.clone()),
+            open: None,
         },
         Queued {
             id: 3,
             text: String::new(),
             files: vec![second.clone(), first.clone()],
             about: Some(later.clone()),
+            open: None,
         },
     ];
     let draft = Draft {
         text: "Still typing…".into(),
         files: vec![first.clone(), held.clone()],
         about: None,
+        open: None,
     };
     assert_eq!(
         stop_draft(&queue, draft.clone()),
@@ -384,6 +388,7 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
             text: "First question\n\nSecond\nquestion\n\nStill typing…".into(),
             files: vec![first, second, held],
             about: Some(about),
+            open: None,
         }
     );
     assert_eq!(
@@ -406,6 +411,7 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
                 text: "Only question".into(),
                 files: vec![],
                 about: None,
+                open: None,
             }],
             Draft::default()
         ),
@@ -413,6 +419,7 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
             text: "Only question".into(),
             files: vec![],
             about: None,
+            open: None,
         }
     );
 }

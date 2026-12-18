@@ -16,6 +16,7 @@ fn reply(id: &str, parts: Vec<Part>) -> Message {
         role: Role::Assistant,
         parts,
         about: None,
+        open: None,
     }
 }
 
@@ -179,6 +180,7 @@ fn queued(a: &mut Alone) {
         text: "And then summarise the sweep.".into(),
         files: Vec::new(),
         about: None,
+        open: None,
     });
 }
 

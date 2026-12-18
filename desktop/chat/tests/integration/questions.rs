@@ -50,6 +50,7 @@ fn asks(id: &str, args: &str) -> Message {
             output: None,
         }],
         about: None,
+        open: None,
     }
 }
 

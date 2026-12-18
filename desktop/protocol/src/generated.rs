@@ -1764,6 +1764,8 @@ pub struct SayPayload {
     pub attachments: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<ProjectId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

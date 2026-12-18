@@ -13,9 +13,9 @@ use crate::words::{Question, questions_of};
 use base64::Engine;
 use collie_desktop_protocol::generated::{
     About, AguiEvent, ChatChoicesSuccess, Choice, Conversation, ConversationsSuccess,
-    DesktopTurnsSuccess, FlockSettingsSuccess, SayPayload, Scope, ScopeKind, SetSettingsPayload,
-    SettingsSuccess, SetupInventorySuccessItem, StagedOrRefusedItem, StagedOrRefusedItem0,
-    TranscriptSuccessItem,
+    DesktopTurnsSuccess, FlockSettingsSuccess, ProjectId, SayPayload, Scope, ScopeKind,
+    SetSettingsPayload, SettingsSuccess, SetupInventorySuccessItem, StagedOrRefusedItem,
+    StagedOrRefusedItem0, TranscriptSuccessItem,
 };
 use rune::edit::TextEdit;
 use rune::{Pixels, Tx};
@@ -126,6 +126,10 @@ pub struct Chat {
     pub background: Background,
     /// Gives the chat's own window what the status line counts.
     pub tell_background: Option<Box<dyn Fn(Background)>>,
+    /// The Project the main window shows, raw from its `nav.scope`; a message carries it as sent.
+    pub open: Option<ProjectId>,
+    /// Gives the chat's own window the Project the main window shows.
+    pub tell_open: Option<Box<dyn Fn(Option<ProjectId>)>>,
     /// Every other scope's conversation, by `scope_key`, kept as it was left.
     parked: HashMap<String, Scoped>,
     pub transcript: Transcript,
@@ -302,6 +306,17 @@ impl Chat {
         self.about = about;
     }
 
+    /// Shows which Project the main window has open, and tells the chat's own window.
+    pub fn set_open(&mut self, open: Option<ProjectId>) {
+        if self.open == open {
+            return;
+        }
+        self.open = open.clone();
+        if let Some(tell) = &self.tell_open {
+            tell(open);
+        }
+    }
+
     /// The log's viewport was laid out ending at `bottom`.
     pub fn log_laid_out(&mut self, bottom: f32) {
         self.log_bottom = bottom;
@@ -346,6 +361,7 @@ impl Chat {
             text: self.composer.text.trim().to_string(),
             files: self.attached.clone(),
             about: self.about.clone(),
+            open: self.open.clone(),
         }
     }
 
@@ -358,8 +374,12 @@ impl Chat {
 
     /// Starts a turn of the human's message; the core's `say` carries it unless `say` routes it.
     fn begin(&mut self, draft: Draft, now: bool) -> Option<(SayPayload, u64)> {
-        self.transcript
-            .said_with(&draft.text, draft.files.clone(), draft.about.clone());
+        self.transcript.said_with(
+            &draft.text,
+            draft.files.clone(),
+            draft.about.clone(),
+            draft.open.clone(),
+        );
         self.turns += 1;
         self.live = Some(self.turns);
         let payload = SayPayload {
@@ -369,6 +389,7 @@ impl Chat {
             attachments: Some(draft.files.iter().map(|f| f.id.clone()).collect())
                 .filter(|a: &Vec<String>| !a.is_empty()),
             scope: self.scope.clone(),
+            open: draft.open,
         };
         match &self.say {
             Some(say) => {
@@ -400,6 +421,7 @@ impl Chat {
             text: draft.text,
             files: draft.files,
             about: draft.about,
+            open: draft.open,
         });
     }
 
@@ -798,6 +820,7 @@ fn next_queued<S: Host>(s: &mut S) {
             text: next.text,
             files: next.files,
             about: next.about,
+            open: next.open,
         },
         false,
     );
@@ -873,6 +896,7 @@ pub fn retry<S: Host>(s: &mut S) {
             text: last.text(),
             files,
             about: last.about.clone(),
+            open: last.open.clone(),
         },
         false,
     );
@@ -1677,6 +1701,9 @@ pub fn pop<S: Host>(s: &mut S, out: bool) {
     }
     if let (true, Some(tell)) = (out, &chat.tell_background) {
         tell(chat.background.clone());
+    }
+    if let (true, Some(tell)) = (out, &chat.tell_open) {
+        tell(chat.open.clone());
     }
     if let Some(pop) = &chat.pop {
         pop(out);

@@ -4,7 +4,7 @@
 
 use crate::attachments::Attached;
 use collie_desktop_protocol::generated::{
-    About, AguiEvent, TranscriptSuccessItem, TranscriptSuccessItemPart,
+    About, AguiEvent, ProjectId, TranscriptSuccessItem, TranscriptSuccessItemPart,
     TranscriptSuccessItemPart0Type, TranscriptSuccessItemRole,
 };
 
@@ -34,6 +34,8 @@ pub struct Message {
     pub parts: Vec<Part>,
     /// The board's card the human sent it about.
     pub about: Option<About>,
+    /// The Project the main window showed when the human sent it.
+    pub open: Option<ProjectId>,
 }
 
 impl Message {
@@ -43,6 +45,7 @@ impl Message {
             role: Role::User,
             parts,
             about,
+            open: None,
         }
     }
 
@@ -103,6 +106,7 @@ fn parts_of(item: TranscriptSuccessItem) -> Message {
         },
         parts,
         about: item.metadata.and_then(|m| m.about),
+        open: None,
     }
 }
 
@@ -114,19 +118,30 @@ impl Transcript {
 
     /// The human's words alone, as a turn starts.
     pub fn say(&mut self, text: &str) {
-        self.said_with(text, Vec::new(), None);
+        self.said_with(text, Vec::new(), None, None);
     }
 
-    /// The human's message: words, files and the card it is about.
-    pub fn said_with(&mut self, text: &str, files: Vec<Attached>, about: Option<About>) {
+    /// The human's message: words, files, the card it is about and the Project that was open.
+    pub fn said_with(
+        &mut self,
+        text: &str,
+        files: Vec<Attached>,
+        about: Option<About>,
+        open: Option<ProjectId>,
+    ) {
         self.said += 1;
         let mut parts: Vec<Part> = Vec::new();
         if !text.is_empty() {
             parts.push(Part::Text(text.into()));
         }
         parts.extend(files.into_iter().map(Part::Attached));
-        self.messages
-            .push(Message::user(format!("said-{}", self.said), parts, about));
+        self.messages.push(Message {
+            id: format!("said-{}", self.said),
+            role: Role::User,
+            parts,
+            about,
+            open,
+        });
         self.error = None;
         self.running = true;
     }
@@ -144,6 +159,7 @@ impl Transcript {
                 role: Role::Assistant,
                 parts: Vec::new(),
                 about: None,
+                open: None,
             });
         }
         &mut self.messages.last_mut().unwrap().parts
