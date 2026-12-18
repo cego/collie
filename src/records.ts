@@ -97,6 +97,9 @@ export const hostDatabase = (stateDir: string, options?: { readonly readonly?: b
           yield* sql.unsafe("PRAGMA synchronous = OFF");
           return;
         }
+        if (!options?.readonly) {
+          yield* sql.unsafe("PRAGMA synchronous = NORMAL");
+        }
         yield* sql.unsafe(`PRAGMA mmap_size = ${HOST_DB_MMAP_BYTES}`);
       }),
     ),

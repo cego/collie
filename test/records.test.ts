@@ -18,6 +18,11 @@ const readMmapSize = (sql: SqlClient.SqlClient) =>
     .unsafe<{ readonly mmap_size?: number }>("PRAGMA mmap_size")
     .pipe(Effect.map((rows) => rows[0]?.mmap_size));
 
+const readSynchronous = (sql: SqlClient.SqlClient) =>
+  sql
+    .unsafe<{ readonly synchronous?: number }>("PRAGMA synchronous")
+    .pipe(Effect.map((rows) => rows[0]?.synchronous));
+
 const captureStatements = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const statements: Array<string> = [];
@@ -44,9 +49,12 @@ test("hostDatabase writer connection configures PRAGMA mmap_size to 64 MiB", () 
         const fs = yield* FileSystem.FileSystem;
         const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "hw-records-mmap-" });
         const writer = yield* Layer.build(Layer.orDie(hostDatabase(stateDir)));
-        const mmapSize = yield* readMmapSize(Context.get(writer, SqlClient.SqlClient));
+        const sql = Context.get(writer, SqlClient.SqlClient);
+        const mmapSize = yield* readMmapSize(sql);
+        const synchronous = yield* readSynchronous(sql);
         expect(mmapSize).toBe(EXPECTED_MMAP_BYTES);
         expect(mmapSize).toBeLessThanOrEqual(EXPECTED_MMAP_BYTES);
+        expect(synchronous).toBe(1);
       }),
     ),
   ));
@@ -88,7 +96,10 @@ test("hostDatabase issues one PRAGMA mmap_size statement and zero data_version p
         const writerOpen = yield* captureStatements(
           Layer.build(Layer.orDie(hostDatabase(stateDir))),
         );
-        expect(writerOpen.statements).toEqual([`PRAGMA mmap_size = ${EXPECTED_MMAP_BYTES}`]);
+        expect(writerOpen.statements).toEqual([
+          "PRAGMA synchronous = NORMAL",
+          `PRAGMA mmap_size = ${EXPECTED_MMAP_BYTES}`,
+        ]);
         expect(writerOpen.probes).toBe(0);
 
         const writerSql = Context.get(writerOpen.value, SqlClient.SqlClient);
