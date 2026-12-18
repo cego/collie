@@ -1798,12 +1798,12 @@ const main = Effect.gen(function* () {
         ),
         Effect.provide(BunServices.layer),
       ),
-    say: ({ text, about, now, attachments, scope: asked }) =>
+    say: ({ text, about, now, attachments, scope: asked, open }) =>
       Stream.unwrap(
         Effect.map(Effect.flatten(chatIn(asked)), (opened) =>
           Result.match(opened, {
             onSuccess: (conversation) =>
-              conversation.send(text, about, now === true, attachments ?? []),
+              conversation.send(text, about, now === true, attachments ?? [], open),
             onFailure: (cause) =>
               Stream.make(refusal(`The chat could not start: ${String(cause)}`)),
           }),

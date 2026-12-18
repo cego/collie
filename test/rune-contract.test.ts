@@ -80,6 +80,7 @@ const frames = Effect.gen(function* () {
         about: { machine: "Local", task: "t2", run: "r2", name: "Fix the login redirect" },
         now: true,
         attachments: ["a1"],
+        open: { installation: "inst-local", id: "payments" },
       }),
       headers: [],
     },

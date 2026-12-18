@@ -1375,6 +1375,16 @@ questions, and the board it left no longer shows it. Two operators moving the sa
 cannot undo each other: the move names the membership it saw, and the one that is stale is
 refused, its notice naming the Project, or Unsorted, the Task was moved to first.
 
+When you open a new Task from Desktop's Flock chat or a non-served Project chat, Desktop places it
+into the [Open Project](../CONTEXT.md) automatically when the work fits that Project's repository
+(or when the Project names no repository, or the work targets none). If you are outside any
+Project, on an archived Project, or asking for work in a different repository, the chat asks one
+question offering the fitting unarchived Projects (from `collie_projects`, with the best match
+recommended), **Create project** (adopting any matching Suggested Project and saying how many
+Unsorted Tasks move in), and **Without a project**. Picking **Create project** creates the Project
+and starts the Task in it in the same turn. A Task can run on any Machine while being filed into a
+Project kept on another Machine.
+
 ### Suggested Projects
 
 A Machine suggests a Project for unsorted Tasks that clearly belong together; `collie project
@@ -3295,10 +3305,17 @@ a Project's or a Task's chat is refused.
 
 The Flock chat acts for you with every tool a Project's chat has, on every harness. It
 prefers to turn long or multi-step work into a Task, so it stays free to talk while the work
-runs: it makes one with `create_task` and starts a Workflow on it, and the Task reports to the
-conversation that owns its News, its Project's chat or the Flock chat for a Task in no
-Project. Ask it to do the work itself and it does. Asked about a Project, it asks that
-Project's Manager with `collie_ask_managers` and says the answer came from there. When it
+runs: it opens new work with one `start` without `task` (using `create_task` only to queue a Task
+without a Run), and the Task reports to the conversation that owns its News, its Project's chat or
+the Flock chat for a Task in no Project. `collie_projects` lists every unarchived Project across
+reachable Machines (`<machine>:<id>`, repository, Linear link, Task count and description excerpt)
+together with Suggested Projects. When a new Task names no `project`, Desktop's tools enforce the
+[Open Project](../CONTEXT.md) rule: inside an Open Project whose repository fits, the Task is
+filed there without a question; outside a Project, on an archived Project, or when the work targets
+another repository, the tool refuses with the fitting Projects so the chat asks one question
+offering the matching Projects, **Create project** (adopting a matching Suggested Project), or
+**Without a project**. Ask it to do the work itself and it does. Asked about a Project, it asks
+that Project's Manager with `collie_ask_managers` and says the answer came from there. When it
 needs your choice, it asks with the option it recommends first, labelled "(Recommended)", and
 each option's evidence in its description.
 

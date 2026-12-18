@@ -179,6 +179,7 @@ fn queued(a: &mut Alone) {
         text: "And then summarise the sweep.".into(),
         files: Vec::new(),
         about: None,
+        open: None,
     });
 }
 

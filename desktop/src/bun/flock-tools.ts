@@ -36,12 +36,15 @@ import type {
   Declaration,
   FLOCK_READS,
   NewsBatch,
+  RepositoryMismatch,
   Significance,
   TaskView,
 } from "../../../src/board-model";
 import { claimProject, helleMe, helleProjects, releaseClaim } from "../../../src/helle";
 import type { HelleCredentials, HelleProject } from "../../../src/helle";
 import { HELLE_TOKEN_STEPS } from "../../../src/helle-url";
+import { ProjectRef as ProjectRefSchema } from "../../../src/project";
+import type { ProjectRef } from "../../../src/project";
 import { isString } from "../../../src/schema";
 import type { JsonObject } from "../../../src/schema";
 import { scheduleLines } from "../../../src/schedule-model";
@@ -57,8 +60,11 @@ import {
   decodeLoose,
   describeTool,
   herdLines,
+  projectDescriptionExcerpt,
+  projectListingLine,
   refusedActions,
   searchesArtefacts,
+  suggestedProjectsSection,
   suggestionLines,
   TAKES,
 } from "../../../src/toolkit";
@@ -106,6 +112,8 @@ export const chatDoor = (door: Door) => ({
   upload: (asked: Parameters<Door["upload"]>[0]) => door.upload(asked),
   read: (asked: Parameters<Door["read"]>[0]) => door.read(asked),
   projectAbout: (asked: Parameters<Door["projectAbout"]>[0]) => door.projectAbout(asked),
+  workspaceRepository: (asked: Parameters<Door["workspaceRepository"]>[0]) =>
+    door.workspaceRepository(asked),
   projectDescriptionSources: (asked: Parameters<Door["projectDescriptionSources"]>[0]) =>
     door.projectDescriptionSources(asked),
   progress: (asked: Parameters<Door["progress"]>[0]) => door.progress(asked),
@@ -140,6 +148,7 @@ export interface FlockChat {
   readonly conversation: string;
   // WARNING: a Project's chat reaches all a Flock chat does; the Project only focuses it.
   readonly scope?: ChatScope;
+  readonly openProject?: () => ProjectRef | undefined;
   readonly projectName?: () => string | undefined;
   readonly said: () => string | undefined;
   readonly attachments: () => ReadonlyArray<Staged> | undefined;
@@ -313,6 +322,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_task_changes,
   CollieTools.tools.collie_guidance,
   CollieTools.tools.collie_project,
+  CollieTools.tools.collie_projects,
   CollieTools.tools.collie_change_diff,
   CollieTools.tools.collie_report,
   CollieTools.tools.collie_definitions,
@@ -932,19 +942,61 @@ const describedOn = (
   );
 };
 
+interface ResolvedOpen {
+  readonly machine: ChatMachine;
+  readonly project: ProjectView;
+  readonly ref: ProjectRef;
+}
+
+const resolveOpenProject = (flock: FlockChat, known: Boards) => {
+  if (flock.scope?.kind === "task") {
+    return null;
+  }
+  const ref: ProjectRef | undefined =
+    flock.scope !== undefined
+      ? { installation: flock.scope.installation, id: flock.scope.id }
+      : flock.openProject?.();
+  if (ref === undefined) {
+    return null;
+  }
+  const found = Arr.findFirst(
+    Arr.flatMap(known, ({ machine, board }) =>
+      board === null ? [] : Arr.map(board.projects ?? [], (project) => ({ machine, project })),
+    ),
+    ({ project }) =>
+      project.installation === ref.installation && project.id === ref.id && !project.archived,
+  );
+  return Option.match(found, {
+    onNone: () => null,
+    onSome: ({ machine, project }) => ({
+      machine,
+      project,
+      ref: { installation: project.installation, id: project.id },
+    }),
+  });
+};
+
+const openProjectNote = (open: ResolvedOpen | null) =>
+  open === null
+    ? "The human is outside any Project."
+    : `The human is in Project ${open.project.name} (\`${open.machine.name}:${open.project.id}\`)${
+        open.project.repository === undefined ? "" : `, repository ${open.project.repository}`
+      }.`;
+
 export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
   flock: FlockChat,
   told?: DescriptionTold,
 ) {
   const scope = flock.scope;
-  if (scope === undefined) {
-    return undefined;
-  }
   const known = yield* boards(flock);
+  const open = resolveOpenProject(flock, known);
+  if (scope === undefined) {
+    return openProjectNote(open);
+  }
   const here = Arr.filter(herdOf(known), (task) => inProject(scope, task));
   const owner = Arr.findFirst(known, ({ machine }) => machine.installation === scope.installation);
   const said = flock.said();
-  return projectContext({
+  return `${openProjectNote(open)}\n\n${projectContext({
     name: flock.projectName?.() ?? scope.id,
     id: scope.id,
     machine: Option.getOrUndefined(Option.map(owner, ({ machine }) => machine.name)),
@@ -957,7 +1009,7 @@ export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
         : { project: scope.id, about: said, limit: TURN_COMMITMENTS },
     ),
     described: yield* describedOn(flock, { project: scope.id }, told),
-  });
+  })}`;
 });
 
 export const projectContext = (project: {
@@ -972,13 +1024,18 @@ export const projectContext = (project: {
     project.machine === undefined ? "" : `, kept on ${project.machine}`
   }). A Project is the Tasks filed in it, across repositories and Machines; it has no folder. ` +
   `Unless the human names something else, they mean this Project's Tasks. Everything else in the Flock is still in reach. ` +
-  `A new Task for this Project is a create_task with project "${project.id}"${
-    project.machine === undefined ? "" : ` on ${project.machine}`
-  }, in any repository.\n\nIts Tasks now:\n${project.herd}\n\n` +
+  `Open new work for this Project with one start without task, omitting project for work in its repository and defaulting the workspace to its repository's checkout unless the human named another repository. ` +
+  `Use create_task only to queue a Task without a Run, naming its workspace when the work targets a repository. ` +
+  `Honour a Project or "without a project" the human names by setting project ("none" for without). ` +
+  `On a repository mismatch refusal, ask one AskUserQuestion offering the fitting unarchived Projects (matched by repository, Linear project, name or description, with the best marked "(Recommended)"), ` +
+  `Create project "<inferred name>" early with its inferred repository and Linear link (adopting a matching Suggested Project and saying how many Unsorted Tasks move in), and Without a project; ` +
+  `when no Project fits, recommend Create project for work tied to a concrete repository or initiative and Without a project for a quick one-off such as general at projects-root; ` +
+  `for several Tasks, ask one question with a choice per Task that does not fit while placing those that fit without asking. ` +
+  `When the human picks Create project, run project_create (with suggestion when adopting one) and the start in the same turn with project set to the new Project's <machine>:<id>; do not ask a second question.\n\nIts Tasks now:\n${project.herd}\n\n` +
   "You are this Project's Manager. Its handover is kept by the Project's host, whatever chat or harness reads it: " +
   "record each commitment you make with commitment_open, a reply or a recheck of its source with commitment_check, " +
   "and commitment_close one only once it is fulfilled or cancelled, never for its age. " +
-  "To delegate an outcome: create_task with this Project (the same words reuse its open Task), start an eligible Workflow with that task, " +
+  "To delegate an outcome: start an eligible Workflow without task (omitting project for work in this Project's repository, or use create_task only to queue without a Run), " +
   "then commitment_open with the task, the Run as its source and what you await. " +
   "Take in each follow-up its handover shows as new with commitment_check naming its post, once. " +
   "Answer a Task agent's consult with task_post on its Task, about the consult and the earlier decision it rests on, its Run as evidence, " +
@@ -1110,6 +1167,123 @@ const onEveryMachine = (
       sections.length === 0 ? "No Machines reachable." : Arr.join(sections, "\n\n"),
     ),
   );
+
+const projectSections = Effect.fnUntraced(function* (known: Boards, repository?: string) {
+  const target = repository === undefined ? undefined : Str.toLowerCase(repository);
+  const sections = yield* Effect.forEach(
+    known,
+    ({ machine, board, unread }) => {
+      if (board === null) {
+        return Effect.succeed(`## ${machine.name}\n\n${unread}`);
+      }
+      const active = Arr.filter(
+        board.projects ?? [],
+        (project) =>
+          !project.archived &&
+          (target === undefined ||
+            (project.repository !== undefined && Str.toLowerCase(project.repository) === target)),
+      );
+      if (active.length === 0) {
+        return Effect.succeed(
+          target === undefined ? `## ${machine.name}\n\n- (no unarchived Projects)` : null,
+        );
+      }
+      return Effect.forEach(
+        active,
+        (project) =>
+          (machine.door === undefined
+            ? Effect.succeed(null)
+            : answered(machine, machine.door.projectAbout({ project: project.id })).pipe(
+                Effect.map(
+                  Result.match({
+                    onSuccess: (about) => projectDescriptionExcerpt(about.description?.text),
+                    onFailure: () => null,
+                  }),
+                ),
+              )
+          ).pipe(Effect.map((excerpt) => projectListingLine(machine.name, project, excerpt))),
+        { concurrency: "unbounded" },
+      ).pipe(Effect.map((lines) => `## ${machine.name}\n\n${Arr.join(lines, "\n")}`));
+    },
+    { concurrency: "unbounded" },
+  );
+  const shown = Arr.filter(sections, isString);
+  const suggestions = Arr.flatMap(known, ({ machine, board }) =>
+    Arr.map(
+      Arr.filter(
+        board?.suggestions ?? [],
+        (suggestion) =>
+          target === undefined ||
+          (suggestion.repository !== undefined &&
+            Str.toLowerCase(suggestion.repository) === target),
+      ),
+      (suggestion) => ({ machine: machine.name, suggestion }),
+    ),
+  );
+  const suggested = suggestedProjectsSection(suggestions);
+  const parts = [
+    ...(shown.length > 0
+      ? shown
+      : target === undefined
+        ? []
+        : [`No unarchived Projects name repository ${repository}.`]),
+    ...(suggested === null ? [] : [suggested]),
+  ];
+  return Arr.join(parts, "\n\n");
+});
+
+const projects = Effect.fn("FlockTools.projects")(function* (flock: FlockChat) {
+  const known = yield* boards(flock);
+  if (known.length === 0) {
+    return "No Machines to read Projects from.";
+  }
+  return yield* projectSections(known);
+});
+
+const decodeJsonRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json));
+
+const workspaceOf = (action: JsonObject) => {
+  const direct = textAt(action, "workspace");
+  if (direct !== "") {
+    return direct;
+  }
+  const inputs = decodeJsonRecord(action.inputs);
+  return Option.isSome(inputs) ? textAt(inputs.value, "workspace") : "";
+};
+
+const targetRepository = Effect.fnUntraced(function* (machine: ChatMachine, action: JsonObject) {
+  const workspace = workspaceOf(action);
+  if (workspace === "" || workspace === "projects-root" || machine.door === undefined) {
+    return undefined;
+  }
+  const resolved = yield* answered(machine, machine.door.workspaceRepository({ workspace }));
+  return Result.isSuccess(resolved) ? (resolved.success ?? undefined) : undefined;
+});
+
+const outsideProjectRefusal = Effect.fnUntraced(function* (known: Boards, repository?: string) {
+  const listing = yield* projectSections(known, repository);
+  return (
+    `The human is outside any Project${repository === undefined ? "" : ` (target repository ${repository})`}, so nothing was created. ` +
+    "Ask the human with AskUserQuestion which Project this belongs to (or to create one, or without a project), " +
+    'then retry with project set to "<machine>:<id>" or "none".' +
+    (listing === "" ? "" : `\n\n${listing}`)
+  );
+});
+
+const mismatchRefusal = Effect.fnUntraced(function* (
+  open: ResolvedOpen,
+  mismatch: RepositoryMismatch,
+  known: Boards,
+) {
+  const listing = yield* projectSections(known, mismatch.target);
+  return (
+    `Open Project "${open.project.name}" (${open.machine.name}:${open.project.id}) is for ${mismatch.project}, ` +
+    `not ${mismatch.target}, so nothing was created. ` +
+    "Ask the human with AskUserQuestion whether to file it in a matching Project, create a Project, use the Open Project, or leave it without a project, " +
+    'then retry with project set to "<machine>:<id>" or "none".' +
+    (listing === "" ? "" : `\n\n${listing}`)
+  );
+});
 
 const schedules = Effect.fn("FlockTools.schedules")(function* (flock: FlockChat) {
   const sections = yield* Effect.forEach(
@@ -1651,6 +1825,119 @@ interface Localized {
   readonly action: JsonObject;
 }
 
+const decodeProjectRef = Schema.decodeUnknownOption(ProjectRefSchema);
+
+const resolveTaskProject = (action: JsonObject, known: Boards) => {
+  const raw = action.project;
+  if (raw === undefined) {
+    return Result.succeed(action);
+  }
+  if (raw === "none") {
+    const { project: _, ...rest } = action;
+    return Result.succeed(rest);
+  }
+  if (isString(raw)) {
+    const colon = Option.getOrElse(pipe(raw, Str.indexOf(":")), () => -1);
+    if (colon > 0) {
+      const machineName = pipe(raw, Str.slice(0, colon));
+      const id = pipe(raw, Str.slice(colon + 1));
+      const owner = Arr.findFirst(known, ({ machine }) => machine.name === machineName);
+      if (Option.isNone(owner)) {
+        return Result.fail(
+          `No Machine "${machineName}". Nothing was done; the Machines are ${Arr.join(
+            Arr.map(known, ({ machine }) => machine.name),
+            ", ",
+          )}.`,
+        );
+      }
+      const { board, unread } = owner.value;
+      if (board === null) {
+        return Result.fail(
+          `${machineName}'s Projects could not be read (${unread}). Nothing was done.`,
+        );
+      }
+      const found = Arr.findFirst(board.projects ?? [], (project) => project.id === id);
+      if (Option.isNone(found)) {
+        return Result.fail(
+          `No Project "${id}" on ${machineName}. Nothing was done; collie_projects lists them as <machine>:<id>.`,
+        );
+      }
+      if (found.value.archived) {
+        return Result.fail(`Project "${machineName}:${id}" is archived. Nothing was done.`);
+      }
+      return Result.succeed({
+        ...action,
+        project: { installation: found.value.installation, id: found.value.id },
+      });
+    }
+    const matches = Arr.flatMap(known, ({ machine, board }) =>
+      board === null
+        ? []
+        : Arr.map(
+            Arr.filter(board.projects ?? [], (project) => project.id === raw),
+            (project) => ({ machine, project }),
+          ),
+    );
+    const unread = Arr.filter(known, ({ board }) => board === null);
+    if (matches.length === 1 && unread.length > 0) {
+      const [only] = matches;
+      return Result.fail(
+        `Project "${raw}" is on ${only!.machine.name}, and ${Arr.join(
+          Arr.map(unread, ({ machine }) => machine.name),
+          ", ",
+        )} could not be checked for one too. Nothing was done; name it as ${only!.machine.name}:${raw}.`,
+      );
+    }
+    if (matches.length === 0) {
+      return Result.fail(
+        `No Project "${raw}" on any Machine. Nothing was done; collie_projects lists them as <machine>:<id>.`,
+      );
+    }
+    if (matches.length > 1) {
+      return Result.fail(
+        `Project "${raw}" is on more than one Machine: ${Arr.join(
+          Arr.map(matches, ({ machine }) => `${machine.name}:${raw}`),
+          ", ",
+        )}. Nothing was done; name the one meant.`,
+      );
+    }
+    const [only] = matches;
+    if (only!.project.archived) {
+      return Result.fail(`Project "${only!.machine.name}:${raw}" is archived. Nothing was done.`);
+    }
+    return Result.succeed({
+      ...action,
+      project: { installation: only!.project.installation, id: only!.project.id },
+    });
+  }
+  const ref = decodeProjectRef(raw);
+  if (Option.isNone(ref)) {
+    return Result.fail(
+      `Invalid project value. Nothing was done; collie_projects lists them as <machine>:<id>.`,
+    );
+  }
+  const found = Arr.findFirst(
+    Arr.flatMap(known, ({ machine, board }) =>
+      board === null ? [] : Arr.map(board.projects ?? [], (project) => ({ machine, project })),
+    ),
+    ({ project }) => project.installation === ref.value.installation && project.id === ref.value.id,
+  );
+  if (Option.isNone(found)) {
+    return Result.fail(
+      `No Project "${ref.value.installation}:${ref.value.id}" on any Machine. Nothing was done; collie_projects lists them as <machine>:<id>.`,
+    );
+  }
+  if (found.value.project.archived) {
+    return Result.fail(
+      `Project "${found.value.machine.name}:${ref.value.id}" is archived. Nothing was done.`,
+    );
+  }
+  return Result.succeed({
+    ...action,
+    project: { installation: found.value.project.installation, id: found.value.project.id },
+  });
+};
+
 const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards, flock: FlockChat) {
   const kind = textAt(action, "kind");
   if (
@@ -1745,8 +2032,58 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     }
     return Result.succeed({ machine, action: local });
   }
+  if (kind === "create_task") {
+    const named = machineField(action, known);
+    if (Result.isFailure(named)) {
+      return Result.fail(named.failure);
+    }
+    const { machine: _, ...withoutMachine } = action;
+    let target: ChatMachine | null = named.success;
+    let local: JsonObject = withoutMachine;
+    if (isString(action.workspace)) {
+      if (target === null || action.workspace.includes(":")) {
+        const placed = place(
+          action.workspace,
+          owning(known, () => new Set()),
+          "workspace",
+        );
+        if (Result.isFailure(placed)) {
+          return Result.fail(placed.failure);
+        }
+        if (target !== null && target !== placed.success.machine) {
+          return Result.fail("create_task names different Machines. Nothing was done.");
+        }
+        target = placed.success.machine;
+        local = { ...withoutMachine, workspace: placed.success.id };
+      }
+    } else if (target === null) {
+      const reachable = Arr.filter(known, ({ board }) => board !== null);
+      if (reachable.length === 1) {
+        target = reachable[0]!.machine;
+      } else if (reachable.length > 1) {
+        return Result.fail(
+          `Name the Machine this is for in "machine" or as <machine>:<workspace>; reachable Machines: ${Arr.join(
+            Arr.map(reachable, ({ machine }) => machine.name),
+            ", ",
+          )}. Nothing was done.`,
+        );
+      } else if (known.length > 1) {
+        return Result.fail("No Machine is reachable. Nothing was done.");
+      }
+    }
+    return Result.map(resolveTaskProject(local, known), (resolved) => ({
+      machine: target,
+      action: resolved,
+    }));
+  }
   const about = machineRef(action);
   if (about === null) {
+    if (kind === "start") {
+      return Result.map(resolveTaskProject(action, known), (resolved) => ({
+        machine: null,
+        action: resolved,
+      }));
+    }
     return Result.succeed({ machine: null, action });
   }
   if (["artefact_register", "artefact_seen", "artefact_unseen"].includes(kind)) {
@@ -1765,13 +2102,18 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
             owning(known, () => new Set()),
             "workspace",
           );
-  return Result.map(where, ({ machine, id }) => ({
-    machine,
-    action:
+  return Result.flatMap(where, ({ machine, id }) => {
+    const localized: JsonObject =
       kind === "disposition" && isString(action.ref)
         ? { ...action, [about.field]: id, ref: refOn(action.ref, machine.name) }
-        : { ...action, [about.field]: id },
-  }));
+        : { ...action, [about.field]: id };
+    return kind === "start"
+      ? Result.map(resolveTaskProject(localized, known), (resolved) => ({
+          machine,
+          action: resolved,
+        }))
+      : Result.succeed({ machine, action: localized });
+  });
 });
 
 const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: JsonObject) {
@@ -1812,16 +2154,33 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
       said.push(`${kind}: failed — name the Machine it is for, as <machine>:<workspace>`);
       break;
     }
+    const guarded =
+      flock.scope?.kind !== "task" &&
+      (kind === "create_task" || (kind === "start" && action.task === undefined)) &&
+      action.project === undefined;
+    let autoPlaced: ResolvedOpen | null = null;
+    let sentAction = local;
+    if (guarded) {
+      const open = resolveOpenProject(flock, known);
+      if (open === null) {
+        const repository = yield* targetRepository(machine, local);
+        said.push(`${kind}: failed — ${yield* outsideProjectRefusal(known, repository)}`);
+        break;
+      }
+      autoPlaced = open;
+      sentAction = { ...local, project: open.ref, fit: true };
+    }
     const step = `${request}-${index}`;
+    let mismatch: RepositoryMismatch | undefined;
     const done = yield* sentOn(
       flock,
       machine,
       step,
       kind,
-      textAt(local, "run") || textAt(local, "proposal"),
-      local,
+      textAt(sentAction, "run") || textAt(sentAction, "proposal"),
+      sentAction,
       (reached) =>
-        withFiles(flock, reached, local).pipe(
+        withFiles(flock, reached, sentAction).pipe(
           Effect.flatMap((sent) =>
             doOne(reached, kind, sent, step, {
               ...(decoded.success.why !== undefined && { why: decoded.success.why }),
@@ -1832,10 +2191,14 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
           ),
           Effect.filterOrFail(
             (done) => done.state !== "failed",
-            (done) =>
-              "outline" in done && isString(done.outline)
+            (done) => {
+              if ("mismatch" in done && done.mismatch !== undefined) {
+                mismatch = done.mismatch;
+              }
+              return "outline" in done && isString(done.outline)
                 ? new Outlined({ reason: done.note, logged: done.outline })
-                : new HostRefused({ reason: done.note }),
+                : new HostRefused({ reason: done.note });
+            },
           ),
         ),
     ).pipe(
@@ -1847,7 +2210,18 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
         ),
       ),
     );
-    said.push(`${kind}: ${done.state}${done.note ? ` — ${done.note}` : ""}`);
+    if (autoPlaced !== null && done.state === "failed" && mismatch !== undefined) {
+      said.push(`${kind}: failed — ${yield* mismatchRefusal(autoPlaced, mismatch, known)}`);
+    } else if (
+      autoPlaced !== null &&
+      done.state === "applied" &&
+      !("joinedTask" in done && done.joinedTask === true)
+    ) {
+      const placed = `filed in Project ${autoPlaced.project.name} (${autoPlaced.machine.name}:${autoPlaced.project.id})`;
+      said.push(`${kind}: ${done.state} — ${done.note ? `${done.note}; ${placed}` : placed}`);
+    } else {
+      said.push(`${kind}: ${done.state}${done.note ? ` — ${done.note}` : ""}`);
+    }
     if (kind === "commitment_close" && done.state === "applied") {
       said.push(
         ...(yield* outcomeOnTask(
@@ -2409,6 +2783,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
               ),
         ),
       collie_workspaces: () => answer(workspaces(flock)),
+      collie_projects: () => answer(projects(flock)),
       collie_schedules: () => answer(schedules(flock)),
       collie_receipts: (input) => answer(receipts(flock, input)),
       collie_handover: (input) => answer(onProjectOwner(flock, "collie_handover", input)),

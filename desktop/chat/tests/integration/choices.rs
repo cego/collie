@@ -8,7 +8,7 @@ use collie_desktop_chat::choices::{
     stop_draft, typed_entry,
 };
 use collie_desktop_protocol::generated::{
-    About, ChatChoicesSuccess, From as Resolved, Harnesse, Offered, SetSettingsPayload,
+    About, ChatChoicesSuccess, From as Resolved, Harnesse, Offered, ProjectId, SetSettingsPayload,
     SettingsSuccess,
 };
 use serde::de::DeserializeOwned;
@@ -359,24 +359,28 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
             text: "First question".into(),
             files: vec![],
             about: None,
+            open: None,
         },
         Queued {
             id: 2,
             text: "Second\nquestion".into(),
             files: vec![first.clone()],
             about: Some(about.clone()),
+            open: None,
         },
         Queued {
             id: 3,
             text: String::new(),
             files: vec![second.clone(), first.clone()],
             about: Some(later.clone()),
+            open: None,
         },
     ];
     let draft = Draft {
         text: "Still typing…".into(),
         files: vec![first.clone(), held.clone()],
         about: None,
+        open: None,
     };
     assert_eq!(
         stop_draft(&queue, draft.clone()),
@@ -384,6 +388,7 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
             text: "First question\n\nSecond\nquestion\n\nStill typing…".into(),
             files: vec![first, second, held],
             about: Some(about),
+            open: None,
         }
     );
     assert_eq!(
@@ -406,6 +411,7 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
                 text: "Only question".into(),
                 files: vec![],
                 about: None,
+                open: None,
             }],
             Draft::default()
         ),
@@ -413,8 +419,24 @@ fn stop_returns_queued_words_in_order_before_the_draft_all_files_once_and_the_ea
             text: "Only question".into(),
             files: vec![],
             about: None,
+            open: None,
         }
     );
+}
+
+#[test]
+fn stop_keeps_the_drafts_open_project_not_a_queued_messages() {
+    let queued = Queued {
+        id: 1,
+        text: "Queued".into(),
+        files: vec![],
+        about: None,
+        open: Some(ProjectId {
+            installation: "i-vm".into(),
+            id: "pay".into(),
+        }),
+    };
+    assert_eq!(stop_draft(&[queued], Draft::default()).open, None);
 }
 
 #[test]

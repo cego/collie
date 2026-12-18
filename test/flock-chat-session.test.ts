@@ -195,6 +195,7 @@ test("Collie's tools allowed in the Flock chat include collie_write and collie_e
     "mcp__collie__collie_edit",
     "mcp__collie__collie_read",
     "mcp__collie__collie_do",
+    "mcp__collie__collie_projects",
     "mcp__collie__collie_ask_managers",
   ]) {
     expect(flock).toContain(name);

@@ -599,16 +599,39 @@ Queue a Task before any Run exists with `task create`, then start into it by id:
 
 ```sh
 collie --json task create --instruction "Make the refunds page say when a duplicate arrives"
+collie --json task create --instruction "Reconcile payouts" --project <installation>:<project-id> --workspace /src/payments --fit
 collie --json run start implement --task task-1a2b3c4d --input goal="Make the refunds page say when a duplicate arrives"
+collie --json run start plan --project <installation>:<project-id> --fit --input goal="Audit settlement batch" --input then=
 ```
 
 A queued Task keeps the instruction as it was written, shows on the board under
-**Queued** with no Run to open, and has no checkout of its own: the start that gives it its
-first Run selects the Workflow and the checkout, and the Task takes that placement then.
+**Queued** with no Run to open, and has no checkout of its own unless `--workspace` names
+one: the start that gives it its first Run selects the Workflow and the checkout, and the
+Task takes that placement then. `--workspace` on `task create` takes the same forms as
+`run start` (a checkout path, a checkout name, a repository name, or `projects-root`) and
+queues the Task with that checkout.
+
+`--project` on `task create` and `run start` files a new Task into a Project kept on any
+Machine. A bare `<project-id>` names a Project on the target Machine; `<installation>:<project-id>`
+names a Project owned by another Machine. Missing or archived Projects are refused and
+nothing is created; an unreachable peer Project is refused without settling the request, so
+retrying with the same `--request-id` once the peer is back files the Task. On `run start`,
+`--project` applies only when opening a new Task: naming both `--task` and `--project` is
+refused, and a start whose placement joins an existing Task leaves that Task's Project
+unchanged and notes it.
+
+`--fit` on `task create` and `run start` only counts with `--project`. With `--fit`, the
+Task is filed only when the Project names no repository, the target has no repository
+(`projects-root`, or `task create` without `--workspace`), or the target checkout's
+repository matches the Project's repository by forge identity; otherwise the command is
+refused with both repositories named and nothing is created. Without `--fit`, a named
+Project always takes the Task.
+
 One `--request-id` is one Task, and the same start request is one Run, whichever retries it.
 A create answered once answers the same Task after its Project is archived, and the same
 request naming another Project is refused, so neither a retry nor a reuse files a second
-Task.
+Task. Reusing an open Task with the same instruction in `task create` keys on the Project's
+qualified `(installation, id)` ref.
 
 `--onto <branch>` on `run start` or `task create` names the branch the work merges into,
 in place of the default branch, for a Workflow that takes one (`plan` and `implement`).

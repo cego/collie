@@ -398,12 +398,15 @@ import {
   declineEscalation,
   followUpField,
   startIn,
+  projectTarget,
+  repositoryFit,
+  workspaceRepository,
   taskChatWhere,
   handOverReady,
   planningSource,
   sourceMarkOf,
 } from "./run-actions";
-import { projectRepositories, projectsRoot } from "./projects";
+import { PROJECTS_ROOT_OPTION, projectRepositories, projectsRoot } from "./projects";
 import { readSharedBranches } from "./shared-branches";
 import { CREATE_SUGGESTED, projectSuggestions } from "./suggestions";
 import { projectBacklog, suggestFinished } from "./backlog";
@@ -431,6 +434,7 @@ import {
   releasePolicyOf,
   PROJECTS,
 } from "./project";
+import type { ProjectRef } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
 import { isString } from "./schema";
 import { epochMs, nowIso } from "./time";
@@ -4370,6 +4374,8 @@ export const frontDoorHandlers = (
             root,
             options,
             task,
+            taskProject,
+            fit,
             parent,
             verify,
             attachments,
@@ -4389,86 +4395,101 @@ export const frontDoorHandlers = (
                 asked,
                 result: Started,
               },
-              startCheckout(
-                env,
-                project,
-                options,
-                whoOf(client).from?.machine !== undefined &&
-                  whoOf(client).from?.machine?.installation !== installation,
-                root,
-              ).pipe(
-                Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
-                Effect.flatMap((placed) =>
-                  "error" in placed
-                    ? Effect.fail(
-                        new HostRefused({
-                          reason: `${REFUSED_INPUT}: ${placed.error}`,
-                        }),
-                      )
-                    : Effect.all([
-                        registry.resolve({ project: placed.project, id }),
-                        Effect.succeed(task),
-                      ]).pipe(
-                        Effect.flatMap(([generation, task]) =>
-                          registry.start({
-                            generation,
-                            by: actorName({ ...whoOf(client), requestId: request }),
-                            caller: canonical({
-                              origin: whoOf(client).origin,
-                              from: whoOf(client).from,
-                            }),
-                            started: startedOf(
-                              whoOf(client).origin,
-                              whoOf(client).said,
-                              input,
-                              text,
-                            ),
-                            requestedBy:
-                              whoOf(client).origin === "agent"
-                                ? Option.getOrUndefined(
-                                    Schema.decodeUnknownOption(RequestedBy)(whoOf(client).from),
-                                  )
-                                : undefined,
-                            project: placed.project,
-                            request,
-                            input,
-                            text,
-                            inferred,
-                            root: placed.root ?? root,
-                            options: placed.options,
-                            branchBase: placed.branchBase,
-                            task,
-                            taskLabel,
-                            parent,
-                            intent,
-                            verify,
-                            attachments,
-                          }),
-                        ),
-                        Effect.tap((started) =>
-                          Effect.gen(function* () {
-                            const view = yield* registry.view(started.runId);
-                            if (
-                              view?.requestedBy === undefined ||
-                              view.requestedBy.machine.installation === installation
-                            ) {
-                              return;
-                            }
-                            const { notifyRunLink } = yield* Effect.promise(
-                              () => import("./run-link-delivery"),
-                            );
-                            yield* notifyRunLink(
-                              { ...env, hostStamp: stamp },
-                              installation,
-                              view,
-                              "admitted",
-                            );
-                          }).pipe(Effect.ignore({ log: "Unhandled" }), Effect.forkIn(controls)),
-                        ),
-                        Effect.map(saying(scrubbed.removed)),
-                      ),
-                ),
-              ),
+              Effect.gen(function* () {
+                if (task !== undefined && taskProject !== undefined) {
+                  return yield* new HostRefused({
+                    reason: `${REFUSED_INPUT}: start cannot name both task and project`,
+                  });
+                }
+                const placed = yield* startCheckout(
+                  env,
+                  project,
+                  options,
+                  whoOf(client).from?.machine !== undefined &&
+                    whoOf(client).from?.machine?.installation !== installation,
+                  root,
+                ).pipe(Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })));
+                if ("error" in placed) {
+                  return yield* new HostRefused({
+                    reason: `${REFUSED_INPUT}: ${placed.error}`,
+                  });
+                }
+                let filedProject: ProjectRef | undefined;
+                if (taskProject !== undefined) {
+                  const target = yield* projectTarget(
+                    { ...env, hostStamp: stamp },
+                    taskProject,
+                  ).pipe(Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })));
+                  if (target.status !== "ok") {
+                    return yield* new HostRefused({
+                      reason: `${REFUSED_INPUT}: ${target.reason}`,
+                    });
+                  }
+                  if (fit === true) {
+                    const check = yield* repositoryFit(
+                      { ...env, hostStamp: stamp },
+                      target.project,
+                      options?.workspace === PROJECTS_ROOT_OPTION ? null : placed.project,
+                    ).pipe(Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })));
+                    if (!check.ok) {
+                      return yield* new HostRefused({
+                        reason: `${REFUSED_INPUT}: ${check.reason}`,
+                      });
+                    }
+                  }
+                  filedProject = target.ref;
+                }
+                const generation = yield* registry.resolve({ project: placed.project, id });
+                const started = yield* registry.start({
+                  generation,
+                  by: actorName({ ...whoOf(client), requestId: request }),
+                  caller: canonical({
+                    origin: whoOf(client).origin,
+                    from: whoOf(client).from,
+                  }),
+                  started: startedOf(whoOf(client).origin, whoOf(client).said, input, text),
+                  requestedBy:
+                    whoOf(client).origin === "agent"
+                      ? Option.getOrUndefined(
+                          Schema.decodeUnknownOption(RequestedBy)(whoOf(client).from),
+                        )
+                      : undefined,
+                  project: placed.project,
+                  request,
+                  input,
+                  text,
+                  inferred,
+                  root: placed.root ?? root,
+                  options: placed.options,
+                  branchBase: placed.branchBase,
+                  task,
+                  taskLabel,
+                  taskProject: filedProject,
+                  parent,
+                  intent,
+                  verify,
+                  attachments,
+                });
+                yield* Effect.gen(function* () {
+                  const view = yield* registry.view(started.runId);
+                  if (
+                    view?.requestedBy === undefined ||
+                    view.requestedBy.machine.installation === installation
+                  ) {
+                    return;
+                  }
+                  const { notifyRunLink } = yield* Effect.promise(
+                    () => import("./run-link-delivery"),
+                  );
+                  yield* notifyRunLink(
+                    { ...env, hostStamp: stamp },
+                    installation,
+                    view,
+                    "admitted",
+                  );
+                }).pipe(Effect.ignore({ log: "Unhandled" }), Effect.forkIn(controls));
+                return saying(scrubbed.removed)(started);
+              }),
             ),
           );
         },
@@ -4691,6 +4712,11 @@ export const frontDoorHandlers = (
             Effect.mapError((cause) =>
               Schema.is(HostRefused)(cause) ? cause : new HostRefused({ reason: reason(cause) }),
             ),
+            Effect.provideContext(bun),
+          ),
+        workspaceRepository: ({ workspace }) =>
+          workspaceRepository(env, workspace).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
         taskContext: ({ task, revision, before, limit, compare }) =>

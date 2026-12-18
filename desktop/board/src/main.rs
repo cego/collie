@@ -204,6 +204,7 @@ fn chat_window(app: &mut rune::App<App>, handle: &AppHandle<App>, client: &Clien
     let front = alone.clone();
     let follows = alone.clone();
     let counts = alone.clone();
+    let projects = alone.clone();
     handle.update(move |board, _| {
         board.chat.follow = Some(Box::new(move |scope, name| {
             follows.update(move |a, _| collie_desktop_chat::chat::scope_to(a, scope, name))
@@ -211,6 +212,9 @@ fn chat_window(app: &mut rune::App<App>, handle: &AppHandle<App>, client: &Clien
         board.nav.chat_window = Some(Box::new(move || front.open()));
         board.chat.tell_background = Some(Box::new(move |counted| {
             counts.update(move |a, _| a.chat.background = counted)
+        }));
+        board.chat.tell_open_project = Some(Box::new(move |open| {
+            projects.update(move |a, _| a.chat.open_project = open)
         }));
         board.chat.pop = Some(Box::new(move |out| {
             if out {

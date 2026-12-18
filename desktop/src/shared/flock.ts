@@ -956,6 +956,7 @@ export const DesktopRpcs = RpcGroup.make(
       attachments: Schema.optionalKey(Schema.Array(Schema.String)),
       // WARNING: captured as the message is sent; absent is the Flock's chat.
       scope: Schema.optionalKey(ChatScope),
+      open: Schema.optionalKey(ProjectRef),
     },
     success: AguiEvent,
     stream: true,

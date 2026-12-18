@@ -228,6 +228,7 @@ import {
   namedOption,
   ProposalRefused,
   RecordedSolution,
+  RepositoryMismatch,
   RequestConflict,
   stillOwes,
   TaskChatOpened,
@@ -734,6 +735,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   registerExecutor("start", (action, by, env) =>
     Effect.gen(function* () {
+      if (action.task !== undefined && action.project !== undefined) {
+        return failed("start cannot name both task and project");
+      }
       const asked = action.task === undefined ? null : yield* readTask(action.task);
       if (action.task !== undefined && asked === null) {
         return failed(`no Task "${action.task}"`);
@@ -751,6 +755,24 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         where === null ? null : yield* collieOwnRefusal(env, where.found.label, where.found.cwd);
       if (own !== null) {
         return failed(own);
+      }
+      let taskProject: ProjectRef | undefined;
+      if (action.project !== undefined) {
+        const target = yield* projectTarget(env, action.project);
+        if (target.status !== "ok") {
+          return failed(target.reason);
+        }
+        if (action.fit === true) {
+          const check = yield* repositoryFit(
+            env,
+            target.project,
+            atRoot ? null : (where?.found.cwd ?? env.cwd),
+          );
+          if (!check.ok) {
+            return { state: "failed" as const, note: check.reason, mismatch: check.mismatch };
+          }
+        }
+        taskProject = target.ref;
       }
       const rooted = where === null ? env : { ...env, cwd: where.found.cwd };
       const fields = Rec.toEntries(action.inputs);
@@ -794,24 +816,29 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         input,
         options: launch,
         task: asked === null ? { mode: "new" } : { mode: "continue", task: asked },
+        taskProject,
         title: action.title,
         verify: action.verify,
         attachments: action.attachments,
       });
-      return started.ok
-        ? {
-            state: "applied" as const,
-            run: started.runId,
-            ...((started.followed !== undefined || !started.fresh) && { unchanged: true as const }),
-            note: withNotice(
-              started.followed === undefined
-                ? `started ${started.runId}`
-                : `${started.runId} already follows ${started.followed}`,
-              started.redacted,
-              "; ",
-            ),
-          }
-        : failed(started.error.message);
+      if (!started.ok) {
+        return failed(started.error.message);
+      }
+      const baseNote =
+        started.followed === undefined
+          ? `started ${started.runId}`
+          : `${started.runId} already follows ${started.followed}`;
+      const note =
+        started.joinedTask === true
+          ? `${baseNote}; joined existing Task and kept its Project`
+          : baseNote;
+      return {
+        state: "applied" as const,
+        run: started.runId,
+        ...(started.joinedTask === true && { joinedTask: true }),
+        ...((started.followed !== undefined || !started.fresh) && { unchanged: true as const }),
+        note: withNotice(note, started.redacted, "; "),
+      };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(String(cause))))),
   );
   registerExecutor("create_task", (action, by, env) =>
@@ -820,12 +847,39 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (instruction === "") {
         return failed("create_task needs an instruction");
       }
-      const installation = yield* hostInstallation(env.stateDir);
+      let cwd = env.cwd;
+      let targetCwd: string | null = null;
+      if (action.workspace !== undefined) {
+        if (Str.trim(action.workspace) === "") {
+          return failed("the workspace is blank: name a checkout, or projects-root");
+        }
+        const resolved = yield* startIn(env, action.workspace);
+        if ("error" in resolved) {
+          return failed(resolved.error);
+        }
+        const { atRoot, where } = resolved;
+        if (where !== null && "error" in where) {
+          return failed(where.error);
+        }
+        if (where !== null) {
+          const own = yield* collieOwnRefusal(env, where.found.label, where.found.cwd);
+          if (own !== null) {
+            return failed(own);
+          }
+          cwd = where.found.cwd;
+          targetCwd = where.found.cwd;
+        } else if (atRoot) {
+          cwd = (yield* projectsRoot(env)).path;
+          targetCwd = null;
+        }
+      }
       const asked = {
         instruction,
         label: action.label ?? null,
-        cwd: env.cwd,
+        cwd,
+        workspace: action.workspace ?? null,
         project: action.project ?? null,
+        fit: action.fit === true,
         onto: action.onto ?? null,
       };
       const made = yield* once(
@@ -840,37 +894,44 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               task: Schema.String,
               reused: Schema.optionalKey(Schema.Boolean),
             }),
-            Schema.Struct({ refused: Schema.String }),
+            Schema.Struct({
+              refused: Schema.String,
+              mismatch: Schema.optionalKey(RepositoryMismatch),
+            }),
           ]),
           // WARNING: a refusal is no answer, so the same request is asked again once the Project is back.
           settles: (made) => !("refused" in made),
         },
         Effect.gen(function* () {
           // WARNING: a Project is read only where a Task is new, so a request answered once answers the same after an archive.
-          const project = action.project === undefined ? null : yield* readProject(action.project);
-          if (action.project !== undefined && (project === null || isArchived(project))) {
-            return {
-              refused: `no Project ${action.project} here, or it is archived`,
-            };
-          }
-          if (project === null) {
+          if (action.project === undefined) {
             const task = yield* newQueuedTask({
               instruction,
               label: action.label,
-              cwd: env.cwd,
+              cwd,
               onto: Str.trim(action.onto ?? "") || undefined,
             });
             return { task: (yield* writeTask(task)).id };
           }
+          const target = yield* projectTarget(env, action.project);
+          if (target.status !== "ok") {
+            return { refused: target.reason };
+          }
+          if (action.fit === true) {
+            const check = yield* repositoryFit(env, target.project, targetCwd);
+            if (!check.ok) {
+              return { refused: check.reason, mismatch: check.mismatch };
+            }
+          }
           // WARNING: the same outcome asked again in its Project is the Task already there, so a retried delegation opens no second one.
           return yield* withProjectLock(
-            project.id,
+            `${target.ref.installation}:${target.ref.id}`,
             Effect.gen(function* () {
               const same = Arr.findFirst(
                 yield* listTasks,
                 (one) =>
                   one.archived_at === undefined &&
-                  one.project?.id === project.id &&
+                  sameProject(one.project ?? null, target.ref) &&
                   one.instruction === instruction &&
                   (one.onto ?? "") === Str.trim(action.onto ?? ""),
               );
@@ -880,12 +941,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               const task = yield* newQueuedTask({
                 instruction,
                 label: action.label,
-                cwd: env.cwd,
+                cwd,
                 onto: Str.trim(action.onto ?? "") || undefined,
               });
               const written = yield* writeTask({
                 ...task,
-                project: { installation: installation ?? "", id: project.id },
+                project: target.ref,
               });
               return { task: written.id };
             }),
@@ -893,7 +954,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         }),
       );
       if ("refused" in made) {
-        return failed(made.refused);
+        return made.mismatch === undefined
+          ? failed(made.refused)
+          : { state: "failed" as const, note: made.refused, mismatch: made.mismatch };
       }
       return {
         state: "applied" as const,
@@ -4520,7 +4583,7 @@ const staleUndo = Effect.fn("runActions.staleUndo")(function* (
 // WARNING: a destination belongs to the Machine that made it, so its existence is asked there.
 const projectAt = (env: PluginEnv, ref: ProjectRef) =>
   Effect.gen(function* () {
-    const here = yield* hostInstallation(env.stateDir);
+    const here = (yield* hostInstallation(env.stateDir)) ?? "";
     if (ref.installation === here) {
       const project = yield* readProject(ref.id);
       return project === null ? null : { installation: here, project };
@@ -4547,6 +4610,82 @@ const projectAt = (env: PluginEnv, ref: ProjectRef) =>
         Effect.orElseSucceed(() => "unavailable" as const),
       ),
     );
+  });
+
+export const projectTarget = (env: PluginEnv, given: string | ProjectRef) =>
+  Effect.gen(function* () {
+    const ref: ProjectRef = isString(given)
+      ? { installation: (yield* hostInstallation(env.stateDir)) ?? "", id: given }
+      : given;
+    const found = yield* projectAt(env, ref);
+    if (found === "unavailable") {
+      return {
+        status: "unavailable" as const,
+        ref,
+        reason: `pending: Project ${ref.id} on ${ref.installation} could not be reached`,
+      };
+    }
+    if (found === null) {
+      return {
+        status: "missing" as const,
+        ref,
+        reason: `no Project ${ref.id} ${isString(given) ? "here" : `on ${ref.installation}`}`,
+      };
+    }
+    if (isArchived(found.project)) {
+      return {
+        status: "archived" as const,
+        ref,
+        reason: `Project ${found.project.id} is archived`,
+      };
+    }
+    return {
+      status: "ok" as const,
+      ref: { installation: found.installation, id: found.project.id },
+      project: found.project,
+    };
+  });
+
+export const workspaceRepository = Effect.fn("RunActions.workspaceRepository")(function* (
+  env: PluginEnv,
+  workspace: string,
+) {
+  if (Str.trim(workspace) === "") {
+    return null;
+  }
+  const resolved = yield* startIn(env, workspace);
+  if ("error" in resolved || resolved.atRoot) {
+    return null;
+  }
+  if (resolved.where !== null && "error" in resolved.where) {
+    return null;
+  }
+  const targetCwd = resolved.where?.found.cwd ?? env.cwd;
+  const identity = yield* forgeIdentity(env, targetCwd);
+  return "error" in identity ? null : identity.repository;
+});
+
+export const repositoryFit = (
+  env: PluginEnv,
+  project: Pick<ProjectRecord, "id" | "name" | "repository">,
+  targetCwd: string | null,
+) =>
+  Effect.gen(function* () {
+    if (project.repository === undefined || targetCwd === null) {
+      return { ok: true as const };
+    }
+    const identity = yield* forgeIdentity(env, targetCwd);
+    if ("error" in identity) {
+      return { ok: true as const };
+    }
+    if (Str.toLowerCase(identity.repository) === Str.toLowerCase(project.repository)) {
+      return { ok: true as const };
+    }
+    return {
+      ok: false as const,
+      mismatch: { target: identity.repository, project: project.repository },
+      reason: `Project ${project.name} (${project.id}) is for ${project.repository}, not ${identity.repository}; nothing was created`,
+    };
   });
 const fileBack = Effect.fn("runActions.fileBack")(function* (
   env: PluginEnv,
@@ -4956,8 +5095,13 @@ const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
   action: Action,
   manager: ProjectRef,
 ) {
-  if ("project" in action && isString(action.project) && action.project !== manager.id) {
-    return `Project ${action.project} is not this Manager's Project (${manager.id}), so its Manager cannot act on it on its own. Nothing was done.`;
+  if ("project" in action && action.project !== undefined) {
+    if (isString(action.project) && action.project !== manager.id) {
+      return `Project ${action.project} is not this Manager's Project (${manager.id}), so its Manager cannot act on it on its own. Nothing was done.`;
+    }
+    if (!isString(action.project) && !sameProject(action.project, manager)) {
+      return `Project ${action.project.id} is not this Manager's Project (${manager.id}), so its Manager cannot act on it on its own. Nothing was done.`;
+    }
   }
   if (action.kind === "task_file") {
     const crossDestination = Arr.findFirst(

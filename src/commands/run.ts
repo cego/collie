@@ -222,6 +222,16 @@ const absolute = (env: PluginEnv, files: ReadonlyArray<string>) =>
     files.length === 0 ? undefined : Arr.map(files, (file) => path.resolve(env.cwd, file)),
   );
 
+export const parseProjectInput = (written: string) => {
+  const at = Str.indexOf(":")(written);
+  return Option.isSome(at) && at.value > 0
+    ? {
+        installation: Str.slice(0, at.value)(written),
+        id: Str.slice(at.value + 1)(written),
+      }
+    : written;
+};
+
 const runStart = Command.make(
   "start",
   {
@@ -267,6 +277,18 @@ const runStart = Command.make(
     task: Flag.String("task").pipe(
       Flag.withDescription("Continue this Task instead of starting a new one, by its id"),
       Flag.optional,
+    ),
+    project: Flag.String("project").pipe(
+      Flag.withDescription(
+        "The Project to file a new Task in: its id on this Machine, or `<installation>:<id>` for a Project another Machine owns",
+      ),
+      Flag.optional,
+    ),
+    fit: Flag.Boolean("fit").pipe(
+      Flag.withDescription(
+        "File into --project only when the target repository matches it; refuse otherwise",
+      ),
+      Flag.withDefault(false),
     ),
     onto: Flag.String("onto").pipe(
       Flag.withDescription(
@@ -317,6 +339,8 @@ const runStart = Command.make(
     constraint,
     severity,
     task: taskId,
+    project: taskProject,
+    fit,
     onto,
     mr,
     verify,
@@ -360,6 +384,10 @@ const runStart = Command.make(
           if (!given.ok) {
             return withId(err("invalid_input", given.error));
           }
+          if (Option.isSome(taskId) && Option.isSome(taskProject)) {
+            return withId(err("invalid_input", "start cannot name both --task and --project"));
+          }
+          const askedProject = Option.map(taskProject, parseProjectInput);
           const askedDomain = Option.map(domain, (value) => Str.toLowerCase(Str.trim(value)));
           if (Option.isSome(askedDomain) && !isWorkDomain(askedDomain.value)) {
             return withId(
@@ -382,6 +410,8 @@ const runStart = Command.make(
                 input: { json: explicit.given.json, text: explicit.given.text },
                 decide: [...decide],
                 task: Option.getOrNull(taskId),
+                project: Option.getOrNull(taskProject),
+                fit,
                 title: Option.getOrNull(title),
                 goal: Option.getOrNull(goal),
                 constraints: named.constraints,
@@ -440,6 +470,8 @@ const runStart = Command.make(
                     input: launch.input,
                     options: { ...launchOptions, ...Rec.fromEntries(agent) },
                     task: task.choice,
+                    taskProject: Option.getOrUndefined(askedProject),
+                    fit: fit ? true : undefined,
                     intent: Option.isSome(goal)
                       ? { goal: goal.value, constraints: named.constraints }
                       : { constraints: named.constraints },
@@ -464,9 +496,11 @@ const runStart = Command.make(
                         ? data
                         : { ...data, followed: started.followed },
                     human: withNotice(
-                      started.followed === undefined
-                        ? `Started run ${started.runId}.`
-                        : `Run ${started.runId} already follows ${started.followed}.`,
+                      `${
+                        started.followed === undefined
+                          ? `Started run ${started.runId}`
+                          : `Run ${started.runId} already follows ${started.followed}`
+                      }${started.joinedTask === true ? "; joined existing Task and kept its Project" : ""}.`,
                       started.redacted,
                     ),
                   };

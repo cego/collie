@@ -96,6 +96,13 @@ export const ActionSchema = Schema.Union([
     workspace: Schema.optionalKey(Schema.String),
     // WARNING: a Task named here is started into, never a new one opened beside it.
     task: Schema.optionalKey(Schema.String),
+    project: Schema.optionalKey(
+      Schema.Union([Schema.String, ProjectRefSchema]).annotate({
+        description:
+          'The Project for a new Task: <machine>:<id>, a bare id, a ProjectRef, or "none" in Desktop chat',
+      }),
+    ),
+    fit: Schema.optionalKey(Schema.Boolean),
     title: Schema.optionalKey(Schema.String),
     verify: Schema.optionalKey(Schema.Array(VerifySpecSchema)),
     attachments: Schema.optionalKey(Attachments),
@@ -103,10 +110,24 @@ export const ActionSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("create_task"),
+    machine: Schema.optionalKey(
+      Schema.String.annotate({ description: "The Machine to create the Task on, in Flock chat" }),
+    ),
     instruction: Schema.String,
     label: Schema.optionalKey(Schema.String),
+    workspace: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The checkout or <machine>:<workspace> in Flock chat",
+      }),
+    ),
     // WARNING: a Task filed as it is queued can be opened on its Project straight away.
-    project: Schema.optionalKey(Schema.String),
+    project: Schema.optionalKey(
+      Schema.Union([Schema.String, ProjectRefSchema]).annotate({
+        description:
+          'The Project for the Task: <machine>:<id>, a bare id, a ProjectRef, or "none" in Desktop chat',
+      }),
+    ),
+    fit: Schema.optionalKey(Schema.Boolean),
     onto: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({

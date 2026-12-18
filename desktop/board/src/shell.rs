@@ -17,7 +17,9 @@ use crate::board::{MovedCard, Target};
 use crate::calls::CallError;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
 use collie_desktop_chat::chat::{Background, Listed};
-use collie_desktop_protocol::generated::{About, Scope as ChatScope, State, Suggestion, Task};
+use collie_desktop_protocol::generated::{
+    About, ProjectId, Scope as ChatScope, State, Suggestion, Task,
+};
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, el, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -263,7 +265,12 @@ impl App {
         if self.nav.scope != scope {
             self.forget_ask();
         }
+        let open_project = scope.as_ref().map(|scope| ProjectId {
+            installation: scope.installation.clone(),
+            id: scope.id.clone(),
+        });
         self.nav.scope = scope;
+        self.chat.set_open_project(open_project);
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
         self.nav.chat.set_open(self.view_of().chat_open);

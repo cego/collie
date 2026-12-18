@@ -4,7 +4,7 @@
 
 use crate::attachments::Attached;
 use collie_desktop_protocol::generated::{
-    About, AguiEvent, TranscriptSuccessItem, TranscriptSuccessItemPart,
+    About, AguiEvent, ProjectId, TranscriptSuccessItem, TranscriptSuccessItemPart,
     TranscriptSuccessItemPart0Type, TranscriptSuccessItemRole,
 };
 
@@ -73,6 +73,8 @@ pub struct Transcript {
     /// Why the last turn failed, until the next is said.
     pub error: Option<String>,
     pub running: bool,
+    /// The Open Project of the last message said here, kept when the host replaces the messages.
+    last_open: Option<ProjectId>,
     /// Counts the messages said here, for their ids.
     said: u64,
 }
@@ -114,11 +116,18 @@ impl Transcript {
 
     /// The human's words alone, as a turn starts.
     pub fn say(&mut self, text: &str) {
-        self.said_with(text, Vec::new(), None);
+        self.said_with(text, Vec::new(), None, None);
     }
 
-    /// The human's message: words, files and the card it is about.
-    pub fn said_with(&mut self, text: &str, files: Vec<Attached>, about: Option<About>) {
+    /// The human's message: words, files, the card it is about and the Project that was open.
+    pub fn said_with(
+        &mut self,
+        text: &str,
+        files: Vec<Attached>,
+        about: Option<About>,
+        open: Option<ProjectId>,
+    ) {
+        self.last_open = open;
         self.said += 1;
         let mut parts: Vec<Part> = Vec::new();
         if !text.is_empty() {
@@ -129,6 +138,11 @@ impl Transcript {
             .push(Message::user(format!("said-{}", self.said), parts, about));
         self.error = None;
         self.running = true;
+    }
+
+    /// The Open Project the last message the human sent carried.
+    pub fn last_open(&self) -> Option<&ProjectId> {
+        self.last_open.as_ref()
     }
 
     /// The turn's reply, begun by the first part it says.

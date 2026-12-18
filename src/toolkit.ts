@@ -2,6 +2,8 @@
 import * as Struct from "effect/Struct";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
+import * as Str from "effect/String";
+import { pipe } from "effect/Function";
 import { Context, Effect, Option, Result, Schema, Stream } from "effect";
 import * as AiError from "effect/ai/AiError";
 import * as Tool from "effect/ai/Tool";
@@ -22,7 +24,7 @@ import {
   mrNounOf,
   sentenceAt,
 } from "./board-model";
-import type { ProjectSuggestion, TaskView } from "./board-model";
+import type { ProjectSuggestion, ProjectView, TaskView } from "./board-model";
 import { isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { stringifyJson } from "./json";
@@ -648,6 +650,15 @@ export const CollieTools = Toolkit.make(
       ),
     }),
   }),
+  collieTool("collie_projects", {
+    readOnly: true,
+    title: "The Flock's Projects",
+    description:
+      "Every unarchived Project on every reachable Machine, named <machine>:<id>, with its name, " +
+      "repository, Linear link, Task count and an excerpt of its description, followed by Suggested " +
+      "Projects with their Task counts. A Machine that cannot be read says why.",
+    parameters: Tool.EmptyParams,
+  }),
   collieTool("collie_report", {
     readOnly: true,
     title: "How Runs went",
@@ -746,7 +757,7 @@ export const CollieTools = Toolkit.make(
     description:
       "Carry out, at once, anything the board does: its own actions " +
       `on a named Run (${Arr.join(ASKED_KINDS, ", ")}), \`create_task\` to queue a Task from one ` +
-      "instruction before any Run exists, `task_post`, `task_decision`, `task_challenge` " +
+      'instruction before any Run exists (in Desktop chat, route with `workspace` as `<machine>:<workspace>` or `machine`, and set `project` on `create_task` or `start` to `<machine>:<id>`, a bare id, or `"none"`), `task_post`, `task_decision`, `task_challenge` ' +
       "and `task_resolve` to write on a Task (a `task_post` can name the posts it answers in " +
       "`about` and the Run it rests on as `evidence`), `commitment_open`, `commitment_check` " +
       "(with `post` to record a follow-up once) and " +
@@ -839,6 +850,7 @@ export const TAKES: Record<ToolName, string> = {
   collie_linear: 'It takes {"project": "<project id>"}, with "after".',
   collie_backlog: 'It takes {"project": "<project id>"}, with "after".',
   collie_project: 'It takes {"project": "<project id>"} or {"project": "<machine>:<project id>"}.',
+  collie_projects: "It takes nothing.",
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',
@@ -988,3 +1000,73 @@ export const describeTool = (tool: Tool.Any) => ({
   input: () => inputSchemaOf(tool),
   readOnly: Context.get(tool.annotations, Tool.Readonly),
 });
+
+const PROJECT_DESCRIPTION_EXCERPT = 200;
+
+export const projectDescriptionExcerpt = (text: string | undefined) => {
+  if (text === undefined) {
+    return null;
+  }
+  const flat = Arr.join(
+    Arr.filter(Str.split(Str.trim(text), /\s+/), (part) => part !== ""),
+    " ",
+  );
+  if (flat === "") {
+    return null;
+  }
+  return flat.length > PROJECT_DESCRIPTION_EXCERPT
+    ? `${pipe(flat, Str.slice(0, PROJECT_DESCRIPTION_EXCERPT))}…`
+    : flat;
+};
+
+const countOf = (count: number, noun: string) => `${count} ${count === 1 ? noun : `${noun}s`}`;
+
+export const projectListingLine = (
+  machine: string,
+  project: ProjectView,
+  excerpt: string | null,
+) => {
+  const details = Arr.filter(
+    [
+      project.repository === undefined ? undefined : `repository ${project.repository}`,
+      project.linear === undefined
+        ? undefined
+        : `Linear "${project.linear.name}" (${project.linear.url})`,
+      countOf(project.tasks, "Task"),
+    ],
+    isString,
+  );
+  return `- ${machine}:${project.id}: "${project.name}" (${Arr.join(details, ", ")})${
+    excerpt === null ? "" : ` — ${excerpt}`
+  }`;
+};
+
+export const suggestedProjectsSection = (
+  suggestions: ReadonlyArray<{
+    readonly machine: string;
+    readonly suggestion: ProjectSuggestion;
+  }>,
+) =>
+  suggestions.length === 0
+    ? null
+    : Arr.join(
+        [
+          `## Suggested Projects · ${suggestions.length}`,
+          ...Arr.map(suggestions, ({ machine, suggestion }) => {
+            const details = Arr.filter(
+              [
+                suggestion.repository === undefined
+                  ? undefined
+                  : `repository ${suggestion.repository}`,
+                suggestion.linear === undefined
+                  ? undefined
+                  : `Linear "${suggestion.linear.name}" (${suggestion.linear.url})`,
+                countOf(suggestion.tasks.length, "Task"),
+              ],
+              isString,
+            );
+            return `- ${suggestion.key} on ${machine}: "${suggestion.name}" (${Arr.join(details, ", ")})`;
+          }),
+        ],
+        "\n",
+      );

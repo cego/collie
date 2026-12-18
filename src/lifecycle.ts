@@ -92,6 +92,7 @@ import type { Failure, OpResult } from "./operations";
 import { nowIso } from "./time";
 import { LEFT_AS_IT_IS, voiceOf } from "./proposals";
 import type { Asker, ProposalLine } from "./proposals";
+import type { ProjectRef } from "./project";
 import type { TaskChoice, TaskRecord } from "./task";
 import type { ProjectRecord } from "./project";
 import { encodeApprovedFile, rememberedFile, renderApproved } from "./verify-spec";
@@ -580,6 +581,8 @@ export const startRun = Effect.fn("Lifecycle.startRun")(function* (
     readonly input: Given;
     readonly options?: Readonly<Record<string, string>>;
     readonly task: TaskChoice;
+    readonly taskProject?: string | ProjectRef | undefined;
+    readonly fit?: boolean | undefined;
     readonly parent?: string | null;
     readonly intent?: Pick<IntentSeed, "goal" | "constraints">;
     readonly title?: string | undefined;
@@ -631,6 +634,8 @@ export const startRun = Effect.fn("Lifecycle.startRun")(function* (
         options: options.options,
         task: placed.task?.id,
         taskLabel: placed.label ?? undefined,
+        taskProject: options.taskProject,
+        fit: options.fit,
         parent: options.parent ?? undefined,
         intent: defaults === null ? { ...options.intent } : { ...options.intent, defaults },
         verify: options.verify,
@@ -647,6 +652,7 @@ export const startRun = Effect.fn("Lifecycle.startRun")(function* (
             fresh: answered.value.fresh,
             followed: answered.value.followed,
             redacted: answered.value.redacted ?? [],
+            joinedTask: answered.value.joinedTask,
           }
         : answered,
     ),

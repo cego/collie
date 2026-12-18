@@ -5,7 +5,7 @@ use crate::attachments::Attached;
 use crate::words::harness_name;
 use collie_desktop_protocol::generated::{
     About, ChatChoicesSuccess, From as Resolved, Harnesse, Model, Offered, Offered1, Offered1From,
-    SetSettingsPayload, SettingsSuccess,
+    ProjectId, SetSettingsPayload, SettingsSuccess,
 };
 
 pub const DEFAULT_CHAT_HARNESS: &str = "claude";
@@ -518,6 +518,7 @@ pub struct Queued {
     pub text: String,
     pub files: Vec<Attached>,
     pub about: Option<About>,
+    pub open: Option<ProjectId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -525,6 +526,7 @@ pub struct Draft {
     pub text: String,
     pub files: Vec<Attached>,
     pub about: Option<About>,
+    pub open: Option<ProjectId>,
 }
 
 /// What Stop recovers before the queue is dropped: queued words in order before the draft,
@@ -556,5 +558,6 @@ pub fn stop_draft(queue: &[Queued], draft: Draft) -> Draft {
         text: words.join("\n\n"),
         files,
         about,
+        open: draft.open,
     }
 }

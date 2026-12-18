@@ -36,6 +36,7 @@ fn turns(args: &[String]) -> (String, Vec<Turn>) {
                     now: None,
                     attachments: attach.take(),
                     scope: None,
+                    open: None,
                 },
                 cancel_after: cancel_after.take(),
             }),
