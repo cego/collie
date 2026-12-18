@@ -347,12 +347,23 @@ test("leader host renews at 60m and pushes generation to peer while non-leader s
         yield* writeSlackGrantRecord(leader!.env, initial);
         yield* writeSlackGrantRecord(follower!.env, initial);
 
-        const leaderRounds = yield* Queue.unbounded<void>();
-        const followerRounds = yield* Queue.unbounded<void>();
+        const leaderRounds = yield* Queue.unbounded<number>();
+        const followerRounds = yield* Queue.unbounded<number>();
         const leaderNoGitlab: Runner<never> = () =>
-          Queue.offer(leaderRounds, undefined).pipe(Effect.as({ code: 1, stdout: "" }));
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap((at) => Queue.offer(leaderRounds, at)),
+            Effect.as({ code: 1, stdout: "" }),
+          );
         const followerNoGitlab: Runner<never> = () =>
-          Queue.offer(followerRounds, undefined).pipe(Effect.as({ code: 1, stdout: "" }));
+          Clock.currentTimeMillis.pipe(
+            Effect.flatMap((at) => Queue.offer(followerRounds, at)),
+            Effect.as({ code: 1, stdout: "" }),
+          );
+        const waitForRound = (rounds: Queue.Queue<number>) =>
+          Effect.gen(function* () {
+            const target = yield* Clock.currentTimeMillis;
+            while ((yield* Queue.take(rounds)) < target) {}
+          });
 
         const followerFiber = yield* Effect.forkScoped(
           connectionRefresh(follower!.env, {
@@ -361,17 +372,17 @@ test("leader host renews at 60m and pushes generation to peer while non-leader s
             slackPeers: mesh.slackPeersOf(follower!),
           }),
         );
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(followerRounds);
         yield* TestClock.adjust("11 hours");
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(followerRounds);
         yield* TestClock.adjust("5 minutes");
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(followerRounds);
         expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(0);
         yield* TestClock.adjust("25 minutes");
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(followerRounds);
         expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(0);
         yield* TestClock.adjust("10 minutes");
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(followerRounds);
         expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
         const afterFallback = yield* readSlackGrantRecord(follower!.env);
         expect(afterFallback?.kind === "grant" ? afterFallback.generation : 0).toBe(2);
@@ -393,14 +404,14 @@ test("leader host renews at 60m and pushes generation to peer while non-leader s
             slackPeers: mesh.slackPeersOf(follower!),
           }),
         );
-        yield* Queue.take(leaderRounds);
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(leaderRounds);
+        yield* waitForRound(followerRounds);
         yield* TestClock.adjust("11 hours");
-        yield* Queue.take(leaderRounds);
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(leaderRounds);
+        yield* waitForRound(followerRounds);
         yield* TestClock.adjust("5 minutes");
-        yield* Queue.take(leaderRounds);
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(leaderRounds);
+        yield* waitForRound(followerRounds);
         expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
         const leaderGen = yield* readSlackGrantRecord(leader!.env);
         const followerGen = yield* readSlackGrantRecord(follower!.env);
@@ -415,9 +426,9 @@ test("leader host renews at 60m and pushes generation to peer while non-leader s
         ).pipe(Effect.provideService(Clock.Clock, liveClock));
         fake.calls.length = 0;
         yield* TestClock.adjust("11 hours");
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(followerRounds);
         yield* TestClock.adjust("5 minutes");
-        yield* Queue.take(followerRounds);
+        yield* waitForRound(followerRounds);
         expect(Arr.filter(fake.calls, (c) => c.method === "oauth.v2.access")).toHaveLength(1);
         const takeoverGen = yield* readSlackGrantRecord(follower!.env);
         expect(takeoverGen?.kind === "grant" ? takeoverGen.generation : 0).toBe(4);

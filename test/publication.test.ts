@@ -217,6 +217,33 @@ test("a new subscriber gets the last publication while the next one is still bei
     }),
   ));
 
+test("a subscriber arriving after idle updates gets the latest board as its first snapshot", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { boards, subscribe } = yield* published(1 << 20);
+      yield* Queue.offer(boards, [task({ id: "a", name: "One" })]);
+      const first = decoded(
+        yield* Stream.runHead(subscribe).pipe(
+          Effect.map((o) => (o._tag === "Some" ? o.value.wire : "")),
+        ),
+      );
+      expect(first._tag === "Snapshot" ? first.tasks[0]?.name : null).toBe("One");
+
+      yield* Queue.offer(boards, [task({ id: "a", name: "Two" })]);
+      while ((yield* Queue.size(boards)) > 0) {
+        yield* Effect.yieldNow;
+      }
+      yield* Effect.forEach(Array.from({ length: 100 }), () => Effect.yieldNow, { discard: true });
+
+      const second = decoded(
+        yield* Stream.runHead(subscribe).pipe(
+          Effect.map((o) => (o._tag === "Some" ? o.value.wire : "")),
+        ),
+      );
+      expect(second._tag === "Snapshot" ? second.tasks[0]?.name : null).toBe("Two");
+    }),
+  ));
+
 test("a reader waiting for its first board does not hold back the build it waits for", () =>
   runEffect(
     Effect.gen(function* () {

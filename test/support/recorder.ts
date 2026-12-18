@@ -1,7 +1,18 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import type { PlatformError } from "effect";
-import { Config, Effect, Exit, FileSystem, Path, Schema, Scope, flow, Result } from "effect";
+import {
+  Config,
+  Effect,
+  Exit,
+  FileSystem,
+  Path,
+  Schedule,
+  Schema,
+  Scope,
+  flow,
+  Result,
+} from "effect";
 import { readEnv } from "../../src/env";
 import { connect } from "../../src/hc";
 import { SETUP, serveFakeHc } from "./fake-hc";
@@ -230,7 +241,9 @@ export class Rig {
       }
       const tripped = yield* Effect.exit(untripped(tripwire));
       const fs = yield* FileSystem.FileSystem;
-      yield* fs.remove(root, { recursive: true, force: true });
+      yield* fs
+        .remove(root, { recursive: true, force: true })
+        .pipe(Effect.retry({ times: 5, schedule: Schedule.spaced("50 millis") }));
       if (Exit.isFailure(tripped)) {
         return yield* Effect.failCause(tripped.cause);
       }
