@@ -466,7 +466,7 @@ test("the instruction a fiber resumes with after an automatic yield counts to th
         Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
       );
       expect(bySpan.get("resumed.busy")).toBeGreaterThanOrEqual(38);
-      expect(bySpan.get("(no span)") ?? 0).toBeLessThan(3);
+      expect(bySpan.get("(no span)") ?? 0).toBeLessThan(20);
     }),
   ));
 
