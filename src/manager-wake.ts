@@ -794,6 +794,9 @@ export const managersHear = Effect.fn("ManagerWake.hear")(function* (
       owners.add(owner);
     }
   }
+  for (const project of owners) {
+    yield* wakeManager(env, project, "news");
+  }
   const keep = active ?? (runs.length > 0 || heard.length === 0 ? seen : undefined);
   if (keep !== undefined) {
     for (const id of projectOfRun.keys()) {
@@ -801,9 +804,6 @@ export const managersHear = Effect.fn("ManagerWake.hear")(function* (
         projectOfRun.delete(id);
       }
     }
-  }
-  for (const project of owners) {
-    yield* wakeManager(env, project, "news");
   }
 });
 

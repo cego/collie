@@ -169,7 +169,7 @@ const disposed = Effect.fn("SideJobs.disposed")(function* (runs: ReadonlyArray<R
   return out;
 });
 
-const news = Effect.fn("SideJobs.news")(function* (
+export const news = Effect.fn("SideJobs.news")(function* (
   env: PluginEnv,
   sessions: ReadonlyArray<LiveHerd>,
   runs: ReadonlyArray<RunFacts>,
@@ -186,7 +186,12 @@ const news = Effect.fn("SideJobs.news")(function* (
   const projectOfTask = new Map(Arr.map(tasks, (task) => [task.id, task.project ?? null]));
   const own = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   const roots = rootsOf(runs);
-  const activeRunIds = new Set(Arr.map(runs, (run) => run.id));
+  const activeRunIds = new Set(
+    Arr.map(
+      Arr.filter(runs, (run) => !settled(run)),
+      (run) => run.id,
+    ),
+  );
   for (const { herd } of sessions) {
     if (herd === null) {
       continue;
@@ -195,15 +200,24 @@ const news = Effect.fn("SideJobs.news")(function* (
       runs,
       (run) => ((run.task === null ? null : herdOfTask.get(run.task)) ?? own) === herd,
     );
+    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots);
+    const heardSet = new Set(heard);
     const elsewhere = new Map<string, ProjectRef>();
-    const owners = Arr.map(mine, (run) => {
+    const owners = Arr.flatMap(mine, (run) => {
       const ref = run.task === null ? null : (projectOfTask.get(run.task) ?? null);
       if (ref !== null && here !== null && ref.installation !== here) {
         elsewhere.set(run.id, ref);
       }
-      return { id: run.id, project: ref === null || elsewhere.has(run.id) ? null : ref.id };
+      if (settled(run) && !heardSet.has(run.id)) {
+        return [];
+      }
+      return [
+        {
+          id: run.id,
+          project: ref === null || elsewhere.has(run.id) ? null : ref.id,
+        },
+      ];
     });
-    const heard = yield* sayWhatHappened(env.stateDir, herd, mine, views, done, roots);
     yield* managersHear(env, owners, heard, activeRunIds);
     if (here !== null && elsewhere.size > 0) {
       yield* forwardHeard(env, here, yield* newsPath(env.stateDir, herd), elsewhere, heard);

@@ -1,106 +1,118 @@
 import { expect, test } from "bun:test";
-import * as BunSocket from "@effect/platform-bun/BunSocket";
-import { Effect, FileSystem, Layer, Schema } from "effect";
+import { Context, Deferred, Effect, Fiber, Schedule } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
-import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
-import * as RpcSerialization from "effect/rpc/RpcSerialization";
-import { door, engineEnd } from "../src/door";
+import { engineEnd } from "../src/door";
 import type { FromDoor, Port, ToDoor } from "../src/door";
-import { readEnv } from "../src/env";
-import { bindDeclaredDisconnects } from "../src/host";
-import { rpcServer } from "../src/rpc-server";
+import { bindDeclaredDisconnects, connect, declareChannel, frontDoor, socketOf } from "../src/host";
+import type { Declared } from "../src/host";
+import type { PlatformServices } from "../src/platform";
+import { Registered } from "../src/registry";
+import type { AgentEntry } from "../src/registry";
 import { runEffect } from "./support/effect";
+import { proves } from "./support/world";
 
-const DeclareOnlyRpc = Rpc.make("declare", {
-  payload: { frontDoor: Schema.String },
-});
-const DeclareGroup = RpcGroup.make(DeclareOnlyRpc);
+const EmptyGroup = RpcGroup.make(Rpc.make("noop"));
 
-test("connecting, declaring, and disconnecting N clients on the door leaves zero stale declared entries", () =>
+test("connecting, declaring, and disconnecting N clients on the shipped host clears its declared Map", () =>
+  proves(
+    "collie-door-decl-",
+    (world) =>
+      Effect.gen(function* () {
+        const host = yield* connect(world.state);
+        const baseline = yield* host.declaredCount();
+        expect(baseline).toBe(0);
+
+        const N = 15;
+        for (let i = 0; i < N; i++) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const door = yield* frontDoor(socketOf(world.state));
+              yield* door.declare({ frontDoor: "cli-tty" });
+              if (i === 0) {
+                expect(yield* host.declaredCount()).toBe(1);
+              }
+            }),
+          );
+        }
+
+        const settled = yield* host.declaredCount().pipe(
+          Effect.repeat({
+            until: (count) => count === 0,
+            schedule: Schedule.spaced("20 millis"),
+            times: 200,
+          }),
+        );
+        expect(settled).toBe(0);
+      }),
+    [],
+  ));
+
+test("disconnect arriving while declare is suspended in registeredNamed leaves no stale declared entry", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-door-decl-" });
-      const socket = `${dir}/host.sock`;
-
+      const bun = yield* Effect.context<PlatformServices>();
       let toEngine: (msg: FromDoor) => void = () => {};
-      let toDoor: (msg: ToDoor) => void = () => {};
-      const goneSeen = new Set<number>();
-
-      const doorPort: Port<FromDoor, ToDoor> = {
-        post: (msg) => {
-          if (msg._tag === "Gone") {
-            goneSeen.add(msg.conn);
-          }
-          queueMicrotask(() => toEngine(msg));
-        },
-        listen: (receive) => {
-          toDoor = receive;
-        },
-      };
       const enginePort: Port<ToDoor, FromDoor> = {
-        post: (msg) => queueMicrotask(() => toDoor(msg)),
+        post: () => {},
         listen: (receive) => {
           toEngine = receive;
         },
       };
 
-      const engine = yield* engineEnd(enginePort, DeclareGroup);
-      const declared = new Map<number, { readonly frontDoor: string }>();
+      const engine = yield* engineEnd(enginePort, EmptyGroup);
+      const declared: Declared = new Map();
       yield* bindDeclaredDisconnects(engine, declared);
 
-      yield* Effect.forkScoped(door(doorPort));
-      yield* Effect.yieldNow;
-
-      engine.open({
-        socket,
-        env: readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: dir }),
-        identity: { build: "test", pid: 1, dir, protocol: 1, installation: "i" },
-        model: undefined,
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<ReadonlyArray<AgentEntry>>();
+      const registeredStub = Registered.of({
+        all: Effect.succeed([]),
+        ofRuns: () => Effect.succeed([]),
+        named: () =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(started, undefined);
+            return yield* Deferred.await(release);
+          }),
+        register: () => Effect.succeed([]),
       });
 
-      yield* Layer.build(
-        rpcServer(DeclareGroup).pipe(
-          Layer.provide(
-            DeclareGroup.toLayer({
-              declare: ({ frontDoor }, { client }) =>
-                Effect.sync(() => {
-                  declared.set(client.id, { frontDoor });
-                }),
-            }),
-          ),
-          Layer.provide(engine.protocol),
+      const conn = 42;
+      toEngine({
+        _tag: "Request",
+        conn,
+        frame: { _tag: "Ping" },
+      });
+
+      const declare = declareChannel(
+        declared,
+        "inst-1",
+        "stamp-1",
+        Context.add(bun, Registered, registeredStub),
+        engine.isConnected,
+      );
+      const fiber = yield* Effect.forkChild(
+        declare(
+          { frontDoor: "agent", from: { agent: "agent-a", run: "run-1" } },
+          { client: { id: conn } },
         ),
       );
 
-      const N = 15;
-      for (let i = 0; i < N; i++) {
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const client = yield* RpcClient.make(DeclareGroup).pipe(
-              Effect.provideContext(
-                yield* Layer.build(
-                  RpcClient.layerProtocolSocket().pipe(
-                    Layer.provide(BunSocket.layerNet({ path: socket })),
-                    Layer.provide(RpcSerialization.layerNdjson),
-                  ),
-                ),
-              ),
-            );
-            yield* client.declare({ frontDoor: "cli" }).pipe(Effect.timeout("5 seconds"));
-          }),
-        );
-      }
+      yield* Deferred.await(started);
+      toEngine({ _tag: "Gone", conn });
+      yield* Deferred.succeed(release, [
+        {
+          agent: "agent-a",
+          runId: "run-1",
+          workflow: "implement",
+          role: "builder",
+          paneId: "pane-1",
+          workspaceId: null,
+          at: "2026-10-01T09:00:00Z",
+        },
+      ]);
 
-      yield* Effect.gen(function* () {
-        while (goneSeen.size < N) {
-          yield* Effect.sleep("10 millis");
-        }
-      }).pipe(Effect.timeout("4 seconds"));
-      yield* Effect.sleep("20 millis");
-
-      expect(goneSeen.size).toBe(N);
+      yield* Fiber.join(fiber);
       expect(declared.size).toBe(0);
     }).pipe(Effect.scoped),
   ));

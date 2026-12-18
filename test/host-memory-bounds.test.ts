@@ -5,16 +5,19 @@ import { ChildProcessSpawner } from "effect/process";
 import type { MrPanel, MrState } from "../src/board-model";
 import { questionsSince } from "../src/compactors";
 import { readEnv } from "../src/env";
+import { Herdr } from "../src/herdr";
 import { managersHear } from "../src/manager-wake";
 import { settleMerges } from "../src/merges";
 import type { MrPanels } from "../src/merges";
 import { Projects } from "../src/project";
 import { openingChat, sourceMarkOf, sourceMoved } from "../src/run-actions";
+import { news } from "../src/side-jobs";
 import { deriveSuggestions } from "../src/suggestions";
 import { newQueuedTask, writeTask } from "../src/task";
 import { clearVerifyCache, environmentOf, installedAt } from "../src/verify";
 import { MR, gitlab, runWithForge, seeded } from "./merges.test-utils";
 import { memoryRecords, runEffect } from "./support/effect";
+import { runFacts } from "./support/records";
 import { task } from "./support/task";
 
 const fakeHandle = (stdout: string, code = 0) =>
@@ -132,6 +135,81 @@ test("managersHear prunes projectOfRun entries for completed Runs", () =>
       );
       expect(readCalls).toEqual(["proj-alpha"]);
     }).pipe(Effect.scoped),
+  ));
+
+test("side-jobs news prunes projectOfRun on Run completion even while unarchived in runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-news-prune-" });
+      const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_USER_DIR: dir, COLLIE_CWD: dir });
+      const readCalls: Array<string> = [];
+
+      const projectsStub = Projects.of({
+        get: (id) =>
+          Effect.sync(() => {
+            readCalls.push(id);
+            return null;
+          }),
+        list: Effect.succeed([]),
+        put: (project) => Effect.succeed(project),
+        locked: (_id, effect) => effect,
+        dismissed: () => Effect.succeed([]),
+        dismiss: () => Effect.void,
+      });
+
+      yield* writeTask({
+        id: "task-news-1",
+        workspace: "w-news",
+        label: "project | News",
+        cwd: dir,
+        herd: "herd-1",
+        project: { installation: "inst-here", id: "proj-alpha" },
+        created_at: "2026-10-01T09:00:00Z",
+      });
+      yield* fs.writeFileString(`${dir}/installation`, "inst-here\n");
+
+      const sessions = [{ herd: "herd-1", herdr: new Herdr(env) }];
+      const activeBefore = runFacts({
+        id: "run-news-done-1",
+        dir: `${dir}/runs/run-news-done-1`,
+        task: "task-news-1",
+        state: "running",
+      });
+      const activeOther = runFacts({
+        id: "run-news-live-2",
+        dir: `${dir}/runs/run-news-live-2`,
+        task: "task-news-1",
+        state: "running",
+      });
+
+      yield* news(env, sessions, [activeBefore, activeOther], [], new Map()).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+
+      const completedStillUnarchived = runFacts({
+        id: "run-news-done-1",
+        dir: `${dir}/runs/run-news-done-1`,
+        task: "task-news-1",
+        state: "succeeded",
+        finished: "2026-10-01T10:00:00Z",
+      });
+
+      yield* news(env, sessions, [completedStillUnarchived, activeOther], [], new Map()).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+
+      readCalls.length = 0;
+      yield* managersHear(env, [], ["run-news-done-1"]).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+      expect(readCalls).toEqual([]);
+
+      yield* managersHear(env, [], ["run-news-live-2"]).pipe(
+        Effect.provideService(Projects, projectsStub),
+      );
+      expect(readCalls).toEqual(["proj-alpha"]);
+    }).pipe(Effect.provide(memoryRecords), Effect.scoped),
   ));
 
 test("installedCache bounds retained entries while keeping hot roots cached", () =>

@@ -869,6 +869,7 @@ export const HostRpcs = RpcGroup.make(
     payload: { agent: Schema.String },
     success: Schema.NullOr(Schema.String),
   }),
+  Rpc.make("declaredCount", { success: Schema.Finite }),
 );
 
 // WARNING: A client of another build uses FrontDoorRpcs alone.
@@ -1339,7 +1340,7 @@ export type HostClient = RpcClient.RpcClient<
 const serialization = RpcSerialization.layerNdjson;
 
 // WARNING: One entry per open connection; pruned on door disconnect.
-type Declared = Map<
+export type Declared = Map<
   number,
   {
     readonly frontDoor: FrontDoor;
@@ -1350,6 +1351,96 @@ type Declared = Map<
     readonly step?: string;
   }
 >;
+
+export const declareChannel =
+  (
+    declared: Declared,
+    installation: string,
+    stamp: string,
+    bun: Context.Context<PlatformServices>,
+    isConnected: (conn: number) => boolean = () => true,
+  ) =>
+  (
+    { frontDoor, session: _herdrSession, from, stamp: stamped, step, ...voice }: Declaration,
+    { client }: { readonly client: { readonly id: number } },
+  ) => {
+    // WARNING: Which Machine a channel came from is said by this host's own link, never by the channel.
+    if (from?.machine !== undefined && stamped !== stamp) {
+      return Effect.fail(
+        new HostRefused({
+          reason: "a channel cannot say which Machine it came from",
+        }),
+      );
+    }
+    if (frontDoor === "host" && stamped !== stamp) {
+      return Effect.fail(new HostRefused({ reason: "only a host's own link is host" }));
+    }
+    const already = declared.get(client.id);
+    if (frontDoor === "schedule") {
+      return Effect.fail(
+        new HostRefused({
+          reason: "only the host starts a Run as a Schedule",
+        }),
+      );
+    }
+    if (frontDoor === "collie") {
+      return Effect.fail(
+        new HostRefused({
+          reason: "only the host acts as Collie on its own",
+        }),
+      );
+    }
+    if (already !== undefined && already.frontDoor !== frontDoor) {
+      return Effect.fail(
+        new HostRefused({
+          reason: `this channel is already ${already.frontDoor}`,
+        }),
+      );
+    }
+    return Effect.gen(function* () {
+      let where = from;
+      const spoken = voiceOf(voice);
+      const manager = frontDoor === "agent" && from === undefined && spoken.project !== undefined;
+      if (frontDoor === "agent" && from?.machine === undefined && !manager) {
+        const entry =
+          from?.agent === undefined ? undefined : (yield* registeredNamed([from.agent])).at(-1);
+        if (entry === undefined || (from?.run !== undefined && from.run !== entry.runId)) {
+          return yield* new HostRefused({
+            reason: "this agent's Run could not be named from its registration",
+          });
+        }
+        where = {
+          ...from,
+          run: entry.runId,
+          agent: entry.agent,
+          machine: { installation, name: machineName() },
+        };
+      }
+      if (!isConnected(client.id)) {
+        return;
+      }
+      const voices = new Map(already?.voices);
+      if (spoken.conversation !== undefined) {
+        voices.set(spoken.conversation, spoken);
+      }
+      const voiced = frontDoor === "chat" || manager ? { voice: spoken, voices } : {};
+      if (already !== undefined) {
+        declared.set(client.id, { ...already, ...voiced });
+        return;
+      }
+      declared.set(client.id, {
+        frontDoor,
+        from: where,
+        ...voiced,
+        ...(step !== undefined && { step }),
+      });
+    }).pipe(
+      Effect.mapError((cause) =>
+        Schema.is(HostRefused)(cause) ? cause : new HostRefused({ reason: reason(cause) }),
+      ),
+      Effect.provideContext(bun),
+    );
+  };
 
 export const bindDeclaredDisconnects = (
   door: Pick<EngineEnd, "onGone">,
@@ -1473,6 +1564,7 @@ const handlers = (
       };
       let buildsSeen = 0;
       return ServedHostRpcs.of({
+        declaredCount: () => Effect.sync(() => declared.size),
         linkNotice: ({ notice, request }, { client }) =>
           Effect.gen(function* () {
             const actor = stampIn(declared, client);
@@ -3415,6 +3507,7 @@ export const frontDoorHandlers = (
   toasted: PubSub.PubSub<Toasted>,
   reconnects: Effect.Effect<number>,
   userDirMoved: Effect.Effect<void>,
+  isConnected: (conn: number) => boolean = () => true,
 ) =>
   ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
@@ -4293,87 +4386,7 @@ export const frontDoorHandlers = (
         }).pipe(Effect.provideContext(hosted)),
       );
       return ServedFrontDoorRpcs.of({
-        declare: (
-          { frontDoor, session: _herdrSession, from, stamp: stamped, step, ...voice },
-          { client },
-        ) => {
-          // WARNING: Which Machine a channel came from is said by this host's own link, never by the channel.
-          if (from?.machine !== undefined && stamped !== stamp) {
-            return Effect.fail(
-              new HostRefused({
-                reason: "a channel cannot say which Machine it came from",
-              }),
-            );
-          }
-          if (frontDoor === "host" && stamped !== stamp) {
-            return Effect.fail(new HostRefused({ reason: "only a host's own link is host" }));
-          }
-          const already = declared.get(client.id);
-          if (frontDoor === "schedule") {
-            return Effect.fail(
-              new HostRefused({
-                reason: "only the host starts a Run as a Schedule",
-              }),
-            );
-          }
-          if (frontDoor === "collie") {
-            return Effect.fail(
-              new HostRefused({
-                reason: "only the host acts as Collie on its own",
-              }),
-            );
-          }
-          if (already !== undefined && already.frontDoor !== frontDoor) {
-            return Effect.fail(
-              new HostRefused({
-                reason: `this channel is already ${already.frontDoor}`,
-              }),
-            );
-          }
-          return Effect.gen(function* () {
-            let where = from;
-            const spoken = voiceOf(voice);
-            const manager =
-              frontDoor === "agent" && from === undefined && spoken.project !== undefined;
-            if (frontDoor === "agent" && from?.machine === undefined && !manager) {
-              const entry =
-                from?.agent === undefined
-                  ? undefined
-                  : (yield* registeredNamed([from.agent])).at(-1);
-              if (entry === undefined || (from?.run !== undefined && from.run !== entry.runId)) {
-                return yield* new HostRefused({
-                  reason: "this agent's Run could not be named from its registration",
-                });
-              }
-              where = {
-                ...from,
-                run: entry.runId,
-                agent: entry.agent,
-                machine: { installation, name: machineName() },
-              };
-            }
-            const voices = new Map(already?.voices);
-            if (spoken.conversation !== undefined) {
-              voices.set(spoken.conversation, spoken);
-            }
-            const voiced = frontDoor === "chat" || manager ? { voice: spoken, voices } : {};
-            if (already !== undefined) {
-              declared.set(client.id, { ...already, ...voiced });
-              return;
-            }
-            declared.set(client.id, {
-              frontDoor,
-              from: where,
-              ...voiced,
-              ...(step !== undefined && { step }),
-            });
-          }).pipe(
-            Effect.mapError((cause) =>
-              Schema.is(HostRefused)(cause) ? cause : new HostRefused({ reason: reason(cause) }),
-            ),
-            Effect.provideContext(bun),
-          );
-        },
+        declare: declareChannel(declared, installation, stamp, bun, isConnected),
         start: (
           {
             project,
@@ -7336,6 +7349,8 @@ const own = (
     const installation = yield* installationOf(dir).pipe(Effect.orDie);
     const installed = yield* installedRelease(env.pluginRoot, env.collieDir, BUILD);
     const development: Development = installed.release ? {} : { development: installed.build };
+    const declared: Declared = new Map();
+    yield* bindDeclaredDisconnects(door, declared);
     door.open({
       socket: socketOf(dir),
       env: { ...env, stateDir: dir },
@@ -7359,8 +7374,6 @@ const own = (
       harnesses,
     }));
     const panels: MrPanels = new Map();
-    const declared: Declared = new Map();
-    yield* bindDeclaredDisconnects(door, declared);
     const stamp = yield* (yield* SecureRandom.SecureRandom).uuidV4();
     const toasted = yield* PubSub.unbounded<Toasted>();
     const reconnects = yield* Ref.make(0);
@@ -7433,6 +7446,7 @@ const own = (
                   toasted,
                   Ref.get(reconnects),
                   peers.userDirMoved,
+                  door.isConnected,
                 ),
                 sideJobsLayer(panels, peers, dir, installation, stamp),
                 doorFeedLayer(door, panels),

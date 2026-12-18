@@ -409,6 +409,7 @@ export const engineEnd = <R extends Rpc.AnyWithProps>(
           onGone.delete(listener);
         };
       },
+      isConnected: (conn: number) => clients.has(conn),
     };
   });
 
