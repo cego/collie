@@ -12,7 +12,6 @@ import { runOfDir } from "./run-records";
 import { factsOfView, newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { Registry } from "./engine";
-import type { RunView } from "./engine";
 import { HostRefused } from "./board-model";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
@@ -102,17 +101,8 @@ export const checklistTickets = Effect.fn("TaskContext.checklistTickets")(functi
   }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  let after: { readonly admitted: string; readonly run: string } | null = null;
-  for (;;) {
-    const page: ReadonlyArray<RunView> = yield* registry.value.history(
-      after,
-      CHECKLIST_HISTORY_BATCH,
-      { task },
-    );
-    if (page.length === 0) {
-      return null;
-    }
-    for (const run of page) {
+  return yield* registry.value.findHistory(CHECKLIST_HISTORY_BATCH, { task }, (run) =>
+    Effect.gen(function* () {
       const plan = yield* planDirOf(factsOfView(stateDir, run)).pipe(
         Effect.orElseSucceed(() => null),
       );
@@ -120,18 +110,16 @@ export const checklistTickets = Effect.fn("TaskContext.checklistTickets")(functi
         plan !== null &&
         (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false)))
       ) {
-        return Arr.map(yield* orderedTicketsOf(plan), ({ number, criteria }) => ({
-          id: number,
-          criteria,
-        }));
+        return Option.some(
+          Arr.map(yield* orderedTicketsOf(plan), ({ number, criteria }) => ({
+            id: number,
+            criteria,
+          })),
+        );
       }
-    }
-    if (page.length < CHECKLIST_HISTORY_BATCH) {
-      return null;
-    }
-    const last = page.at(-1)!;
-    after = { admitted: last.created, run: last.runId };
-  }
+      return Option.none();
+    }),
+  );
 });
 
 const criterionRef = (ticket: string, key: string) => stringifyJson([ticket, key]);

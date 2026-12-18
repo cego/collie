@@ -9975,6 +9975,11 @@ export interface RegistryApi {
     read?: FileSystem.FileSystem,
     kept?: KeptViews,
   ) => Effect.Effect<ReadonlyArray<RunView>>;
+  readonly findHistory: <A, E, R>(
+    limit: number,
+    scope: HistoryScope,
+    match: (view: RunView) => Effect.Effect<Option.Option<A>, E, R>,
+  ) => Effect.Effect<A | null, E, R>;
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
   readonly retire: (
     runs: ReadonlyArray<string>,
@@ -14101,6 +14106,33 @@ const makeRegistry: (
             keptViews(rows, kept === undefined ? VIEW_CONCURRENCY : 1, read, kept),
           ),
         ),
+    findHistory: <A, E, R>(
+      limit: number,
+      scope: HistoryScope,
+      match: (view: RunView) => Effect.Effect<Option.Option<A>, E, R>,
+    ) =>
+      Effect.gen(function* () {
+        let after: { readonly admitted: string; readonly run: string } | null = null;
+        for (;;) {
+          const rows: ReadonlyArray<RunRow> = yield* store.history(after, limit, scope);
+          if (rows.length === 0) {
+            return null;
+          }
+          const batch = yield* inHeldBatch(batchFor(rows));
+          for (const row of rows) {
+            const view = yield* inHeldBatch(viewOf(row, undefined, undefined, batch));
+            const found = yield* match(view);
+            if (Option.isSome(found)) {
+              return found.value;
+            }
+          }
+          if (rows.length < limit) {
+            return null;
+          }
+          const last = rows.at(-1)!;
+          after = { admitted: last.admitted, run: last.run };
+        }
+      }),
     mergeRequest: (runId: string, url: string) =>
       RunRecords.use((records) => records.put(runId, MERGE_REQUEST, `${url}\n`)).pipe(
         Effect.provideContext(bun),

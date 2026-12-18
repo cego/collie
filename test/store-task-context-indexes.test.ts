@@ -6,7 +6,7 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
-import { Effect, FileSystem, Layer, Option } from "effect";
+import { Effect, FileSystem, Layer, Option, Tracer } from "effect";
 import { agentsLayer } from "../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../src/engine";
 import { Herdr } from "../src/herdr";
@@ -360,30 +360,44 @@ test("checklistTickets batches registry.history reads instead of issuing an N+1 
         }
 
         const limits: Array<number> = [];
+        let views = 0;
+        const tracer = Tracer.make({
+          span: (options) => {
+            if (options.name === "Engine.viewOf") {
+              views += 1;
+            }
+            return new Tracer.NativeSpan(options);
+          },
+        });
         const countedRegistry = Layer.succeed(Registry)({
           ...registry,
-          history: (after, limit, scope, read, kept) => {
+          findHistory: (limit, scope, match) => {
             limits.push(limit);
-            return registry.history(after, limit, scope, read, kept);
+            return registry.findHistory(limit, scope, match);
           },
         });
 
         const tickets = yield* checklistTickets(dir, "task-many", null).pipe(
           Effect.provide(countedRegistry),
+          Effect.withTracer(tracer),
         );
         expect(tickets).toEqual([
           { id: "1", criteria: ["Alpha holds."] },
           { id: "2", criteria: ["Beta holds."] },
         ]);
-        expect(limits.length).toBeLessThanOrEqual(3);
+        expect(limits.length).toBe(1);
         expect(Arr.every(limits, (limit) => limit >= 25)).toBe(true);
+        expect(views).toBe(63);
 
         limits.length = 0;
+        views = 0;
         const none = yield* checklistTickets(dir, "task-no-plan", null).pipe(
           Effect.provide(countedRegistry),
+          Effect.withTracer(tracer),
         );
         expect(none).toBeNull();
         expect(limits.length).toBe(1);
+        expect(views).toBe(30);
       }).pipe(Effect.provide(hosted));
     }).pipe(Effect.scoped),
   ));

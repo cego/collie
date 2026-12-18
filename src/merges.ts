@@ -271,8 +271,9 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       yield* opts.judged(id, { at: read.at, panel: read.panel });
     }
   }
+  const activeBranches = new Set<string>();
   for (const view of opts.views) {
-    const adopted = yield* fromBranches(view, opts);
+    const adopted = yield* fromBranches(view, { ...opts, activeBranches });
     const found = view.mr === null ? adopted[0] : undefined;
     const mr = view.mr ?? found?.url ?? null;
     const repos = Arr.flatMap(view.children, (child) =>
@@ -385,7 +386,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     }
   }
   for (const id of opts.checked.keys()) {
-    if (!activeIds.has(id)) {
+    if (!activeIds.has(id) && !activeBranches.has(id)) {
       opts.checked.delete(id);
     }
   }
@@ -912,6 +913,7 @@ const fromBranches = Effect.fn("Merges.fromBranches")(function* <R>(
     readonly gitlabHost?: string;
     readonly checked: Map<string, number>;
     readonly now: number;
+    readonly activeBranches?: Set<string>;
   },
 ) {
   if (view.mr === null && view.landed) {
@@ -940,6 +942,7 @@ const fromBranches = Effect.fn("Merges.fromBranches")(function* <R>(
   const began = Math.min(...Arr.map(runs, (run) => epochMs(run.created)));
   const found: Array<{ readonly run: string; readonly url: string }> = [];
   for (const [key, run] of newest) {
+    opts.activeBranches?.add(key);
     if ((opts.checked.get(key) ?? 0) + MERGE_POLL_MS > opts.now) {
       continue;
     }
