@@ -2,7 +2,10 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
 import {
+  chosen,
   commentOf,
+  cooledDownIssues,
+  issueNumbersIn,
   namedIn,
   questionMeasures,
   releasedFix,
@@ -10,7 +13,7 @@ import {
   sortOut,
   summaryOf,
 } from "../workflows/retrospective";
-import type { AskingRun, Finding } from "../workflows/retrospective";
+import type { AskingRun, Finding, OpenIssue, Outcome } from "../workflows/retrospective";
 
 const asking: (over: Partial<AskingRun> & { runId: string }) => AskingRun = (over) => ({
   workflow: "implement",
@@ -299,4 +302,133 @@ test("a key whose fix is not released records no figures", () => {
   expect(
     commentOf({ finding: found({ key: "slow-boot" }), runId: "r-day", machine: "m", effect: null }),
   ).not.toContain("Runs before");
+});
+
+test("issueNumbersIn parses #n and closing keywords from PR/MR titles and bodies while ignoring non-issue tokens", () => {
+  expect(
+    issueNumbersIn(
+      "Fix #12 and owner/repo#34\n\nCloses #12, Fixes #56, Resolves #78 (#90).\nIgnore &#123; and #123abc and #0.",
+    ),
+  ).toEqual([12, 34, 56, 78, 90]);
+  expect(issueNumbersIn("see #120 only")).toEqual([120]);
+  expect(issueNumbersIn("no issue numbers here")).toEqual([]);
+});
+
+test("chosen promotes high-frequency commented findings on open unowned issues outside cooldown alongside newly filed findings, prioritizing higher frequency", () => {
+  const open: ReadonlyArray<OpenIssue> = [
+    {
+      number: 10,
+      title: "Chronic low",
+      url: "https://forge.example/issues/10",
+      keys: ["low-open"],
+    },
+    {
+      number: 11,
+      title: "Chronic high",
+      url: "https://forge.example/issues/11",
+      keys: ["high-open"],
+    },
+  ];
+  const findings = [
+    found({ key: "brand-new", runs: ["r-a", "r-b"] }),
+    found({ key: "low-open", runs: ["r-a", "r-b"], issue: 10 }),
+    found({ key: "high-open", runs: ["r-a", "r-b", "r-c", "r-d"], issue: 11 }),
+  ];
+  const outcomes = new Map<string, Outcome>([
+    ["brand-new", { kind: "filed", number: 101, url: "https://forge.example/issues/101" }],
+    ["low-open", { kind: "commented", number: 10, url: "https://forge.example/issues/10" }],
+    ["high-open", { kind: "commented", number: 11, url: "https://forge.example/issues/11" }],
+  ]);
+  const picked = chosen(
+    [
+      { name: "new-one", keys: ["brand-new"], why: "filed today" },
+      { name: "recurring-low", keys: ["low-open"], why: "seen twice" },
+      { name: "recurring-high", keys: ["high-open"], why: "seen four times" },
+    ],
+    outcomes,
+    2,
+    { findings, open },
+  );
+  expect(Arr.map(picked, ({ name }) => name)).toEqual(["new-one", "recurring-high"]);
+});
+
+test("chosen never promotes a commented finding that is closed (releasedFix), human-assigned, underway, in cooldown, or seen only once", () => {
+  const open: ReadonlyArray<OpenIssue> = [
+    {
+      number: 20,
+      title: "Assigned",
+      url: "https://forge.example/issues/20",
+      keys: ["assigned"],
+      assignees: ["alice"],
+    },
+    { number: 21, title: "Has PR", url: "https://forge.example/issues/21", keys: ["has-pr"] },
+    { number: 22, title: "Has Run", url: "https://forge.example/issues/22", keys: ["has-run"] },
+    { number: 23, title: "Cooled", url: "https://forge.example/issues/23", keys: ["cooled"] },
+    {
+      number: 24,
+      title: "Failed Run",
+      url: "https://forge.example/issues/24",
+      keys: ["failed-run"],
+    },
+    { number: 25, title: "Once", url: "https://forge.example/issues/25", keys: ["once-open"] },
+    { number: 26, title: "Ready", url: "https://forge.example/issues/26", keys: ["ready-open"] },
+  ];
+  const findings = [
+    found({ key: "released-closed", runs: ["r-a", "r-b", "r-c"], issue: 7 }),
+    found({ key: "assigned", runs: ["r-a", "r-b", "r-c"], issue: 20 }),
+    found({ key: "has-pr", runs: ["r-a", "r-b", "r-c"], issue: 21 }),
+    found({ key: "has-run", runs: ["r-a", "r-b", "r-c"], issue: 22 }),
+    found({ key: "cooled", runs: ["r-a", "r-b", "r-c"], issue: 23 }),
+    found({ key: "failed-run", runs: ["r-a", "r-b", "r-c"], issue: 24 }),
+    found({ key: "once-open", runs: ["r-a"], issue: 25 }),
+    found({ key: "ready-open", runs: ["r-a", "r-b", "r-c"], issue: 26 }),
+  ];
+  const outcomes = new Map<string, Outcome>([
+    ["released-closed", { kind: "commented", number: 7, url: "https://forge.example/issues/7" }],
+    ["assigned", { kind: "commented", number: 20, url: "https://forge.example/issues/20" }],
+    ["has-pr", { kind: "commented", number: 21, url: "https://forge.example/issues/21" }],
+    ["has-run", { kind: "commented", number: 22, url: "https://forge.example/issues/22" }],
+    ["cooled", { kind: "commented", number: 23, url: "https://forge.example/issues/23" }],
+    ["failed-run", { kind: "commented", number: 24, url: "https://forge.example/issues/24" }],
+    ["once-open", { kind: "commented", number: 25, url: "https://forge.example/issues/25" }],
+    ["ready-open", { kind: "commented", number: 26, url: "https://forge.example/issues/26" }],
+  ]);
+  const cooldown = cooledDownIssues(
+    [
+      {
+        created: "2026-11-16T00:00:00.000Z",
+        ended: [
+          { name: "prev-fail", issues: [23], runId: "r-prev", ended: "failed: tests failed" },
+          { name: "prev-unstarted", issues: [26], runId: null, ended: "failed to start: forge" },
+        ],
+      },
+    ],
+    [{ created: "2026-11-16T12:00:00.000Z", closes: [24], status: "failed" }],
+  );
+  expect([...cooldown].sort((a, b) => a - b)).toEqual([23, 24]);
+
+  const picked = chosen(
+    [
+      { name: "closed-fix", keys: ["released-closed"], why: "regression on closed issue" },
+      { name: "assigned-one", keys: ["assigned"], why: "owned by alice" },
+      { name: "pr-one", keys: ["has-pr"], why: "open PR" },
+      { name: "run-one", keys: ["has-run"], why: "active Run" },
+      { name: "cooled-one", keys: ["cooled"], why: "recent failed Improvement" },
+      { name: "failed-run-one", keys: ["failed-run"], why: "recent failed Run" },
+      { name: "once-one", keys: ["once-open"], why: "seen once" },
+      { name: "ready-one", keys: ["ready-open"], why: "unowned open recurring" },
+    ],
+    outcomes,
+    10,
+    {
+      findings,
+      open,
+      underway: [
+        { by: "https://forge.example/mr/9", keys: [], issues: [21] },
+        { by: "run-live", keys: [], issues: [22] },
+      ],
+      cooldown,
+    },
+  );
+  expect(Arr.map(picked, ({ name }) => name)).toEqual(["ready-one"]);
 });

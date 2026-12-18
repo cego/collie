@@ -169,6 +169,7 @@ const FakeIssue = Schema.Struct({
   body: Schema.String,
   state: Schema.Literals(["open", "closed"]),
   closedAt: Schema.optionalKey(Schema.String),
+  assignees: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 type FakeIssue = typeof FakeIssue.Type;
 
@@ -741,6 +742,7 @@ function issueApi(forge: MrForge, model: ForgeModel, route: string, args: Readon
             body: one.body,
             state: one.state,
             html_url: `https://${project}/issues/${one.number}`,
+            assignees: Arr.map(one.assignees ?? [], (login, idx) => ({ id: idx + 1, login })),
           }
         : {
             iid: one.number,
@@ -748,6 +750,7 @@ function issueApi(forge: MrForge, model: ForgeModel, route: string, args: Readon
             description: one.body,
             state: one.state === "open" ? "opened" : "closed",
             web_url: `https://${project}/-/issues/${one.number}`,
+            assignees: Arr.map(one.assignees ?? [], (username, idx) => ({ id: idx + 1, username })),
           },
     );
     return answer;
@@ -776,6 +779,7 @@ function issueApi(forge: MrForge, model: ForgeModel, route: string, args: Readon
               state: one.state,
               html_url: `https://${project}/issues/${one.number}`,
               closed_at: one.closedAt ?? null,
+              assignees: Arr.map(one.assignees ?? [], (login, idx) => ({ id: idx + 1, login })),
             }
           : {
               iid: one.number,
@@ -784,6 +788,10 @@ function issueApi(forge: MrForge, model: ForgeModel, route: string, args: Readon
               state: one.state === "open" ? "opened" : "closed",
               web_url: `https://${project}/-/issues/${one.number}`,
               closed_at: one.closedAt ?? null,
+              assignees: Arr.map(one.assignees ?? [], (username, idx) => ({
+                id: idx + 1,
+                username,
+              })),
             };
       return returned;
     },

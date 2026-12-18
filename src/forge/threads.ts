@@ -27,16 +27,19 @@ const threadRepo = (login: ForgeLogin, project: string) => {
 };
 
 const issueOf = (thread: Thread) => {
+  const assignees = Arr.filter(
+    Arr.map(thread.assignees ?? [], (actor) => Str.trim(actor.login)),
+    (login) => login !== "",
+  );
   const issue = {
     number: Number(thread.ref.number),
     title: thread.title,
     body: thread.body ?? "",
     url: thread.url,
+    ...(thread.closedAt !== undefined && { closedAt: thread.closedAt.toISOString() }),
+    ...(assignees.length > 0 && { assignees }),
   };
-  return flow(
-    Schema.decodeUnknownResult(Issue),
-    Result.getOrThrow,
-  )(thread.closedAt === undefined ? issue : { ...issue, closedAt: thread.closedAt.toISOString() });
+  return flow(Schema.decodeUnknownResult(Issue), Result.getOrThrow)(issue);
 };
 
 export const viewerLogin = (login: ForgeLogin, cwd: string) =>

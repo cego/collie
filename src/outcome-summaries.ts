@@ -5,6 +5,7 @@ import { Data, DateTime, Effect, Result, Schema, flow } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { AuditLine } from "./audit";
 import { STOP } from "./controls";
+import { INTENT_FILE } from "./intent";
 import { Launches } from "./launches";
 import type { Launched } from "./launches";
 import { MetricSchema, metricsOf } from "./metrics";
@@ -65,6 +66,7 @@ const VerificationBriefSchema = Schema.Struct({
 
 const SummaryDetailSchema = Schema.Struct({
   closes: Schema.Array(Schema.Int),
+  goal: Schema.optionalKey(Schema.String),
   questions: Schema.Array(
     Schema.Struct({
       name: Schema.String,
@@ -117,6 +119,9 @@ const decodeInputJson = Schema.decodeUnknownOption(
 );
 const decodeTerminalStatus = Schema.decodeUnknownOption(
   Schema.fromJsonString(TerminalStatusSchema),
+);
+const decodeIntentGoal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ goal: Schema.optionalKey(Schema.NullOr(Schema.String)) })),
 );
 const isReportRunStatus = Schema.is(ReportRunStatus);
 const isDispositionKind = Schema.is(Schema.Literals(DISPOSITIONS));
@@ -219,6 +224,7 @@ const fromJoinedRow = (row: JoinedSummaryRow) => {
       unstable: row.verifications_unstable ?? 0,
     },
     closes: detail.closes,
+    ...(detail.goal !== undefined && { goal: detail.goal }),
     questions: detail.questions,
     measures: {
       runId: row.summary_run,
@@ -261,6 +267,7 @@ const fromJoinedRow = (row: JoinedSummaryRow) => {
 const detailOf = (summary: RunReportSummary) =>
   encodeSummaryDetail({
     closes: summary.closes,
+    ...(summary.goal !== undefined && { goal: summary.goal }),
     questions: summary.questions,
     parks: summary.measures.parks,
     recoveries: summary.measures.recoveries,
@@ -401,6 +408,7 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
       decisionsByRun,
       terminalsByRun,
       mrsByRun,
+      intentsByRun,
       controlsByRun,
       dispositionsByRun,
       verificationBriefsByRun,
@@ -413,6 +421,7 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
       store.askedOf(ids),
       runRecords.factsOf(ids, TERMINAL),
       runRecords.factsOf(ids, MERGE_REQUEST),
+      runRecords.factsOf(ids, INTENT_FILE),
       runRecords.controlsIn(ids),
       runRecords.dispositionsOf(ids),
       runRecords.briefsOf(ids, VERIFICATIONS_JOURNAL),
@@ -497,6 +506,11 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
       };
 
       const input = Option.getOrElse(decodeInputJson(row.input), () => ({}));
+      const rawIntent = isSettledStatus(status.status) ? undefined : intentsByRun.get(row.run);
+      const intentGoal =
+        rawIntent === undefined
+          ? undefined
+          : (Option.getOrUndefined(decodeIntentGoal(rawIntent))?.goal ?? undefined);
       const runMetrics = metricsOf(metrics, row.admitted);
       const summary = summarizeRunReport({
         runId: row.run,
@@ -509,6 +523,7 @@ export const computeSummaries = Effect.fn("OutcomeSummaries.compute")(function* 
         stopped,
         decisions,
         input,
+        ...(intentGoal !== undefined && Str.trim(intentGoal) !== "" && { goal: intentGoal }),
         runMetrics: { rework: runMetrics.rework, verifications: runMetrics.verifications },
         metrics,
         records,

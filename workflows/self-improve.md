@@ -70,9 +70,11 @@ Match each finding against every open issue below, whoever filed it, and set `is
 the one it is about. An issue whose body carries `<!-- collie-finding: <key> -->` is
 that key's finding's issue. Give the same problem the same kebab-case `key` it had before.
 
-At most ten findings. Then group the findings that will be filed new, with no `issue`,
-into `improvements`, each one merge request's worth, in the order they should be built.
-At most {{bound}} of them are started.
+At most ten findings. Then group into `improvements` the findings that will be filed new
+(with no `issue`) and any high-frequency recurring findings (two or more Runs in the
+window) matching an open, unassigned issue that is not already being fixed by an active
+Run or open merge request. Each Improvement is one merge request's worth, ordered by
+priority (most severe and frequent first). At most {{bound}} of them are started.
 
 The window's Runs:
 

@@ -25,7 +25,9 @@ import {
   Triage,
   chosen,
   commentOf,
+  cooledDownIssues,
   goalOf,
+  issueNumbersIn,
   keysIn,
   markerOf,
   namedIn,
@@ -61,7 +63,13 @@ const decodeKept = Schema.decodeUnknownOption(KeptJson);
 const encodeKept = flow(Schema.encodeResult(KeptJson), Result.getOrThrow);
 const KeptRuns = Schema.Struct({
   earlier: Schema.Array(Schema.Struct({ created: Schema.String, ended: Schema.Array(Ended) })),
-  since: Schema.Array(Schema.Struct({ created: Schema.String, closes: Schema.Array(Schema.Int) })),
+  since: Schema.Array(
+    Schema.Struct({
+      created: Schema.String,
+      closes: Schema.Array(Schema.Int),
+      status: Schema.optionalKey(Schema.String),
+    }),
+  ),
 });
 
 const Count = Schema.Union([Schema.Int, Schema.NumberFromString.check(Schema.isInt())]).check(
@@ -91,6 +99,7 @@ const Opened = Schema.Array(
     body: Schema.String,
     url: Schema.String,
     keys: Schema.Array(Schema.String),
+    assignees: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
 );
 
@@ -113,9 +122,6 @@ const MatchingSchema = Schema.Struct({
     }),
   ),
 });
-const IntentGoal = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ goal: Schema.optionalKey(Schema.String) })),
-);
 
 const OutcomeSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("filed"), number: Schema.Int, url: Schema.String }),
@@ -278,7 +284,11 @@ export default defineWorkflow({
                 );
                 return {
                   earlier: Arr.flatMap(earlier, Option.toArray),
-                  since: Arr.map(project, ({ created, closes }) => ({ created, closes })),
+                  since: Arr.map(project, ({ created, closes, status }) => ({
+                    created,
+                    closes,
+                    status,
+                  })),
                 };
               }),
             });
@@ -343,8 +353,12 @@ export default defineWorkflow({
                   : Arr.join(
                       Arr.map(
                         open,
-                        ({ number, title, url, body }) =>
-                          `### #${number} ${title}\n\n${url}\n\n${body}`,
+                        ({ number, title, url, body, assignees }) =>
+                          `### #${number} ${title}${
+                            assignees !== undefined && assignees.length > 0
+                              ? ` (assigned: ${Arr.join(assignees, ", ")})`
+                              : ""
+                          }\n\n${url}\n\n${body}`,
                       ),
                       "\n\n",
                     ),
@@ -425,13 +439,9 @@ export default defineWorkflow({
                     parent !== run.id &&
                     (status === "pending" || status === "suspended"),
                 );
-                const runs = yield* Effect.forEach(active, ({ runId }) =>
+                const runs = yield* Effect.forEach(active, ({ runId, closes, goal }) =>
                   Effect.gen(function* () {
                     const { dir } = yield* host.place(runId);
-                    const goal = yield* fs.readFileString(`${dir}/intent.json`).pipe(
-                      Effect.map((text) => Option.getOrUndefined(IntentGoal(text))?.goal ?? ""),
-                      Effect.orElseSucceed(() => ""),
-                    );
                     const plan = yield* fs.readDirectory(`${dir}/plan`, { recursive: true }).pipe(
                       Effect.flatMap((names) =>
                         Effect.forEach(Arr.filter(names, Str.endsWith(".md")), (name) =>
@@ -440,9 +450,11 @@ export default defineWorkflow({
                       ),
                       Effect.orElseSucceed(() => []),
                     );
+                    const matched = namedIn(Arr.join([goal ?? "", ...plan], "\n"), keys, numbers);
                     return {
                       by: runId,
-                      ...namedIn(Arr.join([goal, ...plan], "\n"), keys, numbers),
+                      keys: matched.keys,
+                      issues: [...new Set([...closes, ...matched.issues])],
                     };
                   }),
                 );
@@ -453,10 +465,10 @@ export default defineWorkflow({
                   underway: Arr.filter(
                     [
                       ...runs,
-                      ...Arr.map(requests, ({ url, body }) => ({
+                      ...Arr.map(requests, ({ title, url, body }) => ({
                         by: url,
                         keys: keysIn(body),
-                        issues: [],
+                        issues: issueNumbersIn(`${title}\n${body}`),
                       })),
                     ],
                     (one) => one.keys.length > 0 || one.issues.length > 0,
@@ -538,17 +550,30 @@ export default defineWorkflow({
         return `No Runs since ${window.since}`;
       }
       const outcomes = new Map(Arr.map(acted, ({ finding, outcome }) => [finding.key, outcome]));
-      const filedNumber = (key: string) => {
+      const issueNumber = (key: string) => {
         const outcome = outcomes.get(key);
-        return outcome?.kind === "filed" ? [outcome.number] : [];
+        return outcome?.kind === "filed" || outcome?.kind === "commented" ? [outcome.number] : [];
       };
-      const fresh = Arr.map(chosen(triaged.improvements, outcomes, bound), ({ name, keys }) => ({
-        name,
-        issues: Arr.flatMap(keys, filedNumber),
-      }));
+      const fresh = Arr.map(
+        chosen(triaged.improvements, outcomes, bound, {
+          findings: Arr.map(acted, ({ finding }) => finding),
+          open,
+          underway: matching.underway,
+          cooldown: cooledDownIssues(kept.earlier, kept.since),
+        }),
+        ({ name, keys }) => ({
+          name,
+          issues: [...new Set(Arr.flatMap(keys, issueNumber))],
+        }),
+      );
+      const restartedIssues = new Set(Arr.flatMap(restarts, ({ issues }) => issues));
+      const freshUnique = Arr.filter(
+        fresh,
+        ({ issues }) => !Arr.some(issues, (number) => restartedIssues.has(number)),
+      );
       const starting = [
-        ...Arr.filter(restarts, ({ name }) => !Arr.some(fresh, (one) => one.name === name)),
-        ...fresh,
+        ...Arr.filter(restarts, ({ name }) => !Arr.some(freshUnique, (one) => one.name === name)),
+        ...freshUnique,
       ].slice(0, bound);
       // WARNING: read by number, since the forge's open listing can lag the issues this Run just filed.
       const published =

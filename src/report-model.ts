@@ -156,6 +156,7 @@ export const ReportSchema = Schema.Struct({
       created: Schema.String,
       status: ReportRunStatus,
       closes: Schema.Array(Schema.Int),
+      goal: Schema.optionalKey(Schema.String),
       mr: Schema.NullOr(Schema.String),
       merged: Schema.Boolean,
       questions: Schema.Array(

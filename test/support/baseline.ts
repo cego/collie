@@ -20306,7 +20306,8 @@ let windowRuns: Array<{
   workflow?: string;
   created?: string;
   closes?: ReadonlyArray<number>;
-  status?: "complete" | "failed";
+  goal?: string;
+  status?: "complete" | "failed" | "pending" | "suspended";
   mr?: string;
   merged?: boolean;
   questions?: ReadonlyArray<{ name: string; answer: string | null }>;
@@ -20342,6 +20343,7 @@ const improving: HostOverride = Layer.effect(Host)(
                 created: "created" in rest && rest.created ? rest.created : since,
                 status: "status" in rest && rest.status ? rest.status : ("failed" as const),
                 closes: "closes" in rest && rest.closes ? rest.closes : [],
+                ...("goal" in rest && rest.goal !== undefined && { goal: rest.goal }),
                 mr: "mr" in rest && rest.mr ? rest.mr : null,
                 merged: "merged" in rest && rest.merged === true,
                 questions: "questions" in rest && rest.questions ? rest.questions : [],
@@ -21214,6 +21216,213 @@ scenario(
         );
         expect(Arr.map(filed, ({ title }) => title)).toEqual(["Project fixed", "Project fewer"]);
         expect((yield* agentPrompts()).length).toBe(4);
+        expect(started).toEqual([]);
+      }),
+    ),
+);
+
+scenario(
+  "self-improve blocks underway findings referenced by open PR/MR titles or bodies and active Runs' SQLite closes or goals",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        freshDay();
+        windowRuns = [
+          { runId: "r-a", parent: null, created: hoursAgo(4) },
+          { runId: "r-b", parent: null, created: hoursAgo(2) },
+          {
+            runId: "r-live-closes",
+            parent: null,
+            created: hoursAgo(1),
+            status: "suspended",
+            closes: [14],
+          },
+          {
+            runId: "r-live-goal",
+            parent: null,
+            created: hoursAgo(1),
+            status: "pending",
+            goal: "Fix slow-cache #15",
+          },
+        ];
+        openIssues = [
+          { ...issueNumbered(12), body: markerOf("pr-title") },
+          { ...issueNumbered(13), body: markerOf("pr-body") },
+          { ...issueNumbered(14), body: markerOf("run-closes") },
+          { ...issueNumbered(15), body: markerOf("slow-cache") },
+        ];
+        openRequests = [
+          {
+            number: 31,
+            title: "Fix #12 in launcher",
+            body: "No finding marker here.",
+            url: "https://forge.example/project/merge_requests/31",
+          },
+          {
+            number: 32,
+            title: "Cleanup",
+            body: "Resolves #13 cleanly.",
+            url: "https://forge.example/project/merge_requests/32",
+          },
+        ];
+        yield* rig.queueOutputs([
+          triaged(
+            [
+              finding({ key: "pr-title", issue: 12 }),
+              finding({ key: "pr-body", issue: 13 }),
+              finding({ key: "run-closes", issue: 14 }),
+              finding({ key: "slow-cache", issue: 15 }),
+            ],
+            [
+              { name: "fix-12", keys: ["pr-title"], why: "dup" },
+              { name: "fix-13", keys: ["pr-body"], why: "dup" },
+              { name: "fix-14", keys: ["run-closes"], why: "dup" },
+              { name: "fix-15", keys: ["slow-cache"], why: "dup" },
+            ],
+          ),
+        ]);
+
+        yield* improved("r-underway", { runs: "checkout", improvements: 3 });
+
+        expect(filed).toEqual([]);
+        expect(commented).toEqual([]);
+        expect(started).toEqual([]);
+        const summary = yield* readText(`${runDir(dir, "r-underway")}/summary.md`);
+        expect(summary).toContain(
+          "- Project pr-title: being fixed by https://forge.example/project/merge_requests/31",
+        );
+        expect(summary).toContain(
+          "- Project pr-body: being fixed by https://forge.example/project/merge_requests/32",
+        );
+        expect(summary).toContain("- Project run-closes: being fixed by r-live-closes");
+        expect(summary).toContain("- Project slow-cache: being fixed by r-live-goal");
+      }),
+    ),
+);
+
+scenario(
+  "self-improve promotes high-frequency commented findings on open unowned issues outside cooldown alongside newly filed findings within the improvements cap",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        freshDay();
+        windowRuns = [
+          { runId: "r-a", parent: null },
+          { runId: "r-b", parent: null },
+          { runId: "r-c", parent: null },
+          { runId: "r-d", parent: null },
+        ];
+        openIssues = [
+          { ...issueNumbered(20), body: `Low.\n\n${markerOf("low-open")}` },
+          { ...issueNumbered(21), body: `High.\n\n${markerOf("high-open")}` },
+        ];
+        yield* rig.queueOutputs([
+          triaged(
+            [
+              finding({ key: "brand-new", runs: ["r-a", "r-b"] }),
+              finding({ key: "low-open", runs: ["r-a", "r-b"], issue: 20 }),
+              finding({ key: "high-open", runs: ["r-a", "r-b", "r-c", "r-d"], issue: 21 }),
+            ],
+            [
+              { name: "new-one", keys: ["brand-new"], why: "new defect" },
+              { name: "recurring-low", keys: ["low-open"], why: "seen twice" },
+              { name: "recurring-high", keys: ["high-open"], why: "seen four times" },
+            ],
+          ),
+        ]);
+
+        const result = yield* improved("r-promote", { runs: "checkout", improvements: 2 });
+
+        expect(saidBy(result)).toContain(
+          "Filed 1, commented 2, refused 0; 2 Improvements, 0 failed",
+        );
+        expect(new Set(Arr.map(started, ({ invocation }) => invocation))).toEqual(
+          new Set(["improvement-new-one", "improvement-recurring-high"]),
+        );
+        const recurring = Option.getOrUndefined(
+          Arr.findFirst(started, ({ invocation }) => invocation === "improvement-recurring-high"),
+        );
+        expect(recurring?.input.goal).toContain("`Closes #21`");
+      }),
+    ),
+);
+
+scenario(
+  "self-improve never promotes commented findings whose issue is closed (releasedFix), human-assigned, underway, or in recent failed-Improvement cooldown",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        freshDay();
+        windowRuns = [
+          { runId: "r-a", parent: null, created: hoursAgo(20) },
+          { runId: "r-b", parent: null, created: hoursAgo(2) },
+          {
+            runId: "r-live-32",
+            parent: null,
+            created: hoursAgo(1),
+            status: "suspended",
+            closes: [32],
+          },
+          {
+            runId: "r-failed-34",
+            parent: null,
+            created: hoursAgo(18),
+            status: "failed",
+            closes: [34],
+          },
+        ];
+        tags = [
+          { tag: "1.0.21", at: hoursAgo(10) },
+          { tag: "1.0.20", at: hoursAgo(24 * 30) },
+        ];
+        closedIssues = [
+          { ...issueNumbered(7), body: markerOf("released-closed"), closedAt: hoursAgo(12) },
+        ];
+        openIssues = [
+          { ...issueNumbered(30), body: markerOf("assigned"), assignees: ["alice"] },
+          { ...issueNumbered(31), body: markerOf("has-pr") },
+          { ...issueNumbered(32), body: markerOf("has-run") },
+          { ...issueNumbered(33), body: markerOf("cooled") },
+          { ...issueNumbered(34), body: markerOf("failed-run") },
+        ];
+        openRequests = [
+          {
+            number: 41,
+            title: "Fix issue",
+            body: "Closes #31",
+            url: "https://forge.example/project/merge_requests/41",
+          },
+        ];
+        yield* earlier("r-yesterday", hoursAgo(26), [
+          { name: "prev-33", issues: [33], runId: "r-prev-33", ended: "failed: checks failed" },
+        ]);
+        yield* rig.queueOutputs([
+          triaged(
+            [
+              finding({ key: "released-closed", runs: ["r-a", "r-b"] }),
+              finding({ key: "assigned", runs: ["r-a", "r-b"], issue: 30 }),
+              finding({ key: "has-pr", runs: ["r-a", "r-b"], issue: 31 }),
+              finding({ key: "has-run", runs: ["r-a", "r-b"], issue: 32 }),
+              finding({ key: "cooled", runs: ["r-a", "r-b"], issue: 33 }),
+              finding({ key: "failed-run", runs: ["r-a", "r-b"], issue: 34 }),
+            ],
+            [
+              { name: "promote-closed", keys: ["released-closed"], why: "regression" },
+              { name: "promote-assigned", keys: ["assigned"], why: "assigned" },
+              { name: "promote-pr", keys: ["has-pr"], why: "has PR" },
+              { name: "promote-run", keys: ["has-run"], why: "has Run" },
+              { name: "promote-cooled", keys: ["cooled"], why: "in cooldown" },
+              { name: "promote-failed-run", keys: ["failed-run"], why: "recent failed Run" },
+            ],
+          ),
+        ]);
+
+        const result = yield* improved("r-no-promote", { runs: "checkout", improvements: 5 });
+
+        expect(saidBy(result)).toContain(
+          "Filed 0, commented 4, refused 0; 0 Improvements, 0 failed",
+        );
+        expect(Arr.map(commented, ({ number }) => number)).toEqual([7, 30, 33, 34]);
         expect(started).toEqual([]);
       }),
     ),

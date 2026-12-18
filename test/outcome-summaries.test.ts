@@ -906,3 +906,57 @@ test("a mutation landing during summary computation is never overwritten as clea
       expect(refreshedRow?.dirty).toBe(0);
     }),
   ));
+
+test("active Runs expose SQLite closes and goal in report without reading disk intent.json", () =>
+  withRegistry(({ rig }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const stateDir = rig.pluginEnv({ COLLIE_ROOT: ROOT }).stateDir;
+
+      yield* sql`
+        INSERT INTO collie_runs (
+          run, execution, request, generation, workflow, project, task, parent,
+          input, admitted, accepted, checkout, placing, provenance, options
+        ) VALUES (
+          'run-active-intent', 'exec-active-intent', 'req-active-intent', 'gen-implement',
+          'implement', ${rig.projectDir}, 'task-active-intent', NULL,
+          ${stringifyJson({ plan_dir: "/tmp/plan" })},
+          '2026-12-12T00:00:00.000Z', '2026-12-12T00:00:00.000Z', ${rig.projectDir},
+          '{}', '{}', '{}'
+        )
+      `;
+      yield* sql`
+        INSERT INTO collie_run_facts (run, name, data)
+        VALUES ('run-active-intent', 'intent.json', ${stringifyJson({ goal: "Fix slow-boot. Closes #42" })})
+      `;
+      yield* sql`
+        INSERT INTO collie_runs (
+          run, execution, request, generation, workflow, project, task, parent,
+          input, admitted, accepted, checkout, placing, provenance, options
+        ) VALUES (
+          'run-active-input', 'exec-active-input', 'req-active-input', 'gen-plan',
+          'plan', ${rig.projectDir}, 'task-active-input', NULL,
+          ${stringifyJson({ goal: "Resolve flaky-ci. Fixes #99" })},
+          '2026-12-12T00:01:00.000Z', '2026-12-12T00:01:00.000Z', ${rig.projectDir},
+          '{}', '{}', '{}'
+        )
+      `;
+
+      const report = yield* readReport({
+        stateDir,
+        since: null,
+        resolveStatus: () => Effect.succeed({ status: "suspended" as const }),
+      });
+      const byId = new Map(Arr.map(report.runs, (one) => [one.runId, one]));
+      expect(byId.get("run-active-intent")).toMatchObject({
+        status: "suspended",
+        closes: [42],
+        goal: "Fix slow-boot. Closes #42",
+      });
+      expect(byId.get("run-active-input")).toMatchObject({
+        status: "suspended",
+        closes: [99],
+        goal: "Resolve flaky-ci. Fixes #99",
+      });
+    }),
+  ));

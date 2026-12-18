@@ -44,6 +44,7 @@ export interface RunReportSummary {
     readonly unstable: number;
   };
   readonly closes: ReadonlyArray<number>;
+  readonly goal?: string;
   readonly questions: ReadonlyArray<{ readonly name: string; readonly answer: string | null }>;
   readonly measures: RunMeasuresSummary;
 }
@@ -79,6 +80,7 @@ export interface Report {
     readonly created: string;
     readonly status: RunView["status"]["status"];
     readonly closes: ReadonlyArray<number>;
+    readonly goal?: string;
     readonly mr: string | null;
     readonly merged: boolean;
     readonly questions: ReadonlyArray<{ readonly name: string; readonly answer: string | null }>;
@@ -101,10 +103,18 @@ export interface Recorded {
   readonly metrics: ReadonlyArray<Metric>;
 }
 
-const CLOSES = /Closes #(\d+)/gi;
+const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)(?!\w)/gi;
 
-export const closesIn = (input: RunView["input"]) => {
-  const texts = Arr.filter(Rec.values(input), (value): value is string => isText(value));
+export const goalIn = (input: RunView["input"]) => {
+  const value = input.goal;
+  return isText(value) && Str.trim(value) !== "" ? value : undefined;
+};
+
+export const closesIn = (input: RunView["input"], extra?: string) => {
+  const texts = [
+    ...Arr.filter(Rec.values(input), (value): value is string => isText(value)),
+    ...(extra === undefined ? [] : [extra]),
+  ];
   return [
     ...new Set(
       Arr.flatMap(texts, (text) =>
@@ -131,6 +141,7 @@ export function summarizeRunReport(opts: {
     readonly superseded?: string | null | undefined;
   }>;
   readonly input: RunView["input"];
+  readonly goal?: string;
   readonly runMetrics: {
     readonly rework: number;
     readonly verifications: {
@@ -153,6 +164,7 @@ export function summarizeRunReport(opts: {
     stopped,
     decisions,
     input,
+    goal: explicitGoal,
     runMetrics,
     metrics,
     records,
@@ -172,6 +184,8 @@ export function summarizeRunReport(opts: {
       : status.status === "complete"
         ? resultText(status.value)
         : null;
+  const goal =
+    explicitGoal !== undefined && Str.trim(explicitGoal) !== "" ? explicitGoal : goalIn(input);
   const returned: RunReportSummary = {
     runId,
     created,
@@ -190,7 +204,8 @@ export function summarizeRunReport(opts: {
       fail: runMetrics.verifications.fail,
       unstable: runMetrics.verifications.unstable,
     },
-    closes: closesIn(input),
+    closes: closesIn(input, goal),
+    ...(goal !== undefined && { goal }),
     questions,
     measures: summarizeRunMeasures({ runId, records, metrics }),
   };
@@ -273,6 +288,7 @@ export function reportFromSummaries(
     created: summary.created,
     status: summary.status,
     closes: summary.closes,
+    ...(summary.goal !== undefined && { goal: summary.goal }),
     mr: summary.mr,
     merged: summary.measures.recordsReadable && summary.measures.disposition === "merged",
     questions: summary.questions,
