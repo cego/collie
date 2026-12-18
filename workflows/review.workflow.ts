@@ -8,6 +8,7 @@ import {
   Host,
   REVIEW_FILE,
   Run,
+  SynthesisSchema,
   WorkflowError,
   MrRead,
   PinnedHead,
@@ -42,9 +43,10 @@ import {
   step,
   targetKind,
 } from "collie";
-import type { ActionProvider, Finding, SynthesisReport, Woke, Answered } from "collie";
-import { Effect, FileSystem, Schema } from "effect";
+import type { ActionProvider, Finding, PostRefusal, SynthesisReport, Woke, Answered } from "collie";
+import { Effect, FileSystem, Result, Schema } from "effect";
 import { connection } from "./connections.ts";
+import { PUBLIC_REWORD_TEMPLATE, withPublicReword } from "./public-reword.ts";
 import { reviewFindingOffers } from "./selected.ts";
 import { reassess, repliesTo, formatReplies } from "./reassessment.ts";
 import * as Activity from "effect/workflow/Activity";
@@ -100,11 +102,37 @@ const fixingStep = step({
   role: "implementer",
   description: "The implementer fixes the findings before the next review.",
 });
+const rewordStep = step({
+  id: "reword",
+  title: "Reword public note",
+  kind: "agent",
+  role: "reviewer",
+  description: "Reword the review note after a public-text refusal.",
+});
 
 const ReviewedBranch = Schema.Union([
   Schema.Struct({ branch: Schema.String }),
   Schema.Struct({ refused: Schema.String }),
 ]);
+
+const ReviewJson = Schema.fromJsonString(Schema.Unknown, { space: 2 });
+
+const refusalOf = (posted: {
+  readonly refusal?: PostRefusal;
+  readonly publicTextRefused?: boolean;
+  readonly superseded?: string;
+}) => {
+  if (posted.refusal !== undefined) {
+    return posted.refusal;
+  }
+  if (posted.publicTextRefused === true) {
+    return "public_text" satisfies PostRefusal;
+  }
+  if (posted.superseded !== undefined) {
+    return "superseded" satisfies PostRefusal;
+  }
+  return "transient" satisfies PostRefusal;
+};
 
 export const IMPROVE_ACTION: ActionProvider = {
   id: "improve",
@@ -420,7 +448,42 @@ export const runReview = (requested: ReviewRequest) =>
           yield* host.record(run.id, message);
         }),
       });
+    const rewordReview = (options: {
+      readonly operation: string;
+      readonly review: SynthesisReport;
+      readonly rendered: string;
+      readonly refusal: string;
+      readonly attempt: number;
+      readonly maxAttempts: number;
+    }) =>
+      rewordStep(
+        agentWork({
+          operation: options.operation,
+          role: "reviewer",
+          closesWhenAccepted: true,
+          instructions: PUBLIC_REWORD_TEMPLATE,
+          input: {
+            attempt: String(options.attempt),
+            max_attempts: String(options.maxAttempts),
+            refusal: options.refusal,
+            offending: options.rendered,
+            guidance: Arr.join(
+              [
+                "Preserve every finding's `id`, `status`, `head`, and `note` fields unchanged.",
+                "Rewrite only human-facing prose (`public_summary`, `summary`, `title`, `detail`, `rebuttal`, `reason`), or mark purely Collie-process findings `internal: true`.",
+                "",
+                "Current review JSON:",
+                Result.getOrThrow(Schema.encodeResult(ReviewJson)(options.review)),
+              ],
+              "\n",
+            ),
+          },
+          output: SynthesisSchema,
+        }),
+        { round: options.attempt },
+      );
     let followRefused = "";
+    let followRefusal: PostRefusal | null = null;
     const postedAt = (review: SynthesisReport, round: number) =>
       Effect.gen(function* () {
         const note = reviewNote(review, ledger, head);
@@ -428,31 +491,66 @@ export const runReview = (requested: ReviewRequest) =>
           yield* fact(`follow-posted-${round}`, "no findings changed; no review note posted");
           return review;
         }
-        const noteFile = `${place.dir}/review-note-${round}.md`;
-        yield* fs.writeFileString(noteFile, note).pipe(Effect.orDie);
-        const answer = yield* Activity.make({
-          name: `follow-post-${round}`,
-          success: Posted,
-          execute: host.post({
-            runId: run.id,
-            target: asked.target,
-            cwd: place.cwd,
-            file: noteFile,
-            head,
-            round,
+        const outcome = yield* withPublicReword({
+          initial: review,
+          render: (current) => reviewNote(current, ledger, head),
+          empty: () => ({
+            ok: true,
+            message: "no public findings left to post after rewording",
           }),
+          publish: (rendered, attempt) =>
+            Effect.gen(function* () {
+              const noteFile =
+                attempt === 0
+                  ? `${place.dir}/review-note-${round}.md`
+                  : `${place.dir}/review-note-${round}-reword-${attempt}.md`;
+              yield* fs.writeFileString(noteFile, rendered).pipe(Effect.orDie);
+              return yield* Activity.make({
+                name:
+                  attempt === 0 ? `follow-post-${round}` : `follow-post-${round}-reword-${attempt}`,
+                success: Posted,
+                execute: host.post({
+                  runId: run.id,
+                  target: asked.target,
+                  cwd: place.cwd,
+                  file: noteFile,
+                  head,
+                  round,
+                }),
+              });
+            }),
+          reword: ({ attempt, maxAttempts, value, rendered, refusal }) =>
+            rewordReview({
+              operation: `follow-reword-${round}-${attempt}`,
+              review: value,
+              rendered,
+              refusal,
+              attempt,
+              maxAttempts,
+            }),
         });
+        const answer = outcome.result;
         yield* fact(`follow-posted-${round}`, answer.message);
         if (!answer.ok) {
-          followRefused = `Review ${round} was not posted: ${answer.message}`;
+          followRefused = outcome.exhausted
+            ? `Review ${round} was not posted after ${outcome.attempts} automatic reword attempts: ${answer.message}`
+            : `Review ${round} was not posted: ${answer.message}`;
+          followRefusal = outcome.exhausted ? "public_text" : refusalOf(answer);
+          return outcome.value;
         }
-        const signature = answer.ok ? answer.signature : undefined;
+        const signature = answer.signature;
         if (signature === undefined) {
-          return review;
+          if (outcome.attempts > 0) {
+            yield* leaveReview(place.dir, outcome.value);
+          }
+          return outcome.value;
         }
         const signed = {
-          ...review,
-          findings: Arr.map(review.findings, (one) => ({ ...one, note: one.note || signature })),
+          ...outcome.value,
+          findings: Arr.map(outcome.value.findings, (one) => ({
+            ...one,
+            note: one.note || signature,
+          })),
         };
         yield* leaveReview(place.dir, signed);
         if (signed.findings.length > 0) {
@@ -662,7 +760,7 @@ export const runReview = (requested: ReviewRequest) =>
             ledger = last.findings;
             reviewedAt = head;
             if (followRefused !== "") {
-              return { menu: last, at: round, refused: followRefused };
+              return { menu: last, at: round, refused: followRefused, refusal: followRefusal };
             }
           }
           if (reviewed === null || !cleanAt(reviewed)) {
@@ -878,6 +976,8 @@ export const runReview = (requested: ReviewRequest) =>
     let seen: { readonly at: number; readonly keys: ReadonlyArray<string> } | null = null;
     let settled = "";
     let postRefusal = (followed !== null && "refused" in followed ? followed.refused : "") ?? "";
+    let postBlocked: PostRefusal | null =
+      followed !== null && "refusal" in followed ? (followed.refusal ?? null) : null;
     let disputed: ReadonlyArray<Finding> = [];
     const conflicts = new Set<string>();
     for (;;) {
@@ -929,10 +1029,23 @@ export const runReview = (requested: ReviewRequest) =>
       }
       if (!fixing) {
         const fixOffered = unfixable === "" || handOff;
+        const canPost =
+          kind === "mr" &&
+          postBlocked !== "public_text" &&
+          postBlocked !== "superseded" &&
+          postBlocked !== "permanent";
+        const superseded = postBlocked === "superseded";
         const offered = [
-          ...(handed ? [AGAIN] : split.live.length > 0 && fixOffered ? [FIX] : []),
+          ...(superseded
+            ? [AGAIN]
+            : handed
+              ? [AGAIN]
+              : split.live.length > 0 && fixOffered
+                ? [FIX]
+                : []),
+          ...(superseded && !handed && split.live.length > 0 && fixOffered ? [FIX] : []),
           ...(unfixable === "" ? [IMPLEMENT] : []),
-          ...(kind === "mr" ? [POST] : []),
+          ...(canPost ? [POST] : []),
           DONE,
         ];
         const [recommended] = Arr.filter(offered, (one) => one !== IMPLEMENT);
@@ -975,25 +1088,62 @@ export const runReview = (requested: ReviewRequest) =>
 
       if (chosen === POST) {
         const note = reviewNote(persistedOf(synthesis), improving ? fullLedger : ledger, head);
-        const noteFile = `${place.dir}/review-note.md`;
-        if (note !== "") {
-          yield* fs.writeFileString(noteFile, note).pipe(Effect.orDie);
-        }
-        const posted =
+        const outcome: {
+          readonly value: SynthesisReport;
+          readonly result: Schema.Schema.Type<typeof Posted>;
+          readonly attempts: number;
+          readonly exhausted: boolean;
+        } =
           note === ""
-            ? { ok: true, message: "no findings changed; no review note posted" }
-            : yield* Activity.make({
-                name: `post-review-${reviews}-${asks}`,
-                success: Posted,
-                execute: host.post({
-                  runId: run.id,
-                  target: asked.target,
-                  cwd: place.cwd,
-                  file: noteFile,
-                  head,
-                  round: reviews,
+            ? {
+                value: synthesis,
+                result: { ok: true, message: "no findings changed; no review note posted" },
+                attempts: 0,
+                exhausted: false,
+              }
+            : yield* withPublicReword({
+                initial: synthesis,
+                render: (current) =>
+                  reviewNote(persistedOf(current), improving ? fullLedger : ledger, head),
+                empty: () => ({
+                  ok: true,
+                  message: "no public findings left to post after rewording",
                 }),
+                publish: (rendered, attempt) =>
+                  Effect.gen(function* () {
+                    const noteFile =
+                      attempt === 0
+                        ? `${place.dir}/review-note.md`
+                        : `${place.dir}/review-note-${reviews}-${asks}-reword-${attempt}.md`;
+                    yield* fs.writeFileString(noteFile, rendered).pipe(Effect.orDie);
+                    return yield* Activity.make({
+                      name:
+                        attempt === 0
+                          ? `post-review-${reviews}-${asks}`
+                          : `post-review-${reviews}-${asks}-reword-${attempt}`,
+                      success: Posted,
+                      execute: host.post({
+                        runId: run.id,
+                        target: asked.target,
+                        cwd: place.cwd,
+                        file: noteFile,
+                        head,
+                        round: reviews,
+                      }),
+                    });
+                  }),
+                reword: ({ attempt, maxAttempts, value, rendered, refusal }) =>
+                  rewordReview({
+                    operation: `post-reword-${reviews}-${asks}-${attempt}`,
+                    review: value,
+                    rendered,
+                    refusal,
+                    attempt,
+                    maxAttempts,
+                  }),
               });
+        synthesis = outcome.value;
+        const posted = outcome.result;
         if (posted.ok && "signature" in posted && posted.signature !== undefined) {
           const signature = posted.signature;
           synthesis = {
@@ -1003,6 +1153,8 @@ export const runReview = (requested: ReviewRequest) =>
               note: one.note || signature,
             })),
           };
+          yield* leaveReview(place.dir, persistedOf(synthesis));
+        } else if (posted.ok && outcome.attempts > 0) {
           yield* leaveReview(place.dir, persistedOf(synthesis));
         }
         yield* host.record(run.id, posted.message);
@@ -1027,7 +1179,10 @@ export const runReview = (requested: ReviewRequest) =>
           }
           return `${posted.message}; ${approved.message}`;
         }
-        postRefusal = posted.message;
+        postRefusal = outcome.exhausted
+          ? `Could not post after ${outcome.attempts} automatic reword attempts: ${posted.message}`
+          : posted.message;
+        postBlocked = outcome.exhausted ? "public_text" : refusalOf(posted);
         continue;
       }
 
@@ -1043,6 +1198,7 @@ export const runReview = (requested: ReviewRequest) =>
 
       if (chosen === AGAIN) {
         handed = false;
+        postBlocked = null;
         synthesis = yield* reviewedAgain((reviews += 1), "");
         continue;
       }
@@ -1146,6 +1302,7 @@ export const runReview = (requested: ReviewRequest) =>
         yield* host.record(run.id, `rally settled after review ${reviews}: ${settled}`);
         continue;
       }
+      postBlocked = null;
       synthesis = yield* reviewedAgain(
         (reviews += 1),
         agents.outputFor(run.id, operation),
