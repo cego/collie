@@ -62,13 +62,13 @@ type MethodParity<
   RealFn extends (...args: never[]) => unknown,
   DeclaredFn extends (...args: never[]) => unknown,
 > = [
-  AssignableBothWays<Parameters<DeclaredFn>, Parameters<RealFn>>,
-  AssignableBothWays<NormalizeReturn<ReturnType<DeclaredFn>>, NormalizeReturn<ReturnType<RealFn>>>,
+  ExactEqual<Parameters<DeclaredFn>, Parameters<RealFn>>,
+  ExactEqual<NormalizeReturn<ReturnType<DeclaredFn>>, NormalizeReturn<ReturnType<RealFn>>>,
 ] extends [true, true]
   ? true
   : {
-      readonly params: AssignableBothWays<Parameters<DeclaredFn>, Parameters<RealFn>>;
-      readonly returns: AssignableBothWays<
+      readonly params: ExactEqual<Parameters<DeclaredFn>, Parameters<RealFn>>;
+      readonly returns: ExactEqual<
         NormalizeReturn<ReturnType<DeclaredFn>>,
         NormalizeReturn<ReturnType<RealFn>>
       >;
@@ -139,18 +139,30 @@ declare function invokeRealClaim(
   },
 ): ReturnType<typeof fn<ProbeErr, ProbeEnv>>;
 type _hostClaim = AssertTrue<
-  AssignableBothWays<
+  ExactEqual<
     NormalizeReturn<ReturnType<typeof invokeDeclaredClaim>>,
     NormalizeReturn<ReturnType<typeof invokeRealClaim>>
   >
 >;
 type _measurePlan = AssertTrue<
-  AssignableBothWays<
+  ExactEqual<
     Parameters<Declared.HostApi["measure"]>[0]["plan"],
     typeof RealSdk.BenchmarkPlan.Encoded
   >
 >;
-type _benchmarkPlanType = AssertTrue<AssignableBothWays<Declared.BenchmarkPlan, RealSdk.BenchmarkPlan>>;
+type _benchmarkPlanType = AssertTrue<ExactEqual<Declared.BenchmarkPlan, RealSdk.BenchmarkPlan>>;
+
+// 4. Exported agent, child, prompt, and issue types match src/agents.ts and src/sdk.ts
+type _steeredKeys = AssertTrue<SameKeys<RealAgents.Steered, Declared.Steered>>;
+type _steered = AssertTrue<ExactEqual<Declared.Steered, RealAgents.Steered>>;
+type _promptPartsKeys = AssertTrue<SameKeys<RealAgents.PromptParts, Declared.PromptParts>>;
+type _promptParts = AssertTrue<ExactEqual<Declared.PromptParts, RealAgents.PromptParts>>;
+type _childAskKeys = AssertTrue<SameKeys<RealSdk.ChildAsk, Declared.ChildAsk>>;
+type _childAsk = AssertTrue<ExactEqual<Declared.ChildAsk, RealSdk.ChildAsk>>;
+type _issueRefKeys = AssertTrue<SameKeys<RealSdk.IssueRef, Declared.IssueRef>>;
+type _issueRef = AssertTrue<ExactEqual<Declared.IssueRef, RealSdk.IssueRef>>;
+type _issueKeys = AssertTrue<SameKeys<RealSdk.Issue, Declared.Issue>>;
+type _issue = AssertTrue<ExactEqual<Declared.Issue, RealSdk.Issue>>;
 
 // 4. Declarations (including path, outcome, actions, hints) match src/sdk.ts with exact keys/optionality
 type _inputStrategy = AssertTrue<
@@ -216,6 +228,16 @@ export type Checked = [
   _hostClaim,
   _measurePlan,
   _benchmarkPlanType,
+  _steeredKeys,
+  _steered,
+  _promptPartsKeys,
+  _promptParts,
+  _childAskKeys,
+  _childAsk,
+  _issueRefKeys,
+  _issueRef,
+  _issueKeys,
+  _issue,
   _inputStrategy,
   _outcomeContractKeys,
   _outcomeContract,

@@ -2330,9 +2330,9 @@ and `collie.d.ts` — into the directory, merging what it needs into a `package.
 to be on the machine. The `effect` it pins is the one the host runs.
 
 Effect 4.0.0 moved the workflow modules from rc.117's `effect/unstable/workflow` to
-`effect/workflow`. Collie no longer aliases the old path: a module that still imports
-`effect/unstable/workflow` or its submodules does not load, and `collie workflow check`
-reports the removed import with its `effect/workflow` replacement.
+`effect/workflow`. Collie no longer aliases the old path: a module with a runtime import
+of `effect/unstable/workflow` or its submodules does not load, and `collie workflow check`
+reports the removed import (runtime or type-only) with its `effect/workflow` replacement.
 
 Effect 4.1 removed `effect/Crypto`. A random id comes from `SecureRandom` and a hash from
 `Digest`, both under `effect/crypto`, which the executable serves as it does `effect`. The

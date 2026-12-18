@@ -748,18 +748,17 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     };
   }
 
+  export type CheckCommand = Pick<Verification, "name" | "argv" | "cwd"> & {
+    readonly executable: string | null;
+    readonly ci?: string;
+  };
+
   /** What the journal holds and the tree in front of you, for checks to be read against. */
   export interface CheckEvidence {
     readonly verifications: ReadonlyArray<Verification>;
     readonly final: Snapshot;
     /** The Run's checks' commands as they resolve here, so a record is read as the check it ran. */
-    readonly commands?: ReadonlyArray<{
-      readonly name: string;
-      readonly executable: string | null;
-      readonly argv: ReadonlyArray<string>;
-      readonly cwd: string;
-      readonly ci?: string;
-    }>;
+    readonly commands?: ReadonlyArray<CheckCommand>;
     /** The Run's Measurements, oldest first. */
     readonly measurements?: ReadonlyArray<Measurement>;
     /** Where this checkout leaves the default branch a merge request targets; null where it has none. */
@@ -876,9 +875,23 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly plan: typeof BenchmarkPlan.Type;
     readonly plan_digest: string;
     readonly plan_reason: string | null;
-    readonly base: MeasuredTree & { readonly commit: string };
+    readonly base: {
+      readonly commit: string;
+      readonly cwd: string;
+      readonly head_sha: string;
+      readonly fingerprint: string;
+      readonly content: string;
+      readonly lockfiles: Readonly<Record<string, string>>;
+    };
     /** \`harness_applied\`: the harness commits a scratch tree put on a candidate that had none; it was sampled there. */
-    readonly candidate: MeasuredTree & { readonly harness_applied?: ReadonlyArray<string> };
+    readonly candidate: {
+      readonly cwd: string;
+      readonly head_sha: string;
+      readonly fingerprint: string;
+      readonly content: string;
+      readonly lockfiles: Readonly<Record<string, string>>;
+      readonly harness_applied?: ReadonlyArray<string>;
+    };
     readonly environment: Readonly<Record<string, string | null>>;
     readonly waited: { readonly memory: boolean; readonly machine: ReadonlyArray<string> };
     readonly prepare: ReadonlyArray<{ readonly tree: "base" | "candidate"; readonly exit: number; readonly seconds: number; readonly output: string }>;
@@ -1724,7 +1737,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   }
   export const Host: Context.Service<HostApi, HostApi>;
   export interface IssueRef { readonly number: number; readonly url: string; }
-  export interface Issue extends IssueRef { readonly title: string; readonly body: string; }
+  export interface Issue {
+    readonly number: number;
+    readonly title: string;
+    readonly body: string;
+    readonly url: string;
+    readonly closedAt?: string;
+  }
   export interface Counted {
     readonly count: number;
     readonly runs: ReadonlyArray<string>;
@@ -2164,7 +2183,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly invocation: string;
     /** A public id, or "self" for the parent's own. */
     readonly workflow: string;
-    readonly input: Readonly<Record<string, unknown>>;
+    readonly input: Readonly<Record<string, Schema.Json>>;
     /** The host's own options for the child; only the host's own names are taken. */
     readonly options?: Readonly<Record<string, string>>;
     /** A Task of its own, with its own workspace and card, rather than the parent's. */
@@ -2484,11 +2503,15 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export interface Steered {
     readonly agent: string;
     readonly delivered: boolean;
+    readonly delivery?: string;
     readonly detail: string;
     readonly queued?: boolean;
+    readonly gone?: boolean;
     /** Whether the agent was seen to take it, and how. */
     readonly observed?: boolean;
     readonly how?: string;
+    readonly pane?: string;
+    readonly kept?: string;
   }
   export const Agents: Context.Service<AgentsApi, AgentsApi>;
   export type Agents = AgentsApi;
@@ -2618,6 +2641,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     Run | Agents | Host | WorkflowEngine | WorkflowInstance
   >;
 
+  export interface Attachment {
+    readonly name: string;
+    readonly mediaType: string;
+    readonly size: number;
+    readonly path: string;
+  }
+
   /** Everything a prompt is built from, none of which is an Activity. */
   export interface PromptParts {
     readonly role: string;
@@ -2625,10 +2655,14 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly output: string;
     /** What the Output is drawn to; null asks for plain text. */
     readonly contract: Projection | null;
-    readonly input?: Readonly<Record<string, unknown>>;
+    readonly input?: Readonly<Record<string, Schema.Json>>;
     /** Where each mentioned skill is installed; a mention of one that is not says so. */
     readonly skills?: ReadonlyMap<string, string>;
     readonly cwd?: string;
+    readonly attachments?: ReadonlyArray<Attachment>;
+    readonly asking?: string;
+    readonly handover?: string;
+    readonly outputSubmit?: "file" | "tool";
   }
 
   /** The ask an agent is sent, built from decoded values and your Markdown. */
@@ -3445,7 +3479,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
 
   /** The JSON Schema for a prompt, and what the drawing does not say. */
   export interface Projection {
-    readonly document: unknown;
+    readonly document: Schema.Json | null;
     readonly limits: ReadonlyArray<string>;
   }
   export function jsonSchemaFor(schema: Schema.Top): Projection;
