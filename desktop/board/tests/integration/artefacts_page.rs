@@ -1994,6 +1994,69 @@ fn a_name_search_bounds_its_task_rpc_fan_out() {
 }
 
 #[test]
+fn mark_all_seen_keeps_the_query_for_a_task_past_the_task_search_limit() {
+    use collie_desktop_board::pages::artefacts::TASK_SEARCH_MAX;
+
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    let mut tasks: Vec<Value> = (0..TASK_SEARCH_MAX)
+        .map(|i| {
+            let run = format!("r-{i}");
+            let mut task = task_with(&format!("t-{i}"), &format!("Refunds {i}"), &[run.as_str()]);
+            task["at"] = json!(1_794_398_400_000.0 + i as f64);
+            task
+        })
+        .collect();
+    let mut skipped = task_with("t-skip", "Refunds skipped", &["r-skip"]);
+    skipped["at"] = json!(1_794_398_000_000.0);
+    tasks.push(skipped);
+    board_of(&mut app, "i-pc", "local", "mk-pc", tasks);
+    app.open_page(Page::Artefacts);
+    let mut runtime = runtime(app);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("refunds");
+        app.search_artefacts();
+    });
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found(
+                "mk-pc",
+                item(
+                    "i-pc",
+                    "r-skip",
+                    "a1",
+                    "refunds.md",
+                    "text/markdown",
+                    b"# Refunds\n",
+                ),
+            )],
+            Value::Null,
+            vec![],
+        )),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(
+        &mut runtime,
+        "artefacts-task-i-pc:t-skip/artefacts-seen-all",
+        &mut at,
+    );
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({
+            "query": "refunds",
+            "run": "i-pc:r-skip",
+            "unseen": true
+        }))
+    );
+}
+
+#[test]
 fn load_more_keeps_task_name_results_still_on_their_way() {
     let harness = Harness::<App>::new();
     let mut runtime = refunds_page(&harness, &["r-1"]);

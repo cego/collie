@@ -1834,6 +1834,121 @@ fn a_file_the_run_has_not_changed_again_keeps_its_patch_when_the_diff_is_read_ag
 }
 
 #[test]
+fn a_large_unread_file_starts_closed_and_its_header_opens_it() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("diff"),
+        )
+    });
+    harness.fake.push(
+        "runDetail",
+        Ok(several_files(json!([
+            {"path": "src/big.rs", "status": "modified", "added": 4000, "removed": 10}
+        ]))),
+    );
+    settle(&mut runtime, &harness, 100.0);
+    assert!(
+        read_asked(&harness).is_empty(),
+        "a closed unread file is not read with the open ones"
+    );
+    let index = runtime
+        .state
+        .diff
+        .as_ref()
+        .unwrap()
+        .state
+        .file_index("src/big.rs")
+        .unwrap();
+    assert!(
+        runtime.state.diff.as_ref().unwrap().state.collapsed(index),
+        "a large unread file starts collapsed"
+    );
+    let mut at = 200.0;
+    support::tap_label(&mut runtime, "Expand file", &mut at);
+    settle(&mut runtime, &harness, at + 100.0);
+    assert_eq!(read_asked(&harness), ["diff:src/big.rs"]);
+    let index = runtime
+        .state
+        .diff
+        .as_ref()
+        .unwrap()
+        .state
+        .file_index("src/big.rs")
+        .unwrap();
+    assert!(
+        !runtime.state.diff.as_ref().unwrap().state.collapsed(index),
+        "opening its diff header expands and reads it"
+    );
+}
+
+#[test]
+fn an_unread_small_file_stays_open_and_a_header_collapse_while_queued_is_kept() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("diff"),
+        )
+    });
+    harness.fake.push(
+        "runDetail",
+        Ok(several_files(json!([
+            small("src/a.rs"),
+            {"path": "src/logo.png", "status": "modified", "added": null, "removed": null}
+        ]))),
+    );
+    settle(&mut runtime, &harness, 100.0);
+    assert_eq!(read_asked(&harness), ["diff:src/a.rs"]);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert!(
+        !tab.state
+            .collapsed(tab.state.file_index("src/a.rs").unwrap()),
+        "a small unread file starts open"
+    );
+    assert!(
+        tab.state
+            .collapsed(tab.state.file_index("src/logo.png").unwrap()),
+        "a binary unread file starts collapsed"
+    );
+    let mut at = 200.0;
+    support::tap_label(&mut runtime, "Collapse file", &mut at);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert!(
+        tab.state
+            .collapsed(tab.state.file_index("src/a.rs").unwrap()),
+        "collapsing the header while queued closes the file"
+    );
+    harness.fake.answer("runFile", Ok(patch_of("src/a.rs")));
+    settle(&mut runtime, &harness, at + 100.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    let index = tab.state.file_index("src/a.rs").unwrap();
+    assert!(
+        tab.state.files()[index]
+            .hunks
+            .iter()
+            .any(|hunk| hunk.lines.iter().any(|line| line.text == "new")),
+        "the queued patch arrived"
+    );
+    assert!(
+        tab.state.collapsed(index),
+        "the collapse choice made while queued survives the patch"
+    );
+    assert_eq!(
+        read_asked(&harness),
+        ["diff:src/a.rs"],
+        "the closed binary file is not read"
+    );
+}
+
+#[test]
 fn streaming_many_file_parts_keeps_parsed_files_selection_and_filtered_rows_and_invalidates_a_changed_patch()
  {
     let harness = Harness::<App>::new();

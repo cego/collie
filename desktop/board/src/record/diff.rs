@@ -635,16 +635,17 @@ impl DiffTab {
         })
     }
 
-    /// Closes each file not chosen open; an unread file is only its header either way.
+    /// Closes each file not chosen open; an unread file chosen open shows only its header.
     fn apply_choices(&mut self, read: &HashSet<String>) {
         for file in &self.files {
-            if !read.contains(&file.path) {
+            let Some(index) = self.state.file_index(&file.path) else {
+                continue;
+            };
+            let open = file_open(file, &self.choices);
+            if open && !read.contains(&file.path) {
                 continue;
             }
-            if let Some(index) = self.state.file_index(&file.path) {
-                self.state
-                    .set_collapsed(index, !file_open(file, &self.choices));
-            }
+            self.state.set_collapsed(index, !open);
         }
     }
 }
@@ -662,7 +663,7 @@ fn empty_hunk() -> Hunk {
 }
 
 /// A file not read yet: its name and how it changed, with no lines.
-fn unread(file: &File) -> FileDiff {
+fn unread(file: &File, open: bool) -> FileDiff {
     let path = Some(file.path.clone());
     let (old, new) = match file.status {
         FileStatus::Added => (None, path),
@@ -675,7 +676,9 @@ fn unread(file: &File) -> FileDiff {
         FileStatus::Deleted => Drawn::Deleted,
         FileStatus::Modified => Drawn::Modified,
     };
-    drawn.hunks.push(empty_hunk());
+    if open {
+        drawn.hunks.push(empty_hunk());
+    }
     drawn
 }
 
@@ -796,18 +799,25 @@ impl App {
         }
     }
 
-    /// Files the human opened in the Diff itself whose patches are not read yet.
+    /// Files the human opened or closed in the Diff itself, reading any unread one they opened.
     pub fn read_opened_files(&mut self) {
         let Some(tab) = &mut self.diff else { return };
+        let mut opened = Vec::new();
         for file in &tab.files {
-            if tab.unread.contains(&file.path) {
-                continue;
-            }
             let Some(at) = tab.state.file_index(&file.path) else {
                 continue;
             };
-            tab.choices
-                .insert(file.path.clone(), !tab.state.collapsed(at));
+            let read = !tab.unread.contains(&file.path);
+            let open = !tab.state.collapsed(at);
+            if read || open != file_open(file, &tab.choices) {
+                tab.choices.insert(file.path.clone(), open);
+            }
+            if open && !read {
+                opened.push(file.path.clone());
+            }
+        }
+        for path in opened {
+            self.want_file(&path);
         }
     }
 
@@ -868,10 +878,19 @@ impl App {
             };
             if parsed.is_empty() {
                 tab.unread.insert(file.path.clone());
-                drawn.push(unread(file));
+                drawn.push(unread(file, file_open(file, &tab.choices)));
             } else {
                 read.insert(file.path.clone());
                 drawn.extend(parsed);
+            }
+        }
+        for file in &tab.files {
+            let Some(at) = tab.state.file_index(&file.path) else {
+                continue;
+            };
+            let open = !tab.state.collapsed(at);
+            if open != file_open(file, &tab.choices) {
+                tab.choices.insert(file.path.clone(), open);
             }
         }
         // Setting the files lets go of the lines selected; they are chosen again where kept.

@@ -604,7 +604,7 @@ impl App {
             return;
         };
         let mut queued = 0;
-        for placed in model::placed(&self.machines)
+        'placed: for placed in model::placed(&self.machines)
             .into_iter()
             .filter(|p| named(query, &p.task.name))
         {
@@ -617,11 +617,11 @@ impl App {
                 .into_iter()
                 .filter(|run| matches_run(filters, placed.installation, machine, run))
             {
+                if queued >= TASK_SEARCH_MAX {
+                    break 'placed;
+                }
                 let run = format!("{}:{run}", placed.installation);
                 if !self.pages.artefacts.task_runs.insert(run.clone()) {
-                    continue;
-                }
-                if queued >= TASK_SEARCH_MAX {
                     continue;
                 }
                 queued += 1;
