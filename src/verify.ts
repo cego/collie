@@ -19,7 +19,7 @@ import type { Cause, PlatformError } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { Stream } from "effect";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's file info has no ctime.
-import { lstat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import { baseTree } from "./base-tree";
 import { CheckProcesses } from "./check-processes";
 import type { CheckOf } from "./check-processes";
@@ -407,6 +407,7 @@ const TOOLCHAIN_VARIABLES = ["PATH", "NODE_ENV", "NODE_OPTIONS"] as const;
 const TOOLCHAIN_RUNTIMES = ["node", "bun"] as const;
 
 export const VERIFY_CACHE_TTL_MS = 15_000;
+const VERIFY_CACHE_MAX = 256;
 
 const INSTALLED_CONCURRENCY = 32;
 const INSTALLED_LOCKFILES = [
@@ -420,6 +421,18 @@ const INSTALLED_LOCKFILES = [
 
 const digests = new Map<string, string>();
 
+const setDigest = (key: string, digest: string) => {
+  if (digests.has(key)) {
+    digests.delete(key);
+  } else if (digests.size >= VERIFY_CACHE_MAX) {
+    const oldest = digests.keys().next().value;
+    if (oldest !== undefined) {
+      digests.delete(oldest);
+    }
+  }
+  digests.set(key, digest);
+};
+
 interface PackageRootsCacheEntry {
   readonly roots: ReadonlyArray<string>;
   readonly cache: boolean;
@@ -428,11 +441,14 @@ interface PackageRootsCacheEntry {
 interface InstalledCacheEntry {
   readonly stamp: string;
   readonly scopeDirs: ReadonlyArray<string>;
+  readonly symlinkPaths: ReadonlyArray<string>;
   readonly value: string;
+  readonly cache: boolean;
 }
 
 const packageRootsCache = singleFlightCache<PackageRootsCacheEntry>({
   ttlMs: VERIFY_CACHE_TTL_MS,
+  capacity: VERIFY_CACHE_MAX,
   shouldCache: (entry) => entry.cache,
 });
 const installedCache = singleFlightCache<
@@ -440,6 +456,8 @@ const installedCache = singleFlightCache<
   PlatformError.PlatformError | Cause.UnknownError
 >({
   ttlMs: VERIFY_CACHE_TTL_MS,
+  capacity: VERIFY_CACHE_MAX,
+  shouldCache: (entry) => entry.cache,
 });
 const environmentInFlight = singleFlightCache<string | null>({
   ttlMs: 0,
@@ -449,11 +467,13 @@ export const clearVerifyCache = () => {
   packageRootsCache.clear();
   installedCache.clear();
   environmentInFlight.clear();
+  digests.clear();
 };
 
 export const verifyCacheSizes = () => ({
   packageRoots: packageRootsCache.size(),
   installed: installedCache.size(),
+  digests: digests.size,
 });
 
 const lstatStamp = (at: string) =>
@@ -462,15 +482,38 @@ const lstatStamp = (at: string) =>
     Effect.orElseSucceed(() => "missing"),
   );
 
-const installedStamp = (root: string, scopeDirs: ReadonlyArray<string>) =>
+const entryStamp = (at: string) =>
+  Effect.tryPromise(() => lstat(at)).pipe(
+    Effect.flatMap((info) => {
+      const link = `${info.ino}:${info.size}:${info.ctimeMs}:${info.mtimeMs}`;
+      if (!info.isSymbolicLink()) {
+        return Effect.succeed(link);
+      }
+      return Effect.tryPromise(() => stat(at)).pipe(
+        Effect.map(
+          (target) => `${link}->${target.ino}:${target.size}:${target.ctimeMs}:${target.mtimeMs}`,
+        ),
+        Effect.orElseSucceed(() => `${link}->dangling`),
+      );
+    }),
+    Effect.orElseSucceed(() => "missing"),
+  );
+
+const installedStamp = (
+  root: string,
+  scopeDirs: ReadonlyArray<string>,
+  symlinkPaths: ReadonlyArray<string> = [],
+) =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
     const targets = [
       path.join(root, "node_modules"),
+      path.join(root, "node_modules", ".bin"),
       ...Arr.map(INSTALLED_LOCKFILES, (file) => path.join(root, file)),
       ...Arr.map(scopeDirs, (scope) => path.join(root, "node_modules", scope)),
+      ...symlinkPaths,
     ];
-    const stamps = yield* Effect.forEach(targets, lstatStamp, { concurrency: 16 });
+    const stamps = yield* Effect.forEach(targets, entryStamp, { concurrency: 16 });
     return Arr.join(stamps, "|");
   });
 
@@ -488,10 +531,12 @@ const identityOf = (executable: string) =>
     );
     const known = digests.get(key);
     if (known !== undefined) {
+      digests.delete(key);
+      digests.set(key, known);
       return `${real}@${known}`;
     }
     const digest = Bun.hash(yield* fs.readFile(real)).toString(16);
-    digests.set(key, digest);
+    setDigest(key, digest);
     return `${real}@${digest}`;
   });
 
@@ -523,12 +568,30 @@ const packageRoots = Effect.fn("Verify.packageRoots")(function* (cwd: string) {
 });
 
 const identityLine = (name: string, at: string) =>
-  Effect.map(
+  Effect.flatMap(
     Effect.tryPromise(() => lstat(at)),
-    (info) => ({
-      line: `${name}:${info.ino}:${info.ctimeMs}`,
-      scope: pipe(name, Str.startsWith("@")) && info.isDirectory(),
-    }),
+    (info) => {
+      const base = `${name}:${info.ino}:${info.ctimeMs}`;
+      if (!info.isSymbolicLink()) {
+        return Effect.succeed({
+          line: base,
+          scope: pipe(name, Str.startsWith("@")) && info.isDirectory(),
+          symlink: false,
+        });
+      }
+      return Effect.tryPromise(() => stat(at)).pipe(
+        Effect.map((target) => ({
+          line: `${base}->${target.ino}:${target.ctimeMs}`,
+          scope: pipe(name, Str.startsWith("@")) && target.isDirectory(),
+          symlink: true,
+        })),
+        Effect.orElseSucceed(() => ({
+          line: `${base}->dangling`,
+          scope: false,
+          symlink: true,
+        })),
+      );
+    },
   );
 
 const scanInstalledAt = (root: string) =>
@@ -544,7 +607,8 @@ const scanInstalledAt = (root: string) =>
     );
     if (names === null) {
       const scopeDirs: ReadonlyArray<string> = [];
-      return { value: `${root}:absent`, scopeDirs };
+      const symlinkPaths: ReadonlyArray<string> = [];
+      return { value: `${root}:absent`, scopeDirs, symlinkPaths, mutated: false };
     }
     const visible = Arr.filter(
       Arr.sort(names, Order.String),
@@ -554,25 +618,37 @@ const scanInstalledAt = (root: string) =>
       visible,
       (name) =>
         Effect.gen(function* () {
-          const { line, scope } = yield* identityLine(name, path.join(modules, name));
+          const entryPath = path.join(modules, name);
+          const { line, scope, symlink } = yield* identityLine(name, entryPath);
+          const entrySymlinks = symlink ? [entryPath] : [];
           if (!scope) {
             const scopeDir: string | null = null;
-            return { lines: [line], scopeDir };
+            return { lines: [line], scopeDir, symlinks: entrySymlinks, mutated: false };
           }
-          const innerNames = Arr.sort(
-            yield* fs.readDirectory(path.join(modules, name)),
-            Order.String,
-          );
-          const innerLines = yield* Effect.forEach(
+          const scopeBefore = yield* entryStamp(entryPath);
+          const innerNames = Arr.sort(yield* fs.readDirectory(entryPath), Order.String);
+          const innerEntries = yield* Effect.forEach(
             innerNames,
-            (inner) =>
-              Effect.map(
-                identityLine(`${name}/${inner}`, path.join(modules, name, inner)),
-                (one) => one.line,
-              ),
+            (inner) => {
+              const innerPath = path.join(entryPath, inner);
+              return Effect.map(identityLine(`${name}/${inner}`, innerPath), (one) => ({
+                line: one.line,
+                symlink: one.symlink ? innerPath : null,
+              }));
+            },
             { concurrency: INSTALLED_CONCURRENCY },
           );
-          return { lines: [line, ...innerLines], scopeDir: name };
+          const scopeAfter = yield* entryStamp(entryPath);
+          const innerSymlinks = Arr.filter(
+            Arr.map(innerEntries, (one) => one.symlink),
+            (at): at is string => at !== null,
+          );
+          return {
+            lines: [line, ...Arr.map(innerEntries, (one) => one.line)],
+            scopeDir: name,
+            symlinks: [...entrySymlinks, ...innerSymlinks],
+            mutated: scopeBefore !== scopeAfter,
+          };
         }),
       { concurrency: INSTALLED_CONCURRENCY },
     );
@@ -581,7 +657,9 @@ const scanInstalledAt = (root: string) =>
       Arr.map(entries, (entry) => entry.scopeDir),
       (dir): dir is string => dir !== null,
     );
-    return { value: Arr.join(lines, "\n"), scopeDirs };
+    const symlinkPaths = Arr.flatMap(entries, (entry) => entry.symlinks);
+    const mutated = Arr.some(entries, (entry) => entry.mutated);
+    return { value: Arr.join(lines, "\n"), scopeDirs, symlinkPaths, mutated };
   });
 
 // WARNING: a file rewritten in place inside a package goes unseen: only entry identity is read.
@@ -589,17 +667,30 @@ export const installedAt = Effect.fn("Verify.installedAt")(function* (root: stri
   const entry = yield* installedCache.get(
     root,
     Effect.gen(function* () {
+      const beforeBase = yield* installedStamp(root, [], []);
       const scanned = yield* scanInstalledAt(root);
-      const stamp = yield* installedStamp(root, scanned.scopeDirs);
+      const afterBase = yield* installedStamp(root, [], []);
+      if (scanned.mutated || beforeBase !== afterBase) {
+        return {
+          stamp: "",
+          scopeDirs: [],
+          symlinkPaths: [],
+          value: scanned.value,
+          cache: false,
+        };
+      }
+      const stamp = yield* installedStamp(root, scanned.scopeDirs, scanned.symlinkPaths);
       return {
         stamp,
         scopeDirs: scanned.scopeDirs,
+        symlinkPaths: scanned.symlinkPaths,
         value: scanned.value,
+        cache: true,
       };
     }),
     {
       isValid: (cached) =>
-        installedStamp(root, cached.scopeDirs).pipe(
+        installedStamp(root, cached.scopeDirs, cached.symlinkPaths).pipe(
           Effect.map((currentStamp) => currentStamp === cached.stamp),
         ),
     },
