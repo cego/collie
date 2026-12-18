@@ -90,18 +90,27 @@ user's forks therefore follow it without being edited.
   follows ADR-0036: the goal is what was asked, never evidence.
 
 **D5. Host-side red-before-green pre-review gating on parseable runners.** When a branch or
-Slice adds or modifies test files for a parseable test runner (starting with `bun test`),
-Collie enforces red-before-green at the pre-review gate before launching reviewers. The Run's
+Slice adds or modifies test files (`*.test.*`, `*.spec.*`, `*_test.*`, `*_spec.*`), or when a
+builder or fixer Output's own prose affirmatively claims new tests, Collie enforces
+red-before-green at the pre-review gate before launching reviewers. Claim detection ignores
+negations, unrelated clauses, and echoed finding titles, and an explicit fixer disclaimer in a
+`fixed` note or `disputed` reason clears a prior claim when no test file changed. The Run's
 Verification record must show a genuine earlier-tree failing `bun test` verification
 (`--expect fail` or a non-zero test failure on the same command, or a targeted failure
-preceding a broader `bun test` pass) before the green pass on the current tree. Missing-file
-errors (`ENOENT`, `File not found`, `No tests found`, or `Ran 0 tests`) are rejected as
-non-proof because they do not prove a test assertion failed. When required proof is absent,
-Collie hands back directly to the builder with an actionable explanation instead of spawning
-reviewers. Non-parseable third-party runners (such as `pytest`, `cargo test`, or `go test`)
-remain reviewer-checked so Collie never falsely blocks a runner whose failure output it cannot
-distinguish from a missing-file error. The outcome table still holds red-first for a bug's
-regression as before.
+preceding a broader `bun test` pass) before the green pass on the current tree. A genuine
+failure must report at least one parsed failing test or `(fail)` line with a positive fail
+count: missing-file (`ENOENT`) or zero-test errors are rejected as non-proof, while a real
+failing test whose assertion mentions `ENOENT` still counts. When no `bun test` verification
+was recorded at all, the gate blocks unless a non-parseable third-party runner (such as
+`pytest`, `cargo test`, or `go test`) either ran in the Run's verifications or is declared as
+an approved Check; those non-parseable runners remain reviewer-checked so Collie never falsely
+blocks a runner whose failure output it cannot parse. When required proof is absent, Collie
+hands back directly to the builder with an actionable explanation instead of spawning
+reviewers. This gate runs in `implement` rallies, Slice checks, and the whole-change gate; in a
+standalone `review` Run, round 1 is ungated (it has no builder journal for the reviewed branch)
+and each post-fix gate scopes its diff to the fixer's own changes since the checkout head
+recorded before that fix. The outcome table still holds red-first for a bug's regression as
+before.
 
 **D6. The rule is proved against a fixture.** The fixture is a change holding every kind of
 Tautology in D1 that a reviewer is shown, beside honest tests, comments and criteria. A live

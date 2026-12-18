@@ -2867,6 +2867,20 @@ and `before_review` is refused with that reason, from a file, `--verify` or
 `set_verification` alike. Whether a Run runs marked checks before review is fixed when it
 starts; a Run started on an earlier release runs none.
 
+At that same pre-review gate (and in `implement` Slice checks and the whole-change gate),
+Collie also enforces red-before-green for parseable test runners (`bun test`) whenever the diff
+adds or modifies test files (`*.test.*`, `*.spec.*`, `*_test.*`, `*_spec.*`) or the builder's
+Output prose affirmatively claims new tests
+([ADR-draft-a-tautology-proves-nothing](adr/draft-a-tautology-proves-nothing.md) D5). The Run's
+verification journal must record a genuine earlier-tree failing `bun test` run (a parsed test
+failure, not a missing-file `ENOENT` or zero-test error) before the green pass on the current
+tree. Recording no `bun test` verification at all also blocks, unless a non-parseable test
+runner (`pytest`, `cargo test`, `go test`, and similar) ran or is an approved Check. Missing
+proof hands back to the builder as a fix instead of launching reviewers, and an explicit fixer
+disclaimer clears a prose-only claim when no test file changed. In a standalone `review` Run,
+round 1 is ungated and each post-fix gate checks only the fixer's own changes since the head
+recorded before that fix.
+
 The base is the ref a checkout for the run is cut from: the remote branch it works on, else
 the remote's default branch, else the local one. It is read the same way for a run that has
 no checkout of its own, such as `plan`, and the run it starts inherits what it read. Only a
