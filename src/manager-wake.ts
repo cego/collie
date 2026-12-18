@@ -396,6 +396,11 @@ export const wakeManagerDetailed = (
         if (pending === "setting" && asked === undefined) {
           yield* remember(project, { pending: undefined });
         }
+        if (by === "rotate" && busy(live?.status)) {
+          yield* remember(project, { pending: pending ?? judged ?? "asked" });
+          const deferred: DetailedWakeOutcome = "held";
+          return deferred;
+        }
         const outcome: DetailedWakeOutcome =
           asked === undefined
             ? yield* decide(project, by, policy, held.items, live)
@@ -405,7 +410,11 @@ export const wakeManagerDetailed = (
         if (outcome !== "woke") {
           return outcome;
         }
-        const cause = live === undefined ? "started" : (asked ?? judged);
+        if (live !== undefined && busy(live.status) && (asked ?? judged) !== undefined) {
+          yield* remember(project, { pending: pending ?? asked ?? judged });
+        }
+        const cause =
+          live === undefined ? "started" : busy(live.status) ? undefined : (asked ?? judged);
         return yield* deliver(env, record, by, held, live, words, cause, choice);
       }),
     )
@@ -435,11 +444,18 @@ const decide = Effect.fn("ManagerWake.decide")(function* (
   if (policy.paused === true) {
     return said("paused");
   }
-  if (by === "tell" || by === "resume") {
+  if (by === "tell") {
     return said("woke");
   }
+  if (by === "resume") {
+    return busy(live?.status) ? said("held") : said("woke");
+  }
   if (by === "check-in") {
-    return isQuiet(policy, localMinute(now)) ? said("quiet") : said("woke");
+    return isQuiet(policy, localMinute(now))
+      ? said("quiet")
+      : busy(live?.status)
+        ? said("held")
+        : said("woke");
   }
   const ended = memos.get(project)?.lastTurnEnded;
   const decided = judge({
@@ -519,7 +535,7 @@ const deliver = Effect.fn("ManagerWake.deliver")(function* (
 ) {
   const herdr = new Herdr(env);
   const seed = rotation === undefined ? [] : [yield* rotate(env, record, live, rotation, choice)];
-  const kept = held.items.length > NEWS_BATCH ? held.items.slice(-NEWS_BATCH) : held.items;
+  const kept = held.items.length > NEWS_BATCH ? held.items.slice(0, NEWS_BATCH) : held.items;
   const batch = { items: kept, omitted: held.items.length - kept.length };
   const told = [...seed, ...(words === undefined || words === "" ? [] : [words])];
   const said =
@@ -534,6 +550,10 @@ const deliver = Effect.fn("ManagerWake.deliver")(function* (
     managerTerminal(record.id),
     Arr.join(said, "\n\n"),
     `manager-${record.id}-${epochMs(at)}`,
+  ).pipe(
+    Effect.onError(() =>
+      rotation === undefined ? Effect.void : endManager(env, record.id).pipe(Effect.ignore),
+    ),
   );
   const delivery = sent === "observed" ? "read" : "uncertain";
   for (const item of kept) {

@@ -325,105 +325,116 @@ export const openManager = (
       });
       const opencodeArgs: Array<string> = [];
       const opencodeEnv: Record<string, string> = {};
-      if (adapter.id === "opencode") {
-        yield* stopManagerServer(own);
-        const password = yield* (yield* SecureRandom.SecureRandom).uuidV4();
-        const serverLines = yield* Effect.forEach(
-          Rec.toEntries({
+      let servedPid: number | undefined = undefined;
+      return yield* Effect.gen(function* () {
+        if (adapter.id === "opencode") {
+          yield* stopManagerServer(own);
+          const password = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+          const serverLines = yield* Effect.forEach(
+            Rec.toEntries({
+              ...serverEnv,
+              ...adapter.env,
+              ...mcp.env,
+              ...profileEnv,
+              OPENCODE_SERVER_PASSWORD: password,
+            }),
+            ([key, value]) =>
+              Effect.orDie(Effect.fromResult(CommandLine.quote(value))).pipe(
+                Effect.map((quoted) => `export ${key}=${quoted}`),
+              ),
+          );
+          const served = yield* servedEndpoint({
+            cwd,
+            log: path.join(own, "server.log"),
+            command: `${OPENCODE_SERVER} --hostname 127.0.0.1 --port 0`,
+            listening: OPENCODE_LISTENING,
+            startMs: OPENCODE_START_MS,
+            what: OPENCODE_SERVER,
+            env: serverLines,
+          });
+          servedPid = served.pid;
+          const base = `http://127.0.0.1:${served.found}`;
+          const session = yield* createSession(base, password, ALLOW_ALL_PERMISSIONS);
+          yield* fs.writeFileString(
+            path.join(own, "collie-plugin", "tui.js"),
+            opencodeReporter({
+              sessionFile: path.join(own, "session"),
+              tty: "/dev/tty",
+              session,
+            }),
+          );
+          const started = yield* startedOf(served.pid);
+          yield* fs.writeFileString(
+            path.join(own, MANAGER_SERVER_FILE),
+            stringifyJson({
+              pid: served.pid,
+              command: OPENCODE_SERVER_MATCH,
+              started,
+              endpoint: base,
+            }),
+          );
+          opencodeArgs.push("--server", base, "--session", session);
+          opencodeEnv.OPENCODE_SERVER_PASSWORD = password;
+        }
+        const written = permissionsAsWritten(raw.permissions);
+        const asked = isPermissionMode(written) ? written : "bypass";
+        const forbidden =
+          asked === "bypass" && adapter.bypassForbidden !== undefined
+            ? yield* adapter.bypassForbidden(env)
+            : false;
+        const permissions = forbidden ? "auto" : asked;
+        if (adapter.id === "antigravity" && permissions === "auto") {
+          const agySettingsFile = path.join(own, "agy-settings.json");
+          yield* fs.writeFileString(
+            agySettingsFile,
+            stringifyJson(yield* agyAutoSettings(env.home), 2),
+          );
+          settingsArgs.push("--settings", agySettingsFile);
+        }
+        const trust = raw.trust === "never" ? undefined : adapter.trust?.(env.home, env.stateDir);
+        if (trust !== undefined) {
+          yield* trust.state(cwd).pipe(
+            Effect.flatMap((state) => (state === "untrusted" ? trust.grant(cwd) : Effect.void)),
+            Effect.ignore,
+          );
+        }
+        const terminal = managerTerminal(project.id);
+        const homeOf: Record<string, string> = {};
+        if (adapter.id === "claude") {
+          homeOf.HOME = env.home;
+        }
+        yield* herdr.agentLaunch({
+          name: terminal,
+          argv: [
+            adapter.kind,
+            ...startArgs(adapter, model_, prompt, effort, permissions, autoCompact),
+            ...settingsArgs,
+            ...opencodeArgs,
+            ...mcp.args,
+          ],
+          cwd,
+          env: {
+            ...homeOf,
             ...serverEnv,
             ...adapter.env,
             ...mcp.env,
+            ...opencodeEnv,
+            ...agyEnv,
             ...profileEnv,
-            OPENCODE_SERVER_PASSWORD: password,
-          }),
-          ([key, value]) =>
-            Effect.orDie(Effect.fromResult(CommandLine.quote(value))).pipe(
-              Effect.map((quoted) => `export ${key}=${quoted}`),
-            ),
-        );
-        const served = yield* servedEndpoint({
-          cwd,
-          log: path.join(own, "server.log"),
-          command: `${OPENCODE_SERVER} --hostname 127.0.0.1 --port 0`,
-          listening: OPENCODE_LISTENING,
-          startMs: OPENCODE_START_MS,
-          what: OPENCODE_SERVER,
-          env: serverLines,
+          },
+          labels: { [MANAGER_LABEL]: project.id, harness: adapter.id, model: model_, effort },
         });
-        const base = `http://127.0.0.1:${served.found}`;
-        const session = yield* createSession(base, password, ALLOW_ALL_PERMISSIONS).pipe(
-          Effect.onError(() => terminate(served.pid)),
-        );
-        yield* fs.writeFileString(
-          path.join(own, "collie-plugin", "tui.js"),
-          opencodeReporter({
-            sessionFile: path.join(own, "session"),
-            tty: "/dev/tty",
-            session,
-          }),
-        );
-        const started = yield* startedOf(served.pid);
-        yield* fs.writeFileString(
-          path.join(own, MANAGER_SERVER_FILE),
-          stringifyJson({
-            pid: served.pid,
-            command: OPENCODE_SERVER_MATCH,
-            started,
-            endpoint: base,
-          }),
-        );
-        opencodeArgs.push("--server", base, "--session", session);
-        opencodeEnv.OPENCODE_SERVER_PASSWORD = password;
-      }
-      const written = permissionsAsWritten(raw.permissions);
-      const asked = isPermissionMode(written) ? written : "bypass";
-      const forbidden =
-        asked === "bypass" && adapter.bypassForbidden !== undefined
-          ? yield* adapter.bypassForbidden(env)
-          : false;
-      const permissions = forbidden ? "auto" : asked;
-      if (adapter.id === "antigravity" && permissions === "auto") {
-        const agySettingsFile = path.join(own, "agy-settings.json");
-        yield* fs.writeFileString(
-          agySettingsFile,
-          stringifyJson(yield* agyAutoSettings(env.home), 2),
-        );
-        settingsArgs.push("--settings", agySettingsFile);
-      }
-      const trust = raw.trust === "never" ? undefined : adapter.trust?.(env.home, env.stateDir);
-      if (trust !== undefined) {
-        yield* trust.state(cwd).pipe(
-          Effect.flatMap((state) => (state === "untrusted" ? trust.grant(cwd) : Effect.void)),
-          Effect.ignore,
-        );
-      }
-      const terminal = managerTerminal(project.id);
-      const homeOf: Record<string, string> = {};
-      if (adapter.id === "claude") {
-        homeOf.HOME = env.home;
-      }
-      yield* herdr.agentLaunch({
-        name: terminal,
-        argv: [
-          adapter.kind,
-          ...startArgs(adapter, model_, prompt, effort, permissions, autoCompact),
-          ...settingsArgs,
-          ...opencodeArgs,
-          ...mcp.args,
-        ],
-        cwd,
-        env: {
-          ...homeOf,
-          ...serverEnv,
-          ...adapter.env,
-          ...mcp.env,
-          ...opencodeEnv,
-          ...agyEnv,
-          ...profileEnv,
-        },
-        labels: { [MANAGER_LABEL]: project.id, harness: adapter.id, model: model_, effort },
-      });
-      return answer({ terminal, harness: adapter.id, model: model_, effort });
+        return answer({ terminal, harness: adapter.id, model: model_, effort });
+      }).pipe(
+        Effect.onError(() =>
+          servedPid === undefined
+            ? Effect.void
+            : Effect.all([
+                terminate(servedPid),
+                fs.remove(path.join(own, MANAGER_SERVER_FILE), { force: true }).pipe(Effect.ignore),
+              ]),
+        ),
+      );
     }),
   );
 

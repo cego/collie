@@ -8,6 +8,7 @@ import type { ProjectView } from "../src/board-model";
 import { writeConfigValue } from "../src/config";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { stringifyJson } from "../src/json";
+import { processAbsent, terminate } from "../src/processes";
 import type { Action } from "../src/actions";
 import type { FakeHc } from "./support/fake-hc";
 import { stopHost, until } from "./support/host";
@@ -728,6 +729,62 @@ test("collie project manager --set default drops the Project's override", () =>
         );
         expect(cleared.envelope.ok).toBe(true);
         yield* projectWhen((one) => one?.manager?.overridden === false, project);
+      }),
+    [],
+  ));
+
+test("openManager terminates served.pid and cleans up server.json when agentLaunch fails after servedEndpoint", () =>
+  proves(
+    "collie-manager-opencode-rollback-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const bin = `${world.home}/fake-bin`;
+        const pidFile = `${world.home}/opencode.pid`;
+        yield* fs.makeDirectory(bin, { recursive: true });
+        yield* fs.writeFileString(
+          `${bin}/opencode`,
+          `#!${process.execPath}
+const fs = require("node:fs");
+fs.writeFileSync(${stringifyJson(pidFile)}, String(process.pid));
+const srv = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(req) {
+    const url = new URL(req.url);
+    if (req.method === "POST" && url.pathname === "/api/session") {
+      return Response.json({ data: { id: "ses_mgr", location: { directory: process.cwd() } } });
+    }
+    return new Response("not found", { status: 404 });
+  },
+});
+console.log("server listening on http://127.0.0.1:" + srv.port);
+process.on("SIGTERM", () => { srv.stop(true); process.exit(0); });
+setInterval(() => {}, 60_000);
+`,
+          { mode: 0o755 },
+        );
+        yield* connect(world.state, {
+          hostEnv: { ...hostEnvOf(world, core), PATH: `${bin}:${Bun.env.PATH ?? ""}` },
+        });
+        const project = yield* projectNamed(world, "Rollback");
+        yield* writeConfigValue(world.config, "manager.agent", "opencode/openai/gpt-5.5");
+        core.startable("opencode", false);
+        const opened = yield* open(world, project, "open-fail");
+        expect(opened?.state).toBe("failed");
+
+        const servedPid = Number(Str.trim(yield* fs.readFileString(pidFile)));
+        expect(Number.isInteger(servedPid)).toBe(true);
+        yield* Effect.gen(function* () {
+          const gone = yield* until(
+            () => processAbsent(servedPid),
+            (absent) => absent,
+          ).pipe(Effect.orElseSucceed(() => false));
+          expect(gone).toBe(true);
+          expect(yield* fs.exists(`${world.state}/projects/${project}/manager/server.json`)).toBe(
+            false,
+          );
+        }).pipe(Effect.ensuring(terminate(servedPid)));
       }),
     [],
   ));

@@ -2,10 +2,15 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect, FileSystem, Schema } from "effect";
 import type { Action } from "../src/actions";
+import { NEWS_BATCH } from "../src/board-model";
+import { recordClaudeEvent } from "../src/compactors";
 import { connect, frontDoor, socketOf } from "../src/host";
+import { stringifyJson } from "../src/json";
+import { managerInbox } from "../src/manager-forward";
 import { append as appendNews, newsPath, read as readNews } from "../src/news";
+import { ScheduleListing } from "../src/schedule-model";
 import { herdOf } from "../src/steering";
 import type { FakeHc } from "./support/fake-hc";
 import { until } from "./support/host";
@@ -496,4 +501,152 @@ test("a Run that asks a question carries its open findings in its asking News it
         }
       }),
     ["parks-with-findings.workflow.ts"],
+  ));
+
+test("more than NEWS_BATCH queued News items drain strictly oldest-first across consecutive wakes", () =>
+  proves(
+    "collie-manager-batch-order-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { project, terminal, projectWhen } = yield* managed(world, core, {
+          open: true,
+          status: "working",
+        });
+        yield* projectWhen((one) => one?.manager?.state === "working", project);
+        const total = NEWS_BATCH + 3;
+        const pad2 = (n: number) => Str.padStart(2, "0")(String(n));
+        const inbox = yield* managerInbox(world.state, project);
+        yield* fs.makeDirectory(`${world.state}/projects/${project}/manager`, { recursive: true });
+        const lines = Arr.map(Arr.range(1, total), (n) => {
+          const pad = pad2(n);
+          return stringifyJson({
+            kind: "item",
+            key: `item-${pad}`,
+            run: "",
+            text: `Event ${pad}`,
+            at: `2026-12-01T10:00:${pad}.000Z`,
+            significance: "consequential",
+          });
+        });
+        yield* fs.writeFileString(inbox, `${Arr.join(lines, "\n")}\n`);
+
+        yield* core.report(terminal, "idle");
+        const [first] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        for (let n = 1; n <= NEWS_BATCH; n++) {
+          expect(first).toContain(`Event ${pad2(n)}`);
+        }
+        for (let n = NEWS_BATCH + 1; n <= total; n++) {
+          expect(first).not.toContain(`Event ${pad2(n)}`);
+        }
+        const door = yield* frontDoor(socketOf(world.state));
+        const afterFirst = yield* until(
+          () => door.manager({ project }),
+          (said) => said.wakes.length === 1,
+        );
+        expect(Arr.map(afterFirst.wakes[0]!.items, (item) => item.key)).toEqual(
+          Arr.map(Arr.range(1, NEWS_BATCH), (n) => `item-${pad2(n)}`),
+        );
+        expect(afterFirst.wakes[0]!.omitted).toBe(total - NEWS_BATCH);
+        expect(Arr.map(afterFirst.held, (item) => item.key)).toEqual(
+          Arr.map(Arr.range(NEWS_BATCH + 1, total), (n) => `item-${pad2(n)}`),
+        );
+
+        yield* core.report(terminal, "working");
+        yield* projectWhen(
+          (one) => one?.manager?.state === "working" || one?.manager?.state === "woken",
+          project,
+        );
+        yield* core.report(terminal, "idle");
+        const [, second] = yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 2,
+        );
+        for (let n = NEWS_BATCH + 1; n <= total; n++) {
+          expect(second).toContain(`Event ${pad2(n)}`);
+        }
+        for (let n = 1; n <= NEWS_BATCH; n++) {
+          expect(second).not.toContain(`Event ${pad2(n)}`);
+        }
+        const afterSecond = yield* until(
+          () => door.manager({ project }),
+          (said) => said.wakes.length === 2,
+        );
+        expect(Arr.map(afterSecond.wakes[1]!.items, (item) => item.key)).toEqual(
+          Arr.map(Arr.range(NEWS_BATCH + 1, total), (n) => `item-${pad2(n)}`),
+        );
+        expect(afterSecond.held).toEqual([]);
+      }),
+    [],
+  ));
+
+test("check-in, resume, and rotation requests arriving while busy are held until the active turn finishes", () =>
+  proves(
+    "collie-manager-busy-defer-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fast = {
+          COLLIE_HOST_SCHEDULE_SECONDS: "1",
+          COLLIE_MANAGER_CHECK_IN_CRON: "*/2 * * * * *",
+        };
+        const { project, terminal } = yield* managed(
+          world,
+          core,
+          { open: true, status: "working" },
+          fast,
+        );
+
+        yield* act(world, { kind: "manager_set", project, paused: true }, "pause-1");
+        yield* act(world, { kind: "manager_set", project, paused: false }, "resume-1");
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+
+        yield* act(world, { kind: "manager_set", project, wake: { checkIn: "30m" } }, "ci-1");
+        const listed = () =>
+          collie(world, ["schedule", "list"], fast).pipe(
+            Effect.flatMap((done) =>
+              Schema.decodeUnknownEffect(ScheduleListing)(done.envelope.data),
+            ),
+            Effect.orDie,
+          );
+        const ticked = yield* until(
+          listed,
+          (now) => now.schedules[0]?.last !== null && now.schedules[0]?.last !== undefined,
+        );
+        expect(ticked.schedules[0]?.last?.outcome.kind).toBe("refused");
+        expect(yield* sendsTo(core, terminal)).toEqual([]);
+
+        yield* act(world, { kind: "manager_set", project, wake: { checkIn: "off" } }, "ci-off");
+        yield* act(
+          world,
+          { kind: "manager_set", project, agent: "claude/opus", fallbacks: ["codex"] },
+          "fb-1",
+        );
+        const resets = Math.floor((yield* Clock.currentTimeMillis) / 1000) + 3600;
+        yield* recordClaudeEvent(
+          `${world.state}/compaction/usage-stand-in`,
+          stringifyJson({
+            session_id: "s-1",
+            context_window: { total_input_tokens: 1, total_output_tokens: 1, used_percentage: 1 },
+            rate_limits: {
+              five_hour: { used_percentage: 100, resets_at: resets },
+              seven_day: { used_percentage: 1, resets_at: resets },
+            },
+          }),
+        );
+        yield* act(world, { kind: "manager_tell", project, words: "Keep going." }, "tell-busy");
+        const killsMidTurn = Arr.filter(yield* calls(core), (call) => call.cmd === "terminal.kill");
+        expect(killsMidTurn).toEqual([]);
+
+        yield* core.report(terminal, "idle");
+        const door = yield* frontDoor(socketOf(world.state));
+        const report = yield* until(
+          () => door.manager({ project }),
+          (said) => said.rotations.length === 1,
+        );
+        expect(report.rotations[0]).toMatchObject({ cause: "fallback", harness: "codex" });
+      }),
+    [],
   ));
