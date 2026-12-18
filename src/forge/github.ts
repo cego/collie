@@ -1874,7 +1874,6 @@ function settleUnclassified(
   cwd: string,
 ) {
   return Effect.gen(function* () {
-    let sawProduction = false;
     for (const name of names) {
       if (checked.has(name) || isLive(name) || isTargetTier(name, false)) {
         continue;
@@ -1887,9 +1886,6 @@ function settleUnclassified(
       if (!listed.ok) {
         continue;
       }
-      if (Arr.some(listed.value, (deployment) => deployment.production_environment === true)) {
-        sawProduction = true;
-      }
       if (
         !Arr.some(listed.value, (deployment) =>
           isTargetTier(deployment.environment, deployment.production_environment === true),
@@ -1898,7 +1894,6 @@ function settleUnclassified(
         checked.add(name);
       }
     }
-    return sawProduction;
   });
 }
 
@@ -2133,18 +2128,14 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
         if (names.size > 0) {
           if (!probed) {
             probed = true;
-            if (
-              yield* settleUnclassified(
-                repo,
-                names,
-                checked,
-                (env) => live.has(env),
-                (environment, production) => tierOf(environment, production) === "production",
-                cwd,
-              )
-            ) {
-              sawProduction = true;
-            }
+            yield* settleUnclassified(
+              repo,
+              names,
+              checked,
+              (env) => live.has(env),
+              (environment, production) => tierOf(environment, production) === "production",
+              cwd,
+            );
           }
           if (Arr.every([...names], (env) => checked.has(env) || live.has(env))) {
             break;

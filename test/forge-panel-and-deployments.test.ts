@@ -915,6 +915,78 @@ describe("GitHub bounded newest-first deployment pagination", () => {
       }),
     );
   });
+
+  test("productionWait does not mark an environment as production from an older deployment behind a newer non-production deployment", () => {
+    const newestCustom = {
+      id: 900,
+      sha: OTHER_SHA,
+      environment: "customer-live",
+      production_environment: false,
+    };
+    const olderCustom = {
+      id: 50,
+      sha: OTHER_SHA,
+      environment: "customer-live",
+      production_environment: true,
+    };
+    const docsPage = Array.from({ length: 100 }, (_, idx) => ({
+      id: 5000 - idx,
+      sha: OTHER_SHA,
+      environment: "docs",
+      production_environment: false,
+    }));
+    const makeHttp = (customOnPage: number) =>
+      forgeHttpTest(okRun("gh-token\n"), (input) => {
+        const url = new URL(input);
+        if (pipe(url.pathname, Str.endsWith("/environments"))) {
+          return jsonResponse({
+            environments: [{ name: "customer-live" }, { name: "docs" }],
+          });
+        }
+        if (pipe(url.pathname, Str.endsWith("/deployments"))) {
+          const env = url.searchParams.get("environment");
+          const page = Number(url.searchParams.get("page") ?? "1");
+          if (env === "customer-live") {
+            return jsonResponse(page === 1 ? [newestCustom, olderCustom] : []);
+          }
+          if (env === "docs") {
+            return jsonResponse(page === 1 ? docsPage : []);
+          }
+          if (customOnPage === 1) {
+            return jsonResponse(
+              page === 1
+                ? [newestCustom, ...docsPage.slice(0, 99)]
+                : page === 2
+                  ? [olderCustom]
+                  : [],
+            );
+          }
+          return jsonResponse(
+            page === 1 ? docsPage : page === 2 ? [newestCustom, olderCustom] : [],
+          );
+        }
+        if (pipe(url.pathname, Str.endsWith("/statuses"))) {
+          return jsonResponse([{ state: "success" }]);
+        }
+        if (pipe(url.pathname, Str.includes("/compare/"))) {
+          return jsonResponse({ status: "behind" });
+        }
+        return jsonResponse({}, 404);
+      });
+
+    return runEffect(
+      Effect.gen(function* () {
+        const onPage1 = yield* FORGES.github
+          .productionWait(githubRef(), UNDEPLOYED_SHA, "/w", okRun("gh-token\n"))
+          .pipe(Effect.provide(makeHttp(1)));
+        const onPage2 = yield* FORGES.github
+          .productionWait(githubRef(), UNDEPLOYED_SHA, "/w", okRun("gh-token\n"))
+          .pipe(Effect.provide(makeHttp(2)));
+        expect(onPage1).toBe("none");
+        expect(onPage2).toBe("none");
+      }),
+    );
+  });
 });
 
 describe("GitLab bounded newest-first deployment pagination", () => {
