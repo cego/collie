@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, FileSystem, Schema, flow, Result } from "effect";
+import { Effect, FileSystem, Schedule, Schema, flow, Result } from "effect";
 import { endAgent } from "../src/agent-end";
 import type { EndDeps } from "../src/agent-end";
 import { Agents, agentsLayer } from "../src/agents";
@@ -13,7 +13,7 @@ import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import * as Layer from "effect/Layer";
 import { IGNORES_TERM, SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
-import { processOf, startedOf, stillRunning } from "../src/processes";
+import { bindingsOf, processOf, startedOf, stillRunning } from "../src/processes";
 import { signalProcess } from "../src/lock";
 import { startDetached } from "./support/command";
 import { passedOver } from "../src/heal";
@@ -486,6 +486,15 @@ test.skipIf(process.platform !== "linux")(
               "120",
             ]);
             yield* Effect.addFinalizer(() => signalProcess(pid, "SIGKILL"));
+            yield* bindingsOf(pid, ["COLLIE_STATE_DIR", "COLLIE_RUN", "COLLIE_AGENT"]).pipe(
+              Effect.filterOrFail(
+                (bound) =>
+                  bound?.COLLIE_STATE_DIR === rig.stateDir &&
+                  bound?.COLLIE_RUN === "r1" &&
+                  bound?.COLLIE_AGENT === agent,
+              ),
+              Effect.retry(Schedule.spaced("10 millis")),
+            );
             return { pid, started: (yield* startedOf(pid)) ?? "" };
           });
         const left = yield* detachedBy("impl");
