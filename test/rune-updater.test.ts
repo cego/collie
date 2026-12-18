@@ -1,6 +1,5 @@
 import type * as Platform from "../desktop/core/platform";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import * as zlib from "node:zlib";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import * as Str from "effect/String";
@@ -8,6 +7,7 @@ import { Effect, FileSystem, Schema } from "effect";
 import { bundleUpdater } from "../desktop/src/bun/bundle-updater";
 import { restartToUpdate, updatesOf } from "../desktop/src/bun/updates";
 import { runEffect } from "./support/effect";
+import { compressWithoutFrameContentSize, repeatFrame } from "./support/zstd";
 
 const FIXTURES = new URL("../desktop/fixtures/update/", import.meta.url).pathname;
 const OS = process.platform === "darwin" ? "macos" : "linux";
@@ -233,29 +233,6 @@ test("a release published without a signature is refused as unsigned and nothing
       expect(yield* fs.exists(`${install}/.update`)).toBe(false);
     }),
   ));
-
-const compressWithoutFrameContentSize = (totalBytes: number) =>
-  Effect.callback<Uint8Array, Error>((resume) => {
-    const compressor = zlib.createZstdCompress();
-    const chunks: Array<Buffer> = [];
-    compressor.on("data", (chunk: Buffer) => chunks.push(chunk));
-    compressor.on("end", () => resume(Effect.succeed(new Uint8Array(Buffer.concat(chunks)))));
-    compressor.on("error", (error) => resume(Effect.fail(error)));
-    const block = new Uint8Array(1024 * 1024);
-    for (let written = 0; written < totalBytes; written += block.byteLength) {
-      const remaining = totalBytes - written;
-      compressor.write(remaining >= block.byteLength ? block : block.subarray(0, remaining));
-    }
-    compressor.end();
-  });
-
-const repeatFrame = (frame: Uint8Array, repeats: number) => {
-  const out = new Uint8Array(frame.byteLength * repeats);
-  for (let index = 0; index < repeats; index += 1) {
-    out.set(frame, index * frame.byteLength);
-  }
-  return out;
-};
 
 test("Desktop Core rejects a 600 MiB zstd bomb without Frame_Content_Size without allocating the full payload and cleans up partial files", () =>
   runEffect(

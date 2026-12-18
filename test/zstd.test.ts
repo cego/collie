@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import * as zlib from "node:zlib";
 import { Effect, FileSystem, Path, Result } from "effect";
 import {
   decompressZstdStream,
@@ -8,6 +7,7 @@ import {
   MAX_DESKTOP_COMPRESSED_BYTES,
 } from "../src/zstd";
 import { runEffect } from "./support/effect";
+import { compressWithoutFrameContentSize, repeatFrame } from "./support/zstd";
 
 const streamOf = (bytes: Uint8Array, chunkSize = 4096) =>
   new ReadableStream<Uint8Array>({
@@ -17,29 +17,6 @@ const streamOf = (bytes: Uint8Array, chunkSize = 4096) =>
       }
       controller.close();
     },
-  });
-
-const repeatFrame = (frame: Uint8Array, repeats: number) => {
-  const out = new Uint8Array(frame.byteLength * repeats);
-  for (let index = 0; index < repeats; index += 1) {
-    out.set(frame, index * frame.byteLength);
-  }
-  return out;
-};
-
-const compressWithoutFrameContentSize = (totalBytes: number) =>
-  Effect.callback<Uint8Array, Error>((resume) => {
-    const compressor = zlib.createZstdCompress();
-    const chunks: Array<Buffer> = [];
-    compressor.on("data", (chunk: Buffer) => chunks.push(chunk));
-    compressor.on("end", () => resume(Effect.succeed(new Uint8Array(Buffer.concat(chunks)))));
-    compressor.on("error", (error) => resume(Effect.fail(error)));
-    const block = new Uint8Array(1024 * 1024);
-    for (let written = 0; written < totalBytes; written += block.byteLength) {
-      const remaining = totalBytes - written;
-      compressor.write(remaining >= block.byteLength ? block : block.subarray(0, remaining));
-    }
-    compressor.end();
   });
 
 const countedStreamOf = (bytes: Uint8Array, chunkSize: number) => {
