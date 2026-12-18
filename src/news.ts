@@ -1,6 +1,7 @@
 // WARNING: a send is not a receipt: an item stays pending until the conversation itself says otherwise.
 import * as Arr from "effect/Array";
-import { Effect, FileSystem, Path, Schema, Semaphore, flow, Result } from "effect";
+import { Effect, Path, Schema, Semaphore, flow, Result } from "effect";
+import { atomicWriteString } from "./atomic-write";
 import { Escalation, NEWS_BATCH, NewsReceipt, Significance, newsItemText } from "./board-model";
 import type { NewsBatch } from "./board-model";
 import { appendJournal, readJournal } from "./journal";
@@ -123,7 +124,6 @@ const lockFor = (file: string) => {
   }
   return lock;
 };
-let trimSeq = 0;
 
 // WARNING: deduplicated here too, since a restart re-noticing a halt must not queue it twice.
 export const append = Effect.fn("News.append")(function* (
@@ -187,7 +187,6 @@ export const supersede = Effect.fn("News.supersede")(function* (
 });
 
 const trim = Effect.fn("News.trim")(function* (file: string) {
-  const fs = yield* FileSystem.FileSystem;
   const lines = yield* read(file);
   if (lines.length <= KEEP) {
     return;
@@ -199,16 +198,13 @@ const trim = Effect.fn("News.trim")(function* (file: string) {
     return;
   }
   const encode = flow(Schema.encodeResult(LineJson), Result.getOrThrow);
-  trimSeq += 1;
-  const tmp = `${file}.${process.pid}.${trimSeq}.tmp`;
-  yield* fs.writeFileString(
-    tmp,
+  yield* atomicWriteString(
+    file,
     Arr.join(
       Arr.map(kept, (line) => `${encode(line)}\n`),
       "",
     ),
   );
-  yield* fs.rename(tmp, file);
 });
 
 export function asText(batch: Batch) {

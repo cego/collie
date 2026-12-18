@@ -4154,6 +4154,7 @@ const makeAgents: (
             (yield* absent) &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
             (yield* settled) &&
+            !turnBaseline.has(launched.agent) &&
             // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
             (yield* absent)
           ) {

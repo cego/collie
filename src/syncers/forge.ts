@@ -1,6 +1,7 @@
 import { Effect, Schedule } from "effect";
 import type { Duration } from "effect";
 import { syncer } from "../costs";
+import { catchNonInterrupt } from "./rounds";
 
 export const everyOnForge = <E, R>(
   spaced: Duration.Input,
@@ -11,7 +12,7 @@ export const everyOnForge = <E, R>(
     Effect.andThen(
       opts.waitFirst === true ? Effect.sleep(spaced) : Effect.void,
       round.pipe(
-        Effect.catchCause((cause) => Effect.logWarning("a forge round failed", cause)),
+        catchNonInterrupt((cause) => Effect.logWarning("a forge round failed", cause)),
         Effect.repeat(Schedule.spaced(spaced)),
       ),
     ),

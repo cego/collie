@@ -12,6 +12,7 @@ import {
   flow,
   Result,
 } from "effect";
+import { atomicWriteString } from "./atomic-write";
 import { exited, startedOf } from "./processes";
 import { retryOnProcesses } from "./syncers/processes";
 
@@ -25,9 +26,14 @@ export interface LockHolder {
   pid: number;
   // WARNING: The start time tells a reused pid from the holder.
   start: string | null;
+  token?: string;
 }
 
-const LockHolderSchema = Schema.Struct({ pid: Schema.Int, start: Schema.NullOr(Schema.String) });
+const LockHolderSchema = Schema.Struct({
+  pid: Schema.Int,
+  start: Schema.NullOr(Schema.String),
+  token: Schema.optionalKey(Schema.String),
+});
 const LockHolderJson = Schema.fromJsonString(LockHolderSchema);
 const decodeLockHolderJson = flow(Schema.decodeUnknownResult(LockHolderJson), Result.getOrThrow);
 
@@ -42,15 +48,36 @@ export const signalProcess = (id: number, signal: NodeJS.Signals | 0 = 0) =>
     }
   });
 
-const ownClaim = Effect.fn("ownClaim")(function* () {
+let nextTokenSeq = 0;
+
+const nextLockToken = Effect.gen(function* () {
+  const hi = (yield* Random.nextInt) >>> 0;
+  const lo = (yield* Random.nextInt) >>> 0;
+  return `${globalThis.process.pid}-${++nextTokenSeq}-${hi.toString(16)}-${lo.toString(16)}`;
+});
+
+let cachedOwnStart: { readonly pid: number; readonly start: string } | null = null;
+
+const ownStartTime = Effect.fn("ownStartTime")(function* (me: number) {
+  if (cachedOwnStart !== null && cachedOwnStart.pid === me) {
+    return cachedOwnStart.start;
+  }
+  const start = yield* processStartTime(me);
+  if (start !== null) {
+    cachedOwnStart = { pid: me, start };
+  }
+  return start;
+});
+
+const ownClaim = Effect.fn("ownClaim")(function* (token: string) {
   const me = yield* currentPid;
-  const holder: LockHolder = { pid: me, start: yield* processStartTime(me) };
+  const holder: LockHolder = { pid: me, start: yield* ownStartTime(me), token };
   return `${yield* Schema.encodeEffect(LockHolderJson)(holder)}\n`;
 });
 
-const tryClaimLock = Effect.fn("tryClaimLock")(function* (lock: string) {
+const tryClaimLock = Effect.fn("tryClaimLock")(function* (lock: string, token: string) {
   const fs = yield* FileSystem.FileSystem;
-  const encoded = yield* ownClaim();
+  const encoded = yield* ownClaim(token);
   return yield* fs.writeFileString(lock, encoded, { flag: "wx" }).pipe(
     Effect.as(true),
     Effect.catchTag("PlatformError", (e) =>
@@ -59,11 +86,11 @@ const tryClaimLock = Effect.fn("tryClaimLock")(function* (lock: string) {
   );
 });
 
-const claimLock = Effect.fn("claimLock")(function* (lock: string) {
-  if (yield* tryClaimLock(lock)) {
+const claimLock = Effect.fn("claimLock")(function* (lock: string, token: string) {
+  if (yield* tryClaimLock(lock, token)) {
     return true;
   }
-  return (yield* breakStaleLock(lock)) && (yield* tryClaimLock(lock));
+  return (yield* breakStaleLock(lock)) && (yield* tryClaimLock(lock, token));
 });
 
 const acquireLock = Effect.fn("acquireLock")(function* (
@@ -97,9 +124,9 @@ export const withLock = <A, E, R, A2, E2, R2>(
   effect: Effect.Effect<A, E, R>,
   claims: number | Duration.Duration = LOCK_CLAIM_RETRIES,
 ) =>
-  Effect.suspend(() => {
+  Effect.flatMap(nextLockToken, (token) => {
     let held = false;
-    const claim = claimLock(lock).pipe(
+    const claim = claimLock(lock, token).pipe(
       Effect.tap((claimed) =>
         Effect.sync(() => {
           held = claimed;
@@ -112,7 +139,9 @@ export const withLock = <A, E, R, A2, E2, R2>(
     return acquireLock(claim, claims).pipe(
       Effect.flatMap(proceed),
       Effect.ensuring(
-        Effect.suspend(() => (held ? releaseOwnLock(lock).pipe(Effect.ignore) : Effect.void)),
+        Effect.suspend(() =>
+          held ? releaseOwnLock(lock, token).pipe(Effect.ignore) : Effect.void,
+        ),
       ),
     );
   });
@@ -127,31 +156,42 @@ export const ensureLockDir = Effect.fn("ensureLockDir")(function* (file: string)
 // WARNING: Break under the guard: a contender that read a stale claim must not delete a fresh one.
 export const breakStaleLock = Effect.fn("breakStaleLock")(function* (lock: string) {
   const guard = `${lock}.break`;
-  if (!(yield* claimBreakGuard(guard))) {
+  const token = yield* nextLockToken;
+  if (!(yield* claimBreakGuard(guard, token))) {
     return false;
   }
   return yield* inspectAndBreak(lock).pipe(
-    Effect.ensuring(releaseOwnLock(guard).pipe(Effect.ignore)),
+    Effect.ensuring(releaseOwnLock(guard, token).pipe(Effect.ignore)),
   );
 });
 
 // WARNING: Take over a stale guard by renaming over it, never remove then create: two breakers would each delete the other's claim.
-const claimBreakGuard = Effect.fn("claimBreakGuard")(function* (guard: string) {
-  const fs = yield* FileSystem.FileSystem;
-  if (yield* tryClaimLock(guard)) {
+const claimBreakGuard = Effect.fn("claimBreakGuard")(function* (guard: string, token: string) {
+  if (yield* tryClaimLock(guard, token)) {
     return true;
   }
-  const fresh = yield* lockWriteIsFresh(guard).pipe(
-    Effect.catchTag("PlatformError", (error) => Effect.succeed(error.reason._tag === "NotFound")),
+  const claim = yield* readClaim(guard).pipe(
+    Effect.catchTag("PlatformError", () => Effect.undefined),
   );
-  if (fresh) {
+  if (claim === undefined) {
     return false;
   }
-  // WARNING: Per claim, not per process: fibers of one process share a guard too.
-  const tmp = `${guard}.${yield* currentPid}.${yield* Random.nextInt}.tmp`;
-  yield* fs.writeFileString(tmp, yield* ownClaim());
-  yield* fs.rename(tmp, guard);
-  return yield* holdsLock(guard);
+  if (claim === null) {
+    return yield* tryClaimLock(guard, token);
+  }
+  const holder = validHolder(claim);
+  const alive = holder
+    ? yield* holderLives(holder)
+    : yield* lockWriteIsFresh(guard).pipe(
+        Effect.catchTag("PlatformError", (error) =>
+          Effect.succeed(error.reason._tag === "NotFound"),
+        ),
+      );
+  if (alive) {
+    return false;
+  }
+  yield* atomicWriteString(guard, yield* ownClaim(token));
+  return yield* holdsLock(guard, token);
 });
 
 // WARNING: No lock means no removal: a claim that arrived in between would be deleted.
@@ -187,18 +227,32 @@ export const lockHolder: (
   },
 );
 
-export const holdsLock = Effect.fn("holdsLock")(function* (lock: string) {
+export const holdsLock = Effect.fn("holdsLock")(function* (lock: string, token?: string) {
   const fs = yield* FileSystem.FileSystem;
   const me = yield* currentPid;
-  return yield* fs.readFileString(lock).pipe(
-    Effect.map((raw) => decodeLockHolder(raw)?.pid === me),
-    Effect.orElseSucceed(() => false),
-  );
+  const raw = yield* fs.readFileString(lock).pipe(Effect.orElseSucceed(() => null));
+  if (raw === null) {
+    return false;
+  }
+  const holder = decodeLockHolder(raw);
+  if (holder === null || holder.pid !== me) {
+    return false;
+  }
+  if (holder.start !== null) {
+    const start = yield* ownStartTime(me);
+    if (start !== null && start !== holder.start) {
+      return false;
+    }
+  }
+  if (token !== undefined) {
+    return holder.token === token;
+  }
+  return true;
 });
 
-export const releaseOwnLock = Effect.fn("releaseOwnLock")(function* (lock: string) {
+export const releaseOwnLock = Effect.fn("releaseOwnLock")(function* (lock: string, token?: string) {
   const fs = yield* FileSystem.FileSystem;
-  if (yield* holdsLock(lock)) {
+  if (yield* holdsLock(lock, token)) {
     yield* fs.remove(lock, { force: true });
   }
 });

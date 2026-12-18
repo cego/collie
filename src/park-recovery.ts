@@ -4,6 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Clock, Config, Duration, Effect, Schema } from "effect";
 import { outageRounds } from "./syncers/outages";
+import { catchNonInterrupt } from "./syncers/rounds";
 import type { RunView } from "./engine";
 import type { RegistryApi } from "./engine";
 import type { PluginEnv } from "./env";
@@ -312,7 +313,7 @@ export const recoverParks = <E, R>(opts: {
         yield* noteRound(false, candidates[0]?.view.runId ?? "");
       }
     }).pipe(
-      Effect.catchCause((cause) =>
+      catchNonInterrupt((cause) =>
         Effect.logWarning("recovery round failed", cause).pipe(
           Effect.andThen(noteRound(true, "")),
           Effect.ignore,
@@ -557,7 +558,7 @@ export const healParks = <E, R, E2, R2>(opts: {
         return;
       }
     }).pipe(
-      Effect.catchCause((cause) => Effect.logWarning("heal round failed", cause)),
+      catchNonInterrupt((cause) => Effect.logWarning("heal round failed", cause)),
       outageRounds(every),
     );
     const base = Duration.toMillis(every);
@@ -603,7 +604,7 @@ export const healParks = <E, R, E2, R2>(opts: {
         });
       }
     }).pipe(
-      Effect.catchCause((cause) => Effect.logWarning("heal report round failed", cause)),
+      catchNonInterrupt((cause) => Effect.logWarning("heal report round failed", cause)),
       outageRounds(every),
     );
     yield* Effect.all([judging, reporting], { concurrency: 2, discard: true });

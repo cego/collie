@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, FileSystem } from "effect";
+import { Deferred, Effect, Exit, Fiber, FileSystem } from "effect";
 import { TestClock } from "effect/testing";
 import { runOnPath } from "./support/forge";
 import { FakeBin } from "./support/bin";
@@ -168,4 +168,87 @@ test("readGitCheckoutInfo resolves symlinks before traversing parent segments", 
       const info = yield* readGitCheckoutInfo(`${rig.root}/lexical/alias/../app`);
       expect(info?.origin).toEqual(["https://gitlab.example.com/group/actual.git"]);
     }),
+  ));
+
+test("interrupting the leader checkoutsUnder scan does not interrupt a concurrent waiter and runs scan once", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const root = `${rig.root}/interrupt-projects`;
+      yield* realFs.makeDirectory(`${root}/alpha/.git`, { recursive: true });
+
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let rootReads = 0;
+
+      const gatedFs: FileSystem.FileSystem = {
+        ...realFs,
+        readDirectory: (target, options) =>
+          target === root
+            ? Effect.gen(function* () {
+                rootReads += 1;
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(gate);
+                return yield* realFs.readDirectory(target, options);
+              })
+            : realFs.readDirectory(target, options),
+      };
+
+      yield* Effect.gen(function* () {
+        const leader = yield* Effect.forkChild(checkoutsUnder(root));
+        yield* Deferred.await(started);
+
+        const waiter = yield* Effect.forkChild(checkoutsUnder(root));
+        yield* Effect.yieldNow;
+
+        yield* Fiber.interrupt(leader);
+        expect(Exit.hasInterrupts(yield* Fiber.await(leader))).toBe(true);
+
+        yield* Deferred.succeed(gate, undefined);
+        expect(yield* Fiber.join(waiter)).toEqual([`${root}/alpha`]);
+        expect(rootReads).toBe(1);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, gatedFs));
+    }),
+  ));
+
+test("clearProjectsCache prevents an in-flight pre-clear scan from writing stale results into the cache", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const root = `${rig.root}/clear-projects`;
+      yield* realFs.makeDirectory(`${root}/alpha/.git`, { recursive: true });
+
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let blockFirst = true;
+
+      const gatedFs: FileSystem.FileSystem = {
+        ...realFs,
+        readDirectory: (target, options) =>
+          target === root && blockFirst
+            ? Effect.gen(function* () {
+                blockFirst = false;
+                const snapshot = yield* realFs.readDirectory(target, options);
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(gate);
+                return snapshot;
+              })
+            : realFs.readDirectory(target, options),
+      };
+
+      yield* Effect.gen(function* () {
+        const stale = yield* Effect.forkChild(checkoutsUnder(root));
+        yield* Deferred.await(started);
+
+        yield* realFs.makeDirectory(`${root}/beta/.git`, { recursive: true });
+        clearProjectsCache();
+
+        expect(yield* checkoutsUnder(root)).toEqual([`${root}/alpha`, `${root}/beta`]);
+
+        yield* Deferred.succeed(gate, undefined);
+        expect(yield* Fiber.join(stale)).toEqual([`${root}/alpha`]);
+
+        expect(yield* checkoutsUnder(root)).toEqual([`${root}/alpha`, `${root}/beta`]);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, gatedFs));
+    }).pipe(Effect.provide(TestClock.layer())),
   ));

@@ -1,5 +1,3 @@
-import * as Str from "effect/String";
-import { pipe } from "effect/Function";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
 import { Data, Effect, Option, Schema, flow, Result } from "effect";
@@ -8,6 +6,7 @@ import type { Declaration } from "./board-model";
 import { isString } from "./schema";
 
 const DECLARE_REQUEST = "bridge";
+const MAX_HANDSHAKE_BYTES = 64 * 1024;
 
 const encodeFrame = flow(
   Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)),
@@ -49,18 +48,38 @@ const frameOf = (payload: Declaration) => {
 // WARNING: the declaration is made here from this end's knowledge, so the far end cannot change it.
 export const channelInto = (socket: string | Socket, declaration: Declaration, far: FarEnd) =>
   Effect.callback<void, ChannelRefused>((resume) => {
-    const refuse = (reason: string) => resume(Effect.fail(new ChannelRefused({ reason })));
     const conn = isString(socket) ? createConnection(socket) : socket;
-    let reply = "";
+    let seen = Buffer.alloc(0);
     let ready = false;
+    let settled = false;
+    const refuse = (reason: string) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      conn.destroy();
+      resume(Effect.fail(new ChannelRefused({ reason })));
+    };
     const handshake = (chunk: Buffer) => {
-      reply += chunk.toString("utf8");
-      const end = Option.getOrElse(pipe(reply, Str.indexOf("\n")), () => -1);
+      if (settled) {
+        return;
+      }
+      seen = Buffer.concat([seen, chunk]);
+      const end = seen.indexOf(0x0a);
       if (end === -1) {
+        if (seen.length > MAX_HANDSHAKE_BYTES) {
+          conn.off("data", handshake);
+          return refuse(`the host declaration reply exceeded ${MAX_HANDSHAKE_BYTES} bytes`);
+        }
         return;
       }
       conn.off("data", handshake);
-      const line = pipe(reply, Str.slice(0, end));
+      if (end > MAX_HANDSHAKE_BYTES) {
+        return refuse(`the host declaration reply exceeded ${MAX_HANDSHAKE_BYTES} bytes`);
+      }
+      const line = seen.subarray(0, end).toString("utf8");
+      const rest = Buffer.from(seen.subarray(end + 1));
+      seen = Buffer.alloc(0);
       const answer = decodeReply(line);
       if (Option.isNone(answer) || answer.value.requestId !== DECLARE_REQUEST) {
         return refuse(`the host answered the declaration with ${line}`);
@@ -70,9 +89,8 @@ export const channelInto = (socket: string | Socket, declaration: Declaration, f
       }
       ready = true;
       far.ready?.();
-      const rest = pipe(reply, Str.slice(end + 1));
-      if (rest !== "") {
-        far.write(Buffer.from(rest, "utf8"));
+      if (rest.length > 0) {
+        far.write(rest);
       }
       conn.on("data", (more: Buffer) => far.write(more));
       far.read(
@@ -88,11 +106,18 @@ export const channelInto = (socket: string | Socket, declaration: Declaration, f
     }
     conn.on("error", (cause) => refuse(String(cause)));
     conn.on("close", () => {
+      if (settled) {
+        return;
+      }
       if (!ready) {
         return refuse("the host hung up before it answered the declaration");
       }
+      settled = true;
       far.end(() => resume(Effect.void));
     });
     conn.resume();
-    return Effect.sync(() => conn.destroy());
+    return Effect.sync(() => {
+      settled = true;
+      conn.destroy();
+    });
   });

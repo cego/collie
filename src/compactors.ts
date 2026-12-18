@@ -9,7 +9,6 @@ import {
   Config,
   Context,
   Data,
-  Deferred,
   Duration,
   Effect,
   Exit,
@@ -104,6 +103,8 @@ const submitCompaction = Effect.fn("Compactors.submitCompaction")(function* (
   return yield* new Unsubmitted({ message: outcome.detail, cause: outcome });
 });
 import { harnessBinary } from "./harness";
+import { singleFlightCache } from "./single-flight";
+import type { SingleFlightCache } from "./single-flight";
 import { agyCheckpoints, agyContextTokens, agyPromptReady, agyTranscriptPath } from "./antigravity";
 import { selfCommand } from "./env";
 import { shell } from "./mr";
@@ -177,15 +178,11 @@ const lostSince = Effect.fn("Compactors.lostSince")(function* (dir: string, sinc
   });
 });
 
-// WARNING: keyed by the file's identity, not by the host's own writes: hooks and status lines in other processes write it too.
-const readEventsCache = new Map<
-  string,
-  {
-    readonly identity: string;
-    readonly events: Deferred.Deferred<ReadonlyArray<TelemetryEvent>, PlatformError>;
-  }
->();
 const READ_EVENTS_AGENTS = 256;
+// WARNING: keyed by the file's identity, not by the host's own writes: hooks and status lines in other processes write it too.
+const readEventsCache = singleFlightCache<ReadonlyArray<TelemetryEvent>, PlatformError>({
+  capacity: READ_EVENTS_AGENTS,
+});
 
 const decodeBound = (text: string) => {
   const decoded = Arr.getSomes(Arr.map(Str.split(text, "\n"), (line) => decodeEvent(line)));
@@ -215,33 +212,10 @@ const readEvents: (
     return [];
   }
   const identity = `${Option.getOrUndefined(info.value.ino)}:${Option.getOrUndefined(Option.map(info.value.mtime, (at) => at.getTime()))}:${info.value.size}`;
-  const known = readEventsCache.get(dir);
-  readEventsCache.delete(dir);
-  if (known?.identity === identity) {
-    readEventsCache.set(dir, known);
-    return yield* Deferred.await(known.events).pipe(Effect.catchCause(() => readEvents(dir)));
-  }
-  const entry = {
-    identity,
-    events: Deferred.makeUnsafe<ReadonlyArray<TelemetryEvent>, PlatformError>(),
-  };
-  readEventsCache.set(dir, entry);
-  const oldest = readEventsCache.keys().next().value;
-  if (readEventsCache.size > READ_EVENTS_AGENTS && oldest !== undefined) {
-    readEventsCache.delete(oldest);
-  }
-  return yield* fs.readFileString(file).pipe(
-    Effect.map(decodeBound),
-    Effect.onExit((exit) =>
-      Effect.andThen(
-        Effect.sync(() => {
-          if (!Exit.isSuccess(exit) && readEventsCache.get(dir) === entry) {
-            readEventsCache.delete(dir);
-          }
-        }),
-        Deferred.done(entry.events, exit),
-      ),
-    ),
+  return yield* readEventsCache.get(
+    dir,
+    Effect.suspend(() => fs.readFileString(file).pipe(Effect.map(decodeBound))),
+    { stamp: identity },
   );
 });
 
@@ -770,30 +744,41 @@ export const postUnrepaired = Effect.fn("Compactors.postUnrepaired")(function* (
   return asked;
 });
 
+const QUESTIONS_READ_CACHE_MAX = 512;
 const questionsRead = new Map<
   string,
   { readonly stamp: string; readonly calls: ReadonlyArray<AskedCall> }
 >();
 
-interface LastQuestionPoll {
-  readonly at: number;
-  readonly endpoint: string | null;
-}
+const setQuestionsRead = (file: string, stamp: string, calls: ReadonlyArray<AskedCall>) => {
+  if (questionsRead.has(file)) {
+    questionsRead.delete(file);
+  } else if (questionsRead.size >= QUESTIONS_READ_CACHE_MAX) {
+    const oldest = questionsRead.keys().next().value;
+    if (oldest !== undefined) {
+      questionsRead.delete(oldest);
+    }
+  }
+  questionsRead.set(file, { stamp, calls });
+};
 
 const MIN_QUESTION_POLL_MS = 1000;
 const QUESTION_POLL_CACHE_MAX = 512;
-const questionPollCache = new WeakMap<CompactionPorts, Map<string, LastQuestionPoll>>();
+const questionPollCache = new WeakMap<CompactionPorts, SingleFlightCache<void, PlatformError>>();
 
 const questionPollCacheFor = (ports: CompactionPorts) => {
-  let map = questionPollCache.get(ports);
-  if (!map) {
-    map = new Map();
-    questionPollCache.set(ports, map);
+  let cache = questionPollCache.get(ports);
+  if (!cache) {
+    cache = singleFlightCache<void, PlatformError>({
+      ttlMs: MIN_QUESTION_POLL_MS,
+      capacity: QUESTION_POLL_CACHE_MAX,
+    });
+    questionPollCache.set(ports, cache);
   }
-  return map;
+  return cache;
 };
 
-// WARNING: questions.jsonl is only ever appended to, so its size and mtime say whether it changed.
+// WARNING: questions.jsonl is only ever appended to, so its inode, size and mtime say whether it changed.
 export const questionsSince = Effect.fnUntraced(function* (dir: string, since: number) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -803,9 +788,11 @@ export const questionsSince = Effect.fnUntraced(function* (dir: string, since: n
     questionsRead.delete(file);
     return [];
   }
-  const stamp = `${info.value.size}:${Option.getOrUndefined(info.value.mtime)?.getTime()}`;
+  const stamp = `${Option.getOrUndefined(info.value.ino)}:${info.value.size}:${Option.getOrUndefined(info.value.mtime)?.getTime()}`;
   const kept = questionsRead.get(file);
   if (kept?.stamp === stamp) {
+    questionsRead.delete(file);
+    questionsRead.set(file, kept);
     return since <= 0 ? kept.calls : Arr.filter(kept.calls, (call) => call.at >= since);
   }
   const text = yield* fs.readFileString(file).pipe(Effect.option);
@@ -815,7 +802,7 @@ export const questionsSince = Effect.fnUntraced(function* (dir: string, since: n
   const calls = Arr.flatMap(Str.split(text.value, "\n"), (line) =>
     Option.toArray(decodeAskedCall(line)),
   );
-  questionsRead.set(file, { stamp, calls });
+  setQuestionsRead(file, stamp, calls);
   return since <= 0 ? calls : Arr.filter(calls, (call) => call.at >= since);
 });
 export const takeHarnessQuestions = Effect.fnUntraced(function* (
@@ -830,49 +817,42 @@ export const takeHarnessQuestions = Effect.fnUntraced(function* (
   }
   const polls = questionPollCacheFor(ports);
   const pollKey = `${stateDir}\0${agent}`;
-  const now = yield* Clock.currentTimeMillis;
-  const lastPoll = polls.get(pollKey);
-  if (
-    lastPoll !== undefined &&
-    lastPoll.endpoint === record.endpoint &&
-    now - lastPoll.at < MIN_QUESTION_POLL_MS
-  ) {
-    return;
-  }
-  const result = yield* read(record).pipe(Effect.result);
-  if (result._tag === "Failure") {
-    return;
-  }
-  if (polls.size >= QUESTION_POLL_CACHE_MAX) {
-    polls.clear();
-  }
-  polls.set(pollKey, { at: now, endpoint: record.endpoint });
-  const asked = result.success;
-  if (asked.length === 0) {
-    return;
-  }
-  const recorded = yield* questionsSince(record.dir, 0);
-  const known = new Set(Arr.map(recorded, (call) => call.id));
-  const fresh = Arr.filter(asked, (call) => !known.has(call.id));
-  if (fresh.length === 0) {
-    return;
-  }
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const at = yield* Clock.currentTimeMillis;
-  let last = recorded.at(-1);
-  const lines = Arr.map(fresh, (call) => {
-    const line: AskedCall = repairs(last, call.questions)
-      ? { at, session: null, id: call.id, questions: call.questions, repair: "by-delivery" }
-      : { at, session: null, id: call.id, questions: call.questions };
-    last = line;
-    return encodeAskedCall(line);
-  });
-  const file = path.join(record.dir, QUESTIONS);
-  yield* fs.writeFileString(file, `${Arr.join(lines, "\n")}\n`, {
-    flag: "a",
-  });
-  questionsRead.delete(file);
+  yield* polls.get(
+    pollKey,
+    Effect.gen(function* () {
+      const result = yield* read(record).pipe(Effect.result);
+      if (result._tag === "Failure") {
+        return;
+      }
+      const asked = result.success;
+      if (asked.length === 0) {
+        return;
+      }
+      const recorded = yield* questionsSince(record.dir, 0);
+      const known = new Set(Arr.map(recorded, (call) => call.id));
+      const fresh = Arr.filter(asked, (call) => !known.has(call.id));
+      if (fresh.length === 0) {
+        return;
+      }
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const at = yield* Clock.currentTimeMillis;
+      let last = recorded.at(-1);
+      const lines = Arr.map(fresh, (call) => {
+        const line: AskedCall = repairs(last, call.questions)
+          ? { at, session: null, id: call.id, questions: call.questions, repair: "by-delivery" }
+          : { at, session: null, id: call.id, questions: call.questions };
+        last = line;
+        return encodeAskedCall(line);
+      });
+      const file = path.join(record.dir, QUESTIONS);
+      yield* fs.writeFileString(file, `${Arr.join(lines, "\n")}\n`, {
+        flag: "a",
+      });
+      questionsRead.delete(file);
+    }),
+    { stamp: record.endpoint ?? "" },
+  );
 });
 const decodeLimits = Schema.decodeUnknownOption(StatusLineLimits);
 

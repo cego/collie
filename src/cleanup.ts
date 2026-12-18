@@ -19,6 +19,7 @@ import {
 import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { STOP } from "./controls";
+import { atomicWriteString } from "./atomic-write";
 import { RunRecords } from "./run-records";
 import {
   FrontDoor,
@@ -590,17 +591,14 @@ const trimJournal = (file: string) =>
     if (kept.length === lines.length) {
       return;
     }
-    const fs = yield* FileSystem.FileSystem;
     const encode = flow(Schema.encodeResult(JournalJson), Result.getOrThrow);
-    const tmp = `${file}.${process.pid}.tmp`;
-    yield* fs.writeFileString(
-      tmp,
+    yield* atomicWriteString(
+      file,
       Arr.join(
         Arr.map(kept, (line) => `${encode(line)}\n`),
         "",
       ),
     );
-    yield* fs.rename(tmp, file);
   }).pipe(Effect.ignore);
 
 export const collieCache = () =>

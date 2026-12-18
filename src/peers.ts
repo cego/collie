@@ -1,4 +1,6 @@
 import * as Cause from "effect/Cause";
+import { catchNonInterrupt } from "./syncers/rounds";
+import { atomicWriteString } from "./atomic-write";
 
 import * as Rec from "effect/Record";
 import * as Arr from "effect/Array";
@@ -137,15 +139,11 @@ export const peersOf = (stateDir: string) =>
     Effect.orElseSucceed(() => []),
   );
 
-const writePeers = Effect.fn("Peers.write")(function* (
+export const writePeers = Effect.fn("Peers.write")(function* (
   stateDir: string,
   peers: ReadonlyArray<Peer>,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  const tmp = `${fileOf(stateDir)}.${process.pid}.tmp`;
-  yield* fs.writeFileString(tmp, `${encodePeers(peers)}\n`, { mode: 0o600 });
-  yield* fs.chmod(tmp, 0o600);
-  yield* fs.rename(tmp, fileOf(stateDir));
+  yield* atomicWriteString(fileOf(stateDir), `${encodePeers(peers)}\n`, { mode: 0o600 });
 });
 
 const samePeer = Schema.toEquivalence(Peer);
@@ -414,21 +412,43 @@ const encodeAnswer = flow(
 );
 export const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(RelayAnswer));
 
-const firstLine = (conn: Socket, then: (line: string, rest: Buffer) => void) => {
+export const firstLine = (conn: Socket, then: (line: string, rest: Buffer) => void) => {
   let seen = Buffer.alloc(0);
+  let done = false;
+  const cleanup = () => {
+    conn.off("data", take);
+    conn.off("close", cleanup);
+  };
+  const onError = () => {
+    done = true;
+    cleanup();
+    conn.destroy();
+  };
   const take = (chunk: Buffer) => {
+    if (done) {
+      return;
+    }
     seen = Buffer.concat([seen, chunk]);
     const end = seen.indexOf(10);
     if (end === -1) {
       if (seen.length > 64 * 1024) {
+        done = true;
+        cleanup();
         conn.destroy();
       }
       return;
     }
-    conn.off("data", take);
+    done = true;
+    cleanup();
+    if (end > 64 * 1024) {
+      conn.destroy();
+      return;
+    }
     conn.pause();
-    then(seen.subarray(0, end).toString("utf8"), seen.subarray(end + 1));
+    then(seen.subarray(0, end).toString("utf8"), Buffer.from(seen.subarray(end + 1)));
   };
+  conn.on("error", onError);
+  conn.once("close", cleanup);
   conn.on("data", take);
 };
 
@@ -449,11 +469,175 @@ const encodeControl = flow(Schema.encodeResult(ControlJson), Result.getOrThrow);
 const decodeControl = Schema.decodeUnknownOption(ControlJson);
 const BEAT_MESSAGE = encodeControl({ beat: true });
 
-interface Far {
+export interface Far {
   readonly send: (chunk: Uint8Array) => void;
   readonly close: () => void;
   readonly listen: (deliver: (chunk: Uint8Array) => void, done: () => void) => void;
 }
+
+const closeServer = (server: Server) =>
+  Effect.callback<void>((resume) => {
+    if (!server.listening) {
+      resume(Effect.void);
+      return;
+    }
+    server.close(() => resume(Effect.void));
+  });
+
+export const relayConnection = (
+  conn: Socket,
+  line: string,
+  rest: Uint8Array,
+  stamp: string,
+  reach: (
+    as: FrontDoor,
+    client: string,
+    sender?: AgentAddress,
+  ) => Effect.Effect<Far, MachineUnreachable, Scope.Scope>,
+) =>
+  Effect.gen(function* () {
+    let ws: Far | undefined;
+    yield* Effect.addFinalizer((exit) =>
+      Effect.sync(() => {
+        if (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)) {
+          ws?.close();
+          conn.destroy();
+        }
+      }),
+    );
+    const answer = (said: RelayAnswer) => `${encodeAnswer(said)}\n`;
+    const header = Schema.decodeOption(RelayHeaderJson)(line);
+    if (Option.isNone(header)) {
+      return conn.end(answer({ ok: false, refused: `"${line}" is not a relay header` }));
+    }
+    const { as, client } = header.value;
+    if (as === "host" && header.value.stamp !== stamp) {
+      return conn.end(answer({ ok: false, refused: "only this Machine's host speaks as host" }));
+    }
+    const far = yield* reach(as, client, header.value.sender).pipe(Effect.result);
+    if (far._tag === "Failure") {
+      const { seen, waits } = far.failure;
+      return conn.end(
+        answer(
+          waits === undefined
+            ? { ok: false, unreachable: seen }
+            : { ok: false, unreachable: seen, waits },
+        ),
+      );
+    }
+    ws = far.success;
+    if (conn.destroyed) {
+      ws.close();
+      return;
+    }
+    const active = ws;
+    conn.write(answer({ ok: true }));
+    if (rest.length > 0) {
+      active.send(rest);
+    }
+    active.listen(
+      (chunk) => void conn.write(chunk),
+      () => conn.end(),
+    );
+    conn.on("data", (chunk: Buffer) => active.send(new Uint8Array(chunk)));
+    conn.on("close", () => active.close());
+    conn.on("error", () => active.close());
+    conn.resume();
+    yield* Effect.callback<void>((resume) => {
+      if (conn.destroyed) {
+        resume(Effect.void);
+        return;
+      }
+      const done = () => resume(Effect.void);
+      conn.once("close", done);
+      return Effect.sync(() => {
+        conn.off("close", done);
+        active.close();
+        conn.destroy();
+      });
+    });
+  }).pipe(Effect.scoped);
+
+export const listenRelay = (server: Server, path: string) =>
+  Effect.callback<void, HostRefused>((resume) => {
+    let settled = false;
+    const onError = (cause: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      server.off("listening", onListening);
+      server.close();
+      resume(
+        Effect.fail(
+          new HostRefused({ reason: `could not open relay at ${path}: ${reason(cause)}` }),
+        ),
+      );
+    };
+    const onListening = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      server.off("error", onError);
+      resume(Effect.void);
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    try {
+      server.listen(path);
+    } catch (cause) {
+      onError(cause instanceof Error ? cause : new Error(String(cause)));
+    }
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        server.off("error", onError);
+        server.off("listening", onListening);
+        server.close();
+      }
+    });
+  });
+
+export const openRelayServer = (
+  relays: Map<string, Server>,
+  key: string,
+  path: string,
+  onConnection: (conn: Socket) => void,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const prior = relays.get(key);
+    if (prior !== undefined) {
+      relays.delete(key);
+      yield* closeServer(prior);
+    }
+    const slash = pipe(path, Str.lastIndexOf("/"));
+    const dir = Option.isNone(slash)
+      ? "."
+      : slash.value === 0
+        ? "/"
+        : pipe(path, Str.slice(0, slash.value));
+    yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+      Effect.andThen(fs.remove(path, { force: true })),
+      Effect.mapError(
+        (cause) =>
+          new HostRefused({ reason: `could not prepare relay at ${path}: ${reason(cause)}` }),
+      ),
+    );
+    const server = createServer(onConnection);
+    yield* listenRelay(server, path).pipe(
+      Effect.onInterrupt(() =>
+        Effect.suspend(() => (server.listening ? closeServer(server) : Effect.void)),
+      ),
+    );
+    const replaced = relays.get(key);
+    relays.set(key, server);
+    if (replaced !== undefined && replaced !== server) {
+      yield* closeServer(replaced);
+    }
+    return server;
+  });
 
 const held = () => {
   const queued: Array<Uint8Array> = [];
@@ -758,49 +942,9 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
     });
 
   const relayed = (peer: Peer, conn: Socket, line: string, rest: Uint8Array) =>
-    Effect.gen(function* () {
-      const answer = (said: RelayAnswer) => `${encodeAnswer(said)}\n`;
-      const header = Schema.decodeOption(RelayHeaderJson)(line);
-      if (Option.isNone(header)) {
-        return conn.end(answer({ ok: false, refused: `"${line}" is not a relay header` }));
-      }
-      const { as, client } = header.value;
-      if (as === "host" && header.value.stamp !== link.stamp) {
-        return conn.end(answer({ ok: false, refused: "only this Machine's host speaks as host" }));
-      }
-      const reach = peer.dials === "out" ? dialOut : dialBack;
-      const far = yield* reach(peer, as, client, header.value.sender).pipe(Effect.result);
-      if (far._tag === "Failure") {
-        const { seen, waits } = far.failure;
-        return conn.end(
-          answer(
-            waits === undefined
-              ? { ok: false, unreachable: seen }
-              : { ok: false, unreachable: seen, waits },
-          ),
-        );
-      }
-      const ws = far.success;
-      conn.write(answer({ ok: true }));
-      if (rest.length > 0) {
-        ws.send(rest);
-      }
-      ws.listen(
-        (chunk) => void conn.write(chunk),
-        () => conn.end(),
-      );
-      conn.on("data", (chunk: Buffer) => ws.send(new Uint8Array(chunk)));
-      conn.on("close", () => ws.close());
-      conn.on("error", () => ws.close());
-      conn.resume();
-      yield* Effect.callback<void>((resume) => {
-        if (conn.destroyed) {
-          resume(Effect.void);
-        } else {
-          conn.once("close", () => resume(Effect.void));
-        }
-      });
-    }).pipe(Effect.scoped);
+    relayConnection(conn, line, rest, link.stamp, (as, client, sender) =>
+      (peer.dials === "out" ? dialOut : dialBack)(peer, as, client, sender),
+    );
 
   const intoHost = (peer: Peer, as: FrontDoor, client: string, far: Far, sender?: AgentAddress) =>
     channelInto(
@@ -921,21 +1065,15 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
     firstLine(conn, (line, rest) => void runInHost(relayed(peer, conn, line, rest)));
 
   const openRelay = (peer: Peer) =>
-    Effect.gen(function* () {
-      const path = relayOf(link.dir, peer.name);
-      yield* fs.makeDirectory(`${link.dir}/peers`, { recursive: true });
-      yield* fs.remove(path, { force: true });
-      const server = createServer(relayTo(peer));
-      server.on("connection", (conn) => {
-        connections.set(conn, peer.installation);
-        conn.once("close", () => connections.delete(conn));
-      });
-      yield* Effect.callback<void>((resume) => {
-        server.once("error", () => resume(Effect.void));
-        server.listen(path, () => resume(Effect.void));
-      });
-      relays.set(peer.installation, server);
-    }).pipe(Effect.orDie);
+    openRelayServer(relays, peer.installation, relayOf(link.dir, peer.name), (conn) => {
+      connections.set(conn, peer.installation);
+      conn.once("close", () => connections.delete(conn));
+      relayTo(peer)(conn);
+    }).pipe(
+      Effect.asVoid,
+      Effect.catch((refused) => Effect.logWarning(refused.reason)),
+      Effect.provideService(FileSystem.FileSystem, fs),
+    );
 
   const drop = (installation: string) =>
     Effect.gen(function* () {
@@ -1226,7 +1364,7 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
     );
     yield* syncHeldDefinitions;
   }).pipe(
-    Effect.catchCause((cause) =>
+    catchNonInterrupt((cause) =>
       Effect.logWarning("could not offer shared settings and definitions", cause),
     ),
     Effect.provideContext(services),

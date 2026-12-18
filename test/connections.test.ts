@@ -312,3 +312,46 @@ test("probeGithub does not cache non-ok readings so post-login retries succeed i
       expect(ghCalls).toBe(2);
     }).pipe(Effect.provide(TestClock.layer())),
   ));
+
+test("interrupting the leader forge probe does not interrupt or fail a concurrent waiter", () =>
+  runEffect(
+    Effect.gen(function* () {
+      clearConnectionProbeCache();
+      const rig = yield* Effect.acquireRelease(Rig.make(), (rig) => rig.close().pipe(Effect.orDie));
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let ghCalls = 0;
+      const run: Runner<never> = (cmd) =>
+        Effect.gen(function* () {
+          if (cmd === "gh") {
+            ghCalls += 1;
+            yield* Deferred.succeed(started, undefined);
+            yield* Deferred.await(gate);
+            return {
+              code: 0,
+              stdout: "github.com\n  ✓ Logged in to github.com account octocat (keyring)\n",
+            };
+          }
+          return { code: 127, stdout: "" };
+        });
+
+      const env = rig.pluginEnv();
+      const readGithub = () =>
+        readConnections(Arr.filter(connectionProbes(env, run), (probe) => probe.id === "github"));
+
+      const leader = yield* Effect.forkChild(readGithub());
+      yield* Deferred.await(started);
+
+      const waiter = yield* Effect.forkChild(readGithub());
+      yield* Effect.yieldNow;
+
+      yield* Fiber.interrupt(leader);
+      yield* Deferred.succeed(gate, undefined);
+
+      const result = yield* Fiber.join(waiter);
+      expect(result).toMatchObject([
+        { id: "github", reading: { state: "ok", account: "octocat" } },
+      ]);
+      expect(ghCalls).toBe(1);
+    }),
+  ));

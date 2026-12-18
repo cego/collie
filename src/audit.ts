@@ -2,7 +2,8 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
-import { Effect, FileSystem, Random, Schema, Semaphore, flow, Result } from "effect";
+import { Effect, FileSystem, Schema, Semaphore, flow, Result } from "effect";
+import { atomicWriteString } from "./atomic-write";
 import { FrontDoor, RequestConflict, Where } from "./board-model";
 import { voiceOf } from "./proposals";
 import type { Voice } from "./proposals";
@@ -120,11 +121,35 @@ export const lastAudit = Effect.fn("Audit.last")(function* (
 interface TrailLock {
   readonly gate: Semaphore.Semaphore;
   users: number;
-  knownLines: number | undefined;
 }
 
+const AUDIT_LINE_CACHE_MAX = 512;
 const trailLocks = new Map<string, TrailLock>();
-let nextTmp = 0;
+const knownLineCounts = new Map<string, { readonly stamp: string; readonly lines: number }>();
+
+const setKnownLines = (key: string, stamp: string, lines: number) => {
+  if (knownLineCounts.has(key)) {
+    knownLineCounts.delete(key);
+  } else if (knownLineCounts.size >= AUDIT_LINE_CACHE_MAX) {
+    const oldest = knownLineCounts.keys().next().value;
+    if (oldest !== undefined) {
+      knownLineCounts.delete(oldest);
+    }
+  }
+  knownLineCounts.set(key, { stamp, lines });
+};
+
+const fileStatStamp = (file: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return yield* fs.stat(file).pipe(
+      Effect.map(
+        (info) =>
+          `${Option.getOrUndefined(info.ino)}:${info.size}:${Option.getOrUndefined(Option.map(info.mtime, (at) => at.getTime()))}`,
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+  });
 
 const lockKeyOf = (file: string) =>
   Arr.join(
@@ -140,7 +165,7 @@ const withTrailLock =
       Effect.sync(() => {
         let entry = trailLocks.get(key);
         if (entry === undefined) {
-          entry = { gate: Semaphore.makeUnsafe(1), users: 0, knownLines: undefined };
+          entry = { gate: Semaphore.makeUnsafe(1), users: 0 };
           trailLocks.set(key, entry);
         }
         entry.users++;
@@ -158,44 +183,56 @@ const withTrailLock =
 
 export const trimAudit = Effect.fn("Audit.trim")(function* (runDir: string, keep: number) {
   const file = fileOf(runDir);
-  yield* withTrailLock(file)((entry) =>
+  const key = lockKeyOf(file);
+  yield* withTrailLock(file)(() =>
     Effect.gen(function* () {
       const bound = Math.max(0, keep);
-      if (entry.knownLines !== undefined && entry.knownLines <= bound) {
-        return;
+      const beforeStamp = yield* fileStatStamp(file);
+      if (beforeStamp !== null) {
+        const known = knownLineCounts.get(key);
+        if (known !== undefined && known.stamp === beforeStamp && known.lines <= bound) {
+          knownLineCounts.delete(key);
+          knownLineCounts.set(key, known);
+          return;
+        }
+      } else {
+        knownLineCounts.delete(key);
       }
       const lines = yield* readAudit(runDir);
       if (lines.length <= bound) {
-        entry.knownLines = lines.length;
+        const afterStamp = yield* fileStatStamp(file);
+        if (afterStamp !== null && afterStamp === beforeStamp) {
+          setKnownLines(key, afterStamp, lines.length);
+        } else {
+          knownLineCounts.delete(key);
+        }
         return;
       }
-      const fs = yield* FileSystem.FileSystem;
       const encode = flow(Schema.encodeResult(AuditJson), Result.getOrThrow);
       const kept = bound === 0 ? [] : Arr.takeRight(lines, bound);
-      const tmp = `${file}.${process.pid}.${++nextTmp}.${yield* Random.nextInt}.tmp`;
-      let renamed = false;
-      yield* fs
-        .writeFileString(
-          tmp,
-          Arr.join(
-            Arr.map(kept, (line) => `${encode(line)}\n`),
-            "",
-          ),
-        )
-        .pipe(
-          Effect.andThen(fs.rename(tmp, file)),
-          Effect.tap(() =>
-            Effect.sync(() => {
-              renamed = true;
-              entry.knownLines = kept.length;
-            }),
-          ),
-          Effect.ensuring(
-            Effect.suspend(() =>
-              renamed ? Effect.void : fs.remove(tmp, { force: true }).pipe(Effect.ignore),
-            ),
-          ),
-        );
+      yield* atomicWriteString(
+        file,
+        Arr.join(
+          Arr.map(kept, (line) => `${encode(line)}\n`),
+          "",
+        ),
+      ).pipe(
+        Effect.andThen(
+          Effect.gen(function* () {
+            const afterStamp = yield* fileStatStamp(file);
+            if (afterStamp !== null) {
+              setKnownLines(key, afterStamp, kept.length);
+            } else {
+              knownLineCounts.delete(key);
+            }
+          }),
+        ),
+        Effect.onError(() =>
+          Effect.sync(() => {
+            knownLineCounts.delete(key);
+          }),
+        ),
+      );
     }),
   );
 });
@@ -255,16 +292,31 @@ export const recordAudit = Effect.fn("Audit.record")(function* <A, I extends Sch
     yield* appendRunJournal(runJournal(runDir, AUDIT_FILE), AuditJson, full);
   } else {
     const file = fileOf(runDir);
-    yield* withTrailLock(file)((entry) =>
-      appendJournal(file, AuditJson, full).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            if (entry.knownLines !== undefined) {
-              entry.knownLines += 1;
-            }
-          }),
-        ),
-      ),
+    const key = lockKeyOf(file);
+    yield* withTrailLock(file)(() =>
+      Effect.gen(function* () {
+        const beforeStamp = yield* fileStatStamp(file);
+        const known = knownLineCounts.get(key);
+        const prevLines =
+          beforeStamp === null
+            ? 0
+            : known !== undefined && known.stamp === beforeStamp
+              ? known.lines
+              : undefined;
+        yield* appendJournal(file, AuditJson, full).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              knownLineCounts.delete(key);
+            }),
+          ),
+        );
+        const afterStamp = yield* fileStatStamp(file);
+        if (prevLines !== undefined && afterStamp !== null) {
+          setKnownLines(key, afterStamp, prevLines + 1);
+        } else {
+          knownLineCounts.delete(key);
+        }
+      }),
     );
   }
 });

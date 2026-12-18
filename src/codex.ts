@@ -222,6 +222,27 @@ const decoded = <S extends Schema.Top>(what: string, schema: S, value: Reply["re
 const CODEX_CACHE_MAX = 512;
 const ASKED_QUESTIONS_TTL_MS = 1000;
 
+const getLru = <K, V>(cache: Map<K, V>, key: K) => {
+  const value = cache.get(key);
+  if (value !== undefined) {
+    cache.delete(key);
+    cache.set(key, value);
+  }
+  return value;
+};
+
+const setBoundedLru = <K, V>(cache: Map<K, V>, key: K, value: V, max: number) => {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= max) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+  cache.set(key, value);
+};
+
 const boundThreadCache = new Map<string, string>();
 const boundThreadKey = (url: string, cwd: string) => `${url}\0${cwd}`;
 
@@ -263,7 +284,7 @@ export const invalidateBoundThread = (url: string, cwd?: string) => {
 // WARNING: more than one of the agent's own threads is refused, not guessed at; ephemeral and sub-agent threads do not count.
 export const boundThread = Effect.fnUntraced(function* (client: CodexClient, cwd: string) {
   if (client.url !== undefined) {
-    const cached = boundThreadCache.get(boundThreadKey(client.url, cwd));
+    const cached = getLru(boundThreadCache, boundThreadKey(client.url, cwd));
     if (cached !== undefined) {
       return cached;
     }
@@ -307,10 +328,7 @@ export const boundThread = Effect.fnUntraced(function* (client: CodexClient, cwd
         );
   }
   if (client.url !== undefined) {
-    if (boundThreadCache.size >= CODEX_CACHE_MAX) {
-      boundThreadCache.clear();
-    }
-    boundThreadCache.set(boundThreadKey(client.url, cwd), threadId);
+    setBoundedLru(boundThreadCache, boundThreadKey(client.url, cwd), threadId, CODEX_CACHE_MAX);
   }
   return threadId;
 });
@@ -393,8 +411,11 @@ export const compactionItems = Effect.fn("Codex.compactionItems")(function* (
 export const askedQuestions = Effect.fnUntraced(function* (client: CodexClient, threadId: string) {
   const now = yield* Clock.currentTimeMillis;
   if (client.url !== undefined) {
-    const cached = askedQuestionsCache.get(askedQuestionsKey(client.url, threadId));
-    if (cached !== undefined && now - cached.at < ASKED_QUESTIONS_TTL_MS) {
+    const key = askedQuestionsKey(client.url, threadId);
+    const cached = askedQuestionsCache.get(key);
+    if (cached !== undefined && now >= cached.at && now - cached.at < ASKED_QUESTIONS_TTL_MS) {
+      askedQuestionsCache.delete(key);
+      askedQuestionsCache.set(key, cached);
       return cached.questions;
     }
   }
@@ -409,10 +430,13 @@ export const askedQuestions = Effect.fnUntraced(function* (client: CodexClient, 
     ),
   );
   if (client.url !== undefined) {
-    if (askedQuestionsCache.size >= CODEX_CACHE_MAX) {
-      askedQuestionsCache.clear();
-    }
-    askedQuestionsCache.set(askedQuestionsKey(client.url, threadId), { at: now, questions });
+    const doneAt = yield* Clock.currentTimeMillis;
+    setBoundedLru(
+      askedQuestionsCache,
+      askedQuestionsKey(client.url, threadId),
+      { at: doneAt, questions },
+      CODEX_CACHE_MAX,
+    );
   }
   return questions;
 });

@@ -19,7 +19,7 @@ import type { Cause, PlatformError } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { Stream } from "effect";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's file info has no ctime.
-import { lstat } from "node:fs/promises";
+import { lstat, stat } from "node:fs/promises";
 import { baseTree } from "./base-tree";
 import { CheckProcesses } from "./check-processes";
 import type { CheckOf } from "./check-processes";
@@ -34,6 +34,7 @@ import { nowIso, epochMs } from "./time";
 import { CurrentStep } from "./steps";
 import type { StepPlace } from "./steps";
 import { Pass, ProofSchema, VerificationSchema } from "./verify-model";
+import { singleFlightCache } from "./single-flight";
 import { stringifyJson } from "./json";
 import type { FailedTest, MovedPath, Prepare, Snapshot } from "./verify-model";
 
@@ -406,6 +407,7 @@ const TOOLCHAIN_VARIABLES = ["PATH", "NODE_ENV", "NODE_OPTIONS"] as const;
 const TOOLCHAIN_RUNTIMES = ["node", "bun"] as const;
 
 export const VERIFY_CACHE_TTL_MS = 15_000;
+const VERIFY_CACHE_MAX = 256;
 
 const INSTALLED_CONCURRENCY = 32;
 const INSTALLED_LOCKFILES = [
@@ -419,35 +421,60 @@ const INSTALLED_LOCKFILES = [
 
 const digests = new Map<string, string>();
 
+const setDigest = (key: string, digest: string) => {
+  if (digests.has(key)) {
+    digests.delete(key);
+  } else if (digests.size >= VERIFY_CACHE_MAX) {
+    const oldest = digests.keys().next().value;
+    if (oldest !== undefined) {
+      digests.delete(oldest);
+    }
+  }
+  digests.set(key, digest);
+};
+
 interface PackageRootsCacheEntry {
-  readonly indexStamp: string;
   readonly roots: ReadonlyArray<string>;
-  readonly expiresAt: number;
+  readonly cache: boolean;
 }
 
 interface InstalledCacheEntry {
   readonly stamp: string;
   readonly scopeDirs: ReadonlyArray<string>;
+  readonly symlinkPaths: ReadonlyArray<string>;
   readonly value: string;
-  readonly expiresAt: number;
+  readonly cache: boolean;
 }
 
-const packageRootsCache = new Map<string, PackageRootsCacheEntry>();
-const packageRootsInFlight = new Map<string, Deferred.Deferred<ReadonlyArray<string>>>();
-const installedCache = new Map<string, InstalledCacheEntry>();
-const installedInFlight = new Map<
-  string,
-  Deferred.Deferred<string, PlatformError.PlatformError | Cause.UnknownError>
->();
-const environmentInFlight = new Map<string, Deferred.Deferred<string | null>>();
+const packageRootsCache = singleFlightCache<PackageRootsCacheEntry>({
+  ttlMs: VERIFY_CACHE_TTL_MS,
+  capacity: VERIFY_CACHE_MAX,
+  shouldCache: (entry) => entry.cache,
+});
+const installedCache = singleFlightCache<
+  InstalledCacheEntry,
+  PlatformError.PlatformError | Cause.UnknownError
+>({
+  ttlMs: VERIFY_CACHE_TTL_MS,
+  capacity: VERIFY_CACHE_MAX,
+  shouldCache: (entry) => entry.cache,
+});
+const environmentInFlight = singleFlightCache<string | null>({
+  ttlMs: 0,
+});
 
 export const clearVerifyCache = () => {
   packageRootsCache.clear();
-  packageRootsInFlight.clear();
   installedCache.clear();
-  installedInFlight.clear();
   environmentInFlight.clear();
+  digests.clear();
 };
+
+export const verifyCacheSizes = () => ({
+  packageRoots: packageRootsCache.size(),
+  installed: installedCache.size(),
+  digests: digests.size,
+});
 
 const lstatStamp = (at: string) =>
   Effect.tryPromise(() => lstat(at)).pipe(
@@ -455,15 +482,38 @@ const lstatStamp = (at: string) =>
     Effect.orElseSucceed(() => "missing"),
   );
 
-const installedStamp = (root: string, scopeDirs: ReadonlyArray<string>) =>
+const entryStamp = (at: string) =>
+  Effect.tryPromise(() => lstat(at)).pipe(
+    Effect.flatMap((info) => {
+      const link = `${info.ino}:${info.size}:${info.ctimeMs}:${info.mtimeMs}`;
+      if (!info.isSymbolicLink()) {
+        return Effect.succeed(link);
+      }
+      return Effect.tryPromise(() => stat(at)).pipe(
+        Effect.map(
+          (target) => `${link}->${target.ino}:${target.size}:${target.ctimeMs}:${target.mtimeMs}`,
+        ),
+        Effect.orElseSucceed(() => `${link}->dangling`),
+      );
+    }),
+    Effect.orElseSucceed(() => "missing"),
+  );
+
+const installedStamp = (
+  root: string,
+  scopeDirs: ReadonlyArray<string>,
+  symlinkPaths: ReadonlyArray<string> = [],
+) =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
     const targets = [
       path.join(root, "node_modules"),
+      path.join(root, "node_modules", ".bin"),
       ...Arr.map(INSTALLED_LOCKFILES, (file) => path.join(root, file)),
       ...Arr.map(scopeDirs, (scope) => path.join(root, "node_modules", scope)),
+      ...symlinkPaths,
     ];
-    const stamps = yield* Effect.forEach(targets, lstatStamp, { concurrency: 16 });
+    const stamps = yield* Effect.forEach(targets, entryStamp, { concurrency: 16 });
     return Arr.join(stamps, "|");
   });
 
@@ -481,10 +531,12 @@ const identityOf = (executable: string) =>
     );
     const known = digests.get(key);
     if (known !== undefined) {
+      digests.delete(key);
+      digests.set(key, known);
       return `${real}@${known}`;
     }
     const digest = Bun.hash(yield* fs.readFile(real)).toString(16);
-    digests.set(key, digest);
+    setDigest(key, digest);
     return `${real}@${digest}`;
   });
 
@@ -496,55 +548,54 @@ const packageRoots = Effect.fn("Verify.packageRoots")(function* (cwd: string) {
   }
   const root = place.root;
   const indexStamp = yield* lstatStamp(place.index);
-  const now = yield* Clock.currentTimeMillis;
-  const cached = packageRootsCache.get(root);
-  if (cached !== undefined && now < cached.expiresAt && cached.indexStamp === indexStamp) {
-    return cached.roots;
-  }
-
-  const flightKey = `${root}\0${indexStamp}`;
-  const existing = packageRootsInFlight.get(flightKey);
-  if (existing !== undefined) {
-    return yield* Deferred.await(existing);
-  }
-
-  const deferred = yield* Deferred.make<ReadonlyArray<string>>();
-  packageRootsInFlight.set(flightKey, deferred);
-  return yield* Effect.gen(function* () {
-    const listed = yield* git(["ls-files", "-z", "--", ":(glob)**/package.json"], root);
-    if (listed.code !== 0) {
-      const fallback: ReadonlyArray<string> = [cwd];
-      return fallback;
-    }
-    const files = Arr.filter(Str.split(listed.stdout, "\0"), (file) => file !== "");
-    const roots: ReadonlyArray<string> = Arr.map(files, (file) =>
-      path.join(root, path.dirname(file)),
-    );
-    const doneAt = yield* Clock.currentTimeMillis;
-    packageRootsCache.set(root, {
-      indexStamp,
-      roots,
-      expiresAt: doneAt + VERIFY_CACHE_TTL_MS,
-    });
-    return roots;
-  }).pipe(
-    Effect.onExit((exit) =>
-      Effect.sync(() => {
-        if (packageRootsInFlight.get(flightKey) === deferred) {
-          packageRootsInFlight.delete(flightKey);
-        }
-      }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
-    ),
+  const entry = yield* packageRootsCache.get(
+    root,
+    Effect.gen(function* () {
+      const listed = yield* git(["ls-files", "-z", "--", ":(glob)**/package.json"], root);
+      if (listed.code !== 0) {
+        const fallback: ReadonlyArray<string> = [cwd];
+        return { roots: fallback, cache: false };
+      }
+      const files = Arr.filter(Str.split(listed.stdout, "\0"), (file) => file !== "");
+      const roots: ReadonlyArray<string> = Arr.map(files, (file) =>
+        path.join(root, path.dirname(file)),
+      );
+      return { roots, cache: true };
+    }),
+    { stamp: indexStamp },
   );
+  return entry.roots;
 });
 
 const identityLine = (name: string, at: string) =>
-  Effect.map(
+  Effect.flatMap(
     Effect.tryPromise(() => lstat(at)),
-    (info) => ({
-      line: `${name}:${info.ino}:${info.ctimeMs}`,
-      scope: pipe(name, Str.startsWith("@")) && info.isDirectory(),
-    }),
+    (info) => {
+      const base = `${name}:${info.ino}:${info.ctimeMs}`;
+      const linkStamp = `${info.ino}:${info.size}:${info.ctimeMs}:${info.mtimeMs}`;
+      if (!info.isSymbolicLink()) {
+        return Effect.succeed({
+          line: base,
+          stamp: linkStamp,
+          scope: pipe(name, Str.startsWith("@")) && info.isDirectory(),
+          symlink: false,
+        });
+      }
+      return Effect.tryPromise(() => stat(at)).pipe(
+        Effect.map((target) => ({
+          line: `${base}->${target.ino}:${target.ctimeMs}`,
+          stamp: `${linkStamp}->${target.ino}:${target.size}:${target.ctimeMs}:${target.mtimeMs}`,
+          scope: pipe(name, Str.startsWith("@")) && target.isDirectory(),
+          symlink: true,
+        })),
+        Effect.orElseSucceed(() => ({
+          line: `${base}->dangling`,
+          stamp: `${linkStamp}->dangling`,
+          scope: false,
+          symlink: true,
+        })),
+      );
+    },
   );
 
 const scanInstalledAt = (root: string) =>
@@ -560,7 +611,10 @@ const scanInstalledAt = (root: string) =>
     );
     if (names === null) {
       const scopeDirs: ReadonlyArray<string> = [];
-      return { value: `${root}:absent`, scopeDirs };
+      const scopeStamps: ReadonlyArray<string> = [];
+      const symlinkPaths: ReadonlyArray<string> = [];
+      const symlinkStamps: ReadonlyArray<string> = [];
+      return { value: `${root}:absent`, scopeDirs, scopeStamps, symlinkPaths, symlinkStamps };
     }
     const visible = Arr.filter(
       Arr.sort(names, Order.String),
@@ -570,74 +624,89 @@ const scanInstalledAt = (root: string) =>
       visible,
       (name) =>
         Effect.gen(function* () {
-          const { line, scope } = yield* identityLine(name, path.join(modules, name));
+          const entryPath = path.join(modules, name);
+          const { line, stamp, scope, symlink } = yield* identityLine(name, entryPath);
+          const entrySymlinks = symlink ? [{ path: entryPath, stamp }] : [];
           if (!scope) {
-            const scopeDir: string | null = null;
-            return { lines: [line], scopeDir };
+            const scopeEntry: { readonly dir: string; readonly stamp: string } | null = null;
+            return { lines: [line], scope: scopeEntry, symlinks: entrySymlinks };
           }
-          const innerNames = Arr.sort(
-            yield* fs.readDirectory(path.join(modules, name)),
-            Order.String,
-          );
-          const innerLines = yield* Effect.forEach(
+          const innerNames = Arr.sort(yield* fs.readDirectory(entryPath), Order.String);
+          const innerEntries = yield* Effect.forEach(
             innerNames,
-            (inner) =>
-              Effect.map(
-                identityLine(`${name}/${inner}`, path.join(modules, name, inner)),
-                (one) => one.line,
-              ),
+            (inner) => {
+              const innerPath = path.join(entryPath, inner);
+              return Effect.map(identityLine(`${name}/${inner}`, innerPath), (one) => ({
+                line: one.line,
+                symlink: one.symlink ? { path: innerPath, stamp: one.stamp } : null,
+              }));
+            },
             { concurrency: INSTALLED_CONCURRENCY },
           );
-          return { lines: [line, ...innerLines], scopeDir: name };
+          const innerSymlinks = Arr.filter(
+            Arr.map(innerEntries, (one) => one.symlink),
+            (one): one is { readonly path: string; readonly stamp: string } => one !== null,
+          );
+          return {
+            lines: [line, ...Arr.map(innerEntries, (one) => one.line)],
+            scope: { dir: name, stamp },
+            symlinks: [...entrySymlinks, ...innerSymlinks],
+          };
         }),
       { concurrency: INSTALLED_CONCURRENCY },
     );
     const lines = [root, ...Arr.flatMap(entries, (entry) => entry.lines)];
-    const scopeDirs = Arr.filter(
-      Arr.map(entries, (entry) => entry.scopeDir),
-      (dir): dir is string => dir !== null,
+    const scopes = Arr.filter(
+      Arr.map(entries, (entry) => entry.scope),
+      (one): one is { readonly dir: string; readonly stamp: string } => one !== null,
     );
-    return { value: Arr.join(lines, "\n"), scopeDirs };
+    const symlinks = Arr.flatMap(entries, (entry) => entry.symlinks);
+    return {
+      value: Arr.join(lines, "\n"),
+      scopeDirs: Arr.map(scopes, (one) => one.dir),
+      scopeStamps: Arr.map(scopes, (one) => one.stamp),
+      symlinkPaths: Arr.map(symlinks, (one) => one.path),
+      symlinkStamps: Arr.map(symlinks, (one) => one.stamp),
+    };
   });
 
 // WARNING: a file rewritten in place inside a package goes unseen: only entry identity is read.
 export const installedAt = Effect.fn("Verify.installedAt")(function* (root: string) {
-  const now = yield* Clock.currentTimeMillis;
-  const cached = installedCache.get(root);
-  if (cached !== undefined && now < cached.expiresAt) {
-    const currentStamp = yield* installedStamp(root, cached.scopeDirs);
-    if (currentStamp === cached.stamp) {
-      return cached.value;
-    }
-  }
-
-  const existing = installedInFlight.get(root);
-  if (existing !== undefined) {
-    return yield* Deferred.await(existing);
-  }
-
-  const deferred = yield* Deferred.make<string, PlatformError.PlatformError | Cause.UnknownError>();
-  installedInFlight.set(root, deferred);
-  return yield* Effect.gen(function* () {
-    const scanned = yield* scanInstalledAt(root);
-    const stamp = yield* installedStamp(root, scanned.scopeDirs);
-    const doneAt = yield* Clock.currentTimeMillis;
-    installedCache.set(root, {
-      stamp,
-      scopeDirs: scanned.scopeDirs,
-      value: scanned.value,
-      expiresAt: doneAt + VERIFY_CACHE_TTL_MS,
-    });
-    return scanned.value;
-  }).pipe(
-    Effect.onExit((exit) =>
-      Effect.sync(() => {
-        if (installedInFlight.get(root) === deferred) {
-          installedInFlight.delete(root);
-        }
-      }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
-    ),
+  const entry = yield* installedCache.get(
+    root,
+    Effect.gen(function* () {
+      const beforeBase = yield* installedStamp(root, [], []);
+      const scanned = yield* scanInstalledAt(root);
+      const expectedStamp = Arr.join(
+        [beforeBase, ...scanned.scopeStamps, ...scanned.symlinkStamps],
+        "|",
+      );
+      const afterStamp = yield* installedStamp(root, scanned.scopeDirs, scanned.symlinkPaths);
+      if (afterStamp !== expectedStamp) {
+        return {
+          stamp: "",
+          scopeDirs: [],
+          symlinkPaths: [],
+          value: scanned.value,
+          cache: false,
+        };
+      }
+      return {
+        stamp: afterStamp,
+        scopeDirs: scanned.scopeDirs,
+        symlinkPaths: scanned.symlinkPaths,
+        value: scanned.value,
+        cache: true,
+      };
+    }),
+    {
+      isValid: (cached) =>
+        installedStamp(root, cached.scopeDirs, cached.symlinkPaths).pipe(
+          Effect.map((currentStamp) => currentStamp === cached.stamp),
+        ),
+    },
   );
+  return entry.value;
 });
 
 // WARNING: null where any part cannot be read, and no record is reused under a null environment.
@@ -650,39 +719,25 @@ export const environmentOf = Effect.fn("Verify.environmentOf")(
         ? null
         : `isolated after ${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(isolated.prepare ?? null)}`;
     const flightKey = Arr.join([execIdentity, cwd, isolatedPart ?? "", ...envVars], "\0");
-
-    const existing = environmentInFlight.get(flightKey);
-    if (existing !== undefined) {
-      return yield* Deferred.await(existing);
-    }
-
-    const deferred = yield* Deferred.make<string | null>();
-    environmentInFlight.set(flightKey, deferred);
-    return yield* Effect.gen(function* () {
-      const runtimeParts = yield* Effect.forEach(
-        TOOLCHAIN_RUNTIMES,
-        (runtime) =>
-          Effect.gen(function* () {
-            const found = Bun.which(runtime, { PATH: Bun.env.PATH ?? "" });
-            return `${runtime}=${found === null ? "" : yield* identityOf(found)}`;
-          }),
-        { concurrency: 2 },
-      );
-      const tailParts =
-        isolatedPart === null
-          ? yield* Effect.forEach(yield* packageRoots(cwd), installedAt, { concurrency: 8 })
-          : [isolatedPart];
-      const parts = [execIdentity, ...runtimeParts, ...envVars, ...tailParts];
-      return Bun.hash(Arr.join(parts, "\n")).toString(16);
-    }).pipe(
-      Effect.orElseSucceed(() => null),
-      Effect.onExit((exit) =>
-        Effect.sync(() => {
-          if (environmentInFlight.get(flightKey) === deferred) {
-            environmentInFlight.delete(flightKey);
-          }
-        }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
-      ),
+    return yield* environmentInFlight.get(
+      flightKey,
+      Effect.gen(function* () {
+        const runtimeParts = yield* Effect.forEach(
+          TOOLCHAIN_RUNTIMES,
+          (runtime) =>
+            Effect.gen(function* () {
+              const found = Bun.which(runtime, { PATH: Bun.env.PATH ?? "" });
+              return `${runtime}=${found === null ? "" : yield* identityOf(found)}`;
+            }),
+          { concurrency: 2 },
+        );
+        const tailParts =
+          isolatedPart === null
+            ? yield* Effect.forEach(yield* packageRoots(cwd), installedAt, { concurrency: 8 })
+            : [isolatedPart];
+        const parts = [execIdentity, ...runtimeParts, ...envVars, ...tailParts];
+        return Bun.hash(Arr.join(parts, "\n")).toString(16);
+      }).pipe(Effect.orElseSucceed(() => null)),
     );
   },
   Effect.orElseSucceed(() => null),
@@ -1169,14 +1224,32 @@ export const collect = Effect.fn("Verify.collect")(function* (
     if (running === undefined) {
       break;
     }
-    running.joined.push(askerOf(what));
-    if (echo?.said !== undefined) {
-      yield* echo.said(`"${what.name}" is already running on this tree: waiting on it`);
-    }
-    const exit = yield* Effect.exit(Deferred.await(running.done));
+    const asker = askerOf(what);
+    const outcome = yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        running.joined.push(asker);
+        return yield* restore(
+          Effect.gen(function* () {
+            if (echo?.said !== undefined) {
+              yield* echo.said(`"${what.name}" is already running on this tree: waiting on it`);
+            }
+            return yield* Deferred.await(running.done);
+          }),
+        ).pipe(
+          Effect.onError(() =>
+            Effect.sync(() => {
+              const idx = running.joined.indexOf(asker);
+              if (idx >= 0) {
+                running.joined.splice(idx, 1);
+              }
+            }),
+          ),
+        );
+      }),
+    );
     // WARNING: where the run it waited on was interrupted, it runs anew.
-    if (!Exit.hasInterrupts(exit)) {
-      return yield* exit;
+    if (outcome !== "interrupted") {
+      return yield* outcome;
     }
   }
   const entry: UnderWay = { done: Deferred.makeUnsafe(), joined: [] };
@@ -1188,7 +1261,12 @@ export const collect = Effect.fn("Verify.collect")(function* (
     return entry.joined;
   });
   return yield* collectPrepared(runDir, what, prepared, key, echo, close).pipe(
-    Effect.onExit((exit) => Effect.andThen(close, Deferred.done(entry.done, exit))),
+    Effect.onExit((exit) =>
+      Effect.andThen(
+        close,
+        Deferred.succeed(entry.done, Exit.hasInterrupts(exit) ? "interrupted" : exit),
+      ),
+    ),
   );
 });
 
@@ -1254,7 +1332,7 @@ const unprepared = Effect.fn("Verify.unprepared")(function* (
 });
 
 interface UnderWay {
-  readonly done: Deferred.Deferred<Verification, VerifyRefused>;
+  readonly done: Deferred.Deferred<Exit.Exit<Verification, VerifyRefused> | "interrupted">;
   readonly joined: Array<Asker>;
 }
 

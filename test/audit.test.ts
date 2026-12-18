@@ -169,3 +169,120 @@ test("trim sees lines written outside recordAudit once prior callers have finish
       expect((yield* readAudit(trail)).length).toBe(10);
     }),
   ));
+
+test("knownLines avoids redundant reads across consecutive operations when stat is unchanged", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const dir = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-audit-persist-" });
+      const trail = `${dir}/news`;
+
+      for (let i = 0; i < 12; i++) {
+        yield* appendLine(trail, i);
+      }
+
+      let reads = 0;
+      const countingFs: FileSystem.FileSystem = {
+        ...realFs,
+        readFileString: (path, encoding) => {
+          if (pipe(path, Str.endsWith(AUDIT_FILE))) {
+            reads += 1;
+          }
+          return realFs.readFileString(path, encoding);
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        yield* trimAudit(trail, 10);
+        expect(reads).toBe(1);
+
+        yield* trimAudit(trail, 10);
+        expect(reads).toBe(1);
+
+        yield* appendLine(trail, 100);
+        yield* trimAudit(trail, 12);
+        expect(reads).toBe(1);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, countingFs));
+    }),
+  ));
+
+test("knownLines self-heals after external append, truncation, file replacement, and failed write", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const dir = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-audit-self-heal-" });
+      const trail = `${dir}/news`;
+      const file = `${trail}/${AUDIT_FILE}`;
+
+      for (let i = 0; i < 10; i++) {
+        yield* appendLine(trail, i);
+      }
+
+      let reads = 0;
+      let failNextWrite = false;
+      const wrappedFs: FileSystem.FileSystem = {
+        ...realFs,
+        readFileString: (path, encoding) => {
+          if (pipe(path, Str.endsWith(AUDIT_FILE))) {
+            reads += 1;
+          }
+          return realFs.readFileString(path, encoding);
+        },
+        writeFileString: (path, data, options) => {
+          if (failNextWrite && pipe(path, Str.endsWith(AUDIT_FILE))) {
+            failNextWrite = false;
+            return Effect.fail(
+              PlatformError.systemError({
+                _tag: "PermissionDenied",
+                module: "FileSystem",
+                method: "writeFileString",
+                description: "injected write failure",
+              }),
+            );
+          }
+          return realFs.writeFileString(path, data, options);
+        },
+      };
+
+      const sampleLine = Arr.head(Str.split(Str.trimEnd(yield* realFs.readFileString(file)), "\n"));
+      expect(sampleLine._tag).toBe("Some");
+      const oneLine = sampleLine._tag === "Some" ? sampleLine.value : "";
+
+      yield* Effect.gen(function* () {
+        yield* trimAudit(trail, 10);
+        expect(reads).toBe(0);
+
+        yield* realFs.writeFileString(file, `${oneLine}\n${oneLine}\n`, { flag: "a" });
+        yield* trimAudit(trail, 10);
+        expect(reads).toBe(1);
+        expect((yield* readAudit(trail)).length).toBe(10);
+
+        yield* realFs.writeFileString(file, `${oneLine}\n${oneLine}\n`);
+        reads = 0;
+        yield* trimAudit(trail, 10);
+        expect(reads).toBe(1);
+        expect((yield* readAudit(trail)).length).toBe(2);
+
+        const replacement = `${trail}/replacement.jsonl`;
+        yield* realFs.writeFileString(
+          replacement,
+          Arr.join(
+            Arr.map(Arr.range(1, 12), () => `${oneLine}\n`),
+            "",
+          ),
+        );
+        yield* realFs.rename(replacement, file);
+        reads = 0;
+        yield* trimAudit(trail, 10);
+        expect(reads).toBe(1);
+        expect((yield* readAudit(trail)).length).toBe(10);
+
+        failNextWrite = true;
+        const writeErr = yield* appendLine(trail, 999).pipe(Effect.flip);
+        expect(writeErr._tag).toBe("PlatformError");
+        reads = 0;
+        yield* trimAudit(trail, 10);
+        expect(reads).toBe(1);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, wrappedFs));
+    }),
+  ));

@@ -1,7 +1,19 @@
+import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { Clock, Effect, FileSystem, Path, Result, Schema, flow } from "effect";
+import {
+  Clock,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Path,
+  Result,
+  Schema,
+  flow,
+} from "effect";
 import { TestClock } from "effect/testing";
-import { controlDir, readControl } from "../src/compaction";
+import { controlDir, readControl, Unsubmitted } from "../src/compaction";
 import type { CompactionPorts, ControlRecord } from "../src/compaction";
 import {
   eventsStatusSince,
@@ -218,5 +230,229 @@ test("questionsSince caches by (mtime, size) and takeHarnessQuestions throttles 
         Effect.provideService(Clock.Clock, clock),
         Effect.provideService(FileSystem.FileSystem, countingFs),
       );
+    }),
+  ));
+
+test("readEvents waiter interruption exits promptly without looping and leader interruption does not poison sibling waiters", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-events-interrupt-" });
+      const file = path.join(dir, "events.jsonl");
+
+      yield* writeEvent(dir, { session: "s1", kind: "session" });
+      yield* writeEvent(dir, { session: "s1", kind: "out", reason: "limit reached" });
+
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let reads = 0;
+      const gatedFs: FileSystem.FileSystem = {
+        ...realFs,
+        readFileString: (target, encoding) =>
+          target === file
+            ? Effect.gen(function* () {
+                reads += 1;
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(gate);
+                return yield* realFs.readFileString(target, encoding);
+              })
+            : realFs.readFileString(target, encoding),
+      };
+
+      yield* Effect.gen(function* () {
+        const leader = yield* Effect.forkChild(ranOutSince(dir, 0));
+        yield* Deferred.await(started);
+
+        const cancelledWaiter = yield* Effect.forkChild(eventsStatusSince(dir, 0));
+        const survivingWaiter = yield* Effect.forkChild(stoppedSince(dir, 0));
+        yield* Effect.sleep("20 millis");
+
+        yield* Fiber.interrupt(cancelledWaiter).pipe(Effect.timeout("500 millis"));
+        expect(Exit.hasInterrupts(yield* Fiber.await(cancelledWaiter))).toBe(true);
+
+        yield* Fiber.interrupt(leader).pipe(Effect.timeout("500 millis"));
+        expect(Exit.hasInterrupts(yield* Fiber.await(leader))).toBe(true);
+
+        yield* Deferred.succeed(gate, undefined);
+        expect(yield* Fiber.join(survivingWaiter)).toBeNull();
+        expect(reads).toBe(1);
+      }).pipe(Effect.provideService(FileSystem.FileSystem, gatedFs));
+    }),
+  ));
+
+test("questionPollCache uses bounded LRU eviction at capacity", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const clock = yield* TestClock.make();
+      const stateDir = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-qpoll-lru-" });
+
+      for (let i = 0; i < 513; i += 1) {
+        const agent = `worker-${i}`;
+        const dir = yield* controlDir(stateDir, agent);
+        yield* realFs.makeDirectory(dir, { recursive: true });
+        yield* realFs.writeFileString(
+          path.join(dir, "control.json"),
+          `${asJson({ ...sampleControl(dir, `ws://127.0.0.1:${10_000 + i}`), agent })}\n`,
+        );
+      }
+
+      const polled: Array<string> = [];
+      const ports: CompactionPorts = {
+        codex: {
+          gate: Effect.void,
+          install: () => Effect.succeed({ args: [] }),
+          usage: () => Effect.succeed(null),
+          request: () => Effect.succeed(null),
+          poll: () => Effect.succeed(null),
+          questions: (record) =>
+            Effect.sync(() => {
+              polled.push(record.agent);
+              return [];
+            }),
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        for (let i = 0; i < 512; i += 1) {
+          yield* takeHarnessQuestions(stateDir, ports, `worker-${i}`);
+        }
+        expect(polled.length).toBe(512);
+
+        yield* takeHarnessQuestions(stateDir, ports, "worker-0");
+        expect(polled.length).toBe(512);
+
+        yield* takeHarnessQuestions(stateDir, ports, "worker-512");
+        expect(polled.length).toBe(513);
+
+        yield* takeHarnessQuestions(stateDir, ports, "worker-0");
+        yield* takeHarnessQuestions(stateDir, ports, "worker-2");
+        yield* takeHarnessQuestions(stateDir, ports, "worker-512");
+        expect(polled.length).toBe(513);
+
+        yield* takeHarnessQuestions(stateDir, ports, "worker-1");
+        expect(polled.length).toBe(514);
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+    }),
+  ));
+
+test("takeHarnessQuestions stamps after completion, throttles failed polls, deduplicates concurrent polls, and handles backward clock jumps", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const clock = yield* TestClock.make();
+      const stateDir = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-qpoll-fresh-" });
+      const dir = yield* controlDir(stateDir, "worker-1");
+      yield* realFs.makeDirectory(dir, { recursive: true });
+      yield* realFs.writeFileString(
+        path.join(dir, "control.json"),
+        `${asJson(sampleControl(dir, "ws://127.0.0.1:9101"))}\n`,
+      );
+
+      let polls = 0;
+      let shouldFail = false;
+      let delayMs = 900;
+      let gate: Deferred.Deferred<void> | null = null;
+      let started: Deferred.Deferred<void> | null = null;
+
+      const ports: CompactionPorts = {
+        codex: {
+          gate: Effect.void,
+          install: () => Effect.succeed({ args: [] }),
+          usage: () => Effect.succeed(null),
+          request: () => Effect.succeed(null),
+          poll: () => Effect.succeed(null),
+          questions: () =>
+            Effect.gen(function* () {
+              polls += 1;
+              if (started !== null) {
+                yield* Deferred.succeed(started, undefined);
+              }
+              if (gate !== null) {
+                yield* Deferred.await(gate);
+              }
+              if (delayMs > 0) {
+                yield* clock.adjust(`${delayMs} millis`);
+              }
+              if (shouldFail) {
+                return yield* new Unsubmitted({ message: "poll failed" });
+              }
+              return [];
+            }),
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        yield* clock.setTime(10_000);
+        yield* takeHarnessQuestions(stateDir, ports, "worker-1");
+        expect(polls).toBe(1);
+        delayMs = 0;
+        yield* clock.adjust("500 millis");
+        yield* takeHarnessQuestions(stateDir, ports, "worker-1");
+        expect(polls).toBe(1);
+
+        yield* clock.setTime(5000);
+        shouldFail = true;
+        yield* takeHarnessQuestions(stateDir, ports, "worker-1");
+        expect(polls).toBe(2);
+
+        yield* takeHarnessQuestions(stateDir, ports, "worker-1");
+        expect(polls).toBe(2);
+
+        yield* clock.adjust("1500 millis");
+        shouldFail = false;
+        started = yield* Deferred.make<void>();
+        gate = yield* Deferred.make<void>();
+        const f1 = yield* Effect.forkChild(takeHarnessQuestions(stateDir, ports, "worker-1"));
+        yield* Deferred.await(started);
+        const f2 = yield* Effect.forkChild(takeHarnessQuestions(stateDir, ports, "worker-1"));
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(f1);
+        yield* Fiber.join(f2);
+        expect(polls).toBe(3);
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+    }),
+  ));
+
+test("questionsSince invalidates when questions.jsonl is replaced with same size and mtime (different inode)", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const realFs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* realFs.makeTempDirectoryScoped({ prefix: "collie-qread-ino-" });
+      const file = path.join(dir, "questions.jsonl");
+      const replacement = path.join(dir, "questions.replacement.jsonl");
+
+      const lineA = `${asJson({
+        at: 1000,
+        session: null,
+        id: "call-aaaa",
+        questions: [{ question: "A?", options: [{ label: "1" }, { label: "2" }, { label: "3" }] }],
+      })}\n`;
+      const lineB = `${asJson({
+        at: 1000,
+        session: null,
+        id: "call-bbbb",
+        questions: [{ question: "B?", options: [{ label: "1" }, { label: "2" }, { label: "3" }] }],
+      })}\n`;
+      expect(lineA.length).toBe(lineB.length);
+
+      yield* realFs.writeFileString(file, lineA);
+      const fixedTime = 1_700_000_000;
+      yield* realFs.utimes(file, fixedTime, fixedTime);
+
+      const first = yield* questionsSince(dir, 0);
+      expect(Arr.map(first, (c) => c.id)).toEqual(["call-aaaa"]);
+
+      yield* realFs.writeFileString(replacement, lineB);
+      yield* realFs.utimes(replacement, fixedTime, fixedTime);
+      yield* realFs.rename(replacement, file);
+
+      const second = yield* questionsSince(dir, 0);
+      expect(Arr.map(second, (c) => c.id)).toEqual(["call-bbbb"]);
     }),
   ));

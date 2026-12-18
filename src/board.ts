@@ -58,7 +58,7 @@ import { approvedFor, approvedIn } from "./verify-spec";
 import { readIntent } from "./intent";
 import { BLOCKING_FINDINGS, OPEN_FINDINGS } from "./finding-status";
 import { checkFace, checkSaid, marksCheck, markersOf } from "./checks";
-import { turnsLong } from "./flow-timing";
+import { timedFlow, turnsLong } from "./flow-timing";
 import { runningChecks } from "./check-processes";
 import { waitLine } from "./memory-wait";
 import { runWaits } from "./run-waits";
@@ -1398,6 +1398,15 @@ const memoOf = (cards: KeptCards | undefined) => {
     keptMemos.set(cards, memo);
   }
   return memo;
+};
+
+export const keptMemoSizes = (cards: KeptCards) => {
+  const memo = keptMemos.get(cards);
+  return {
+    flows: memo?.flows.size ?? 0,
+    planIssues: memo?.planIssues.size ?? 0,
+    offers: cards.offers?.size ?? 0,
+  };
 };
 
 export interface KeptCards {
@@ -2748,17 +2757,20 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           );
         }
         const waitOf = (run: RunFacts) => {
-          const waits = waitsOf(run);
+          const runWaits = waits.get(run.id);
+          if (runWaits === undefined) {
+            return null;
+          }
           const running = checksOf.get(run.id) ?? null;
           return laneWaitOf({
-            proposals: waits.proposals.length,
-            blocked: waits.blocked !== null,
-            parked: waits.parked,
-            heldBy: waits.held ? (holders.get(run.id) ?? "someone") : null,
-            memory: waits.memory,
-            usage: waits.usage,
+            proposals: runWaits.proposals.length,
+            blocked: runWaits.blocked !== null,
+            parked: runWaits.parked,
+            heldBy: runWaits.held ? (holders.get(run.id) ?? "someone") : null,
+            memory: runWaits.memory,
+            usage: runWaits.usage,
             check: running,
-            awaiting: waits.awaiting !== null,
+            awaiting: runWaits.awaiting !== null,
             machine,
             now: wall,
             sleeping:
@@ -2781,48 +2793,99 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
               ? "Ready to release"
               : (readiness.missing[0]?.said ?? null)
             : null;
+        const flowRunKey = (run: RunFacts) => [
+          run.id,
+          run.workflow,
+          runTitle(run),
+          run.state,
+          run.branch,
+          run.created,
+          run.finished,
+          run.parked,
+          run.undriven,
+          run.note,
+          run.repo,
+          run.change,
+          run.requestedBy ?? null,
+          run.engine?.execution ?? null,
+          run.engine?.questions ?? null,
+          run.engine?.wakes ?? null,
+          mrOf(run),
+        ];
         const flowKey =
           memo === undefined || cards === undefined
             ? ""
-            : cardKey([
-                key,
-                cards.revision([
-                  ...Arr.flatMap(everyRun, (run) => [
-                    run.id,
-                    ...(run.parent === null ? [] : [run.parent]),
-                    ...Arr.map(flowInputs.children.get(run.id) ?? [], (child) => child.id),
+            : yield* Effect.gen(function* () {
+                const offerOwner =
+                  offer?.run === undefined
+                    ? undefined
+                    : Option.getOrUndefined(Arr.findFirst(all, (run) => run.id === offer.run));
+                const flowRuns =
+                  offerOwner === undefined || Arr.some(everyRun, (run) => run.id === offerOwner.id)
+                    ? everyRun
+                    : [...everyRun, offerOwner];
+                const relatedById = new Map<string, RunFacts>();
+                for (const run of flowRuns) {
+                  for (const child of flowInputs.children.get(run.id) ?? []) {
+                    relatedById.set(child.id, child);
+                  }
+                  for (const req of flowInputs.requested.get(run.id) ?? []) {
+                    relatedById.set(req.id, req);
+                  }
+                }
+                const relatedRuns = [...relatedById.values()];
+                const relatedMrStates = yield* Effect.forEach(relatedRuns, (rel) =>
+                  Effect.provideService(mrIdOf(rel), SyncedBranches, synced).pipe(
+                    Effect.map((mrId) =>
+                      mrId === null ? null : (effectiveStates.get(mrId) ?? null),
+                    ),
+                  ),
+                );
+                const workflows = [
+                  ...new Set(Arr.map([...flowRuns, ...relatedRuns], (run) => run.workflow)),
+                ].sort();
+                return cardKey([
+                  key,
+                  flowInputs.installation,
+                  cards.revision([
+                    ...Arr.flatMap(flowRuns, (run) => [
+                      run.id,
+                      ...(run.parent === null ? [] : [run.parent]),
+                    ]),
+                    ...Arr.map(relatedRuns, (rel) => rel.id),
+                    ...(offer?.run === undefined ? [] : [offer.run]),
                   ]),
-                  ...(offer?.run === undefined ? [] : [offer.run]),
-                ]),
-                Arr.map(everyRun, (run) => [
-                  run.id,
-                  run.state,
-                  run.branch,
-                  run.finished,
-                  run.parked,
-                  run.undriven,
-                  run.engine?.execution ?? null,
-                ]),
-                leader.id,
-                settledNow,
-                opts.flows === undefined,
-                fan?.waves ?? [],
-                Arr.map(runs, waitOf),
-                offer,
-                mr,
-                merging.id,
-                mrState,
-                forged?.checks ?? null,
-                releases ?? null,
-                readinessText,
-                Arr.flatMap(carried, ({ id }) =>
-                  id === null ? [] : [effectiveStates.get(id) ?? null],
-                ),
-              ]);
+                  Arr.map(flowRuns, flowRunKey),
+                  Arr.map(relatedRuns, (rel, at) => [flowRunKey(rel), relatedMrStates[at] ?? null]),
+                  Arr.map(workflows, (wf) => [
+                    wf,
+                    [...(flowInputs.usual.get(wf) ?? [])].sort(([a], [b]) =>
+                      a < b ? -1 : a > b ? 1 : 0,
+                    ),
+                  ]),
+                  leader.id,
+                  settledNow,
+                  opts.flows === undefined,
+                  fan?.waves ?? [],
+                  Arr.map(flowRuns, waitOf),
+                  offer,
+                  mr,
+                  merging.id,
+                  mrState,
+                  forged?.checks ?? null,
+                  releases ?? null,
+                  readinessText,
+                  Arr.flatMap(carried, ({ id }) =>
+                    id === null ? [] : [effectiveStates.get(id) ?? null],
+                  ),
+                ]);
+              });
         const cachedFlow = memo?.flows.get(id);
         const flow =
           cachedFlow !== undefined && cachedFlow.key === flowKey
-            ? cachedFlow.flow
+            ? settledNow
+              ? cachedFlow.flow
+              : timedFlow(cachedFlow.flow, now)
             : yield* taskFlowFor(
                 opts.env,
                 {
@@ -3138,6 +3201,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         }
         if (!runsById.has(run)) {
           memo?.planIssues.delete(run);
+          keptCards.offers?.delete(run);
         }
       }
       members.delete(id);
@@ -3173,6 +3237,18 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             ],
       );
     }
+    if (touched === undefined && memo !== undefined) {
+      for (const id of memo.flows.keys()) {
+        if (!groups.has(id) || archived(id)) {
+          memo.flows.delete(id);
+        }
+      }
+      for (const runId of memo.planIssues.keys()) {
+        if (!runsById.has(runId)) {
+          memo.planIssues.delete(runId);
+        }
+      }
+    }
     const gone =
       touched === undefined
         ? (keptCards.offers?.keys() ?? [])
@@ -3182,6 +3258,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     for (const id of gone) {
       if (!runsById.has(id)) {
         keptCards.offers?.delete(id);
+        memo?.planIssues.delete(id);
       }
     }
   }

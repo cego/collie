@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Cause, Clock, Context, Deferred, Duration, Effect } from "effect";
+import { Cause, Context, Duration, Effect } from "effect";
 import type { FileSystem, Path, PlatformError } from "effect";
 import type { ConnectionId, ConnectionReading } from "./connection-model";
 import type { PluginEnv } from "./env";
@@ -17,6 +17,8 @@ import type { ChildProcessSpawner } from "effect/process";
 import { redact } from "./redact";
 import { probeSlack, SLACK_FIX } from "./slack-credentials";
 import { slackApi } from "./slack";
+import { singleFlightCache } from "./single-flight";
+import type { SingleFlightCache } from "./single-flight";
 import { GLAB_RELOGIN } from "./forge/gitlab";
 import { ghLogin } from "./forge/github";
 
@@ -37,18 +39,9 @@ export interface ConnectionProbe<R = never, E = never> {
   readonly read: Effect.Effect<ConnectionReading, E, R>;
 }
 
-interface ForgeProbeCacheEntry {
-  readonly value: ConnectionReading;
-  readonly expiresAt: number;
-}
-
 interface ForgeProbeCacheBucket {
   generation: number;
-  readonly entries: Map<string, ForgeProbeCacheEntry>;
-  readonly inFlight: Map<
-    string,
-    Deferred.Deferred<ConnectionReading, Error | PlatformError.PlatformError>
-  >;
+  readonly cache: SingleFlightCache<ConnectionReading, Error | PlatformError.PlatformError>;
 }
 
 let forgeProbeCacheGeneration = 0;
@@ -66,14 +59,15 @@ const bucketForRunner = (run: Runner<ChildProcessSpawner.ChildProcessSpawner>) =
   if (bucket === undefined) {
     bucket = {
       generation: forgeProbeCacheGeneration,
-      entries: new Map(),
-      inFlight: new Map(),
+      cache: singleFlightCache<ConnectionReading, Error | PlatformError.PlatformError>({
+        ttlMs: FORGE_PROBE_CACHE_TTL_MS,
+        shouldCache: (value) => value.state === "ok",
+      }),
     };
     forgeProbeCaches.set(run, bucket);
   } else if (bucket.generation !== forgeProbeCacheGeneration) {
     bucket.generation = forgeProbeCacheGeneration;
-    bucket.entries.clear();
-    bucket.inFlight.clear();
+    bucket.cache.clear();
   }
   return bucket;
 };
@@ -113,47 +107,7 @@ const cachedForgeProbe = <R>(
   run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
   key: string,
   probe: Effect.Effect<ConnectionReading, Error | PlatformError.PlatformError, R>,
-) =>
-  Effect.gen(function* () {
-    const bucket = bucketForRunner(run);
-    const generation = bucket.generation;
-    const now = yield* Clock.currentTimeMillis;
-    const cached = bucket.entries.get(key);
-    if (cached !== undefined && now < cached.expiresAt) {
-      return cached.value;
-    }
-
-    const existing = bucket.inFlight.get(key);
-    if (existing !== undefined) {
-      return yield* Deferred.await(existing);
-    }
-
-    const deferred = yield* Deferred.make<ConnectionReading, Error | PlatformError.PlatformError>();
-    bucket.inFlight.set(key, deferred);
-    return yield* probe.pipe(
-      Effect.tap((value) =>
-        value.state === "ok"
-          ? Clock.currentTimeMillis.pipe(
-              Effect.map((doneAt) => {
-                if (bucket.generation === generation && forgeProbeCacheGeneration === generation) {
-                  bucket.entries.set(key, {
-                    value,
-                    expiresAt: doneAt + FORGE_PROBE_CACHE_TTL_MS,
-                  });
-                }
-              }),
-            )
-          : Effect.void,
-      ),
-      Effect.onExit((exit) =>
-        Effect.sync(() => {
-          if (bucket.inFlight.get(key) === deferred) {
-            bucket.inFlight.delete(key);
-          }
-        }).pipe(Effect.andThen(Deferred.done(deferred, exit)), Effect.ignore),
-      ),
-    );
-  });
+) => Effect.suspend(() => bucketForRunner(run).cache.get(key, probe));
 
 export const readConnections = <R, E>(probes: ReadonlyArray<ConnectionProbe<R, E>>) =>
   Effect.gen(function* () {

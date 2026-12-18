@@ -4,6 +4,7 @@ import {
   Clock,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Queue,
   Result,
@@ -380,5 +381,104 @@ test("a reply read afresh is encoded again only once what it read has changed", 
       expect(again.wire).toBe(first.wire);
       expect(moved.wire).toBe('{"name":"two"}');
       expect(counted.encodes()).toBe(2);
+    }),
+  ));
+
+test("interrupting the leader on keptByRevision does not abort or re-run the shared read for a concurrent waiter", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counted = countedEncode();
+      const kept = keptByRevision(Named, 8, counted.encode);
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let reads = 0;
+      let aborted = false;
+      const reply = Effect.sync(() => {
+        reads += 1;
+      }).pipe(
+        Effect.andThen(Deferred.succeed(started, undefined)),
+        Effect.andThen(Deferred.await(gate)),
+        Effect.as({ name: "one" }),
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            aborted = true;
+          }),
+        ),
+      );
+
+      const leader = yield* Effect.forkChild(kept("page", "r1", reply));
+      yield* Deferred.await(started);
+
+      const waiter = yield* Effect.forkChild(kept("page", "r1", reply));
+      yield* Effect.yieldNow;
+
+      yield* Fiber.interrupt(leader).pipe(Effect.timeout("500 millis"));
+      expect(Exit.hasInterrupts(yield* Fiber.await(leader))).toBe(true);
+      expect(aborted).toBe(false);
+
+      yield* Deferred.succeed(gate, undefined);
+      expect((yield* Fiber.join(waiter)).wire).toBe('{"name":"one"}');
+      expect(reads).toBe(1);
+      expect(counted.encodes()).toBe(1);
+    }),
+  ));
+
+test("interrupting a waiter on keptByRevision exits promptly while leader completes, and interrupting all waiters aborts the shared read", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counted = countedEncode();
+      const kept = keptByRevision(Named, 8, counted.encode);
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let reads = 0;
+      const reply = Effect.sync(() => {
+        reads += 1;
+      }).pipe(
+        Effect.andThen(Deferred.succeed(started, undefined)),
+        Effect.andThen(Deferred.await(gate)),
+        Effect.as({ name: "one" }),
+      );
+
+      const leader = yield* Effect.forkChild(kept("page", "r1", reply));
+      yield* Deferred.await(started);
+
+      const waiter = yield* Effect.forkChild(kept("page", "r1", reply));
+      yield* Effect.yieldNow;
+
+      yield* Fiber.interrupt(waiter).pipe(Effect.timeout("500 millis"));
+      expect(Exit.hasInterrupts(yield* Fiber.await(waiter))).toBe(true);
+
+      yield* Deferred.succeed(gate, undefined);
+      expect((yield* Fiber.join(leader)).wire).toBe('{"name":"one"}');
+      expect(reads).toBe(1);
+      expect(counted.encodes()).toBe(1);
+
+      const started2 = yield* Deferred.make<void>();
+      const aborted = yield* Deferred.make<void>();
+      let abortedFlag = false;
+      const reply2 = Deferred.succeed(started2, undefined).pipe(
+        Effect.andThen(Effect.never),
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            abortedFlag = true;
+          }).pipe(Effect.andThen(Deferred.succeed(aborted, undefined))),
+        ),
+        Effect.as({ name: "never" }),
+      );
+
+      const leader2 = yield* Effect.forkChild(kept("page", "r2", reply2));
+      yield* Deferred.await(started2);
+
+      const waiter2 = yield* Effect.forkChild(kept("page", "r2", reply2));
+      yield* Effect.yieldNow;
+
+      yield* Fiber.interrupt(leader2).pipe(Effect.timeout("500 millis"));
+      expect(Exit.hasInterrupts(yield* Fiber.await(leader2))).toBe(true);
+      expect(abortedFlag).toBe(false);
+
+      yield* Fiber.interrupt(waiter2).pipe(Effect.timeout("500 millis"));
+      expect(Exit.hasInterrupts(yield* Fiber.await(waiter2))).toBe(true);
+      yield* Deferred.await(aborted).pipe(Effect.timeout("500 millis"));
+      expect(abortedFlag).toBe(true);
     }),
   ));

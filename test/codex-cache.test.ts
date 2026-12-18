@@ -184,3 +184,159 @@ test("askedQuestions caches within TTL and refreshes after TTL or invalidation",
       invalidateBoundThread(url);
     }),
   ));
+
+test("boundThreadCache evicts only the least-recently-used entry at capacity", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const url = "ws://127.0.0.1:41004";
+      invalidateBoundThread(url);
+
+      let activeCwd = "";
+      let activeThread = "";
+      const client = yield* makeClient(url, (method, params) =>
+        Effect.sync(() => {
+          if (method === "thread/loaded/list") {
+            return { data: [activeThread] };
+          }
+          if (method === "thread/read") {
+            return {
+              thread: {
+                id: threadIdOf(params),
+                cwd: activeCwd,
+                ephemeral: false,
+              },
+            };
+          }
+          return {};
+        }),
+      );
+
+      for (let i = 0; i < 512; i += 1) {
+        activeCwd = `/tmp/codex-lru-${i}`;
+        activeThread = `thread-${i}`;
+        expect(yield* boundThread(client, activeCwd)).toBe(activeThread);
+      }
+
+      expect(yield* boundThread(client, "/tmp/codex-lru-0")).toBe("thread-0");
+
+      activeCwd = "/tmp/codex-lru-512";
+      activeThread = "thread-512";
+      expect(yield* boundThread(client, activeCwd)).toBe("thread-512");
+
+      expect(cachedBoundThread(url, "/tmp/codex-lru-1")).toBeNull();
+      expect(cachedBoundThread(url, "/tmp/codex-lru-0")).toBe("thread-0");
+      expect(cachedBoundThread(url, "/tmp/codex-lru-2")).toBe("thread-2");
+      expect(cachedBoundThread(url, "/tmp/codex-lru-512")).toBe("thread-512");
+      invalidateBoundThread(url);
+    }),
+  ));
+
+test("askedQuestionsCache evicts only the least-recently-used entry at capacity", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const clock = yield* TestClock.make();
+      const url = "ws://127.0.0.1:41005";
+      invalidateBoundThread(url);
+
+      let itemCalls = 0;
+      const client = yield* makeClient(url, (method, params) =>
+        Effect.sync(() => {
+          if (method === "thread/items/list") {
+            itemCalls += 1;
+            const threadId = threadIdOf(params);
+            return {
+              data: [
+                {
+                  turnId: "t1",
+                  item: {
+                    id: `q-${threadId}`,
+                    type: "agentMessage",
+                    questions: [{ title: `Question for ${threadId}` }],
+                  },
+                },
+              ],
+            };
+          }
+          return {};
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        for (let i = 0; i < 512; i += 1) {
+          yield* askedQuestions(client, `thread-${i}`);
+        }
+        expect(itemCalls).toBe(512);
+
+        yield* askedQuestions(client, "thread-0");
+        expect(itemCalls).toBe(512);
+
+        yield* askedQuestions(client, "thread-512");
+        expect(itemCalls).toBe(513);
+
+        yield* askedQuestions(client, "thread-0");
+        yield* askedQuestions(client, "thread-2");
+        yield* askedQuestions(client, "thread-512");
+        expect(itemCalls).toBe(513);
+
+        yield* askedQuestions(client, "thread-1");
+        expect(itemCalls).toBe(514);
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+
+      invalidateBoundThread(url);
+    }),
+  ));
+
+test("askedQuestions stamps freshness after async completion and refuses stale hits after backward clock jump", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const clock = yield* TestClock.make();
+      const url = "ws://127.0.0.1:41006";
+      invalidateBoundThread(url);
+
+      let itemCalls = 0;
+      let delayMs = 900;
+      const client = yield* makeClient(url, (method) =>
+        Effect.gen(function* () {
+          if (method === "thread/items/list") {
+            itemCalls += 1;
+            if (delayMs > 0) {
+              yield* clock.adjust(`${delayMs} millis`);
+            }
+            return {
+              data: [
+                {
+                  turnId: `t-${itemCalls}`,
+                  item: {
+                    id: `q-${itemCalls}`,
+                    type: "agentMessage",
+                    questions: [{ title: `Q ${itemCalls}` }],
+                  },
+                },
+              ],
+            };
+          }
+          return {};
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* clock.setTime(10_000);
+        const first = yield* askedQuestions(client, "thread-time");
+        expect(Arr.map(first, (q) => q.id)).toEqual(["q-1"]);
+        expect(itemCalls).toBe(1);
+
+        delayMs = 0;
+        yield* clock.adjust("500 millis");
+        const second = yield* askedQuestions(client, "thread-time");
+        expect(Arr.map(second, (q) => q.id)).toEqual(["q-1"]);
+        expect(itemCalls).toBe(1);
+
+        yield* clock.setTime(5000);
+        const third = yield* askedQuestions(client, "thread-time");
+        expect(Arr.map(third, (q) => q.id)).toEqual(["q-2"]);
+        expect(itemCalls).toBe(2);
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+
+      invalidateBoundThread(url);
+    }),
+  ));

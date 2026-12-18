@@ -361,6 +361,8 @@ test("a turn on an agent, with a message typed into its pane since it asked, set
         ).pipe(Effect.orDie);
         const [asked] = yield* openOf(client, runId);
         expect(asked?.prompt).toContain("Which region, before it was typed?");
+        // WARNING: wait for the notice's tending pass to finish missedMessages before writing the unannounced submit.
+        yield* quietFor;
 
         yield* writeEvent(control, { session: "s-1", kind: "submit", reason: "external" }).pipe(
           Effect.orDie,
