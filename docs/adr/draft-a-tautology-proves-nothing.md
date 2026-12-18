@@ -89,11 +89,28 @@ user's forks therefore follow it without being edited.
   reported against is neither asked for nor counted, so a goal alone is not judged. This
   follows ADR-0036: the goal is what was asked, never evidence.
 
-**D5. A feature's new tests are not gated on red-first.** The human chose this on run-f67f869a.
-The builder records each new test failing (D3), and the reviewer judges what was recorded. The
-outcome table holds red-first only for a bug's regression, as before. Outside bun's runner,
-Collie cannot tell a failing test from a test file that does not exist yet, so a gate on it
-could be met by a missing file.
+**D5. Host-side red-before-green pre-review gating on parseable runners.** When a branch or
+Slice adds or modifies test files (`*.test.*`, `*.spec.*`, `*_test.*`, `*_spec.*`), or when a
+builder or fixer Output's own prose affirmatively claims new tests, Collie enforces
+red-before-green at the pre-review gate before launching reviewers. Claim detection ignores
+negations, unrelated clauses, and echoed finding titles, and an explicit fixer disclaimer in a
+`fixed` note or `disputed` reason clears a prior claim when no test file changed. The Run's
+Verification record must show a genuine earlier-tree failing `bun test` verification
+(`--expect fail` or a non-zero test failure on the same command, or a targeted failure
+preceding a broader `bun test` pass) before the green pass on the current tree. A genuine
+failure must report at least one parsed failing test or `(fail)` line with a positive fail
+count: missing-file (`ENOENT`) or zero-test errors are rejected as non-proof, while a real
+failing test whose assertion mentions `ENOENT` still counts. When no `bun test` verification
+was recorded at all, the gate blocks unless a non-parseable third-party runner (such as
+`pytest`, `cargo test`, or `go test`) either ran in the Run's verifications or is declared as
+an approved Check; those non-parseable runners remain reviewer-checked so Collie never falsely
+blocks a runner whose failure output it cannot parse. When required proof is absent, Collie
+hands back directly to the builder with an actionable explanation instead of spawning
+reviewers. This gate runs in `implement` rallies, Slice checks, and the whole-change gate; in a
+standalone `review` Run, round 1 is ungated (it has no builder journal for the reviewed branch)
+and each post-fix gate scopes its diff to the fixer's own changes since the checkout head
+recorded before that fix. The outcome table still holds red-first for a bug's regression as
+before.
 
 **D6. The rule is proved against a fixture.** The fixture is a change holding every kind of
 Tautology in D1 that a reviewer is shown, beside honest tests, comments and criteria. A live
@@ -112,8 +129,9 @@ a reviewer's, and is proved by the drift tests (D4). It is a tool, like
   separate work.
 - A text search is still recorded, and an agent may run one for its own use. It just proves
   nothing.
-- Whether a feature's test is a Tautology stays a reviewer's judgement. A model can miss one,
-  and the human at the merge request is the last check.
+- For `bun test`, missing red-before-green proof goes straight back to the builder before
+  reviewers launch. On non-parseable runners, whether a feature's test is a Tautology stays a
+  reviewer's judgement, and the human at the merge request is the last check.
 - One text reaches every agent, so a change to it changes every workflow at once. The live
   tool is how a change to it is checked.
 
@@ -125,7 +143,9 @@ a reviewer's, and is proved by the drift tests (D4). It is a tool, like
 - **The rule in every persona, kept the same by a test.** Rejected. That test would assert
   that each file contains the text, which restates the files. A fork in a user's Layer would
   still keep the copy it was forked with.
-- **Gating a feature's new tests on fail-then-pass, like a bug's.** Rejected by D5.
+- **Gating every runner on fail-then-pass, regardless of output format.** Rejected by D5:
+  host-side gating applies only to parseable runners (starting with `bun test`) where genuine
+  test failures can be separated from missing-file errors; other runners stay reviewer-checked.
 - **Collie running each new test against the base's source.** That is the real proof that a
   test can fail. It is a feature of its own and is not taken here.
 - **Letting a goal be reported against.** Rejected for now. A fan-out child's goal can be its

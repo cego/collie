@@ -290,24 +290,28 @@ Run ended, `bodil remote down <name>` takes the instance down once you are done 
    `name = value (inferred from …)` or `(given)`: confirm it to start it, or cancel to start nothing. A
    start with nothing inferred starts at once. The run records which Inputs were inferred,
    and `collie run show` lists each with where it came from. A workflow with a
-   [Reach](../CONTEXT.md) — how far it goes before it asks, `plan`'s and `implement`'s
-   `then` — offers one such row per choice instead, even with nothing inferred: `plan`
-   **Ask when the plan is written** or **Build it**, `implement` **Ask at the merge
-   request**, **End at the merge request** or **Release it**. The row you start from is
+   [Reach](../CONTEXT.md) — how far it goes (`plan`'s, `implement`'s, and `revert-merge`'s
+   `then`) — offers one such row per choice instead, even with nothing inferred: `plan`
+   **Ask when the plan is written** or **Build it**, `implement` and `revert-merge`
+   **End at the merge request** or **Release it**. The row you start from is
    remembered for that workflow in that project, or for the Projects root where the start is
    rooted there, across the Flock, and offered first next
-   time; with nothing remembered the first row asks, as before. Telling chat to start one
+   time; with nothing remembered `plan` asks and `implement` / `revert-merge` end at the
+   merge request. Telling chat to start one
    does the same: it passes how far you said, else the remembered choice.
 5. The run's card appears on the [Control Plane](#the-control-plane).
 6. Each agent starts in its own core terminal, in the checkout the Run works in, labelled
    with its Run, Task and role. An operation that reuses an agent opens nothing.
    The run's card on the board says what it is doing,
    and its agent list says what each agent is doing.
-7. `plan`, `architecture`, `review` and `implement` end in a question — **What next?** —
+7. `plan`, `architecture`, and `review` end in a question — **What next?** —
    answered from the run's card's answer menu, with `collie run answer`, or in chat, unless
-   the start said how far it goes: **Build it** and **End at the merge request** or
-   **Release it** answer it at launch. Otherwise a question is asked when the run reaches
-   it, so you decide with the work in front of you.
+   the start said how far it goes (`plan`'s **Build it** answers it at launch). `implement`
+   and `revert-merge` finish directly at the open merge request by default (`then=""` or
+   `then="finish"`), leaving **Release**, **Merge**, **Stage**, and **Keep going** as
+   finished-Run Offers (and surfacing the green MR in **Ready to ship**); pass
+   `then="release"` to chain directly into `release`. Otherwise a question is asked when the
+   run reaches it, so you decide with the work in front of you.
    `collie run resume <id>` asks the host to pick a run that is still going back up.
 
 The same operations are available without opening UI, which is how an agent drives Collie:
@@ -1239,7 +1243,13 @@ the piece of work, the revision it was written against, and how
 A card on the board says there is something here to see without your opening the record:
 drift is one amber `↯` line in the task's own words, and a held task carries its `⏸` line
 under the sentence. Nothing about any of this takes your focus — only a pending question
-does that.
+does that. When drift is detected at a work boundary on a Collie-managed `herdr-core`
+incarnation with no human input, the Host sends a boundary correction stamped
+`origin: "host"` (counted under `host` in `collie_report`; see
+[Correcting drift](steering.md#correcting-drift)). Once a subsequent passing semantic
+judgement over newer work clears open semantic warnings to `verified`, the card closes
+`aligned` rather than staying `unverified`, and empty pre-work boundaries leave no false
+`no change to judge` entry in **missing**.
 
 A report about a Run that had already finished when it was judged is shown as
 `pending report (undelivered)`. It was never written to that Run's inbox: the Run is over,
@@ -4562,19 +4572,20 @@ cost until the merge request is approved, every external comment is answered, an
 green and mergeable at that head. Its card says what it is still waiting for, and a push
 to the branch is proved again before anything is asked.
 
-An `implement` Run starts one for you. Once its merge request is open, it asks **What
-next?**: answer **Release** from the card's answer menu, Desktop, chat or `collie run answer
-<run> Release --decision next`, and the release runs as its child, in its checkout and held
-to its Checks. **Stage** starts a Stage Run of the unmerged merge request as its child, in
-the same checkout, and waits for testing to end. The Stage child's result or failure reason
-is recorded, then **What next?** is asked again with **Release**, **Stage** and **Finish**,
-as `next-2`, `next-3`, and so on. A failed Stage child still returns to that question.
-**Finish** ends with the merge request URL. `then=finish` and `then=release` ask nothing;
-`then` has no `stage` value, so an unattended Run never holds stage for testing.
+An `implement` (or `revert-merge`) Run finishes directly at its open merge request by
+default (`then=""` or `then="finish"`), asking nothing. Pass `then="release"` to chain
+directly into a child Release Run as soon as the merge request is open (or configure the
+Project's Release policy as `automatic` so the host starts Release once the Run finishes
+and its MR is green). `then` has no `stage` value, so an unattended Run never holds stage
+for testing.
 
-A succeeded implement Run whose merge request is still open offers **Release** and
-**Stage** in the card's Actions, through `collie run action`, and in chat, so it can be
-released or staged later: "release it" or "stage it" takes that offer.
+A succeeded `implement` (or `revert-merge`) Run whose merge request is still open offers
+**Release**, **Merge**, **Stage**, and **Keep going** in the card's Actions, through
+`collie run action`, and in chat (and surfaces the green merge request in **Ready to
+ship**), so it can be released, merged, staged, or continued later: "release it", "merge
+it", "stage it", or "keep going" takes that offer. On a merge request into a Project's
+shared branch, **Merge** and **Keep going** are offered while **Release** and **Stage**
+are unavailable.
 
 A reviewer's comment is taken up as it comes: the Run's agent fixes what holds and
 pushes, or disputes it, and Collie replies on the forge with the commit or the reason. An
@@ -4849,9 +4860,11 @@ The `inline_plan`, `agent_sessions` and `slice_path` settings are gone: every im
 plans a source that is not a plan and builds each Slice on an agent of its own. A value one
 of them still holds is read past.
 
-`output_submit` says how an agent hands in its Output: `file`, the default, or `tool`, which
-also offers it the `collie_submit` tool. See
-[Having an agent do the work](sdk.md#having-an-agent-do-the-work).
+`output_submit` says how an agent hands in its Output: `tool`, the default on MCP-capable
+harnesses (offering the `collie_submit` tool and automatically falling back to `file` on
+harnesses without MCP tool support), or `file`, which writes the Output path directly. See
+[Having an agent do the work](sdk.md#having-an-agent-do-the-work) for submission, reminder
+retries, transient stop backoff/rotation, and rally convergence.
 
 `gitlab_host` is the one GitLab this Machine works against, `gitlab.cego.dk` unless you
 change it under Settings, which refuses anything that is not a host name. `collie doctor`

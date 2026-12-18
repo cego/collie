@@ -257,6 +257,40 @@ test("a check is named by the script it runs, else the tool and its subcommand, 
   expect(named("npm --version")).toBe("npm");
 });
 
+test("multi-toolchain commands derive distinct descriptive Check names rather than bare executables", () => {
+  const named = (command: string) => {
+    const [executable, ...argv] = Str.split(command, " ");
+    return checkNameOf(executable, argv);
+  };
+  expect(named("cargo test")).toBe("cargo test");
+  expect(named("cargo clippy -- -D warnings")).toBe("cargo clippy");
+  expect(named("cargo +nightly check --all-targets")).toBe("cargo check");
+  expect(named("go test ./...")).toBe("go test");
+  expect(named("go vet ./...")).toBe("go vet");
+  expect(named("mise run lint")).toBe("mise lint");
+  expect(named("mise run typecheck")).toBe("mise typecheck");
+  expect(named("mise exec -- cargo test")).toBe("cargo test");
+  expect(named("composer test")).toBe("composer test");
+  expect(named("composer run-script phpstan")).toBe("composer phpstan");
+  expect(named("php artisan test")).toBe("php artisan test");
+  expect(named("php artisan migrate:status")).toBe("php artisan migrate:status");
+  expect(named("pytest tests/unit/test_auth.py")).toBe("pytest tests/unit/test_auth.py");
+  expect(named("pytest tests/integration")).toBe("pytest tests/integration");
+  expect(named("pytest -k auth tests/a.py")).toBe("pytest tests/a.py");
+  expect(named("php -d memory_limit=-1 artisan test")).toBe("php artisan test");
+  expect(named("uv run --with pytest pytest")).toBe("uv pytest");
+  expect(named("make -C sub")).toBe("make");
+  expect(named("make test")).toBe("make test");
+  expect(named("make -C sub V=1 lint")).toBe("make lint");
+  expect(named("just test")).toBe("just test");
+  expect(named("just --justfile other.just check")).toBe("just check");
+  expect(named("uv run pytest")).toBe("uv pytest");
+  expect(named("uv run ruff check")).toBe("uv ruff check");
+  expect(named("uv sync")).toBe("uv sync");
+  expect(named("bun tools/foo.ts")).toBe("bun tools/foo.ts");
+  expect(named("bun ./tools/bar.ts --check")).toBe("bun tools/bar.ts");
+});
+
 test("an approved check renders as a line a shell runs with the same words", () =>
   runEffect(
     Effect.gen(function* () {

@@ -715,15 +715,20 @@ export class Herdr {
           return "observed";
         }
         if (sent.started !== false) {
+          promptedTurns.set(target, sent.status === "working" ? sent.turn + 1 : sent.turn);
           return "unobserved";
         }
         // WARNING: the text is already typed, so a refused Enter is unanswered: retrying it as a send would type a second copy.
-        yield* coreCall(socket, "terminal.keys", { terminal: target, keys: ["enter"] }).pipe(
+        const pressed = yield* coreCall(socket, "terminal.keys", {
+          terminal: target,
+          keys: ["enter"],
+        }).pipe(
           Effect.mapError(
             (cause) => new HerdrError({ message: cause.message, detail: cause.detail }),
           ),
           answeredWithin("terminal.keys"),
         );
+        promptedTurns.set(target, pressed.status === "working" ? pressed.turn + 1 : pressed.turn);
         return "pressed";
       }),
     );

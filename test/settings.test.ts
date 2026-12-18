@@ -81,6 +81,14 @@ describe("Collie's settings", () => {
     expect(parseSetting("harness", "  ")).toEqual({ value: null });
   });
 
+  test("output_submit defaults to tool for MCP-capable harnesses", () => {
+    expect(settingOf("output_submit")).toMatchObject({
+      kind: "choice",
+      choices: ["file", "tool"],
+      fallback: "tool",
+    });
+  });
+
   test("a review follows its merge request through only once turned on", () => {
     expect(settingOf("review.follow_through")).toMatchObject({
       kind: "boolean",

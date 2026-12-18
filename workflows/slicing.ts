@@ -18,6 +18,7 @@ import {
   agentWork,
   benchmarkFile,
   checkProof,
+  claimsNewTestsIn,
   ask as askUser,
   conflictsWithTarget,
   contentOf,
@@ -30,6 +31,7 @@ import {
   evidenceRoots,
   findingsIn,
   identified,
+  isBunTestFile,
   isOutcome,
   isSingleRepo,
   isBlocking,
@@ -37,6 +39,7 @@ import {
   orderedTicketsOf,
   owedLocally,
   planReposOf,
+  redBeforeGreenGap,
   renderApproved,
   renderEvidence,
   reviewGapsOf,
@@ -45,6 +48,7 @@ import {
   stepFailed,
 } from "collie";
 import type {
+  BuilderClaims,
   Finding,
   Integration,
   Place,
@@ -63,6 +67,32 @@ import { gate, mergeRequest, remoteHead } from "./delivering.ts";
 import { connection } from "./connections.ts";
 import { measuredBy } from "./measuring.ts";
 import { reviewPass } from "./reviewing.ts";
+import type { PriorFinding } from "./reviewing.ts";
+
+type MutablePriorFinding = {
+  round: number;
+  status: "settled" | "disputed";
+  title: string;
+  file?: string;
+  reason?: string;
+};
+
+const priorEntry = (
+  round: number,
+  status: "settled" | "disputed",
+  title: string,
+  file?: string,
+  reason?: string,
+) => {
+  const entry: MutablePriorFinding = { round, status, title };
+  if (file !== undefined) {
+    entry.file = file;
+  }
+  if (reason !== undefined) {
+    entry.reason = reason;
+  }
+  return entry satisfies PriorFinding;
+};
 
 export const building = step({
   id: "build",
@@ -680,6 +710,13 @@ const ontoOf = (place: Place) =>
         stacked: place.options.stacked,
       });
 
+const GateClaimsSchema = Schema.Struct({
+  changed: Schema.optionalKey(Schema.String),
+  summary: Schema.optionalKey(Schema.String),
+  fixed_on_the_way: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+const decodeGateClaims = Schema.decodeUnknownOption(GateClaimsSchema);
+
 // WARNING: the outcome is proved on the tree the merge request opens with, so a gap goes back before it.
 const provenBy = <R, RS, ES>(ask: {
   readonly place: Place;
@@ -882,11 +919,41 @@ const provenBy = <R, RS, ES>(ask: {
             roots: evidenceRoots(place.dir, cwd, told.inputs.plan),
             tickets: Arr.map(ask.tickets, (one) => ({ file: one.file, checks: one.checks })),
           } as const;
+          const gaps = [...evidenceGapsOf(proving)];
+          const judgedOnly = reviewGapsOf(proving);
+          const diffBase = since !== "" && since !== head ? since : ask.base;
+          if (since !== "" || reviewOwed || judgedOnly.length > 0) {
+            const gateDiff =
+              diffBase === "" || diffBase === head
+                ? null
+                : yield* git(cwd, [
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "--diff-filter=AM",
+                    diffBase,
+                    "HEAD",
+                  ]);
+            const gateChanged =
+              gateDiff === null || gateDiff === "" ? [] : Str.split(gateDiff, "\n");
+            const decodedClaim = decodeGateClaims(claimed);
+            const rbg = redBeforeGreenGap({
+              changedPaths: gateChanged,
+              verifications: evidence.verifications,
+              final: evidence.final,
+              approved,
+              claimsNewTests:
+                decodedClaim._tag === "Some" ? claimsNewTestsIn(decodedClaim.value) : false,
+            });
+            if (rbg !== null) {
+              gaps.push(rbg);
+            }
+          }
           return {
             kind,
             head,
-            gaps: evidenceGapsOf(proving),
-            judgedOnly: reviewGapsOf(proving),
+            gaps,
+            judgedOnly,
             changed: changed === null || changed === "" ? [] : Str.split(changed, "\n"),
           };
         }),
@@ -1405,7 +1472,7 @@ export const slicePath = (ask: {
         : "";
     });
 
-    const checked = (name: string, since: string) =>
+    const checked = (name: string, since: string, base?: string, built?: BuilderClaims) =>
       Activity.make({
         name,
         success: Checked,
@@ -1449,6 +1516,38 @@ export const slicePath = (ask: {
               }. Read its output with \`collie run read ${runId} verification:${ran.id}\`.`,
             });
           }
+          const claimedNewTests = claimsNewTestsIn(built);
+          if ((base !== undefined && base !== "" && base !== head) || claimedNewTests) {
+            const sliceDiff =
+              base === undefined || base === "" || base === head
+                ? null
+                : yield* git(cwd, [
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "--diff-filter=AM",
+                    base,
+                    "HEAD",
+                  ]);
+            const sliceChanged =
+              sliceDiff === null || sliceDiff === "" ? [] : Str.split(sliceDiff, "\n");
+            const evidence = yield* host.evidence(runId, cwd);
+            const rbg = redBeforeGreenGap({
+              changedPaths: sliceChanged,
+              verifications: evidence.verifications,
+              final: evidence.final,
+              approved: checks,
+              claimsNewTests: claimedNewTests,
+            });
+            if (rbg !== null) {
+              const testFiles = Arr.filter(sliceChanged, isBunTestFile);
+              failures.push({
+                key: "red-before-green",
+                files: testFiles.length === 0 ? null : testFiles,
+                said: rbg,
+              });
+            }
+          }
           // WARNING: a diff that cannot be read counts as no change; the park it may cause is resumed with a fresh budget.
           const changed =
             since === "" || since === head
@@ -1472,6 +1571,7 @@ export const slicePath = (ask: {
       readonly notes: ReadonlyArray<string>;
       readonly answered: string;
       readonly overruled: ReadonlyArray<Finding>;
+      readonly priorLedger: ReadonlyArray<PriorFinding>;
       readonly peerAgent: string;
     }) =>
       Effect.gen(function* () {
@@ -1481,6 +1581,7 @@ export const slicePath = (ask: {
           plan: source.value,
           proves: kind,
           previous: "",
+          priorLedger: r.priorLedger,
           answered: r.at === 1 ? "" : agents.outputFor(runId, r.answered),
           risks: "",
           at: r.at,
@@ -1525,6 +1626,7 @@ export const slicePath = (ask: {
           );
         }
         return {
+          report,
           handed: Arr.map(
             blocking,
             (finding, i) => ({ label: `R${r.at}-${i + 1}`, finding }) satisfies Handed,
@@ -1703,6 +1805,15 @@ export const slicePath = (ask: {
         let since = "";
         let handed: ReadonlyArray<Handed> = [];
         let reviews = 0;
+        const priorLedger: Array<PriorFinding> = [];
+        const ledgerKeys = new Set<string>();
+        const rememberPrior = (entry: PriorFinding) => {
+          const key = `${entry.status}:${entry.file ?? ""}:${entry.title}`;
+          if (!ledgerKeys.has(key)) {
+            ledgerKeys.add(key);
+            priorLedger.push(entry);
+          }
+        };
         const notes = [noteOf(built)];
         const builds = [built];
         for (let n = 1; ; n++) {
@@ -1718,8 +1829,9 @@ export const slicePath = (ask: {
             // WARNING: dropping a finding is progress no diff shows; one handed back again is not.
             rounds = [];
           }
+          const previousHanded = handed;
           handed = ruled?.again ?? [];
-          const now = yield* checked(`${stem}.round-${n}.checks`, since);
+          const now = yield* checked(`${stem}.round-${n}.checks`, since, base, built);
           let failures = [...now.failures, ...(ruled?.failures ?? [])];
           // WARNING: review only a head whose Checks pass (D3).
           if (failures.length === 0) {
@@ -1734,8 +1846,30 @@ export const slicePath = (ask: {
               notes,
               answered: last,
               overruled,
+              priorLedger: reviews > 1 ? [...priorLedger] : [],
               peerAgent: agent,
             });
+            const overruledKeys = new Set(Arr.map(overruled, findingKey));
+            for (const one of review.report.fixed) {
+              rememberPrior(priorEntry(reviews, "settled", one.title, one.file));
+            }
+            for (const one of review.report.dropped) {
+              rememberPrior(priorEntry(reviews, "settled", one.title, one.file, one.reason));
+            }
+            for (const one of review.report.disputed) {
+              if (!overruledKeys.has(findingKey(one))) {
+                rememberPrior(priorEntry(reviews, "disputed", one.title, one.file, one.reason));
+              }
+            }
+            const raisedKeys = new Set(Arr.map(review.handed, (h) => findingKey(h.finding)));
+            for (const prev of previousHanded) {
+              const key = findingKey(prev.finding);
+              if (!raisedKeys.has(key) && !overruledKeys.has(key)) {
+                rememberPrior(
+                  priorEntry(reviews, "settled", prev.finding.title, prev.finding.file),
+                );
+              }
+            }
             handed = review.handed;
             failures = [...Arr.map(handed, (one) => handedBack(one)), ...review.unjudged];
           }

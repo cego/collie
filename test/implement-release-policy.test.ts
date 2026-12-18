@@ -1,13 +1,26 @@
 import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Effect, FileSystem, Result, Schema, flow } from "effect";
-import { Registry, runDir } from "../src/engine";
+import * as Rec from "effect/Record";
+import { Clock, Effect, FileSystem, Result, Schema, Stream, flow } from "effect";
+import { BoardSnapshot, mrId, sectionOf } from "../src/board-model";
+import { ConnectionRows } from "../src/connection-rows";
+import { Registry, evidenceDir, runDir } from "../src/engine";
+import type { HostServices } from "../src/engine";
+import { MergeRequests } from "../src/merge-requests";
+import { readProject, writeProject } from "../src/project";
+import { Wired } from "../src/publication";
+import { factsOfView } from "../src/runs";
+import { autoReleaseOver } from "../src/side-jobs";
+import { Store } from "../src/store";
+import { nowIso } from "../src/time";
+import { appendVerification } from "../src/verify";
+import { checked } from "./board.test-utils";
 import { installFakeSkills } from "./support/defs";
 import { fastForward, runEffect } from "./support/effect";
 import { FORGE_HOST, PROJECT } from "./support/forge";
 import { Rig } from "./support/recorder";
-import { commit, git, repo } from "./support/target-branch.fixture";
+import { SHARED, commit, git, repo } from "./support/target-branch.fixture";
 import { ROOT, until, watching } from "./support/watching";
 
 const OWED = { writes: [], output: null, owed: true };
@@ -43,11 +56,12 @@ const prompt = (dir: string, run: string, step: string) =>
     );
   });
 
-const report = (text: string, output: Schema.Json) =>
+const report = (dir: string, run: string, step: string, output: Schema.Json) =>
   Effect.gen(function* () {
-    const path = /^OUTPUT_PATH: (.+)$/m.exec(text)?.[1];
-    expect(path).toBeDefined();
-    yield* (yield* FileSystem.FileSystem).writeFileString(path!, json(output));
+    yield* (yield* FileSystem.FileSystem).writeFileString(
+      `${dir}/agents/${run}/${step}.json`,
+      json(output),
+    );
   });
 
 const publishFrom = (text: string) => {
@@ -59,9 +73,14 @@ const publishFrom = (text: string) => {
   return { runId: command![1]!, onto: command![2] };
 };
 
+const wired = Schema.decodeUnknownEffect(Wired);
+const snapshot = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardSnapshot));
+
 const runImplement = (opts: {
   readonly release: "automatic" | "manual";
   readonly then?: "" | "finish" | "release";
+  readonly shared?: boolean;
+  readonly autoRelease?: boolean;
 }) =>
   fastForward(
     Effect.scoped(
@@ -75,6 +94,7 @@ const runImplement = (opts: {
           installed: true,
           loggedIn: [FORGE_HOST.gitlab, "gitlab.cego.dk"],
           login: "tester",
+          defaultBranch: "master",
           mrs: [],
         });
         yield* rig.queueOutputs([OWED, CLEAN, OWED]);
@@ -84,15 +104,40 @@ const runImplement = (opts: {
             const fs = yield* FileSystem.FileSystem;
             const registry = yield* Registry;
             yield* registry.load(`${ROOT}workflows/implement.workflow.ts`);
-            yield* registry.load(`${ROOT}workflows/release.workflow.ts`);
+            if (opts.autoRelease) {
+              yield* fs.makeDirectory(`${rig.projectDir}/.collie/workflows`, { recursive: true });
+              yield* fs.copyFile(
+                `${ROOT}test/fixtures/workflows/release.workflow.ts`,
+                `${rig.projectDir}/.collie/workflows/release.workflow.ts`,
+              );
+              yield* registry.load(`${rig.projectDir}/.collie/workflows/release.workflow.ts`);
+            } else {
+              yield* registry.load(`${ROOT}workflows/release.workflow.ts`);
+            }
+            yield* registry.load(`${ROOT}workflows/stage.workflow.ts`);
             const door = yield* host.door;
             yield* door.declare({ frontDoor: "desktop" });
             const dir = host.dir();
             const [createdProject] = yield* door.act({
-              actions: [{ kind: "project_create", name: "Collie" }],
+              actions: [{ kind: "project_create", name: "Collie", repository: PROJECT.gitlab }],
               request: "proj-1",
             });
             const project = createdProject?.project ?? "";
+            if (opts.shared) {
+              const saved = yield* readProject(project);
+              expect(saved).not.toBeNull();
+              yield* writeProject({
+                ...saved!,
+                shared_branches: [
+                  {
+                    name: "Feature X",
+                    branch: SHARED,
+                    created_at: "2026-12-11T00:00:00.000Z",
+                    by: "tester",
+                  },
+                ],
+              });
+            }
             if (opts.release === "automatic") {
               const [setAuto] = yield* door.act({
                 actions: [{ kind: "manager_set", project, release: "automatic" }],
@@ -109,6 +154,7 @@ const runImplement = (opts: {
             const input = {
               plan,
               ...(opts.then !== undefined && { then: opts.then }),
+              ...(opts.shared && { onto: SHARED }),
             };
             const { runId } = yield* door.start({
               project: rig.projectDir,
@@ -118,7 +164,7 @@ const runImplement = (opts: {
               input,
             });
 
-            const build = yield* prompt(dir, runId, "01-first.md");
+            yield* prompt(dir, runId, "01-first.md");
             const view = (yield* registry.view(runId))!;
             yield* fs.writeFileString(`${view.cwd}/widget.txt`, "widget\n");
             yield* git(view.cwd, "add", "widget.txt");
@@ -131,7 +177,7 @@ const runImplement = (opts: {
               title: "",
               request: "push-build",
             });
-            yield* report(build, {
+            yield* report(dir, runId, "01-first.md", {
               changed: "Built widget",
               fixed_on_the_way: [],
               assumed: [],
@@ -157,6 +203,7 @@ const runImplement = (opts: {
                   ? {
                       ...one,
                       head,
+                      ...(opts.shared && { targetBranch: SHARED }),
                       mergeable: "yes",
                       checks: [{ name: "test", state: "passed" }],
                       checksUrl: `https://${PROJECT.gitlab}/-/pipelines/3100`,
@@ -164,36 +211,37 @@ const runImplement = (opts: {
                   : one,
               ),
             });
-            yield* report(delivery, {
+            yield* report(dir, runId, "mr", {
               verdict: "clean",
               findings: [],
               mr_url: opened.url,
               pushed: true,
             });
             if (opts.then === "release") {
-              const child = yield* until(
-                () => registry.view(`${runId}.release`),
-                (one) => one !== null,
+              const settled = yield* until(
+                () =>
+                  Effect.all({
+                    child: registry.view(`${runId}.release`),
+                    view: registry.view(runId),
+                  }),
+                ({ child, view: current }) =>
+                  child !== null || Arr.some(current?.waiting ?? [], (q) => q.name === "next"),
                 120,
+              );
+              const afterModel = yield* forge.model();
+              const mrAfter = Option.getOrUndefined(
+                Arr.findFirst(afterModel.mrs, (one) => one.sourceBranch === view.branch),
               );
               return {
                 url: opened.url,
-                waiting: (yield* registry.view(runId))?.waiting ?? [],
-                childStarted: child !== null,
+                waiting: settled.view?.waiting ?? [],
+                childStarted: settled.child !== null,
+                childInput: settled.child?.input ?? null,
+                mrState: mrAfter?.state ?? null,
                 result: null,
-              };
-            }
-            if (opts.release === "manual" && (opts.then ?? "") === "") {
-              const after = yield* until(
-                () => registry.view(runId),
-                (one) => Arr.some(one?.waiting ?? [], (q) => q.name === "next"),
-                120,
-              );
-              return {
-                url: opened.url,
-                waiting: after?.waiting ?? [],
-                childStarted: false,
-                result: null,
+                offers: {},
+                section: null,
+                autoReleased: null,
               };
             }
             const settled = yield* until(
@@ -202,18 +250,154 @@ const runImplement = (opts: {
                   status: registry.status(runId),
                   view: registry.view(runId),
                 }),
-              ({ status, view }) =>
+              ({ status, view: current }) =>
                 status.status === "complete" ||
-                Arr.some(view?.waiting ?? [], (q) => q.name === "next"),
+                Arr.some(current?.waiting ?? [], (q) => q.name === "next"),
               120,
             );
             const result =
               settled.status.status === "complete" ? yield* registry.result(runId) : null;
+            let section: string | null = null;
+            let offers: Record<string, boolean | string> = {};
+            if (settled.status.status === "complete") {
+              yield* appendVerification(evidenceDir(dir, runId), {
+                ...checked("unit", head),
+                run: runId,
+              });
+              const read = yield* nowIso;
+              yield* (yield* MergeRequests).merge(
+                new Map([
+                  [
+                    mrId(opened.url)!,
+                    {
+                      state: "open",
+                      head,
+                      read,
+                      asked: read,
+                      target: opts.shared ? SHARED : "master",
+                      checks: { state: "passed" },
+                      mergeable: { state: "mergeable", said: "approved" },
+                    },
+                  ],
+                ]),
+              );
+              const at = yield* Clock.currentTimeMillis;
+              const okGitlab = { state: "ok", account: "tester", detail: "signed in" } as const;
+              const connections = yield* ConnectionRows;
+              yield* connections.put({ id: "gitlab", cwd: rig.projectDir }, okGitlab, at);
+              yield* connections.put({ id: "gitlab", cwd: view.cwd }, okGitlab, at);
+              const readOffers = () =>
+                Effect.map(door.offers({ runId }), (list) =>
+                  Rec.fromEntries(
+                    Arr.map(list, (one) => [
+                      one.id,
+                      one.unavailable === null ? true : one.unavailable,
+                    ]),
+                  ),
+                );
+              offers = yield* until(readOffers, (seen) => seen.merge === true, 120);
+              const readBoard = () =>
+                door.board().pipe(
+                  Stream.runHead,
+                  Effect.flatMap((first) => wired(Option.getOrThrow(first))),
+                  Effect.flatMap((message) => snapshot(message.wire)),
+                );
+              const board = yield* until(
+                readBoard,
+                (one) =>
+                  Arr.some(
+                    one.tasks,
+                    (card) =>
+                      card.runs.includes(runId) &&
+                      card.mr !== null &&
+                      (card.mrs?.length ?? 0) > 0 &&
+                      card.mrs![0]!.ready === true &&
+                      sectionOf(card) === "ready-to-ship",
+                  ),
+                120,
+              );
+              const card = Option.getOrUndefined(
+                Arr.findFirst(board.tasks, (one) => one.runs.includes(runId)),
+              );
+              section = card === undefined ? null : sectionOf(card);
+            }
+            let autoReleased: {
+              readonly runId: string;
+              readonly waiting: ReadonlyArray<{
+                readonly name: string;
+                readonly answer: string | null;
+                readonly by?: string | null | undefined;
+                readonly shipping?: { readonly action: string } | null | undefined;
+              }>;
+            } | null = null;
+            if (settled.status.status === "complete" && opts.autoRelease) {
+              const afterModel = yield* forge.model();
+              yield* forge.set({
+                ...afterModel,
+                mrs: Arr.map(afterModel.mrs, (one) =>
+                  one.sourceBranch === view.branch
+                    ? {
+                        ...one,
+                        sourceBranch: "feat/deploy",
+                        targetBranch: "master",
+                        head,
+                        approvers: ["alice"],
+                        mergeable: "yes",
+                        checks: [{ name: "test", state: "passed" }],
+                      }
+                    : one,
+                ),
+              });
+              const store = yield* Store;
+              const hosted = yield* Effect.context<HostServices>();
+              const owner = factsOfView(dir, settled.view!);
+              const sweep = autoReleaseOver(registry, store, host.env(), hosted);
+              yield* sweep([
+                {
+                  id: mrId(opened.url)!,
+                  url: opened.url,
+                  projectId: project,
+                  taskId: task,
+                  owner,
+                  cwd: view.cwd,
+                  head,
+                  sourceBranch: "feat/deploy",
+                  targetBranch: "master",
+                },
+              ]);
+              const releaseRow = yield* until(
+                () =>
+                  Effect.map(store.inTask(task), (all) =>
+                    Option.getOrUndefined(
+                      Arr.findFirst(
+                        all,
+                        (one) => one.workflow === "release" && one.parent === null,
+                      ),
+                    ),
+                  ),
+                (found) => found !== undefined,
+                120,
+              );
+              const releaseView = yield* until(
+                () => registry.view(releaseRow!.run),
+                (current) => Arr.some(current?.waiting ?? [], (q) => q.name === "production"),
+                120,
+              );
+              autoReleased = {
+                runId: releaseRow!.run,
+                waiting: releaseView?.waiting ?? [],
+              };
+            }
             return {
               url: opened.url,
               waiting: settled.view?.waiting ?? [],
               childStarted: (yield* registry.view(`${runId}.release`)) !== null,
+              childInput: null,
+              mrState: null,
               result,
+              offers,
+              section,
+              autoReleased,
             };
           }),
         );
@@ -232,18 +416,84 @@ test("implement in an automatic Project with no then ends at its merge request w
     }),
   ));
 
-test("implement in an automatic Project with then=release still starts release", () =>
+test("implement in an automatic Project with no then chains through host auto-release into Release while keeping deploy Go human-gated", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const outcome = yield* runImplement({ release: "automatic", autoRelease: true });
+      expect(outcome.result).toBe(outcome.url);
+      expect(outcome.waiting).toEqual([]);
+      expect(outcome.childStarted).toBe(false);
+      expect(outcome.autoReleased).not.toBeNull();
+      expect(outcome.autoReleased?.waiting).toEqual([
+        expect.objectContaining({
+          name: "go-1",
+          answer: "Release",
+          by: "host",
+          shipping: expect.objectContaining({ action: "merge" }),
+        }),
+        expect.objectContaining({
+          name: "production",
+          answer: null,
+          by: null,
+          shipping: expect.objectContaining({ action: "deploy" }),
+        }),
+      ]);
+    }),
+  ));
+
+test("implement in an automatic Project with then=release still starts release without auto-merging past Go", () =>
   runEffect(
     Effect.gen(function* () {
       const outcome = yield* runImplement({ release: "automatic", then: "release" });
       expect(outcome.childStarted).toBe(true);
+      expect(outcome.waiting).toEqual([]);
+      expect(outcome.mrState).toBe("open");
     }),
   ));
 
-test("implement in a manual Project with no then still asks What next", () =>
+test("implement in a manual Project with no then finishes directly without What next, keeps finished-Run Offers, and surfaces in Ready to ship", () =>
   runEffect(
     Effect.gen(function* () {
       const outcome = yield* runImplement({ release: "manual" });
-      expect(Arr.some(outcome.waiting, (q) => q.name === "next")).toBe(true);
+      expect(outcome.result).toBe(outcome.url);
+      expect(outcome.waiting).toEqual([]);
+      expect(outcome.childStarted).toBe(false);
+      expect(outcome.offers).toEqual({
+        release: true,
+        merge: true,
+        stage: true,
+        "follow-up": true,
+      });
+      expect(outcome.section).toBe("ready-to-ship");
+    }),
+  ));
+
+test("implement in a manual Project targeting a shared branch with no then finishes directly without What next and exposes Merge and Keep going Offers", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const outcome = yield* runImplement({ release: "manual", shared: true });
+      expect(outcome.result).toBe(outcome.url);
+      expect(outcome.waiting).toEqual([]);
+      expect(outcome.childStarted).toBe(false);
+      expect(outcome.offers).toEqual({
+        release: expect.any(String),
+        merge: true,
+        stage: expect.any(String),
+        "follow-up": true,
+      });
+    }),
+  ));
+
+test("implement targeting a shared branch with then=release chains directly into release with ship=merge without asking What next", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const outcome = yield* runImplement({ release: "manual", then: "release", shared: true });
+      expect(outcome.childStarted).toBe(true);
+      expect(outcome.waiting).toEqual([]);
+      expect(outcome.childInput).toMatchObject({
+        ship: "merge",
+        mr: expect.stringContaining("!1"),
+      });
+      expect(outcome.mrState).toBe("open");
     }),
   ));

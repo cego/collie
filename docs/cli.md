@@ -1067,9 +1067,9 @@ collie run start revert-merge --mr https://gitlab.example.com/group/project/-/me
 written, with nothing asked of anyone; empty, its end menu is asked
 ([`plan`](workflows.md#plan)). `implement` takes `plan`, `recovery`, `onto`, and `then`. Leave
 `recovery=` empty for new work; an explicit follow-up supplies the finished Run it recovers.
-`then=release` releases
-its merge request on a human's go, `finish` ends at the merge request, and empty asks
-([`implement`](workflows.md#implement)). A typed start neither reads nor saves the
+`then=release` chains directly into `release` (still waiting on a human's go before
+merging or deploying), while empty or `finish` finishes directly at the open merge request
+without asking ([`implement`](workflows.md#implement), [`revert-merge`](workflows.md#revert-merge)). A typed start neither reads nor saves the
 [Reach](../CONTEXT.md) the board and chat remember: what `--input then=` says is all it goes by.
 
 A start that leaves anything out comes back as `needs_input`, one entry per missing field:
@@ -2601,7 +2601,9 @@ content, the Git tree the working tree would commit as, untracked files included
 the result; changing any byte makes it about an earlier tree.
 That pair is the point: a pass on a tree that changed while the command ran says nothing
 about either tree, so such a result is `unstable` and never `pass`. So is a tree too large
-to fingerprint at all, because two unmeasured trees are not one tree.
+to fingerprint at all (over the 50 MB unstaged/untracked ceiling), because two unmeasured
+trees are not one tree; its snapshot records `unmeasured` naming the largest offending paths
+and sizes so the cause is visible instead of an opaque `unstable:too-large`.
 A tree git cannot stage or write is unmeasured too. Collie tries once more before it says
 so, and the snapshot keeps git's message as `unmeasured`, so the record says why.
 
@@ -2611,6 +2613,12 @@ as `added`, `modified`, `deleted` or `type-changed`, and classed `tracked` (in t
 `untracked`, or `lockfile` (a dependency lockfile such as `bun.lock`, either way). The
 answer and a check's gap name the first five and how many more, with the verification id
 that lists them all, and the Run's verification metric counts them by class.
+When a local run is `unstable` solely because of benign non-source side effects (lockfile
+touches or untracked cache/temp files such as `.cache/`, `.pytest_cache/`, or `*.tsbuildinfo`),
+Collie performs at most one bounded automatic `--isolated` re-verification on the current tree.
+That isolated retry still requires `sameTree` on the isolated checkout, so a command that
+keeps mutating files remains `unstable`, and any tracked source mutation is rejected as
+`unstable` without retrying.
 Where a run in the checkout itself is `unstable` and a moved path is source, `tracked` or
 `untracked`, the answer adds how to verify while editing: `collie verify --isolated`.
 
@@ -2659,15 +2667,15 @@ Command displays preserve argument boundaries: `echo 'a b'` reads differently fr
 `echo a b`. Control characters appear as escapes, so displayed commands containing them
 are for reading; the recorded argv retains the original values.
 
-| Flag         | What it does                                                                                                                                                         |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--run`      | The run this is a verification of, and whose tree is snapshotted. Defaults to the Run whose agent this pane is.                                                      |
-| `--cwd`      | Where to run it. Must be inside the run's checkout, including one it was given later — a review's fix moves it to the reviewed branch's; defaults to it.             |
-| `--name`     | What to call it on a card. By default the script it runs (`bun run typecheck` is `typecheck`), else the tool and its subcommand (`bun test`), else the tool (`tsc`). |
-| `--expect`   | What a pass looks like: `pass` (default), or `fail` for a reproduction.                                                                                              |
-| `--again`    | Run it even where this tree already has a record of it, to look for a flake. Never runs one of the Run's checks.                                                     |
-| `--isolated` | Run it in a detached checkout of the tree it starts on, so edits made meanwhile cannot move it. Its record still proves that tree.                                   |
-| `--prepare`  | A command run first in that checkout, split on spaces with no shell, such as `bun install`. Implies `--isolated`.                                                    |
+| Flag         | What it does                                                                                                                                                                                                                                                                                                                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--run`      | The run this is a verification of, and whose tree is snapshotted. Defaults to the Run whose agent this pane is.                                                                                                                                                                                                                                                            |
+| `--cwd`      | Where to run it. Must be inside the run's checkout, including one it was given later — a review's fix moves it to the reviewed branch's; defaults to it.                                                                                                                                                                                                                   |
+| `--name`     | What to call it on a card. By default the script it runs (`bun run typecheck` is `typecheck`), else a descriptive `<tool> <subcommand>` or target name across toolchains (`bun test`, `bun tools/foo.ts`, `cargo clippy`, `go vet`, `mise lint`, `composer test`, `php artisan test`, `pytest tests/unit`, `make lint`, `just check`, `uv pytest`), else the tool (`tsc`). |
+| `--expect`   | What a pass looks like: `pass` (default), or `fail` for a reproduction.                                                                                                                                                                                                                                                                                                    |
+| `--again`    | Run it even where this tree already has a record of it, to look for a flake. Never runs one of the Run's checks.                                                                                                                                                                                                                                                           |
+| `--isolated` | Run it in a detached checkout of the tree it starts on, so edits made meanwhile cannot move it. Its record still proves that tree.                                                                                                                                                                                                                                         |
+| `--prepare`  | A command run first in that checkout, split on spaces with no shell, such as `bun install`. Implies `--isolated`.                                                                                                                                                                                                                                                          |
 
 Every record carries the **environment** it ran in: a digest of the executable's real path
 and content, the `node` and `bun` that `PATH` resolves to, again by path and content, and
@@ -2858,6 +2866,20 @@ any check on an unmoved tree. A check left to CI cannot be marked, and an entry 
 and `before_review` is refused with that reason, from a file, `--verify` or
 `set_verification` alike. Whether a Run runs marked checks before review is fixed when it
 starts; a Run started on an earlier release runs none.
+
+At that same pre-review gate (and in `implement` Slice checks and the whole-change gate),
+Collie also enforces red-before-green for parseable test runners (`bun test`) whenever the diff
+adds or modifies test files (`*.test.*`, `*.spec.*`, `*_test.*`, `*_spec.*`) or the builder's
+Output prose affirmatively claims new tests
+([ADR-draft-a-tautology-proves-nothing](adr/draft-a-tautology-proves-nothing.md) D5). The Run's
+verification journal must record a genuine earlier-tree failing `bun test` run (a parsed test
+failure, not a missing-file `ENOENT` or zero-test error) before the green pass on the current
+tree. Recording no `bun test` verification at all also blocks, unless a non-parseable test
+runner (`pytest`, `cargo test`, `go test`, and similar) ran or is an approved Check. Missing
+proof hands back to the builder as a fix instead of launching reviewers, and an explicit fixer
+disclaimer clears a prose-only claim when no test file changed. In a standalone `review` Run,
+round 1 is ungated and each post-fix gate checks only the fixer's own changes since the head
+recorded before that fix.
 
 The base is the ref a checkout for the run is cut from: the remote branch it works on, else
 the remote's default branch, else the local one. It is read the same way for a run that has

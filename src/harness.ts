@@ -258,6 +258,8 @@ export const HARNESSES: Harnesses = {
 
 export const harnessBinary = (harness: string) => HARNESSES[harness]?.kind ?? harness;
 
+export const supportsMcpTools = (harness: string) => HARNESSES[harness] !== undefined;
+
 export const OPENCODE_PLUGIN_PACKAGE = stringifyJson({
   name: "collie-opencode-plugin",
   type: "module",

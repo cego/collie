@@ -151,22 +151,204 @@ export function renderApproved(approved: ReadonlyArray<VerifySpec>) {
 }
 
 const PACKAGE_MANAGERS = new Set(["bun", "npm", "pnpm", "yarn", "deno"]);
+const TARGET_TOOLS = new Set(["make", "just"]);
 
-export function checkNameOf(executable: string, argv: ReadonlyArray<string>) {
+const cleanPath = (word: string) => {
+  const trimmed = pipe_(word, Str.startsWith("./")) ? pipe_(word, Str.slice(2)) : word;
+  return pipe_(trimmed, Str.startsWith("/"))
+    ? (Str.split(trimmed, "/").at(-1) ?? trimmed)
+    : trimmed;
+};
+
+const EMPTY_FLAGS: ReadonlySet<string> = new Set();
+const CARGO_VALUED_FLAGS: ReadonlySet<string> = new Set(["-C", "--config", "--color", "-Z"]);
+const PYTEST_VALUED_FLAGS: ReadonlySet<string> = new Set([
+  "-k",
+  "-m",
+  "-c",
+  "-o",
+  "-p",
+  "-W",
+  "-n",
+  "-r",
+  "--rootdir",
+  "--confcutdir",
+  "--basetemp",
+  "--junitxml",
+  "--maxfail",
+  "--tb",
+  "--capture",
+  "--log-level",
+  "--log-cli-level",
+  "--cov",
+  "--cov-report",
+  "--dist",
+  "--durations",
+  "--ignore",
+  "--deselect",
+  "--color",
+]);
+const MAKE_VALUED_FLAGS: ReadonlySet<string> = new Set([
+  "-C",
+  "-f",
+  "-I",
+  "-o",
+  "-W",
+  "-j",
+  "-l",
+  "--directory",
+  "--file",
+  "--makefile",
+  "--include-dir",
+]);
+const JUST_VALUED_FLAGS: ReadonlySet<string> = new Set([
+  "-f",
+  "-d",
+  "-E",
+  "--justfile",
+  "--working-directory",
+  "--dotenv-path",
+  "--dotenv-filename",
+  "--set",
+  "--shell",
+  "--color",
+]);
+const MISE_VALUED_FLAGS: ReadonlySet<string> = new Set([
+  "-C",
+  "--cd",
+  "-E",
+  "--env",
+  "-j",
+  "--jobs",
+]);
+const COMPOSER_VALUED_FLAGS: ReadonlySet<string> = new Set(["-d", "--working-dir"]);
+const PHP_VALUED_FLAGS: ReadonlySet<string> = new Set([
+  "-d",
+  "-c",
+  "-f",
+  "-r",
+  "-B",
+  "-R",
+  "-F",
+  "-E",
+  "-z",
+  "-S",
+  "-t",
+]);
+const UV_VALUED_FLAGS: ReadonlySet<string> = new Set([
+  "--with",
+  "--with-editable",
+  "--with-requirements",
+  "--python",
+  "-p",
+  "--directory",
+  "--project",
+  "--package",
+  "--extra",
+  "--group",
+  "--only-group",
+  "--no-group",
+  "--env-file",
+  "--index",
+  "--default-index",
+  "--find-links",
+  "--config-file",
+  "--cache-dir",
+  "-C",
+  "--color",
+  "--script",
+  "-m",
+  "--module",
+]);
+
+const positionalsOf = (args: ReadonlyArray<string>, valuedFlags: ReadonlySet<string>) => {
+  const out: Array<string> = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    if (pipe_(word, Str.startsWith("-"))) {
+      if (!pipe_(word, Str.includes("=")) && valuedFlags.has(word)) {
+        i += 1;
+      }
+      continue;
+    }
+    out.push(word);
+  }
+  return out;
+};
+
+export function checkNameOf(executable: string, argv: ReadonlyArray<string>): string {
   const tool = Str.split(executable, "/").at(-1) ?? executable;
   const passed = argv.indexOf("--");
-  // WARNING: a flag's value is a plain word too, so the script is the last word before --.
-  const words = Arr.filter(
-    passed === -1 ? argv : argv.slice(0, passed),
-    (word) => !pipe_(word, Str.startsWith("-")),
+  const head = passed === -1 ? argv : argv.slice(0, passed);
+  const words = positionalsOf(
+    head,
+    tool === "cargo"
+      ? CARGO_VALUED_FLAGS
+      : tool === "pytest"
+        ? PYTEST_VALUED_FLAGS
+        : tool === "make"
+          ? MAKE_VALUED_FLAGS
+          : tool === "just"
+            ? JUST_VALUED_FLAGS
+            : tool === "mise"
+              ? MISE_VALUED_FLAGS
+              : tool === "composer"
+                ? COMPOSER_VALUED_FLAGS
+                : tool === "php"
+                  ? PHP_VALUED_FLAGS
+                  : tool === "uv"
+                    ? UV_VALUED_FLAGS
+                    : EMPTY_FLAGS,
   );
   const [first] = words;
-  if (!PACKAGE_MANAGERS.has(tool) || first === undefined) {
+  if (first === undefined) {
     return tool;
   }
-  const script = words.at(-1);
-  if (first === "run" && words.length > 1 && script !== undefined) {
-    return script;
+  if (PACKAGE_MANAGERS.has(tool)) {
+    const script = words.at(-1);
+    if (first === "run" && words.length > 1 && script !== undefined) {
+      return cleanPath(script);
+    }
+    return /^[\w:-]+$/.test(first) ? `${tool} ${first}` : `${tool} ${cleanPath(first)}`;
   }
-  return /^[\w:-]+$/.test(first) ? `${tool} ${first}` : tool;
+  if (tool === "cargo") {
+    const sub = Arr.findFirst(words, (word) => !pipe_(word, Str.startsWith("+")));
+    return sub._tag === "Some" ? `${tool} ${sub.value}` : tool;
+  }
+  if (tool === "go") {
+    return `${tool} ${first}`;
+  }
+  if (tool === "pytest") {
+    return `${tool} ${cleanPath(first)}`;
+  }
+  if (TARGET_TOOLS.has(tool)) {
+    const target = Arr.filter(words, (word) => !pipe_(word, Str.includes("="))).at(-1);
+    return target === undefined ? tool : `${tool} ${target}`;
+  }
+  if (tool === "mise") {
+    if ((first === "exec" || first === "x") && passed !== -1 && argv.length > passed + 1) {
+      return checkNameOf(argv[passed + 1]!, argv.slice(passed + 2));
+    }
+    const task = first === "run" && words.length > 1 ? words.at(-1) : first;
+    return task === undefined ? tool : `${tool} ${task}`;
+  }
+  if (tool === "composer") {
+    const script =
+      (first === "run" || first === "run-script") && words.length > 1 ? words.at(-1) : first;
+    return script === undefined ? tool : `${tool} ${script}`;
+  }
+  if (tool === "php") {
+    if (first === "artisan" || pipe_(first, Str.endsWith("/artisan"))) {
+      return words[1] === undefined ? `${tool} artisan` : `${tool} artisan ${words[1]}`;
+    }
+    return `${tool} ${cleanPath(first)}`;
+  }
+  if (tool === "uv") {
+    if (first === "run" && words.length > 1) {
+      const cmd = cleanPath(words[1]!);
+      return words[2] === undefined ? `${tool} ${cmd}` : `${tool} ${cmd} ${cleanPath(words[2])}`;
+    }
+    return `${tool} ${first}`;
+  }
+  return tool;
 }

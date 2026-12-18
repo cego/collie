@@ -352,19 +352,23 @@ const verdict =
   and every issue with it is reported at once. Leave `output` out and the agent answers in
   plain text, which is what you are handed; a schema is how you opt into a structured,
   validated answer.
-- **An agent hands its Output in one of two ways.** It writes the file, or, under the
-  setting `output_submit: tool` (default `file`), it may submit it with the `collie_submit`
-  Collie tool instead. Both go through one decoder: a submit is decoded exactly as the file
-  is, and is answered at once with every issue, writing nothing, or with "accepted", which
-  writes the file the step is collecting. So collection, the reminders, the repairs and the
-  park below are the same either way, and a second submit of the same Output is collected
-  once. Under `tool` the prompt names the tool instead of the file's path and keeps the
-  whole contract, every field's description included; the reminders and repairs still name
-  the file, which stays valid. The tool is offered when an agent is launched, so an agent a
-  later step reuses is told the way it was launched with, whatever the setting is by then.
-  Pi has no Collie MCP server, so its agents reach the tool
-  through `collie tools call collie_submit`. An Output that decodes is never proof of the
-  work: the gate still reads the Run's journal ([proving it](#proving-it-rather-than-saying-so)).
+- **An agent hands its Output in one of two ways.** Under the default `output_submit: tool`,
+  an MCP-capable harness submits its Output with the `collie_submit` Collie tool; harnesses
+  without MCP tool support (or runs configured with `output_submit: file`) fall back to
+  writing the Output file directly. Both go through one decoder: a submit is decoded exactly
+  as the file is, and is answered at once with every issue, writing nothing, or with
+  "accepted", which writes the file the step is collecting. So collection, the reminders,
+  the repairs and the park below are the same either way, and a second submit of the same
+  Output is collected once. Under `tool` the prompt names the tool instead of the file's path
+  and keeps the whole contract, every field's description included; reminders, carry-ons,
+  and repairs match the active submission mode (`collie_submit` under `tool`, the file path
+  under `file`) and include a compact summary of the required Output fields (or plain-text
+  instructions for non-JSON steps). The tool is offered when an agent is launched, so an
+  agent a later step reuses is told the way it was launched with, whatever the setting is by
+  then. Pi reaches the tool through its Collie extension (or `collie tools call collie_submit`),
+  so all built-in harnesses default to `tool`; an unknown harness falls back to `file`. An Output
+  that decodes is never proof of the work: the gate still reads the Run's journal
+  ([proving it](#proving-it-rather-than-saying-so)).
 - **One unusable Output buys one repair**, sent back to the agent that wrote it, with the
   schema's own issues. A rewrite the schema still refuses is judged once the agent's turn
   has ended, so a file caught half rewritten is not the answer; one still unusable then parks
@@ -401,25 +405,33 @@ const verdict =
   Run parks. A stop still ends the wait.
 - **A turn that ends without the Output gets a reminder at once.** Where core reports the
   agent `working` and then `idle` or `done` while its Output is still absent, Collie sends it
-  a reminder naming the Output file and saying that a chat message is not the Output. Each
-  agent launch gets at most two. If the turn after the second also ends without the Output,
-  the Run parks as `output-absent`, saying when both reminders went, and Collie keeps
-  collecting. An agent core reports `blocked` is not reminded, and neither is one whose Run
-  has an open Decision, a Hold or a Stop; once those clear, an agent still idle without its
-  Output is. The Output is never taken from the agent's chat. The idle budget stays the
-  backstop for an agent whose turn's end core cannot report.
-- **A turn its harness ends on an error it will not retry is told once to carry on.** When
+  a reminder matching its active submission mode (`collie_submit` or Output file path),
+  summarizing the required Output fields, and saying that a chat message is not the Output.
+  Transient reminder delivery failures are retried with bounded attempts and backoff before
+  parking `output-absent`. Each agent launch gets at most two reminders. If the turn after
+  the second also ends without the Output, the Run parks as `output-absent`, saying when both
+  reminders went, and Collie keeps collecting. An agent core reports `blocked` is not
+  reminded, and neither is one whose Run has an open Decision, a Hold or a Stop; once those
+  clear, an agent still idle without its Output is. The Output is never taken from the
+  agent's chat. The idle budget stays the backstop for an agent whose turn's end core cannot
+  report.
+- **A turn its harness ends on an error it will not retry is told to carry on.** When
   the harness reports that it stopped the turn (a content-filter refusal, an expired login, an
-  API error it gives up on), Collie sends the agent one carry-on naming that error, and keeps
-  collecting. Only a stop logged once core was handed the carry-on attempt it took, even before core answers, parks the Run as `output-absent`, quoting the
-  harness; a carry-on that cannot be delivered parks it at once. A turn that ended on such a
-  stop gets no Output reminder once the stop is logged, including while its carry-on waits to
-  be sent. Collie waits for the harness to log the turn's end before it reminds; a stop
-  logged after that, or more than three polls after core shows the turn idle when the harness
-  logs no end, can come after one reminder, and still gets its carry-on. The park clears
-  by itself when the agent starts a new turn, which core shows as `working` on a turn past
-  the one that stopped, and a further stop parks it again. A restart sends no second carry-on for the
-  same collection, however the harness's log has changed since.
+  API error it gives up on), Collie sends the agent a carry-on naming that error and its
+  active submission mode, and keeps collecting. For transient provider 5xx/overload stops,
+  Collie applies bounded backoff retries before rotating to a configured fallback model (if
+  available) and only parks as `output-absent` once retries and fallbacks are exhausted;
+  non-transient stops (including 403/auth classification) park as before on a second stop or
+  undeliverable carry-on. Only a stop logged once core was handed the carry-on attempt it
+  took, even before core answers, counts as the next stop; a carry-on that cannot be
+  delivered parks at once. A turn that ended on such a stop gets no Output reminder once the
+  stop is logged, including while its carry-on waits to be sent. Collie waits for the harness
+  to log the turn's end before it reminds; a stop logged after that, or more than three polls
+  after core shows the turn idle when the harness logs no end, can come after one reminder,
+  and still gets its carry-on. The park clears by itself when the agent starts a new turn,
+  which core shows as `working` on a turn past the one that stopped, and a further stop parks
+  it again. A restart sends no second carry-on for the same collection, however the harness's
+  log has changed since.
 - **`cwd` is where the host placed the Run** unless you name another checkout.
 - **`role`** defaults to the operation's name. The role is injected as a persona, and where
   `personas/<role>.md` exists in the project, on this machine or in the installation, that
@@ -1712,10 +1724,13 @@ rally converges, stands on a dispute and runs out of rounds where these decide.
 - **`splitDisputed(findings, disputed)`** — what is still the implementer's. A finding the
   implementer already rejected with a reason stops driving the loop; a reviewer who answers
   that reason with a `rebuttal` puts it back.
-- **`settleRound({ live, disputed, at, seen })`** — where this round goes: `fix` with the
-  blocking set that drives it, `clean` when nothing blocking is left, or `halt` when a
-  dispute stands unanswered or the same blocking findings came back unchanged. `seen` is
-  the previous round's `keys`; without it nothing can notice a rally going round.
+- **`settleRound({ live, disputed, at, seen, history })`** — where this round goes: `fix`
+  with the blocking set (and its sorted `files`) that drives it, `clean` when nothing
+  blocking is left (including late rounds with only minor findings), or `halt` when a dispute
+  stands unanswered, the same blocking findings came back unchanged, or full-round `history`
+  shows `A → B → A` oscillation or non-shrinking same-file finding sets across rounds
+  (three rounds touching the same files without the blocking count shrinking). `seen` is the previous round's entry and `history` carries all prior rounds;
+  without them nothing can notice a rally going round or oscillating.
 - **`settleFinalFix(live, fix, evidence)`** — the last round has no review after it, so the
   fix's own account is what is left. Every blocking finding needs a disposition, and every
   check it names needs a passing verification on the tree as it stands, or is left to the
@@ -1735,10 +1750,14 @@ through `followUp`: that round's head, the commits and files changed since it as
 `host.reviewChanges` lists them for the checkout, leaving out what the default branch merged
 in between rounds brought, with the git command that shows them rather than the diff itself
 (or that the head has not moved), and the findings still open after the
-fix beside those disputed. The reviewer checks each of those findings against the change and
-reads the changed files in full, going further only where the change reaches into code it did
-not touch or the round's criteria require it. Round 1 still reads the whole change against
-its base. The
+fix beside those disputed. From round 2 on, fresh Slice reviewers also receive a compact
+prior-round ledger (`priorLedger`) listing previously settled (`fixed`, `dropped`, or
+no-longer-raised) and unresolved disputed findings from earlier rounds of that Slice (while
+human-overruled disputes continue to pass under `disputed`) so they do not re-litigate closed
+points. The reviewer checks each of those findings
+against the change and reads the changed files in full, going further only where the change
+reaches into code it did not touch or the round's criteria require it. Round 1 still reads
+the whole change against its base. The
 review workflow's "Fix findings" on a local target is told the same; on a merge request its
 rounds are given the forge's interdiff, as before.
 

@@ -11,11 +11,12 @@ import { Clock, Effect, FileSystem, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { Rig } from "./support/recorder";
+import { stringifyJson } from "../src/json";
 import { exec } from "./support/command";
 import { runEffect as runShared } from "./support/effect";
 import { issued, overHost } from "./support/records";
-import type { Agents } from "../src/agents";
 import { agentsLayer } from "../src/agents";
+import type { Agents } from "../src/agents";
 import type { Host } from "../src/sdk";
 import { Children } from "../src/sdk";
 import { foundationLayer, loadEntry, runDir } from "../src/engine";
@@ -45,6 +46,7 @@ import {
 import type { JudgementDeps } from "../src/drift";
 import { read as readProposals } from "../src/proposals";
 import { recordsAt } from "../src/records";
+import type { Records } from "../src/records";
 import { herdOf } from "../src/steering";
 import { Herdr } from "../src/herdr";
 import { readVerifications } from "../src/verify";
@@ -90,7 +92,7 @@ const session = <A, E>(
     | Host
     | Oversight
     | Store
-    | RunRecords
+    | Records
     | FileSystem.FileSystem
     | Path.Path
     | ChildProcessSpawner.ChildProcessSpawner
@@ -555,7 +557,7 @@ test("a judgement that fails after one that answered leaves only its own failure
     }),
   ));
 
-test("a boundary with no change is skipped, and one after an edit leaves the Run aligned", () =>
+test("an empty pre-work boundary writes no skip record, and one after an edit leaves the Run aligned", () =>
   runEffect(
     Effect.gen(function* () {
       yield* repository();
@@ -565,7 +567,8 @@ test("a boundary with no change is skipped, and one after an edit leaves the Run
       yield* session(boundaryThenCard, herd);
       const before = (yield* cardsOf("r1")).at(-1)!;
       expect(before.aligned).toBe("unverified");
-      expect(before.missing).toEqual(["a judgement was skipped: no change to judge"]);
+      expect(before.missing).toEqual([]);
+      expect(yield* readDrift(runDir(dir, "r1"))).toEqual([]);
 
       yield* edited();
       yield* session(boundaryThenCard, herd);
@@ -662,7 +665,7 @@ test("a Run that finishes with a semantic constraint asks for its one judgement"
     }),
   ));
 
-test("a branch past the cap is judged once, at the finish, and each boundary says so", () =>
+test("a branch past the cap judges a prioritized slice at boundaries instead of deferring solely to finish", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -682,17 +685,59 @@ test("a branch past the cap is judged once, at the finish, and each boundary say
       yield* session(
         Effect.gen(function* () {
           const oversight = yield* Oversight;
-          for (const where of ["build-1", "build-2", "build-3"]) {
-            yield* oversight.drift("r1", where, "boundary");
-          }
+          yield* oversight.drift("r1", "build-1", "boundary");
           yield* oversight.drift("r1", "finish", "finish");
         }),
         { socketPath: `${rig.root}/herd.sock`, pluginRoot: rig.root },
       );
       const asked = yield* fs.readFileString(calls).pipe(Effect.orElseSucceed(() => ""));
-      expect(Arr.filter(Str.split(asked, "\n"), (line) => line === "asked")).toHaveLength(1);
-      const log = yield* fs.readFileString(`${runDir(dir, "r1")}/log.txt`);
-      expect(log).toContain("not judged at build-2: evidence past the cap; judged at the finish");
+      expect(Arr.filter(Str.split(asked, "\n"), (line) => line === "asked")).toHaveLength(2);
+    }),
+  ));
+
+test("a passing semantic judgement over newer work auto-resolves prior open semantic warnings so the card closes aligned", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* repository();
+      yield* edited();
+      yield* intended("r1", [SMALL]);
+      const herd = { socketPath: `${rig.root}/herd.sock`, pluginRoot: rig.root };
+      const warning = stringifyJson({
+        result: {
+          reports: [
+            {
+              id: "w1",
+              at: "t1",
+              run: "r1",
+              intent_version: 1,
+              constraint: SMALL.id,
+              kind: "semantic",
+              severity: "warn",
+              evidence: [{ kind: "diff", path: "src/work.ts" }],
+              evidence_truncated: false,
+              resolution: "open",
+            },
+          ],
+        },
+      });
+      yield* evaluatorAnswering(`cat > /dev/null\nprintf '%s\\n' '${warning}'`);
+      yield* session(boundaryThenCard, herd);
+      const firstCard = (yield* cardsOf("r1")).at(-1)!;
+      expect(firstCard.aligned).toBe("unverified");
+      expect(
+        Arr.map(currentReports(yield* readDrift(runDir(dir, "r1"))), (r) => r.resolution),
+      ).toEqual(["open"]);
+
+      yield* fs.writeFileString(`${dir}/src/work.ts`, "export const work = 2;\n");
+      yield* evaluatorAnswering(`cat > /dev/null\necho '{"result":{"reports":[]}}'`);
+      yield* session(boundaryThenCard, herd);
+
+      const reports = currentReports(yield* readDrift(runDir(dir, "r1")));
+      expect(Arr.map(reports, (r) => r.resolution)).toEqual(["verified"]);
+      const finalCard = (yield* cardsOf("r1")).at(-1)!;
+      expect(finalCard.aligned).toBe("true");
+      expect(finalCard.missing).toEqual([]);
     }),
   ));
 
@@ -825,8 +870,12 @@ test("a held Run is not corrected, and one whose bound is spent is given up on a
       expect(held).toEqual({ sent: [], escalated: [] });
 
       yield* intended("r2", [SRC_ONLY], { auto_correct: true });
+      const unattributable: Correcting = {
+        agent: { agent: "r2-build", harness: "codex", terminalId: "term-2" },
+        send: (correction) => Effect.sync(() => sent.push(correction.text)).pipe(Effect.as(true)),
+      };
       expect(
-        yield* checkDrift(watchedAt("r2"), "build collected", "none", null, recipient(sent)),
+        yield* checkDrift(watchedAt("r2"), "build collected", "none", null, unattributable),
       ).toEqual({ sent: [], escalated: [] });
 
       yield* intended("r3", [SRC_ONLY], {
@@ -1692,9 +1741,11 @@ test("with no merge under way, drift's evidence is what was committed and what i
       expect(Arr.map(evidence.blocks, (block) => block.path)).toEqual([
         "src/kept.ts",
         "src/kept.ts",
+        "notes.txt",
       ]);
       expect(evidence.blocks[0]?.diff).toContain("+one");
       expect(evidence.blocks[1]?.diff).toContain("+two");
+      expect(evidence.blocks[2]?.diff).toContain("+new");
       expect((yield* ruleFacts(watchedAt("r1"))).changedFiles).toEqual([
         "src/kept.ts",
         "notes.txt",

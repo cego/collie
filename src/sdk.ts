@@ -212,6 +212,7 @@ export {
 export {
   afterMergeAnswers,
   answerFor,
+  blockingFiles,
   blockingKeys,
   conflictingDispositions,
   findingKey,
@@ -238,6 +239,7 @@ export {
   type Halt,
   type Rally,
   type ReviewOutput,
+  type SeenRound,
   type Split,
   type Synthesis,
 } from "./output";
@@ -289,6 +291,16 @@ export {
 
 /** A Check's proof on this tree, and which of a Run's Checks it runs itself. */
 export { checkProof, owedLocally, type CheckProof, type Unmatched } from "./check-proof";
+
+/** Host-side red-before-green proof check for parseable test runners. */
+export {
+  claimsNewTestsIn,
+  disclaimsNewTestsIn,
+  isBunTestFile,
+  redBeforeGreenGap,
+  type BuilderClaims,
+  type RedBeforeGreenInput,
+} from "./own-tests";
 
 /** Text with every credential-shaped value replaced, before it is published. */
 export { redact } from "./redact";

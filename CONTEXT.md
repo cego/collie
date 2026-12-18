@@ -1143,7 +1143,7 @@ not one: a **Stage Run** asks for no Go, because its rollback takes it back.
 What each is for, what it needs, and how they chain: `docs/workflows.md`.
 
 - `plan` — interviews the human, then writes `SPEC.md` and one ticket per slice into its Run's plan directory (ADR-0002).
-- `implement` — builds from a work source, reviews what it built with the same pass `review` runs, loops on the findings, and opens or updates the merge request last, only where the evidence is there. Then it asks what next, unless started with `then=finish` or `then=release`: `Release` takes its merge request the rest of the way as a child **Release Run**, and `Stage` puts it on stage as a child **Stage Run**, after which it asks again. No architecture or simplification pass: those are work the change asks for, not work every Run does.
+- `implement` — builds from a work source, reviews what it built with the same pass `review` runs, loops on the findings, and opens or updates the merge request last, only where the evidence is there. By default (`then` empty or `finish`), it finishes directly at the open merge request so finished-Run Offers (**Release**, **Merge**, **Stage**, and **Keep going on this**) and the board's **Ready to ship** section carry the next human action; with `then=release` (or an `automatic` Project release policy) it chains into a **Release Run** (`ship: merge` on a shared branch) while keeping every human **Go** merge and deploy gate intact. No architecture or simplification pass: those are work the change asks for, not work every Run does.
 - `release` — answers a merge request's External review comments until it is approved, then, on a Go, merges and tags it. An application is staged either from its merge request, for testing before the merge, or from its tag after it, and goes to production on a second Go.
 - `stage` — puts an open merge request's head on stage for testing, unmerged, with no approval or Go, under the Helle claims, until the human is done with it.
 - `review` — standalone; you pick the target; one complete review, and a synthesis that reconciles the reviewers where more than one axis is asked for.
@@ -1190,7 +1190,7 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Eligible approver** — One the forge allows to approve a merge request under its rules for the target branch: a code owner, or an approval rule's eligible approver. Read from the forge, never inferred, and unknown where the forge does not say, in which case the Task says the forge does not say who may approve. Whether the human is one is a read of its own: a Task waiting on an approval is in **Needs you** only where the forge says the human may give it, and stays where it is when the forge says no or does not say, whether or not the others are known.
 
-**Revert the merge** — A merge request on the target branch that reverts a merged merge request's merge commit, opened by a `revert-merge` Run in the same Task: the **Undo** of a **Project Manager**'s merge. It never pushes to the branch, merges or force-pushes; a rebase merge of several commits has no single commit to revert and is refused.
+**Revert the merge** — A merge request on the target branch that reverts a merged merge request's merge commit, opened by a `revert-merge` Run in the same Task: the **Undo** of a **Project Manager**'s merge. It never pushes to the branch, merges or force-pushes; a rebase merge of several commits has no single commit to revert and is refused. By default (`then` empty or `finish`) it finishes directly at the open revert merge request with finished-Run Offers, and `then=release` chains into a **Release Run** (`ship: merge` on a shared branch) with human **Go** gates unchanged.
 
 **Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request). Anyone may **tick** a criterion to record that they checked it by hand: a Task record naming who and when, which holds while the criterion reads the same. Only a human's tick counts as checked; an agent's reads as that agent saying it is met. A tick is not proof: Release warns about criteria no human ticked and never refuses for them (that ADR's D5).
 
@@ -1271,13 +1271,14 @@ everything explicitly (see **Input**). The one thing it says about the Run's que
 its **Reach**, chosen on the start row; the rest are asked when the Run reaches them, with
 the work they decide about in front of the human. It is asked on the board, for a start made there; a question a Run answers is a file in its Run directory instead.
 
-**Reach** — How far a Run goes before it asks what next: the Input a Workflow hints with
-`reach`, each value titled for the human (`plan`'s and `implement`'s `then`). The board's
+**Reach** — How far a Run goes before it stops or asks what next: the Input a Workflow hints with
+`reach`, each value titled for the human (`plan`'s, `implement`'s, and `revert-merge`'s `then`). The board's
 start row offers each, and a start from the board or a chat remembers the one chosen as the
 default for that Workflow in that project — `projects-root` for a start rooted at the
 Projects root, else its remote, else its directory — as the shared
 setting `launch_reach.<workflow>.<project>`, which Settings does not show. The next launch
-offers it first; with none saved the first is empty, which asks as before. A typed
+offers it first; with none saved the first is empty (`plan` asks at the plan; `implement` and
+`revert-merge` finish directly at the open merge request). A typed
 `collie run start` gives it with `--input` and neither reads nor saves it.
 
 **Flow** — A Task drawn as the work it took. Each of its Runs is shown on its Machine, as the

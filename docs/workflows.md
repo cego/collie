@@ -133,12 +133,12 @@ Both are empty for every single-repository run, which builds the whole plan, and
 parent of a fan-out, which sets them on each Change's run; `stacked` names the Change of the
 same repository a run is cut from. See [Plans that span repositories](#plans-that-span-repositories).
 
-`then` says what follows the merge request: `finish` ends there, `release` releases it, and
-empty, the default, asks (see **Ends:**). It is implement's [Reach](../CONTEXT.md): the
-board's start row offers **Ask at the merge request**, **End at the merge request** and
-**Release it**, the one the last launch of `implement` in that project chose first. A start
-nobody attends passes `finish`: plan's `then=implement`, and so a Self-improve Run's
-Improvements, and each Change run of a fan-out.
+`then` says what follows the merge request: empty (the default) or `finish` ends directly
+at the merge request without asking, and `release` chains directly into a Release Run (see
+**Ends:**). It is implement's [Reach](../CONTEXT.md): the board's start row offers **End at
+the merge request** and **Release it**, the one the last launch of `implement` in that
+project chose first. A start nobody attends passes `finish`: plan's `then=implement`, and so
+a Self-improve Run's Improvements, and each Change run of a fan-out.
 
 **Branch:** named after the work, not the path to it — an explicit `--input branch=`, else
 the reviewed branch, else the source branch of an open merge request the work names, else
@@ -209,61 +209,43 @@ before it changes anything, from its `package.json` scripts, a Makefile or its C
 each with `collie run intent verification`. Nobody approves them, and the merge request
 lists each with its command ([ADR-0055](adr/0055-a-run-never-asks-to-run-its-checks.md)).
 
-**Ends:** with the merge request, then a question where `then` is empty. Once the merge
-request is open and its checks left to CI are settled, the Run asks **What next?**, named
-`next`, naming the merge request, with three answers:
+**Ends:** directly at the open merge request by default (`then` empty or `finish`). Once the
+merge request is open and its checks left to CI are settled, the Run finishes with the merge
+request URL without asking **What next?**, on both standard branches and
+[shared branches](using.md#a-projects-shared-branches).
 
-- **Release** starts a [`release`](#release) Run of the merge request as this Run's child,
-  in this Run's own checkout and held to its Checks, and waits for it. The Run ends with
-  `<merge request URL>; <the release's result>`, and a release that fails fails this Run
-  with its reason. While the release waits on the review and the go, which can take days,
-  this Run and its implementer stay live and idle.
-- **Stage** starts a [`stage`](#stage) Run of the merge request as this Run's child, in
-  this Run's checkout, and waits for it. Its result or failure reason is recorded, then
-  **What next?** is asked again as `next-2`, `next-3`, and so on, with the same three
-  answers. Each Stage child is named `stage-<n>`. A failed Stage child leaves the implement
-  Run asking what next, and that question names it and its reason, as in `<merge request>
-  is open. stage-1 failed: <reason>. What next?`; **Release** and **Finish** still end it as
-  above and below. Where that Stage's checkout was refused, the Run asks whether another
-  would still be refused, by the same resolution and cutting nothing, both before it asks
-  and when **Stage** is picked. While it would, **Stage** is left out, and the question
-  says why: `Stage is not offered: <the refusal>.` **Check Stage again** takes its place
-  and asks what next again, with **Stage** back once the refusal is gone. A Stage that
-  failed for any other reason is offered again.
-- **Finish** ends the Run with the merge request URL.
+A succeeded Run with an open merge request exposes its finished-Run Offers — **Release**,
+**Merge**, **Stage**, and **Keep going on this** (on a shared-branch target, **Merge** and
+**Keep going on this**, since Release and Stage happen on the shared branch's final merge
+request) — on its card, through `collie run action`, and in chat, and surfaces its open
+green merge request in **Ready to ship** on the Control Plane. Once its merge request has
+merged, or anybody recorded what became of the work, none of the shipping Offers is shown.
+**Release** and **Merge** both start a [`release`](#release) Run, with `ship` `release` or
+`merge`, and each says before it starts what it will do: Release merges, tags and deploys on
+the human's go, and Merge only merges. A ready card's primary is **Release** (or **Merge**
+on a shared branch).
 
-Where the merge request targets one of a Project's
-[shared branches](using.md#a-projects-shared-branches), with `then` empty or `release`,
-the Run asks instead `<merge request> merges into <branch>: Release and Stage happen on
-<branch>'s final merge request. What next?` with **Merge**, which starts a `release` child
-with `ship: merge`, and **Finish**.
-
-`then=finish` ends at the merge request and `then=release` starts the release, without
-asking. A merge request set to merge itself once green is not asked about: the Run ends at
-it. `then` has no `stage` value: an unattended Run never starts a Stage child.
-A succeeded Run with a merge request also offers **Release**, **Merge** and **Stage** on its
-card, through `collie run action` and in chat, so it can be released, merged or staged
-later; once its merge request has merged, or anybody recorded what became of the work, none
-is offered. **Release** and **Merge** both start a [`release`](#release) Run, with `ship`
-`release` or `merge`, and each says before it starts what it will do: Release merges, tags
-and deploys on the human's go, and Merge only merges. A ready card's primary is
-**Release**.
+`then=release` chains directly into a [`release`](#release) child Run without asking
+(`ship: merge` on a shared-branch target, default `release` otherwise), ending with
+`<merge request URL>; <the release's result>` (and failing with the release's reason if it
+fails). In an `automatic` Project, `implement` likewise ends at its merge request so the
+host's automatic release machinery starts the Release Run. Neither `then=release` nor
+finished-Run Offers remove any irreversible human **Go** gate for merging or deploying to
+production. `then` has no `stage` value: an unattended Run never starts a Stage child.
 
 A Run started before this release on the implement path it removed and already at **What
-next** asks it again, and one started with `then` `release` whose Release child had started
-waits on that child; one that had not started building is built in Slices. Any other fails
-when it replays, saying so; **Keep going on this** builds on what it left.
+next** finishes with its merge request without rebuilding, and one started with `then`
+`release` whose Release child had started waits on that child; one that had not started
+building is built in Slices. Any other fails when it replays, saying so; **Keep going on
+this** builds on what it left.
 
 The gate, CI fix rounds and Flakes that [`tune-up`](#tune-up) delivers through are
 described under [Delivery](#delivery).
 
-**Its [Flow](../CONTEXT.md)** forecasts **Build**, a run per Slice, then **Checks**, **Merge
-request** and **What next**. A source that is planned first draws **Plan** before Build. With `then`
-set to `finish` or `release`, and once its merge request reads that it merges itself,
-**What next** is never asked, so the Run forecasts without it. A plan that spans
-repositories forecasts again once it is read, to **Change runs** alone, a run per Change.
-**What next** has a run per question, and each Stage Run and the release Run it starts is a
-row of its own.
+**Its [Flow](../CONTEXT.md)** forecasts **Build**, a run per Slice, then **Checks** and
+**Merge request**. A source that is planned first draws **Plan** before Build. A plan that
+spans repositories forecasts again once it is read, to **Change runs** alone, a run per
+Change. A Release Run started by `then=release` is a row of its own.
 
 Its implementer, once Exhausted or past its `upTo`, is followed by codex `gpt-6.2-sol`
 before your own `fallbacks`.
@@ -280,7 +262,7 @@ The gate and the merge request step [`tune-up`](#tune-up) delivers through, from
 A Run whose gate passed with nothing to land completes without a merge request: its branch
 has no commits over where it leaves the default branch, the same base the gate's baseline
 runs at, and nothing uncommitted, as when a ticket is proved met by work already merged. The
-merge request step does not run and **What next?** is not asked. The Run ends with, and its
+merge request step does not run. The Run ends with, and its
 log records, `nothing to land: no commits over <base>, where this branch leaves <default
 branch>, and nothing uncommitted`, and its card offers no follow-up. A branch with commits
 that cannot be pushed parks for repair, as below.
@@ -709,8 +691,8 @@ target, approval, review and mergeability proof hold. Switching back to `manual`
 the human Go, including for a Release Run already waiting. Stage, deploy and explicit
 human exceptions (including a missing Helle claim) always wait for the human. Each
 automatic start and Go is logged in the Project's Manager log with host attribution, `why`
-and `evidence`. In an `automatic` Project, `implement` ends at its merge request without
-asking "What next?" unless `then` was given.
+and `evidence`. In both `manual` and `automatic` Projects, `implement` ends directly at its
+merge request unless `then=release` was given.
 
 **Inputs:** `mr`, the merge request or pull request, picked from the same target menu
 `review` offers ([Reviewing someone else's merge request](using.md#reviewing-someone-elses-merge-request)),
@@ -721,8 +703,8 @@ stop.
 [shared branches](using.md#a-projects-shared-branches), by the forge or by the `onto` of a
 Run that carries it, is not released alone. A start, from Desktop, the CLI or an agent, fails
 before it claims, stages or writes anything, saying
-`Release and Stage happen on <branch>'s final merge request`, and Implement offers neither
-**Release** nor **Stage** on it, as a follow-up or at **What next?**. One such merge request in a set fails the whole set. `ship: merge` is not
+`Release and Stage happen on <branch>'s final merge request`, and neither **Release** nor
+**Stage** is offered on it as a follow-up. One such merge request in a set fails the whole set. `ship: merge` is not
 refused, so **Merge** stays offered.
 
 **A set:** `mr` takes several references, separated by spaces or commas: URLs, `mr:`
@@ -905,9 +887,8 @@ Once ready, it asks **`go-<n>`**, naming the head, target branch and who approve
 the assessment named a stage deploy of its merge request pipelines, **Merge, tag and stage**
 where it named one of its tag pipelines, and **Finish**, and says what each does. Anyone
 may answer, from any door, and the answer is recorded with who gave it. A Release Run a
-human's own **Release** started — their answer to implement's **What next?**, or their
-taking a Run's **Release** offer, from the board, Desktop, a terminal or chat in their own
-words — asks no `go-<n>` while the head and target match the Run's first reading and nobody
+human's own **Release** started — their taking a Run's **Release** offer, from the board,
+Desktop, a terminal or chat in their own words — asks no `go-<n>` while the head and target match the Run's first reading and nobody
 who had approved it then has withdrawn: that **Release** is the go, its first option is
 taken, and its log says `go <n>: the human's Release at <head> is the go, so nobody was
 asked`. A retarget, a moved head or a withdrawn approval asks as above, and every wait before it stays
@@ -1077,8 +1058,8 @@ A Stage Run on a merge request joins that merge request's Task; one on a set joi
 of its first.
 
 **On a shared branch:** a merge request that targets one of a Project's shared branches is
-refused as `release` refuses it, before any claim or staging, and Implement does not offer
-**Stage** on it, as a follow-up or at **What next?**: the shared branch is staged from its final merge request.
+refused as `release` refuses it, before any claim or staging, and **Stage** is not offered
+on it as a follow-up: the shared branch is staged from its final merge request.
 
 **A set:** a set named as `release` takes one starts a Stage Run per merge request, as
 children of this one, all at once and with no Go: each claims its own Helle projects, so two
@@ -1171,9 +1152,10 @@ again is decided this way after a refused reviewed checkout, so Release's
 **Release again** is too.
 
 **Its [Flow](../CONTEXT.md)** forecasts **Checkout**, **Assess**, **Helle claim**, **Stage**,
-**Test on stage** and **Roll stage back**. A Stage that `implement`'s **What next?** started
-works in that Run's checkout while implement is blocked on it alone, and the checkout is clean, at the merge request's
-head as the remote has it now and has no working agent. Otherwise it gets one of its own, and its log says which and why.
+**Test on stage** and **Roll stage back**. A Stage started from a finished Run's **Stage**
+Offer gets a checkout of its own (or reuses a clean parent checkout when started as a child
+while its parent is blocked on it alone and has no working agent), and its log says which
+and why.
 Release never takes implement's checkout: it commits and pushes to the merge request's branch, which that checkout is not on. A checkout Collie cannot give fails the Run on
 **Checkout**, with why. Stage and Test on stage have a run per staging, a moved head
 adding one to Stage alone. Leave it on stage ends with Roll stage back not run.
@@ -1228,10 +1210,12 @@ the branch, so a Task with no merge request yet counts there too.
 in the Task the merge request belongs to. It never pushes to or rewrites the target branch,
 never force-pushes and never merges.
 
-**Inputs:** `mr`, the merged merge request to revert. It refuses at its start, before any
-branch is made, when the forge does not read the merge request merged, or when it was merged
-without a single commit to revert — a rebase merge of several commits. Its branch is cut from
-the merge request's target branch as the forge reads it.
+**Inputs:** `mr`, the merged merge request to revert; and `then`, optional (`""` or
+`finish` to end directly at the revert merge request, the default; `release` to chain
+directly into a Release Run, with `ship: merge` on a shared-branch target). It refuses at
+its start, before any branch is made, when the forge does not read the merge request merged,
+or when it was merged without a single commit to revert — a rebase merge of several commits.
+Its branch is cut from the merge request's target branch as the forge reads it.
 
 **What happens:** Collie reverts the forge's merge sha on that branch: `-m 1` for a merge
 commit and plain for a squash commit. A conflict goes to its builder, who resolves it and
@@ -1240,9 +1224,12 @@ nothing pushed. Collie then pushes the revert branch without force and opens **R
 <title>** onto the target branch, naming the merge request and the reverted sha in its body.
 It never pushes to the target branch and never force-pushes.
 
-**Afterwards:** a succeeded Run has its revert merge request and offers **Merge**, **Follow
-up** and **Finish** as `implement` does; on a shared branch's merge request it asks **Merge**
-or **Finish**, and Release and Stage are refused for a shared-branch target.
+**Afterwards:** by default (`then` empty or `finish`), a succeeded Run finishes directly at
+its open revert merge request without asking **What next?**, and exposes finished-Run Offers
+(**Release**, **Merge**, **Stage**, and **Keep going on this**; on a shared-branch target,
+**Merge** and **Keep going on this**, with Release and Stage refused). With `then=release`,
+it chains directly into a Release Run (`ship: merge` on a shared branch) with all human
+**Go** merge and deploy gates unchanged.
 
 **Reverted:** once that merge request merges, the Task's `target.reverted` names it, so the
 Task reads as reverted on the branch.
@@ -1406,10 +1393,12 @@ Every other shipped step clears nothing.
   request.
 - `stage` chains into nothing; a failed one offers **Stage again** of the same merge request.
 - `self-improve` → `plan` with `then=implement`, once per Improvement, each its own card.
-- `implement` → `release`, on its merge request, from **Release** at its end, `then=release`,
-  or the **Release** offer on a succeeded Run's card.
-- `implement` → `stage`, on its merge request, from **Stage** at its end or the **Stage**
-  offer on a succeeded Run's card. A Stage child returns to **What next?** however it ended.
+- `implement` → `release`, on its merge request, from `then=release`, an `automatic` Project
+  release policy, or the **Release** / **Merge** offer on a succeeded Run's card.
+- `implement` → `stage`, on its merge request, from the **Stage** offer on a succeeded Run's
+  card.
+- `revert-merge` → `release`, on its revert merge request, from `then=release` or the
+  **Release** / **Merge** offer on a succeeded Run's card.
 
 A chained run is a child of the one that started it, its input decoded against the child's
 own schema before it is admitted. It has a card of its own, the parent waits for it, and

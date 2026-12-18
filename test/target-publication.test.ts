@@ -59,11 +59,12 @@ const prompt = (dir: string, run: string, step: string) =>
     );
   });
 
-const report = (prompt: string, output: Schema.Json) =>
+const report = (dir: string, run: string, step: string, output: Schema.Json) =>
   Effect.gen(function* () {
-    const path = /^OUTPUT_PATH: (.+)$/m.exec(prompt)?.[1];
-    expect(path).toBeDefined();
-    yield* (yield* FileSystem.FileSystem).writeFileString(path!, json(output));
+    yield* (yield* FileSystem.FileSystem).writeFileString(
+      `${dir}/agents/${run}/${step}.json`,
+      json(output),
+    );
   });
 
 const publishFrom = (prompt: string) => {
@@ -179,7 +180,8 @@ test.each([
                   yield* registry.mergeRequest(parent.runId, PREVIOUS_MR);
                 }
                 yield* planAt(`${runDir(dir, parent.runId)}/plan`);
-                yield* report(yield* prompt(dir, parent.runId, "spec"), {
+                yield* prompt(dir, parent.runId, "spec");
+                yield* report(dir, parent.runId, "spec", {
                   verdict: "clean",
                   findings: [],
                   spec: "plan/SPEC.md",
@@ -241,7 +243,8 @@ test.each([
                 })).runId;
               }
 
-              const build = yield* prompt(dir, runId, recovering ? "recovery" : "01-first.md");
+              const buildStep = recovering ? "recovery" : "01-first.md";
+              yield* prompt(dir, runId, buildStep);
               const view = (yield* registry.view(runId))!;
               expect(yield* git(view.cwd, "rev-parse", "HEAD")).toBe(base);
               if (sharedChecks) {
@@ -261,7 +264,7 @@ test.each([
                 title: "",
                 request: "push-build",
               });
-              yield* report(build, {
+              yield* report(dir, runId, buildStep, {
                 changed: "Built the picker",
                 fixed_on_the_way: [],
                 assumed: [],
@@ -298,26 +301,14 @@ test.each([
                     : one,
                 ),
               });
-              yield* report(delivery, {
+              yield* report(dir, runId, "mr", {
                 verdict: "clean",
                 findings: [],
                 mr_url: opened.url,
                 pushed: true,
               });
-              if (mode === "plan offer") {
-                yield* until(
-                  () => registry.view(runId),
-                  (after) => Arr.some(after?.waiting ?? [], (question) => question.name === "next"),
-                  120,
-                );
-                yield* door.answer({
-                  runId,
-                  decision: "next",
-                  value: "Finish",
-                  request: "finish-build",
-                });
-              }
               expect(yield* registry.result(runId)).toBe(opened.url);
+              expect((yield* registry.view(runId))?.waiting ?? []).toEqual([]);
               expect(mr).toMatchObject({ targetBranch: target });
             }),
           );

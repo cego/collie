@@ -867,7 +867,18 @@ export const runReview = (requested: ReviewRequest) =>
     let asks = 0;
     let fixing = improving;
     let rallied = 0;
-    let seen: { readonly at: number; readonly keys: ReadonlyArray<string> } | null = null;
+    let seen: {
+      readonly at: number;
+      readonly keys: ReadonlyArray<string>;
+      readonly files?: ReadonlyArray<string>;
+      readonly count?: number;
+    } | null = null;
+    let history: Array<{
+      readonly at: number;
+      readonly keys: ReadonlyArray<string>;
+      readonly files?: ReadonlyArray<string>;
+      readonly count?: number;
+    }> = [];
     let settled = "";
     let postRefusal = (followed !== null && "refused" in followed ? followed.refused : "") ?? "";
     let disputed: ReadonlyArray<Finding> = [];
@@ -893,6 +904,7 @@ export const runReview = (requested: ReviewRequest) =>
         disputed: [...disputed, ...split.settled],
         at: reviews,
         seen,
+        history,
       });
       const approve =
         Arr.every(
@@ -956,10 +968,12 @@ export const runReview = (requested: ReviewRequest) =>
           fixing = true;
           rallied = 0;
           seen = null;
+          history = [];
         }
       }
       if (chosen === FIX && round.go === "fix") {
-        seen = { at: reviews, keys: round.keys };
+        seen = { at: reviews, keys: round.keys, files: round.files, count: round.keys.length };
+        history.push(seen);
       }
       if (chosen === DONE) {
         return `${synthesis.findings.length} finding(s), not posted`;
@@ -1090,6 +1104,11 @@ export const runReview = (requested: ReviewRequest) =>
         handOff = false;
         continue;
       }
+      const fixBase = yield* Activity.make({
+        name: `${operation}-base`,
+        success: Schema.String,
+        execute: host.reviewedHead({ target: "", cwd: reviewed.cwd }),
+      });
       const forge = yield* host.mr({ cwd: reviewed.cwd });
       const fixWith = (fixOperation: string, findings: string) =>
         agentWork({
@@ -1130,6 +1149,8 @@ export const runReview = (requested: ReviewRequest) =>
       const unopened = yield* checkedBeforeReview({
         name: `${operation}-before-review`,
         cwd: reviewed.cwd,
+        base: fixBase === "" ? null : fixBase,
+        builderClaims: fixed,
         fix: fixWith,
       });
       if (unopened !== null) {

@@ -13,7 +13,7 @@ import type { AgentHost } from "../src/agents";
 import { Children, Host } from "../src/sdk";
 import { evidenceDir, foundationLayer, loadEntry } from "../src/engine";
 import { fixtures } from "./support/host";
-import { collect, readVerifications } from "../src/verify";
+import { appendVerification, collect, fingerprint, readVerifications } from "../src/verify";
 import type { Verification } from "../src/verify";
 import { Store } from "../src/store";
 import { RunRecords } from "../src/run-records";
@@ -528,5 +528,404 @@ test("a check marked to run before review that passes opens the round, and the g
           expect(yield* ran.records()).toHaveLength(1);
         }),
       );
+    }),
+  ));
+
+const preReviewWith = <A>(
+  runId: string,
+  records: ReadonlyArray<Verification>,
+  after: (ran: {
+    readonly said: string;
+    readonly asked: (operation: string) => Effect.Effect<boolean>;
+    readonly prompt: (operation: string) => Effect.Effect<string>;
+  }) => Effect.Effect<A, never, RunRecords>,
+  extra?: { readonly builderChanged?: string },
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* (yield* Store).admit({
+      request: `req-${runId}`,
+      run: runId,
+      workflow: "static-rally",
+      project: rig.projectDir,
+      input: {},
+      provenance: {},
+      options: {},
+      generation: "static-rally@1",
+      execution: `execution-${runId}`,
+      task: null,
+      parent: null,
+    });
+    const ev = evidenceDir(dir, runId);
+    yield* fs.makeDirectory(ev, { recursive: true });
+    yield* updateApproved(ev, () => []);
+    for (const one of records) {
+      yield* appendVerification(ev, one);
+    }
+    yield* RunRecords.use((recs) => recs.put(runId, "features.json", `{"before_review":true}`));
+    const entry = yield* loadEntry(`${fixtures}/static-rally.workflow.ts`);
+    const made = entry.make(`static-rally@${runId}`);
+    const input =
+      extra?.builderChanged === undefined
+        ? { cwd: rig.projectDir, fixes: false }
+        : { cwd: rig.projectDir, fixes: false, builderChanged: extra.builderChanged };
+    // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Loaded workflows erase the author-declared error schema; this test inspects the captured result.
+    const result = yield* made.workflow
+      .execute({ runId, input })
+      .pipe(Effect.provide(made.layer), Effect.result);
+    const agentFile = (operation: string) => `${dir}/agents/${runId}/${operation}.prompt.md`;
+    return yield* after({
+      said: said(result),
+      asked: (operation) => fs.exists(agentFile(operation)).pipe(Effect.orDie),
+      prompt: (operation) => fs.readFileString(agentFile(operation)).pipe(Effect.orDie),
+    });
+  }).pipe(
+    Effect.provide(
+      agentsLayer(hostOf()).pipe(
+        Layer.provideMerge(
+          Layer.succeed(Children)(Children.of({ start: nothing, result: nothing })),
+        ),
+        Layer.provideMerge(foundationLayer({ dir, userDir: rig.userDir })),
+      ),
+    ),
+    Effect.scoped,
+    Effect.orDie,
+  );
+
+const bunRecord = (
+  runId: string,
+  id: string,
+  tree: { readonly head_sha: string; readonly fingerprint: string },
+  over: Partial<Verification> = {},
+) =>
+  ({
+    id,
+    run: runId,
+    name: "bun test",
+    executable: "/usr/bin/bun",
+    asked: "bun",
+    argv: ["test", "test/feature.test.ts"],
+    cwd: rig.projectDir,
+    start: tree,
+    end: tree,
+    exit: 0,
+    seconds: 0.1,
+    tail: { stdout: "", stderr: "1 pass\n0 fail\nRan 1 test across 1 file." },
+    expect: "pass",
+    result: "pass",
+    at: "2026-12-18T15:00:00Z",
+    by: "agent",
+    ...over,
+  }) satisfies Verification;
+
+test("pre-review hands back to the builder when a bun test file has only an ENOENT prior failure, and never launches reviewers", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const earlier = yield* fingerprint(rig.projectDir);
+      yield* fs.makeDirectory(`${rig.projectDir}/test`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.projectDir}/test/feature.test.ts`,
+        `import { expect, test } from "bun:test";\ntest("works", () => expect(1).toBe(1));\n`,
+      );
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED, NOT_FIXED, NOT_FIXED, NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-enoent",
+        [
+          bunRecord("r-rbg-enoent", "v-enoent", earlier, {
+            exit: 1,
+            expect: "fail",
+            result: "pass",
+            at: "2026-12-18T14:59:00Z",
+            tail: {
+              stdout: "",
+              stderr:
+                "error: ENOENT: No such file or directory: test/feature.test.ts\n0 pass\n0 fail\nRan 0 tests across 0 files.",
+            },
+          }),
+          bunRecord("r-rbg-enoent", "v-green", final),
+        ],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toContain("before_review_failed");
+            const fix = yield* ran.prompt("before-review-1-fix-1");
+            expect(fix).toContain("Red-before-green proof is missing");
+            expect(fix).toContain("ENOENT");
+            expect(yield* ran.asked("review-1")).toBe(false);
+          }),
+      );
+    }),
+  ));
+
+test("pre-review proceeds to review when a genuine earlier-tree bun test failure precedes the green pass", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const earlier = yield* fingerprint(rig.projectDir);
+      yield* fs.makeDirectory(`${rig.projectDir}/test`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.projectDir}/test/feature.test.ts`,
+        `import { expect, test } from "bun:test";\ntest("works", () => expect(1).toBe(1));\n`,
+      );
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-genuine",
+        [
+          bunRecord("r-rbg-genuine", "v-red", earlier, {
+            exit: 1,
+            expect: "fail",
+            result: "pass",
+            at: "2026-12-18T14:59:00Z",
+            tail: {
+              stdout: "",
+              stderr:
+                'test/feature.test.ts:\nerror: expect(received).toContain("ENOENT")\n(fail) rejects ENOENT [1.00ms]\n 0 pass\n 1 fail\nRan 1 test across 1 file.',
+            },
+          }),
+          bunRecord("r-rbg-genuine", "v-green", final),
+        ],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toBe("settled");
+            expect(yield* ran.asked("review-1")).toBe(true);
+          }),
+      );
+    }),
+  ));
+
+test("pre-review leaves non-parseable test runners reviewer-checked", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(`${rig.projectDir}/test`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.projectDir}/test/feature.test.ts`,
+        `import { expect, test } from "bun:test";\ntest("works", () => expect(1).toBe(1));\n`,
+      );
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-pytest",
+        [
+          bunRecord("r-rbg-pytest", "v-pytest", final, {
+            name: "pytest tests",
+            executable: "/usr/bin/pytest",
+            asked: "pytest",
+            argv: ["tests"],
+            tail: { stdout: "1 passed", stderr: "" },
+          }),
+        ],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toBe("settled");
+            expect(yield* ran.asked("review-1")).toBe(true);
+          }),
+      );
+    }),
+  ));
+
+test("pre-review blocks when bun test files change and no bun test verification was recorded", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(`${rig.projectDir}/test`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.projectDir}/test/feature.test.ts`,
+        `import { expect, test } from "bun:test";\ntest("works", () => expect(1).toBe(1));\n`,
+      );
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED, NOT_FIXED, NOT_FIXED, NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-no-bun-test",
+        [
+          bunRecord("r-rbg-no-bun-test", "v-tc", final, {
+            name: "typecheck",
+            executable: "/usr/bin/bun",
+            asked: "bun",
+            argv: ["run", "typecheck"],
+            tail: { stdout: "", stderr: "" },
+          }),
+        ],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toContain("before_review_failed");
+            expect(yield* ran.asked("review-1")).toBe(false);
+          }),
+      );
+    }),
+  ));
+
+test("pre-review hands back to the builder when builder Output claims new tests without red-before-green proof", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED, NOT_FIXED, NOT_FIXED, NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-claimed",
+        [
+          bunRecord("r-rbg-claimed", "v-green", final, {
+            argv: ["test"],
+          }),
+        ],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toContain("before_review_failed");
+            expect(yield* ran.asked("review-1")).toBe(false);
+          }),
+        { builderChanged: "Added unit tests for parser" },
+      );
+    }),
+  ));
+
+test("pre-review does not block when builder Output states no new tests were needed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED, NOT_FIXED, NOT_FIXED, NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-no-new-tests",
+        [bunRecord("r-rbg-no-new-tests", "v-green", final, { argv: ["test"] })],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toBe("settled");
+            expect(yield* ran.asked("review-1")).toBe(true);
+          }),
+        { builderChanged: "No new tests were needed; existing coverage holds." },
+      );
+    }),
+  ));
+
+test("pre-review clears a new-tests claim when the fixer explicitly explains no new tests were added", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([
+        {
+          ...NOT_FIXED,
+          fixed: [
+            {
+              title: "new or modified bun tests lack red-before-green verification",
+              note: "No new tests were added; existing coverage holds.",
+            },
+          ],
+        },
+        NOT_FIXED,
+        NOT_FIXED,
+        NOT_FIXED,
+      ]);
+      yield* preReviewWith(
+        "r-rbg-disclaimed",
+        [bunRecord("r-rbg-disclaimed", "v-green", final, { argv: ["test"] })],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toBe("settled");
+            expect(yield* ran.asked("review-1")).toBe(true);
+          }),
+        { builderChanged: "Added unit tests for parser" },
+      );
+    }),
+  ));
+
+test("standalone review post-fix pre-review gate ignores pre-existing MR tests the review Run never wrote", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* exec(["git", "branch", "-M", "master"], { cwd: rig.projectDir });
+      yield* exec(["git", "update-ref", "refs/remotes/origin/master", "HEAD"], {
+        cwd: rig.projectDir,
+      });
+      yield* exec(["git", "checkout", "-qb", "feature/mr-with-test"], { cwd: rig.projectDir });
+      yield* fs.makeDirectory(`${rig.projectDir}/test`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.projectDir}/test/mr.test.ts`,
+        `import { expect, test } from "bun:test";\ntest("mr test", () => expect(1).toBe(1));\n`,
+      );
+      yield* exec(["git", "add", "-A"], { cwd: rig.projectDir });
+      yield* exec(["git", "commit", "-qm", "add mr test"], { cwd: rig.projectDir });
+
+      const runId = "r-review-mr-test";
+      yield* rig.queueOutputs([
+        {
+          verdict: "findings",
+          summary: "1 blocker",
+          findings: [blocker("fix thing")],
+          fixed: [],
+          disputed: [],
+          dropped: [],
+        },
+        {
+          verdict: "clean",
+          findings: [],
+          fixed: [{ title: "fix thing", note: "Updated thing.ts without adding tests." }],
+          disputed: [],
+          checks: [],
+        },
+        {
+          verdict: "clean",
+          summary: "Clean",
+          findings: [],
+          fixed: [],
+          disputed: [],
+          dropped: [],
+        },
+      ]);
+
+      const reviewEntry = new URL("../workflows/review.workflow.ts", import.meta.url).pathname;
+      const prompts: Array<string> = [];
+      const saidText = yield* Effect.gen(function* () {
+        yield* (yield* Store).admit({
+          request: `req-${runId}`,
+          run: runId,
+          workflow: "review",
+          project: rig.projectDir,
+          input: { target: "branch" },
+          provenance: {},
+          options: {},
+          generation: "review@1",
+          execution: `execution-${runId}`,
+          task: null,
+          parent: null,
+        });
+        yield* RunRecords.use((records) =>
+          records.put(runId, "features.json", `{"before_review":true}`),
+        );
+        const entry = yield* loadEntry(reviewEntry);
+        const made = entry.make(`review@${runId}`);
+        // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Loaded workflows erase the author-declared error schema; this test inspects the captured result.
+        const result = yield* made.workflow
+          .execute({ runId, input: { target: "branch" } })
+          .pipe(Effect.provide(made.layer), Effect.result);
+        return said(result);
+      }).pipe(
+        Effect.provide(
+          Layer.effect(Host)(
+            Effect.map(Host, (baseHost) =>
+              Host.of({
+                ...baseHost,
+                checkoutReviewed: () =>
+                  Effect.succeed({ cwd: rig.projectDir, branch: "feature/mr-with-test" }),
+                asking: (_id, question) => {
+                  prompts.push(question.prompt);
+                  return Effect.succeed(question.name === "post-1" ? "Fix findings" : "Don't post");
+                },
+              }),
+            ),
+          ).pipe(
+            Layer.provideMerge(agentsLayer(hostOf())),
+            Layer.provideMerge(
+              Layer.succeed(Children)(Children.of({ start: nothing, result: nothing })),
+            ),
+            Layer.provideMerge(foundationLayer({ dir, userDir: rig.userDir })),
+          ),
+        ),
+        Effect.scoped,
+        Effect.orDie,
+      );
+      const joinedPrompts = Arr.join(prompts, "\n");
+      expect(joinedPrompts).not.toContain("before_review_failed");
+      expect(joinedPrompts).toContain("nothing blocking is left");
+      expect(saidText).toContain("0 finding(s)");
     }),
   ));

@@ -7,7 +7,11 @@ import { FIX_PROMPT, NO_MR, REVIEWER, ROUNDS, rally } from "../../../workflows/r
 
 export default defineWorkflow({
   id: "static-rally",
-  input: Schema.Struct({ cwd: Schema.String, fixes: Schema.Boolean }),
+  input: Schema.Struct({
+    cwd: Schema.String,
+    fixes: Schema.Boolean,
+    builderChanged: Schema.optionalKey(Schema.String),
+  }),
   output: Schema.String,
   hints: { cwd: "repository" },
   agents: { roles: { reviewer: REVIEWER } },
@@ -26,6 +30,8 @@ export default defineWorkflow({
         criteria: "",
         prefix: "",
         obstacle: "",
+        builderClaims:
+          input.builderChanged === undefined ? undefined : { changed: input.builderChanged },
         integrate: () =>
           Effect.succeed({
             status: "unchanged" as const,

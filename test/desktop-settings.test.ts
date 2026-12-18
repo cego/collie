@@ -179,7 +179,7 @@ test("Settings shows every setting with its control, its value and its default",
     kind: "choice",
     choices: ["file", "tool"],
     value: "file",
-    fallback: "file",
+    fallback: "tool",
     set: true,
   });
   expect(row("max_iterations")).toMatchObject({

@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import type { FixOutputSchema } from "collie";
+import type { BuilderClaims, FixOutputSchema } from "collie";
 import {
   Agents,
   Host,
@@ -12,6 +12,8 @@ import {
   COLLIE_REPOSITORY,
   WorkflowError,
   agentWork,
+  claimsNewTestsIn,
+  disclaimsNewTestsIn,
   contentOf,
   conflictingDispositions,
   findingKey,
@@ -23,6 +25,7 @@ import {
   leaveReview,
   mrForgeFacts,
   parseMrTarget,
+  redBeforeGreenGap,
   remainingDisputes,
   renderRecordedChecks,
   repoArgs,
@@ -33,8 +36,9 @@ import {
   step,
   targetKind,
 } from "collie";
-import type { Finding, Integration, Seat, SynthesisReport } from "collie";
-import { Effect, FileSystem, Option, Result, Schema } from "effect";
+import type { Finding, Integration, Seat, SeenRound, SynthesisReport } from "collie";
+import { Effect, FileSystem, Option, Result, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Activity from "effect/workflow/Activity";
 import type { WorkflowEngine, WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import markdown from "./review.md" with { type: "text" };
@@ -60,6 +64,7 @@ export const REVIEW = content.template("review", {
   ...change,
   run: Schema.Struct({ dir: text, id: text }),
   previous: Schema.Struct({ review: text, fix: text }),
+  prior_ledger: text,
   ledger: text,
   changes: text,
   iteration: text,
@@ -115,11 +120,37 @@ export const synthesisStep = step({
   produces: "review",
 });
 
+export interface PriorFinding {
+  readonly round: number;
+  readonly status: "settled" | "disputed";
+  readonly title: string;
+  readonly file?: string;
+  readonly reason?: string;
+}
+
+export function formatPriorLedger(items?: ReadonlyArray<PriorFinding>) {
+  if (!items || items.length === 0) {
+    return "";
+  }
+  return Arr.join(
+    [
+      "Prior-round finding ledger (do not re-litigate settled or disputed items unless the new diff reintroduced a regression):",
+      ...Arr.map(items, (one) => {
+        const where = one.file ? `${one.file} — ` : "";
+        const why = one.reason ? ` (${one.reason})` : "";
+        return `- [R${one.round} ${one.status}] ${where}${one.title}${why}`;
+      }),
+    ],
+    "\n",
+  );
+}
+
 interface ReviewAsk {
   readonly target: string;
   readonly plan: string;
   readonly proves: string;
   readonly previous: string;
+  readonly priorLedger?: ReadonlyArray<PriorFinding>;
   readonly ledger?: ReadonlyArray<Finding>;
   // WARNING: a new finding never takes an id this Run already gave outside `ledger`.
   readonly taken?: ReadonlyArray<string>;
@@ -165,7 +196,11 @@ export const told = (ask: ReviewAsk, run: { readonly dir: string; readonly id: s
     outcome: ask.proves,
   },
   run,
-  previous: { review: ask.previous, fix: ask.answered },
+  previous: {
+    review: ask.previous,
+    fix: ask.answered,
+  },
+  prior_ledger: ask.at > 1 ? formatPriorLedger(ask.priorLedger) : "",
   ledger:
     ask.ledger === undefined
       ? ""
@@ -515,16 +550,78 @@ const isResolved = (finding: Finding) =>
 
 export const ROUNDS = 4;
 
-type Needs = Run | Agents | Host | WorkflowEngine | WorkflowInstance | FileSystem.FileSystem;
+type Needs =
+  | Run
+  | Agents
+  | Host
+  | WorkflowEngine
+  | WorkflowInstance
+  | FileSystem.FileSystem
+  | ChildProcessSpawner.ChildProcessSpawner;
+
+const gitOut = (cwd: string, args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const handle = yield* spawner.spawn(
+      ChildProcess.make("git", [...args], { cwd, extendEnv: true }),
+    );
+    const read = (stream: typeof handle.stdout) => Stream.mkString(Stream.decodeText(stream));
+    const [out, , code] = yield* Effect.all(
+      [read(handle.stdout), read(handle.stderr), handle.exitCode],
+      { concurrency: "unbounded" },
+    );
+    return code === 0 ? out : null;
+  }).pipe(
+    Effect.scoped,
+    Effect.orElseSucceed(() => null),
+  );
+
+const changedPathsIn = (cwd: string, base: string | null) =>
+  Effect.gen(function* () {
+    const committed =
+      base === null || base === ""
+        ? []
+        : Arr.filter(
+            Str.split(
+              Str.trim(
+                (yield* gitOut(cwd, [
+                  "diff",
+                  "--name-only",
+                  "--no-renames",
+                  "--diff-filter=AM",
+                  base,
+                  "HEAD",
+                ])) ?? "",
+              ),
+              "\n",
+            ),
+            Str.isNonEmpty,
+          );
+    const status = (yield* gitOut(cwd, ["status", "--porcelain=v1", "-uall"])) ?? "";
+    const working = Arr.flatMap(Str.split(status, "\n"), (line) => {
+      if (line.length < 4) {
+        return [];
+      }
+      const xy = Str.slice(0, 2)(line);
+      if (xy === "??" || Str.includes("A")(xy) || Str.includes("M")(xy)) {
+        const path = Str.trim(Str.slice(3)(line));
+        return path === "" ? [] : [path];
+      }
+      return [];
+    });
+    return Arr.dedupe([...committed, ...working]);
+  });
 
 type CheckedBeforeReview = (ask: {
   readonly name: string;
   readonly cwd: string;
+  readonly base?: string | null;
+  readonly builderClaims?: BuilderClaims;
   readonly fix: (
     operation: string,
     findings: string,
     open: ReadonlyArray<Finding>,
-  ) => Effect.Effect<unknown, WorkflowError, Needs>;
+  ) => Effect.Effect<BuilderClaims, WorkflowError, Needs>;
 }) => Effect.Effect<
   { readonly halted: string; readonly failed: ReadonlyArray<Finding> } | null,
   WorkflowError,
@@ -539,19 +636,18 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
     if ((yield* host.place(runId)).features?.before_review !== true) {
       return null;
     }
+    let claimedNewTests = claimsNewTestsIn(ask.builderClaims);
     for (let attempt = 1; ; attempt++) {
       const failed: ReadonlyArray<Finding> = yield* Activity.make({
         name: `${ask.name}.${attempt}`,
         success: Schema.Array(Schema.Struct({ severity: text, title: text, detail: text })),
         execute: Effect.gen(function* () {
-          const marked = Arr.filter(
-            yield* host.approved(runId),
-            (spec) => spec.before_review === true,
-          );
+          const approved = yield* host.approved(runId);
+          const marked = Arr.filter(approved, (spec) => spec.before_review === true);
           const ran = yield* Effect.forEach(marked, (spec) =>
             host.verify({ runId, name: spec.name, cwd: ask.cwd }),
           );
-          return Arr.map(
+          const findings = Arr.map(
             Arr.filter(ran, (one) => one.result !== "pass"),
             (one) => ({
               severity: "blocker",
@@ -559,6 +655,29 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
               detail: `It was ${one.result} (exit ${one.exit}); read its output with \`collie run read ${runId} verification:${one.id}\`.`,
             }),
           );
+          const evidence = yield* host.evidence(runId, ask.cwd);
+          const diffBase =
+            ask.base === null
+              ? null
+              : ask.base !== undefined && ask.base !== ""
+                ? ask.base
+                : (evidence.mergeBase ?? null);
+          const changedPaths = yield* changedPathsIn(ask.cwd, diffBase);
+          const rbg = redBeforeGreenGap({
+            changedPaths,
+            verifications: evidence.verifications,
+            final: evidence.final,
+            approved,
+            claimsNewTests: claimedNewTests,
+          });
+          if (rbg !== null) {
+            findings.push({
+              severity: "blocker",
+              title: "new or modified bun tests lack red-before-green verification",
+              detail: rbg,
+            });
+          }
+          return findings;
         }).pipe(Effect.orDie),
       });
       if (failed.length === 0) {
@@ -573,7 +692,12 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
           failed,
         };
       }
-      yield* ask.fix(`${ask.name}-fix-${attempt}`, formatFindings(failed), failed);
+      const fixed = yield* ask.fix(`${ask.name}-fix-${attempt}`, formatFindings(failed), failed);
+      if (claimsNewTestsIn(fixed)) {
+        claimedNewTests = true;
+      } else if (disclaimsNewTestsIn(fixed)) {
+        claimedNewTests = false;
+      }
     }
   });
 
@@ -598,6 +722,7 @@ export const rally = (ask: {
   readonly peerAgent?: string;
   readonly avoidProvider?: string;
   readonly peerChoice?: { readonly harness: string; readonly model: string };
+  readonly builderClaims?: BuilderClaims;
   readonly integrate: (
     operation: string,
   ) => Effect.Effect<Integration & { readonly base: string }, WorkflowError, Needs>;
@@ -617,9 +742,11 @@ export const rally = (ask: {
     const runId = (yield* Run).id;
     const { prefix } = ask;
     let disputed: Array<Finding> = [];
-    let seen: { readonly at: number; readonly keys: ReadonlyArray<string> } | null = null;
+    let seen: SeenRound | null = null;
+    const history: Array<SeenRound> = [];
     const delta = (yield* host.place(runId)).features?.review_delta === true;
     let prior: { readonly head: string; readonly open: ReadonlyArray<Finding> } | null = null;
+    let latestClaims = ask.builderClaims;
 
     for (let at = 1; at <= ROUNDS; at++) {
       ask.rounds.n += 1;
@@ -630,6 +757,8 @@ export const rally = (ask: {
           const unopened = yield* checkedBeforeReview({
             name: `${prefix}before-review-${at}`,
             cwd: ask.cwd,
+            base: merged.base,
+            builderClaims: latestClaims,
             fix: (operation, findings, open) => ask.fix({ operation, at, proves, findings, open }),
           });
           if (unopened !== null) {
@@ -699,6 +828,7 @@ export const rally = (ask: {
             disputed: [...disputed, ...split.settled],
             at,
             seen,
+            history,
           });
           if (round.go === "halt" && round.halt === "dispute_unresolved") {
             return {
@@ -737,7 +867,8 @@ export const rally = (ask: {
               reviewed: synthesis,
             };
           }
-          seen = { at, keys: round.keys };
+          seen = { at, keys: round.keys, files: round.files, count: round.keys.length };
+          history.push(seen);
 
           const fixed = yield* ask.fix({
             operation: `${prefix}fix-${at}`,
@@ -747,6 +878,7 @@ export const rally = (ask: {
             open: round.live,
             head,
           });
+          latestClaims = fixed;
           const settledNow = new Set(Arr.map([...fixed.fixed, ...fixed.disputed], findingKey));
           disputed = [
             ...Arr.filter(disputed, (one) => !settledNow.has(findingKey(one))),

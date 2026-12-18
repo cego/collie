@@ -135,7 +135,7 @@ fn then_said(form: &HandOverForm) -> Option<&'static str> {
     let then = form.inputs.iter().find(|e| e.field.name == *reach)?;
     Some(
         match then.choice.as_deref().unwrap_or(then.edit.text.trim()) {
-            "finish" => "When the merge request is open, finish there.",
+            "" | "finish" => "When the merge request is open, finish there.",
             "release" => "When the merge request is open, release it.",
             _ => "When the merge request is open, ask me.",
         },

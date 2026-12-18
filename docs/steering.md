@@ -226,23 +226,30 @@ the harness stopped, and no such proof exists at this boundary — so the log sa
 
 ## Manual override
 
-If someone types into an agent's pane, Collie stops correcting that agent automatically.
-On Claude this is detected by a `UserPromptSubmit` hook. Every prompt Collie sends — a
+If someone types into an agent's pane, Collie records a `Manual
+override` (`manual_override` on that incarnation's steering ledger) and immediately stops
+correcting that agent automatically. Passively viewing or attaching to a pane does not
+trigger an override. On Claude human input is detected by a `UserPromptSubmit`
+hook, and on Antigravity by a `PreInvocation` hook. Every prompt Collie sends — a
 step's pointer, a repair, a hand-off, a steer, a compaction request — carries a line of
 its own, `collie-delivery:<id>`, first or straight after a slash command, and the hook records that id with the submission, so a
 prompt Collie sent is tied to its delivery. Claude also submits turns of its own through
 the same hook — a background task or monitor finishing (`<task-notification>`) and a
 message from another agent (`<agent-message from=…>`) — and those are recorded as
 `harness`, not as a person: nobody typed them. What is left, a submission that is neither
-Collie's nor Claude's own, is somebody else's, and only those are counted. The prompt's
+Collie's nor the harness's own, is somebody else's, and only those are counted. The prompt's
 text is never kept, only who submitted it. Only `collie run clear-override <run> <agent>`
 lifts it — nothing times it back on, because a human who took the keyboard is assumed to
 still have it until they say otherwise.
 
-No other harness offers a hook Collie can install, so on codex, opencode and pi there is
-no attribution at all. Automatic correction there needs `authority.exclusive_steering`, and
-every row of such a Run carries `⚠ unattributed` for as long as that is true: a human whose
-agents are being corrected on a harness nobody can prove they are alone at is told so.
+Collie-owned `herdr-core` loop incarnations (`backend: "core"`) with no detected human
+input, and harnesses with filtered external-submission hooks
+(`claude`, `antigravity`), are eligible for automatic **boundary** Drift Corrections by
+default ([ADR-0037](adr/0037-collie-corrects-by-default.md)). On non-core incarnations of
+harnesses without filtered external-submission hooks (`codex`, `opencode`, `pi`), automatic
+correction still needs `authority.exclusive_steering`, and every row of such a Run carries
+`⚠ unattributed` for as long as that is true: a human whose agents are being corrected on
+a harness nobody can prove they are alone at is told so.
 
 ## What has actually been proven
 
@@ -266,15 +273,21 @@ that turn ends — `submitted` with the note `unobserved`, exactly what the Disp
 records — so `now` is not something pi has been shown to do. Codex and opencode took the
 text but their own sandboxes and permission prompts stood between them and the ack file
 in the probe; a blocked agent is one herdr refuses to prompt at all, and that refusal is
-what the ledger shows (`deferred`, then `failed`, with the code `agent_blocked`). Attribution on Claude is
-unproven, and on Claude a correction still needs `exclusive_steering`. Its `UserPromptSubmit`
-hook used to record turns Claude injects itself, such as a task notification, as external,
-so oversight could read one as a manual override; it now records them as `harness`. The
-probe decides attribution from the hook's own record: its delivery is recorded as `collie`,
-and the agent's count of external submissions rises by exactly one while the line is typed.
-The hook runs from the installed binary, so the row can only be recorded against a release
-with that fix installed, and it is an operator who has to record it.
-`boundary` deliveries need none of this and work on every harness.
+what the ledger shows (`deferred`, then `failed`, with the code `agent_blocked`). The
+recorded live-probe `attribution` row on Claude and Antigravity is still `unproven` (their
+filtered `UserPromptSubmit` / `PreInvocation` hooks make them eligible for default
+**boundary** Drift Corrections without `exclusive_steering`, while non-core incarnations of
+harnesses without filtered hooks still need `exclusive_steering`). On `herdr-core`
+incarnations, simply viewing an agent's pane does not trigger an override, while human
+input (unattributed turns on `codex`, `opencode`, `pi`, or filtered hooks on `claude`,
+`antigravity`) records `manual_override` and logs it to the Run. Claude's `UserPromptSubmit` hook used to record turns Claude
+injects itself, such as a task notification, as external, so oversight could read one as a
+manual override; it now records them as `harness`. The probe decides attribution from the
+hook's own record: its delivery is recorded as `collie`, and the agent's count of external
+submissions rises by exactly one while the line is typed. The hook runs from the installed
+binary, so the row can only be recorded against a release with that fix installed, and it is
+an operator who has to record it. `boundary` deliveries need none of the live-probe rows and
+work on every harness.
 
 The evaluator has been run against the installed `claude` 2.1.268, ten calls and one
 isolation call: every answer decoded against the schema it was given, and the isolation
@@ -360,22 +373,31 @@ boundary, and at `finish` — a fact that costs nothing to check should never be
 
 A **semantic** constraint is a judgement, so it costs money and can be wrong. It is made
 at boundaries and at `finish` only, and against **bounded actual evidence**: the real
-unified diff of the files the constraint names, capped at 200 lines per file and 20 files,
-with the truncation recorded on the report, and the Run's Outputs under the same caps and
-redaction the [cross-run check](#cross-run-checks) uses. Evidence past the cap is not judged
-at a boundary, since each call would judge the same cut-off part: the Run log says `not judged
-at <where>: evidence past the cap; judged at the finish`, nothing is recorded as skipped, and
-the finish judges it once. A summary of a change would be a second thing
-to be wrong about. Files whose _names_ look like credentials — `.env`, `*.pem`, anything
-with `token` or `secret` in it — are listed by name with `<redacted>` rather than quoted.
+unified diff of the files the constraint names plus untracked non-secret files, capped at
+200 lines per file and 20 files, with the truncation recorded on the report, and the Run's
+Outputs under the same caps and redaction the [cross-run check](#cross-run-checks) uses.
+When a diff exceeds the file or line cap at a work boundary, Collie does not defer the
+entire judgement to `finish`: it prioritizes Constraint-scoped paths and files changed
+since the previous boundary up to the cap and judges that slice at the boundary so
+Corrections can steer the active agent mid-Run (recording `truncated: true` so the Run
+never claims untruncated alignment). A summary of a change would be a second thing
+to be wrong about. Tracked files whose _names_ look like credentials — `.env`, `*.pem`,
+anything with `token` or `secret` in it — are listed by name with `<redacted>` rather than
+quoted, and untracked secret files are excluded from semantic evidence.
 The judgement is told that a constraint read from the plan narrows the goal it was cut
 from: the goal is what was asked, never evidence of drift. A report is filed only when it
 cites a file whose diff or an Output the judgement was shown, and it keeps that file as the
 diff named it; one citing only the goal, plan text, a commit or a file it was not shown is dropped
 ([ADR-0036](adr/0036-a-runs-own-plan-bounds-it.md), amended 2026-10-19).
+When a subsequent non-skipped semantic judgement over newer work returns zero reports for
+a Constraint that had open semantic warnings or reports (on untruncated evidence, or where
+every cited diff file was shown), Collie resolves those prior open reports to `verified`,
+matching rule-drift resolution so healthy Cards close `aligned: true` once the drift is
+fixed.
 
 The evidence is the change since the Run left the default branch, committed or not:
-`git diff <base>..HEAD` and `git diff HEAD`, and for the rules the untracked files too. An
+`git diff <base>..HEAD`, `git diff HEAD`, and untracked non-secret files (rules see all
+untracked files). An
 [Integration](../CONTEXT.md) left with its conflicts for the builder changes that. Until its
 merge commit is made, the worktree has a `MERGE_HEAD`, and `git diff HEAD` would hold every
 change the default branch is bringing in. So both the judgement and the rules then read the
@@ -388,9 +410,13 @@ always.
 The rule that keeps this honest: **nothing passes on an absence**. A verification nobody
 ran is a breach, not a pass. A judgement Collie could not make — no evaluator, a call that
 timed out or answered outside its schema — is recorded as `skipped` with the reason, so a
-card can say why it says nothing rather than reading as clean. So is a judgement with no
-change to judge: where the diff it would read holds no file and the Run has no Output, a
-report could cite nothing, so no call is made and the reason is `no change to judge`. A card names each reason
+card can say why it says nothing rather than reading as clean. Optional evaluator CLI flags
+(such as `--restricted`) are passed only when the installed binary's `--help` advertises
+them, so an unsupported optional flag never degrades every semantic judgement on a Machine
+into skips. At an empty pre-work boundary — where no git diff, untracked non-secret file,
+or completed Output exists yet — Collie makes no evaluator call and appends no `"no change
+to judge"` skip record. At `finish`, if a Run still has no change and no Output to cite,
+no call is made and the skip reason is recorded as `no change to judge`. A card names each reason
 once, however many boundaries it was skipped at, and a judgement that is made later answers
 the judgements skipped before it; one that fails afterwards takes nothing back. A skipped rule check is not answered by a judgement. A `claude --help` that
 fails or prints nothing is such a reason, said with its exit code and stderr, never read as
@@ -456,17 +482,21 @@ and none of it takes focus.
 `auto_correct` is the one grant every run starts with
 ([ADR-0037](adr/0037-collie-corrects-by-default.md)), and `run intent authority <run>
 auto_correct=false` or a workspace default turns it off. A correction goes at a work boundary,
-never as an interrupt, unless `now_allowed` was granted too. Every gate below still applies,
-and each one is somebody being deferred to. The attribution gate means that today no run is
-corrected without `exclusive_steering`: no harness has proven attribution yet.
+never as an interrupt, unless `now_allowed` was granted too (`now_allowed`,
+`interrupt_allowed`, and `stop_allowed` all stay off by default). Every Host-delivered
+Drift Correction is stamped with `actor: { origin: "host" }` on its delivery ledger line
+so `collie_report` accounts for it under `host`. Every gate below still applies, and each
+one is somebody being deferred to:
 
-- **Somebody typed into that pane.** A manual override stops automatic corrections to that
-  agent until `run clear-override`. Collie does not take turns with a human.
-- **On a harness with no attribution**, Collie cannot tell its own submissions from a
-  person's — so correcting needs `authority.exclusive_steering`, the human saying nobody
-  else is steering this run, and the row says `⚠ unattributed` while it is being honoured.
-  Claude's attribution is unproven, so that includes Claude: a correction there is sent
-  only with `exclusive_steering`.
+- **Somebody typed into that pane.** A `Manual override` stops
+  automatic corrections to that incarnation immediately until `run clear-override`; passively
+  viewing a pane does not trigger it. Collie does not take turns with a human.
+- **Boundary attribution.** Collie-owned `herdr-core` loop incarnations with no detected
+  human input, and harnesses with filtered external-submission
+  hooks (`claude`, `antigravity`), are attributable for boundary corrections by default.
+  Non-core incarnations on harnesses without filtered hooks (`codex`, `opencode`, `pi`) still
+  need `authority.exclusive_steering`, and the row says `⚠ unattributed` while it is being
+  honoured.
 - **The run is held.** A hold is the human saying stop; a correction is starting something.
 - **Something about that constraint is already in the air.** The causal key is the
   constraint, so a second correction waits for the first to settle.

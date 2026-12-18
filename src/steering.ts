@@ -84,6 +84,7 @@ export const DeliverySchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
   note: Schema.optionalKey(Schema.String),
   workflowNotice: Schema.optionalKey(Schema.String),
+  actor: Schema.optionalKey(Schema.Struct({ origin: FrontDoor })),
   human: Schema.optionalKey(HumanDoorSchema),
   handed_at: Schema.optionalKey(Schema.String),
 });

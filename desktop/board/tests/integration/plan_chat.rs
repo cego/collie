@@ -826,7 +826,7 @@ fn startable() -> Value {
     ])
 }
 
-const SUMMARY: &str = "Build it with implement on mk-pc, in collie, from spec revision 3: 4 tickets, 11 criteria. When the merge request is open, ask me.";
+const SUMMARY: &str = "Build it with implement on mk-pc, in collie, from spec revision 3: 4 tickets, 11 criteria. When the merge request is open, finish there.";
 
 fn workflows_read(harness: &Harness<App>, runtime: &mut Runtime<App>) {
     assert!(harness.fake.answer("workflows", Ok(startable())));

@@ -82,6 +82,19 @@ export function failedAlone(exit: number, output: string, test: FailedTest) {
 
 export const NAMED_FAILURES = 50;
 
+export function isGenuineBunTestFailure(output: string) {
+  if (failedTests(output) !== null) {
+    return true;
+  }
+  const lines = Str.split(output, "\n");
+  const hasFailLine = Arr.some(lines, (line) => FAILED.test(Str.trim(line)));
+  const hasFailCount = Arr.some(lines, (line) => {
+    const match = FAIL_COUNT.exec(line);
+    return match !== null && Number(match[1]) > 0;
+  });
+  return hasFailLine && hasFailCount;
+}
+
 export const failureReader = () => {
   let carry = "";
   let file: string | null = null;

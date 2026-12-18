@@ -896,7 +896,7 @@ export default defineWorkflow({
       [],
     ));
 
-  test("revert-merge runs in the reverted merge request's Task and offers Merge, Follow up and Finish with Release and Stage refused", () =>
+  test("revert-merge runs in the reverted merge request's Task, finishes directly, and offers Merge and Keep going with Release and Stage refused", () =>
     proves(
       "collie-revert-merge-",
       (world) =>
@@ -948,28 +948,16 @@ export default defineWorkflow({
             input: { mr: mrUrl("7") },
             taskLabel: "Revert the merge",
           });
-          const waiting = yield* until(
+          const done = yield* until(
             () => client.run({ runId }),
             (view) =>
               view?.status.status === "complete" ||
               view?.status.status === "failed" ||
               (view?.waiting.length ?? 0) > 0,
           );
-          expect(waiting?.status.status === "failed" ? waiting.status.reason : "").toBe("");
-          const next = Option.getOrUndefined(
-            Arr.findFirst(waiting?.waiting ?? [], (one) => one.name === "next"),
-          );
-          expect(Arr.map(next?.options ?? [], (one) => one.id)).toEqual(["Merge", "Finish"]);
-          yield* client.answer({
-            runId,
-            decision: "next",
-            request: "revert-7-finish",
-            value: "Finish",
-          });
-          yield* until(
-            () => client.run({ runId }),
-            (view) => view?.status.status === "complete",
-          );
+          expect(done?.status.status === "failed" ? done.status.reason : "").toBe("");
+          expect(done?.waiting).toEqual([]);
+          expect(done?.status.status).toBe("complete");
           const openCard = yield* until(
             () => cardOf(door, runId),
             (card) => (card?.mr ?? null) !== null,
@@ -1049,24 +1037,15 @@ export default defineWorkflow({
             request: "ci-only-revert-7",
             input: { mr: mrUrl("7") },
           });
-          const waiting = yield* until(
+          const done = yield* until(
             () => client.run({ runId: reverted.runId }),
             (view) =>
               view?.status.status === "complete" ||
               view?.status.status === "failed" ||
               (view?.waiting.length ?? 0) > 0,
           );
-          expect(waiting?.status.status === "failed" ? waiting.status.reason : "").toBe("");
-          yield* client.answer({
-            runId: reverted.runId,
-            decision: "next",
-            request: "ci-only-revert-7-finish",
-            value: "Finish",
-          });
-          const done = yield* until(
-            () => client.run({ runId: reverted.runId }),
-            (view) => view?.status.status === "complete" || view?.status.status === "failed",
-          );
+          expect(done?.status.status === "failed" ? done.status.reason : "").toBe("");
+          expect(done?.waiting).toEqual([]);
           expect(done?.status.status).toBe("complete");
           const opened = Arr.filter((yield* forge.model()).mrs, (one) => one.iid !== "7");
           expect(opened).toHaveLength(1);
