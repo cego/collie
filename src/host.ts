@@ -4311,13 +4311,21 @@ export const frontDoorHandlers = (
 
       const platform = yield* Effect.context<PlatformServices>();
       const hostStore = yield* Store;
-      const threadIdFromDecision = (decision: string | null) => {
+      const threadDecisionOf = (decision: string | null) => {
         if (decision === null || !Str.startsWith("thread:")(decision)) {
           return null;
         }
-        const rest = Str.slice(7)(decision);
-        const colon = Str.indexOf(":")(rest);
-        return Option.isSome(colon) ? Str.slice(0, colon.value)(rest) : rest;
+        const parts = Str.split(":")(Str.slice(7)(decision));
+        const thread = parts[0] ?? "";
+        if (thread === "") {
+          return null;
+        }
+        const turnPart = parts[1];
+        const turn =
+          turnPart !== undefined && /^t\d+$/.test(turnPart)
+            ? Number.parseInt(Str.slice(1)(turnPart), 10)
+            : null;
+        return { thread, turn };
       };
       const threadDeliverer: ThreadDeliverer = {
         deliver: ({
@@ -4924,13 +4932,18 @@ export const frontDoorHandlers = (
                 result: Answered,
               },
               registry.answer({ runId, decision, value, request, by: whoOf(client) }).pipe(
-                Effect.tap(() => {
-                  const linkedThread = threadIdFromDecision(decision);
-                  return linkedThread !== null
+                Effect.tap((answered) => {
+                  const linked = threadDecisionOf(answered.decision);
+                  return linked !== null
                     ? collaboration
                         .reply(
-                          { thread: linkedThread, answer: value },
-                          { request: `${request}:thread-decision`, actor: threadActorOf(client) },
+                          { thread: linked.thread, answer: value },
+                          {
+                            request: `${request}:thread-decision`,
+                            actor: threadActorOf(client),
+                            expectedTurn: linked.turn,
+                            expectedDecision: answered.decision,
+                          },
                         )
                         .pipe(Effect.ignore)
                     : Effect.void;
@@ -6727,7 +6740,56 @@ export const frontDoorHandlers = (
             );
           }),
         threadReply: ({ request, ...input }, { client }) =>
-          collaboration.reply(input, { request, actor: threadActorOf(client) }),
+          collaboration.reply(input, { request, actor: threadActorOf(client) }).pipe(
+            Effect.tap((replied) =>
+              Effect.gen(function* () {
+                const listed = yield* collaboration.threads({ thread: replied.thread, limit: 1 });
+                const record = listed.threads[0]?.thread;
+                const decisionName = record?.decision ?? null;
+                if (
+                  record === undefined ||
+                  decisionName === null ||
+                  !Str.startsWith("thread:")(decisionName)
+                ) {
+                  return;
+                }
+                const candidates: Array<string> = [];
+                if (record.requester.run !== null) {
+                  candidates.push(record.requester.run);
+                }
+                if (record.task !== null) {
+                  const allRuns = yield* hostStore.runs;
+                  for (const one of allRuns) {
+                    if (one.task === record.task && !Arr.contains(candidates, one.run)) {
+                      candidates.push(one.run);
+                    }
+                  }
+                }
+                const answerer = actorOf(whoOf(client), request);
+                for (const candidateRun of candidates) {
+                  const asked = yield* hostStore.asked(candidateRun);
+                  if (
+                    Arr.some(
+                      asked,
+                      (row) =>
+                        row.decision === decisionName &&
+                        row.answer === null &&
+                        row.superseded === null,
+                    )
+                  ) {
+                    yield* hostStore.settle({
+                      run: candidateRun,
+                      decision: decisionName,
+                      value: input.answer,
+                      request: `${request}:thread-reply`,
+                      answerer,
+                    });
+                    break;
+                  }
+                }
+              }).pipe(Effect.ignore),
+            ),
+          ),
         threadEscalate: ({ request, ...input }, { client }) =>
           collaboration.escalate(input, { request, actor: threadActorOf(client) }),
         threadList: (input) => collaboration.threads(input),

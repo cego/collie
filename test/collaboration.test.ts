@@ -1002,6 +1002,11 @@ test("locked human-only grants (merge_default, release, stage) route to human an
       );
       yield* Effect.gen(function* () {
         const collab = yield* Collaboration;
+        const humanOrigins = {
+          merge_default: "cli-tty",
+          release: "board",
+          stage: "desktop",
+        } as const;
         for (const grant of ["merge_default", "release", "stage"] as const) {
           const asked = yield* collab.ask(
             {
@@ -1055,11 +1060,27 @@ test("locked human-only grants (merge_default, release, stage) route to human an
             .pipe(Effect.flip);
           expect(deniedChat._tag).toBe("ThreadGrantLocked");
 
+          const deniedNonTtyCli = yield* collab
+            .reply(
+              { thread: asked.thread, answer: "Approved by non-TTY cli" },
+              {
+                request: `grant-reply-cli-${grant}`,
+                actor: {
+                  origin: "cli",
+                  name: "cli",
+                  run: null,
+                  agent: null,
+                },
+              },
+            )
+            .pipe(Effect.flip);
+          expect(deniedNonTtyCli._tag).toBe("ThreadGrantLocked");
+
           const allowed = yield* collab.reply(
             { thread: asked.thread, answer: "Approved by human" },
             {
               request: `grant-reply-human-${grant}`,
-              actor: { origin: "cli", name: "human", run: null, agent: null },
+              actor: { origin: humanOrigins[grant], name: "human", run: null, agent: null },
             },
           );
           expect(allowed.status).toBe("answered");
@@ -1315,6 +1336,94 @@ test("idle reply reminder on a run-owned Thread preserves ownerAgent in the deli
         expect(deliveries).toHaveLength(2);
         expect(deliveries[1]!.target).toBe("run:run-multi:worker-2");
         expect(deliveries[1]!.text).toContain(asked.thread);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("stale expectedTurn or expectedDecision cannot settle a later turn", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) =>
+          Effect.succeed({
+            delivered: true,
+            resolvedTarget: opts.target,
+            ownerRung: opts.target === "human" ? ("human" as const) : ("peer" as const),
+            ownerAgent: opts.target === "human" ? null : "peer-agent",
+            ...(opts.target === "human" && {
+              decision: `thread:${opts.thread}:t${opts.turn ?? 0}:h${opts.hopCount ?? 0}`,
+            }),
+          }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const turn1 = yield* collab.ask(
+          { to: "human", question: "Approve turn 1?", waitSeconds: 0 },
+          {
+            request: "stale-t1-ask",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(turn1.status).toBe("waiting");
+        const t1Decision = turn1.status === "waiting" ? turn1.decision : undefined;
+        expect(t1Decision).toBe(`thread:${turn1.thread}:t1:h0`);
+
+        yield* collab.reply(
+          { thread: turn1.thread, answer: "Turn 1 answered via reply" },
+          {
+            request: "stale-t1-reply",
+            actor: { origin: "cli-tty", name: "human", run: null, agent: null },
+          },
+        );
+
+        const turn2 = yield* collab.ask(
+          {
+            thread: turn1.thread,
+            to: "run:run-peer",
+            question: "Turn 2 peer question",
+            waitSeconds: 0,
+          },
+          {
+            request: "stale-t2-ask",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(turn2.status).toBe("waiting");
+
+        const staleByTurn = yield* collab
+          .reply(
+            { thread: turn1.thread, answer: "Stale turn 1 answer" },
+            {
+              request: "stale-t1-late-turn",
+              actor: { origin: "cli-tty", name: "human", run: null, agent: null },
+              expectedTurn: 1,
+            },
+          )
+          .pipe(Effect.flip);
+        expect(staleByTurn._tag).toBe("ThreadConflict");
+
+        const staleByDecision = yield* collab
+          .reply(
+            { thread: turn1.thread, answer: "Stale turn 1 answer" },
+            {
+              request: "stale-t1-late-decision",
+              actor: { origin: "cli-tty", name: "human", run: null, agent: null },
+              expectedDecision: t1Decision!,
+            },
+          )
+          .pipe(Effect.flip);
+        expect(staleByDecision._tag).toBe("ThreadConflict");
+
+        const listed = yield* collab.threads({ thread: turn1.thread });
+        expect(listed.threads[0]!.thread.status).toBe("waiting");
+        expect(listed.threads[0]!.thread.turnCount).toBe(2);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));

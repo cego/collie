@@ -1035,3 +1035,113 @@ test("maxHops = 2 and maxTurns = 6 cap breaches auto-escalate to human Decisions
       }),
     ["attended.workflow.ts"],
   ));
+
+test("locked human-only grant rejects non-TTY cli reply and stale turn-1 Decision is closed and cannot settle turn 2", () =>
+  proves(
+    "collie-collab-grant-stale-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "GrantStale" }, "gs-p1"))?.project ??
+          "";
+        core.reportedOnly([`collie-manager-${project}`]);
+        const task =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Grant and stale decision task", project },
+            "gs-t1",
+          ))?.task ?? "";
+
+        const a = yield* startLiveAgentInTask(world, core, "asker", task);
+        const b = yield* startLiveAgentInTask(world, core, "peer", task);
+
+        const askerDoor = yield* frontDoor(socketOf(world.state));
+        yield* askerDoor.declare({
+          frontDoor: "agent",
+          from: { run: a.runId, agent: a.agent },
+        });
+        const peerDoor = yield* frontDoor(socketOf(world.state));
+        yield* peerDoor.declare({
+          frontDoor: "agent",
+          from: { run: b.runId, agent: b.agent },
+        });
+        const humanDoor = yield* frontDoor(socketOf(world.state));
+        yield* humanDoor.declare({ frontDoor: "cli-tty" });
+
+        const grantData = yield* askerDoor.threadAsk({
+          to: "pm",
+          question: "Approve merge?",
+          grant: "merge_default",
+          waitSeconds: 0,
+          request: "grant-stale-ask-1",
+        });
+        expect(grantData.status).toBe("waiting");
+        if (grantData.status === "waiting") {
+          expect(grantData.waitingOn).toBe("human");
+        }
+
+        const nonTtyReply = yield* collie(world, [
+          "reply",
+          grantData.thread,
+          "Approved from non-TTY chat shell",
+        ]);
+        expect(nonTtyReply.envelope.ok).toBe(false);
+
+        const humanGrantReply = yield* humanDoor.threadReply({
+          thread: grantData.thread,
+          answer: "Approved by human at TTY",
+          request: "grant-human-tty-reply",
+        });
+        expect(humanGrantReply.status).toBe("answered");
+
+        const t1Data = yield* askerDoor.threadAsk({
+          to: "human",
+          question: "Turn 1 human?",
+          waitSeconds: 0,
+          request: "stale-t1-ask",
+        });
+        expect(t1Data.status).toBe("waiting");
+        const t1Decision = t1Data.status === "waiting" ? t1Data.decision : undefined;
+        expect(t1Decision).toBe(`thread:${t1Data.thread}:t1:h0`);
+
+        const t1Reply = yield* humanDoor.threadReply({
+          thread: t1Data.thread,
+          answer: "Turn 1 answered via reply",
+          request: "stale-t1-human-reply",
+        });
+        expect(t1Reply.status).toBe("answered");
+
+        const t2Data = yield* askerDoor.threadAsk({
+          to: `run:${b.runId}`,
+          thread: t1Data.thread,
+          question: "Turn 2 peer question",
+          waitSeconds: 0,
+          request: "stale-t2-ask",
+        });
+        expect(t2Data.status).toBe("waiting");
+
+        const staleAnswer = yield* collie(world, [
+          "run",
+          "answer",
+          a.runId,
+          "Stale turn 1 answer",
+          "--decision",
+          t1Decision!,
+        ]);
+        expect(staleAnswer.envelope.ok).toBe(false);
+
+        const afterStaleData = yield* humanDoor.threadList({ thread: t1Data.thread });
+        expect(afterStaleData.threads[0]!.thread.status).toBe("waiting");
+        expect(afterStaleData.threads[0]!.thread.turnCount).toBe(2);
+        expect(afterStaleData.threads[0]!.thread.owner).toBe(`run:${b.runId}`);
+
+        const t2Reply = yield* peerDoor.threadReply({
+          thread: t1Data.thread,
+          answer: "Turn 2 peer reply",
+          request: "stale-t2-peer-reply",
+        });
+        expect(t2Reply.status).toBe("answered");
+      }),
+    ["attended.workflow.ts"],
+  ));

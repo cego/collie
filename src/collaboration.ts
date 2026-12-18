@@ -229,7 +229,7 @@ type InlineResolution =
   | { readonly _tag: "timed_out" };
 
 const isHumanReplyOrigin = (origin: string) =>
-  origin === "cli" || origin === "cli-tty" || origin === "board" || origin === "desktop";
+  origin === "cli-tty" || origin === "board" || origin === "desktop";
 
 export interface DeliveryOutcome {
   readonly delivered: boolean;
@@ -270,6 +270,8 @@ export interface AskContext {
 export interface ReplyContext {
   readonly request: string;
   readonly actor: ThreadActor;
+  readonly expectedTurn?: number | null;
+  readonly expectedDecision?: string | null;
 }
 
 export interface EscalateContext {
@@ -783,12 +785,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
               const sent = sentResult.success;
               resolvedTarget = sent.resolvedTarget;
               resolvedRung = sent.ownerRung ?? inferRung(resolvedTarget);
-              decisionId =
-                sent.decision !== undefined
-                  ? sent.decision
-                  : resolvedRung === "human"
-                    ? null
-                    : decisionId;
+              decisionId = sent.decision !== undefined ? sent.decision : null;
               const deliveredAt = yield* nowIso;
               if (!sent.delivered) {
                 yield* dropWaiter;
@@ -1063,6 +1060,26 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
                       reason: `Thread ${threadId} is ${existing.status} and has no open turn awaiting a reply.`,
                     };
                   }
+                  if (
+                    ctx.expectedTurn !== undefined &&
+                    ctx.expectedTurn !== null &&
+                    existing.turnCount !== ctx.expectedTurn
+                  ) {
+                    return {
+                      _tag: "conflict" as const,
+                      reason: `Thread ${threadId} is on turn ${existing.turnCount}, not turn ${ctx.expectedTurn}.`,
+                    };
+                  }
+                  if (
+                    ctx.expectedDecision !== undefined &&
+                    ctx.expectedDecision !== null &&
+                    existing.decision !== ctx.expectedDecision
+                  ) {
+                    return {
+                      _tag: "conflict" as const,
+                      reason: `Thread ${threadId} is no longer waiting on decision ${ctx.expectedDecision}.`,
+                    };
+                  }
                   const target =
                     existing.waitingRun !== null
                       ? `run:${existing.waitingRun}`
@@ -1114,7 +1131,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer) =>
               return yield* new ThreadGrantLocked({
                 grant: settled.grant,
                 target: settled.target,
-                reason: `Grant "${settled.grant}" is locked to human approval and cannot be answered by an agent.`,
+                reason: `Grant "${settled.grant}" is locked to human approval and cannot be answered from origin "${ctx.actor.origin}".`,
               });
             }
             if (settled._tag === "conflict") {
