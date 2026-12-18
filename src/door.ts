@@ -8,6 +8,7 @@ import {
   Deferred,
   Effect,
   Exit,
+  FileSystem,
   Layer,
   PubSub,
   Queue,
@@ -871,6 +872,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       yield* Layer.build(BunSocketServer.layer({ path: socket })),
       SocketServer.SocketServer,
     );
+    yield* (yield* FileSystem.FileSystem).chmod(socket, 0o600);
     let next = 0;
     const route = (
       conn: number,

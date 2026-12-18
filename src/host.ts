@@ -497,6 +497,7 @@ import { processesAgainAfter } from "./syncers/processes";
 export const BUILD: string = Bun.env.COLLIE_TEST_BUILD ?? manifest.version;
 
 export const socketOf = (dir: string) => `${dir}/host.sock`;
+const SHELL_ORIGINS: ReadonlySet<FrontDoor> = new Set(["host", "desktop", "cli", "cli-tty"]);
 const lockOf = hostLockOf;
 const logOf = (dir: string) => `${dir}/host.log`;
 export const outputOf = (dir: string) => `${dir}/host.out`;
@@ -4861,36 +4862,43 @@ export const frontDoorHandlers = (
             ),
           ).pipe(Effect.provideContext(bun)),
         shell: ({ script, stdin, request }, { client }) =>
-          plainly(
-            recordingShell
-              .withPermits(1)(
-                once(
-                  `${env.stateDir}/shell`,
-                  {
-                    operation: "shell",
-                    request,
-                    ...whoOf(client),
-                    asked: {
-                      script,
-                      stdinHash: stdin === undefined ? null : sha256Hex(stdin),
-                    },
-                    result: ShellResult,
-                  },
-                  runShell(script, stdin),
-                ),
-              )
-              .pipe(
-                Effect.timeoutOrElse({
-                  duration: "10 minutes",
-                  orElse: () =>
-                    Effect.fail(
-                      new HostRefused({
-                        reason: "the shell did not finish within 10 minutes",
-                      }),
+          SHELL_ORIGINS.has(whoOf(client).origin)
+            ? plainly(
+                recordingShell
+                  .withPermits(1)(
+                    once(
+                      `${env.stateDir}/shell`,
+                      {
+                        operation: "shell",
+                        request,
+                        ...whoOf(client),
+                        asked: {
+                          script,
+                          stdinHash: stdin === undefined ? null : sha256Hex(stdin),
+                        },
+                        result: ShellResult,
+                      },
+                      runShell(script, stdin),
                     ),
+                  )
+                  .pipe(
+                    Effect.timeoutOrElse({
+                      duration: "10 minutes",
+                      orElse: () =>
+                        Effect.fail(
+                          new HostRefused({
+                            reason: "the shell did not finish within 10 minutes",
+                          }),
+                        ),
+                    }),
+                  ),
+              )
+            : Effect.fail(
+                new HostRefused({
+                  reason:
+                    "the Host's shell is refused to agents, chats, boards, drivers and evaluators: it would bypass harness permission review and reach paired remote Machines",
                 }),
               ),
-          ),
         reviewIntake: ({ claim }) => answerIntake(shared.requested.claimed, claim, machineName()),
         settings: () =>
           sharedSettings(env.userDir).pipe(
@@ -5069,16 +5077,23 @@ export const frontDoorHandlers = (
             ),
           ),
         slackChoices: () => Effect.fail(new HostRefused({ reason: SLACK_BOT_RETIRED })),
-        connectionLogin: ({ id }) =>
-          readConnectionLogin(env, id).pipe(
-            Effect.mapError(
-              () =>
+        connectionLogin: ({ id }, { client }) =>
+          whoOf(client).origin === "desktop"
+            ? readConnectionLogin(env, id).pipe(
+                Effect.mapError(
+                  () =>
+                    new HostRefused({
+                      reason: `Could not read ${id}'s login; sign in on this Machine`,
+                    }),
+                ),
+                Effect.provideContext(bun),
+              )
+            : Effect.fail(
                 new HostRefused({
-                  reason: `Could not read ${id}'s login; sign in on this Machine`,
+                  reason:
+                    "a Connection's login is given only to Desktop, on the human's click there; no command, board, chat or agent reads it",
                 }),
-            ),
-            Effect.provideContext(bun),
-          ),
+              ),
         cleanup: () => plainly(judge(listed, env.stateDir)),
         schedules: () => schedules.list,
         changeSchedule: ({ change, request }, { client }) =>
@@ -6966,9 +6981,10 @@ export const serve: (
 ) => Effect.Effect<void, never, PlatformServices | Scope.Scope> = (named) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    yield* fs.makeDirectory(named, { recursive: true });
+    yield* fs.makeDirectory(named, { recursive: true, mode: 0o700 });
     // WARNING: Resolved before the chdir below moves where a relative path points.
     const dir = yield* fs.realPath(named);
+    yield* fs.chmod(dir, 0o700);
     yield* Effect.sync(() => {
       process.chdir(dir);
       leaveLauncher();
@@ -7679,7 +7695,8 @@ export const restartHost = Effect.fn("Host.restart")(function* (
     ),
   );
   const fs = yield* FileSystem.FileSystem;
-  return yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+  return yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
+    Effect.andThen(fs.chmod(dir, 0o700)),
     Effect.andThen(withLock(marker, busy, restarting(dir, options), RESTART_TURN)),
     Effect.catchTags({
       PlatformError: (cause) => Effect.fail(unavailable(dir, String(cause))),
@@ -8110,7 +8127,8 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(HOST_START_TIMEOUT);
   // WARNING: The marker is claimed before deciding to spawn, so a restart never races a client's host.
   for (;;) {
-    const started = yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+    const started = yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 }).pipe(
+      Effect.andThen(fs.chmod(dir, 0o700)),
       Effect.andThen(
         withLock(
           marker,
@@ -8274,9 +8292,10 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
   const env = yield* currentEnv.pipe(Effect.orDie);
   const { pluginRoot, userDir } = env;
   return yield* Effect.gen(function* () {
-    yield* fs.makeDirectory(named, { recursive: true });
+    yield* fs.makeDirectory(named, { recursive: true, mode: 0o700 });
     // WARNING: Resolved before the host starts in it, so a relative path would name somewhere else.
     const dir = yield* fs.realPath(named);
+    yield* fs.chmod(dir, 0o700);
     yield* rotateInPlace(outputOf(dir));
     // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
     const spawnEnv = withoutLauncher(

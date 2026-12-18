@@ -190,6 +190,8 @@ export const certificateFor = Effect.fn("Peers.certificateFor")(function* (
   address: string | null,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(stateDir, { recursive: true, mode: 0o700 });
+  yield* fs.chmod(stateDir, 0o700);
   const kept = yield* fs.readFileString(certOf(stateDir)).pipe(Effect.option);
   if (Option.isSome(kept)) {
     return kept.value;
@@ -922,18 +924,25 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
 
   const openRelay = (peer: Peer) =>
     Effect.gen(function* () {
+      const peersDir = `${link.dir}/peers`;
       const path = relayOf(link.dir, peer.name);
-      yield* fs.makeDirectory(`${link.dir}/peers`, { recursive: true });
+      yield* fs.makeDirectory(link.dir, { recursive: true, mode: 0o700 });
+      yield* fs.chmod(link.dir, 0o700);
+      yield* fs.makeDirectory(peersDir, { recursive: true, mode: 0o700 });
+      yield* fs.chmod(peersDir, 0o700);
       yield* fs.remove(path, { force: true });
       const server = createServer(relayTo(peer));
       server.on("connection", (conn) => {
         connections.set(conn, peer.installation);
         conn.once("close", () => connections.delete(conn));
       });
-      yield* Effect.callback<void>((resume) => {
-        server.once("error", () => resume(Effect.void));
-        server.listen(path, () => resume(Effect.void));
+      const listened = yield* Effect.callback<boolean>((resume) => {
+        server.once("error", () => resume(Effect.succeed(false)));
+        server.listen(path, () => resume(Effect.succeed(true)));
       });
+      if (listened) {
+        yield* fs.chmod(path, 0o600);
+      }
       relays.set(peer.installation, server);
     }).pipe(Effect.orDie);
 

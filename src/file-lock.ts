@@ -121,7 +121,9 @@ export const withLock = <A, E, R, A2, E2, R2>(
 export const ensureLockDir = Effect.fn("ensureLockDir")(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+  const dir = path.dirname(file);
+  yield* fs.makeDirectory(dir, { recursive: true, mode: 0o700 });
+  yield* fs.chmod(dir, 0o700);
 });
 
 // WARNING: Break under the guard: a contender that read a stale claim must not delete a fresh one.
