@@ -491,10 +491,20 @@ export const addedOnceTested = <E, R>(
 export const addToCore = (collie: ReadonlyArray<string>, label: string, target: string) =>
   collieSaid(collie, ["machine", "add", `--target=${target}`, "--", label]).pipe(Effect.asVoid);
 
-const MACHINE_INVALID_CHARS = /[\x00-\x1f\x7f\s]/;
+const hasControlOrWhitespace = (value: string) => {
+  if (/\s/.test(value)) {
+    return true;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (Option.exists(Str.charCodeAt(i)(value), (code) => code <= 0x1f || code === 0x7f)) {
+      return true;
+    }
+  }
+  return false;
+};
 
 const invalidMachineField = (value: string) =>
-  value === "" || Str.startsWith("-")(value) || MACHINE_INVALID_CHARS.test(value);
+  value === "" || Str.startsWith("-")(value) || hasControlOrWhitespace(value);
 
 export const addMachineHandler =
   <E, R>(opts: {

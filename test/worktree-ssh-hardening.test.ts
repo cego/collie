@@ -17,19 +17,18 @@ import { Rig } from "./support/recorder";
 const run = <A, E>(effect: Effect.Effect<A, E, BunServices.BunServices>) =>
   Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
 
-const recordingRunner =
-  (
-    calls: Array<{ readonly cmd: string; readonly args: ReadonlyArray<string> }>,
-    respond: (
-      cmd: string,
-      args: ReadonlyArray<string>,
-    ) => { code: number; stdout: string; stderr: string },
-  ): Runner<never> =>
-  (cmd, args) =>
+const recordingRunner = (
+  calls: Array<{ readonly cmd: string; readonly args: ReadonlyArray<string> }>,
+  respond: (
+    cmd: string,
+    args: ReadonlyArray<string>,
+  ) => { code: number; stdout: string; stderr: string },
+) =>
+  ((cmd, args) =>
     Effect.sync(() => {
       calls.push({ cmd, args: [...args] });
       return respond(cmd, args);
-    });
+    })) satisfies Runner<never>;
 
 const forbiddenGitAction = (args: ReadonlyArray<string>) =>
   args[0] === "fetch" || args[0] === "branch" || (args[0] === "worktree" && args[1] === "add");
@@ -45,7 +44,7 @@ test("branchFor rejects verbatim branches with leading dash, dot segments, white
         { branch: "feat/./branch", checkRefCode: 0 },
         { branch: "feat branch", checkRefCode: 0 },
         { branch: "feat\nbranch", checkRefCode: 0 },
-        { branch: "feat\x00branch", checkRefCode: 0 },
+        { branch: "feat\u0000branch", checkRefCode: 0 },
         { branch: "feat~invalid", checkRefCode: 1 },
       ];
 
@@ -68,10 +67,10 @@ test("branchFor rejects verbatim branches with leading dash, dot segments, white
           explicit: branch,
           run: fakeRun,
         });
-        expect(explicitPlan.refused, `explicit ${JSON.stringify(branch)}`).not.toBeNull();
+        expect(explicitPlan.refused, `explicit ${branch}`).not.toBeNull();
         expect(
           Arr.filter(calls, (call) => forbiddenGitAction(call.args)),
-          `explicit ${JSON.stringify(branch)} must not run fetch/branch/worktree add`,
+          `explicit ${branch} must not run fetch/branch/worktree add`,
         ).toEqual([]);
 
         calls.length = 0;
@@ -82,10 +81,10 @@ test("branchFor rejects verbatim branches with leading dash, dot segments, white
           taskBranch: branch,
           run: fakeRun,
         });
-        expect(reviewedPlan.refused, `taskBranch ${JSON.stringify(branch)}`).not.toBeNull();
+        expect(reviewedPlan.refused, `taskBranch ${branch}`).not.toBeNull();
         expect(
           Arr.filter(calls, (call) => forbiddenGitAction(call.args)),
-          `taskBranch ${JSON.stringify(branch)} must not run fetch/branch/worktree add`,
+          `taskBranch ${branch} must not run fetch/branch/worktree add`,
         ).toEqual([]);
       }
     }),
@@ -258,16 +257,17 @@ test("handlers.addMachine rejects empty, leading-dash, whitespace, and control-c
         { target: "mk@vm", label: "my vm" },
         { target: "mk@vm\t1", label: "vm" },
         { target: "mk@vm\n1", label: "vm" },
-        { target: "mk@vm\x00", label: "vm" },
-        { target: "mk@vm", label: "vm\x1b" },
-        { target: "mk@vm", label: "vm\x7f" },
+        { target: "mk@vm\u0000", label: "vm" },
+        { target: "mk@vm", label: "vm\u001b" },
+        { target: "mk@vm", label: "vm\u007f" },
       ];
 
       for (const input of invalidInputs) {
         const result = yield* addMachine(input).pipe(Effect.result);
-        expect(Result.isFailure(result), `expected failure for ${JSON.stringify(input)}`).toBe(
-          true,
-        );
+        expect(
+          Result.isFailure(result),
+          `expected failure for target=${input.target} label=${input.label}`,
+        ).toBe(true);
         if (Result.isFailure(result)) {
           expect(result.failure).toBeInstanceOf(ActionFailed);
         }

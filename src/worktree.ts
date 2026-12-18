@@ -140,7 +140,17 @@ export const TASK_INPUT = "task";
 
 const SLUG_MAX = 40;
 
-const BRANCH_CONTROL_OR_SPACE = /[\x00-\x1f\x7f\s]/;
+const hasControlOrWhitespace = (value: string) => {
+  if (/\s/.test(value)) {
+    return true;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (Option.exists(Str.charCodeAt(i)(value), (code) => code <= 0x1f || code === 0x7f)) {
+      return true;
+    }
+  }
+  return false;
+};
 
 const validateBranchName = Effect.fn("worktree.validateBranchName")(function* (
   branch: string,
@@ -150,7 +160,7 @@ const validateBranchName = Effect.fn("worktree.validateBranchName")(function* (
   if (
     branch === "" ||
     Str.startsWith("-")(branch) ||
-    BRANCH_CONTROL_OR_SPACE.test(branch) ||
+    hasControlOrWhitespace(branch) ||
     Arr.some(Str.split(branch, "/"), (part) => part === "" || part === "." || part === "..")
   ) {
     return `${branch} is not a branch name git will accept`;
