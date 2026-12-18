@@ -432,11 +432,18 @@ export default defineWorkflow({
                 const since = DateTime.formatIso(
                   DateTime.subtractDuration(yield* DateTime.now, LOOKBACK),
                 );
+                const report = yield* host
+                  .report(since)
+                  .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+                const own = Option.getOrUndefined(
+                  Arr.findFirst(report.runs, ({ runId }) => runId === run.id),
+                );
                 const active = Arr.filter(
-                  (yield* host.report(since).pipe(Effect.orElseSucceed(() => ({ runs: [] })))).runs,
-                  ({ runId, parent, status }) =>
+                  report.runs,
+                  ({ runId, parent, project, status }) =>
                     runId !== run.id &&
                     parent !== run.id &&
+                    project === own?.project &&
                     (status === "pending" || status === "suspended"),
                 );
                 const runs = yield* Effect.forEach(active, ({ runId, closes, goal }) =>

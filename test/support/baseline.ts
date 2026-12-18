@@ -21428,6 +21428,44 @@ scenario(
     ),
 );
 
+scenario(
+  "self-improve ignores active Runs from other projects when checking underway issue numbers",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        freshDay();
+        windowRuns = [
+          { runId: "r-a", parent: null, created: hoursAgo(4) },
+          { runId: "r-b", parent: null, created: hoursAgo(2) },
+          {
+            runId: "r-other-project",
+            parent: null,
+            project: "other-project",
+            created: hoursAgo(1),
+            status: "suspended",
+            closes: [14],
+            goal: "Closes #14",
+          },
+        ];
+        openIssues = [{ ...issueNumbered(14), body: markerOf("same-number") }];
+        yield* rig.queueOutputs([
+          triaged(
+            [finding({ key: "same-number", runs: ["r-a", "r-b"], issue: 14 })],
+            [{ name: "fix-14", keys: ["same-number"], why: "recurring in this project" }],
+          ),
+        ]);
+
+        const result = yield* improved("r-other-proj", { runs: "checkout", improvements: 2 });
+
+        expect(saidBy(result)).toContain(
+          "Filed 0, commented 1, refused 0; 1 Improvements, 0 failed",
+        );
+        expect(Arr.map(commented, ({ number }) => number)).toEqual([14]);
+        expect(Arr.map(started, ({ invocation }) => invocation)).toEqual(["improvement-fix-14"]);
+      }),
+    ),
+);
+
 const harnessCommit = (files: Readonly<Record<string, string>>) =>
   Effect.gen(function* () {
     yield* levelRepository();
