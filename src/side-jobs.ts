@@ -56,6 +56,7 @@ import { ModuleRevisions } from "./module-revisions";
 import { Branches, branchKey, gitBranches } from "./branches";
 import type { Branch, BranchReader, BranchRun } from "./branches";
 import { ConnectionRows } from "./connection-rows";
+import { connectionRefresh } from "./connection-refresh";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
 import { gitSyncRead, syncer } from "./costs";
@@ -998,6 +999,7 @@ export const sideJobs = <E, R>(opts: {
         sweepEvery(env.stateDir, opts.sweepers),
         syncer(gitSync(opts.boards, opts.recover)),
         syncer(connectionSync(env)),
+        syncer(connectionRefresh(env)),
         everyOnModules(
           BACKSTOP_EVERY,
           Effect.gen(function* () {

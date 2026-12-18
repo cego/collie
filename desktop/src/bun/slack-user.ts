@@ -16,6 +16,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Base64Url from "effect/encoding/Base64Url";
 import { slackApi, slackOAuth, missingSlackScopes } from "../../../src/slack";
 import type { SlackOAuthAnswer } from "../../../src/slack";
+import { slackUserLines } from "../../../src/slack-grant";
 import { redact } from "../../../src/redact";
 import {
   slackRedirectUrl,
@@ -42,8 +43,7 @@ export const SlackUserGrant = Schema.Struct({
 export type SlackUserGrant = typeof SlackUserGrant.Type;
 const GrantJson = Schema.fromJsonString(SlackUserGrant);
 
-export const slackUserLines = (grant: SlackUserGrant) =>
-  `SLACK_USER_TOKEN=${grant.accessToken}\nSLACK_USER_ID=${grant.userId}\nSLACK_TEAM_ID=${grant.teamId}\nSLACK_USER_SCOPES=${grant.scopes}\n`;
+export { slackUserLines };
 
 export const decodeGrant = (text: string) => Option.getOrNull(Schema.decodeOption(GrantJson)(text));
 

@@ -21,9 +21,9 @@ export interface ForgeLogin {
   readonly cli: string;
   readonly notReady: string;
   readonly relogin: string;
-  readonly expiry: (run: Runner, cwd: string) => Effect.Effect<number | null>;
+  readonly expiry: <R>(run: Runner<R>, cwd: string) => Effect.Effect<number | null, never, R>;
   readonly token: <R>(run: Runner<R>, cwd: string) => Effect.Effect<string | null, never, R>;
-  readonly refresh: (run: Runner, cwd: string) => Effect.Effect<boolean>;
+  readonly refresh: <R>(run: Runner<R>, cwd: string) => Effect.Effect<boolean, never, R>;
 }
 
 export type Provider = ForgeProvider & Partial<Pick<GitHubProvider, "graphql">>;
