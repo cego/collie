@@ -42,6 +42,7 @@ import { frontDoorHandlers, sharedBoardLayer } from "../../src/host";
 import { stringifyJson } from "../../src/json";
 import { readMetrics } from "../../src/metrics";
 import type { Metric } from "../../src/metrics";
+import { shell } from "../../src/mr";
 import { newsPath, pending, read as readNews } from "../../src/news";
 import { healParks, recoverParks } from "../../src/park-recovery";
 import { platformLayer } from "../../src/platform";
@@ -257,12 +258,22 @@ const result = await runtime.runPromise(
       const userDir = `${root}/user`;
       const workDir = `${root}/work`;
       const projectsRoot = `${root}/projects-root`;
+      const suggestedRepo = `${projectsRoot}/acme/unassigned-repo`;
       const procDir = `${root}/proc`;
       yield* fs.makeDirectory(stateDir, { recursive: true });
       yield* fs.makeDirectory(userDir, { recursive: true });
       yield* fs.makeDirectory(workDir, { recursive: true });
-      yield* fs.makeDirectory(projectsRoot, { recursive: true });
+      yield* fs.makeDirectory(suggestedRepo, { recursive: true });
       yield* fs.makeDirectory(procDir, { recursive: true });
+      yield* shell("git", ["-C", suggestedRepo, "init", "-q"]);
+      yield* shell("git", [
+        "-C",
+        suggestedRepo,
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/unassigned-repo.git",
+      ]);
       yield* fs.writeFileString(
         `${procDir}/meminfo`,
         "MemTotal:       67108864 kB\nMemAvailable:   50000000 kB\n",
@@ -518,9 +529,10 @@ const result = await runtime.runPromise(
                 task: taskId,
                 parent: null,
               });
+              const runCwd = taskIndex >= ASSIGNED_TASK_COUNT ? suggestedRepo : workDir;
               yield* store.place(runId, {
                 checkout: stringifyJson({
-                  cwd: workDir,
+                  cwd: runCwd,
                   branch: null,
                   workspace: null,
                   worktree: null,
@@ -849,7 +861,11 @@ const result = await runtime.runPromise(
         measuring = true;
         for (let round = 0; round < JOIN_ROUNDS; round++) {
           const suggested = yield* deriveSuggestions(env, unassignedTaskIds);
-          if (suggested.length !== 0) {
+          if (
+            suggested.length !== 1 ||
+            suggested[0]?.suggestion.key !== "repo:github.com/acme/unassigned-repo" ||
+            suggested[0]?.suggestion.tasks.length !== UNASSIGNED_TASK_COUNT
+          ) {
             mismatches += 1;
           }
           const handed = yield* withHandOvers({
@@ -1011,12 +1027,11 @@ const result = await runtime.runPromise(
         );
         const refusedReports = Arr.filter(refusedMetrics, (line) => line.kind === "report");
         if (
-          linkedReports.length > 1 ||
-          (linkedReports.length === 1 &&
-            (linkedReports[0]?.publication !== "linked" ||
-              linkedReports[0]?.issue !== `https://${COLLIE}/issues/42`)) ||
-          refusedReports.length > 1 ||
-          (refusedReports.length === 1 && refusedReports[0]?.publication !== "refused")
+          linkedReports.length !== 1 ||
+          linkedReports[0]?.publication !== "linked" ||
+          linkedReports[0]?.issue !== `https://${COLLIE}/issues/42` ||
+          refusedReports.length !== 1 ||
+          refusedReports[0]?.publication !== "refused"
         ) {
           mismatches += 1;
         }

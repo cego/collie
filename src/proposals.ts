@@ -473,17 +473,62 @@ function unsettled(lines: ReadonlyArray<ProposalLine>, id: string) {
   return indices;
 }
 
+const indexedOpen = new WeakMap<
+  ReadonlyArray<ProposalLine>,
+  {
+    readonly now: number;
+    readonly byTask: ReadonlyMap<string, ReadonlyArray<ProposalRecord>>;
+    readonly byRun: ReadonlyMap<string, ReadonlyArray<ProposalRecord>>;
+  }
+>();
+
+const escalationTask = (line: ProposalRecord) => line.escalation?.task;
+
+const runTargets = (line: ProposalRecord) =>
+  line.escalation !== undefined
+    ? []
+    : line.targets.length <= 1
+      ? Arr.map(line.targets, (target) => target.run)
+      : Arr.dedupe(Arr.map(line.targets, (target) => target.run));
+
 // WARNING: an escalation is shown on the Task it names, never again on a Task its Runs belong to.
+export function openIndexOf(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
+  const kept = indexedOpen.get(lines);
+  if (kept?.now === nowMs) {
+    return kept;
+  }
+  const byTask = new Map<string, Array<ProposalRecord>>();
+  const byRun = new Map<string, Array<ProposalRecord>>();
+  for (const line of unanswered(lines, nowMs)) {
+    const task = escalationTask(line);
+    if (task !== undefined) {
+      const list = byTask.get(task);
+      if (list === undefined) {
+        byTask.set(task, [line]);
+      } else {
+        list.push(line);
+      }
+    }
+    for (const run of runTargets(line)) {
+      const list = byRun.get(run);
+      if (list === undefined) {
+        byRun.set(run, [line]);
+      } else {
+        list.push(line);
+      }
+    }
+  }
+  const built = { now: nowMs, byTask, byRun };
+  indexedOpen.set(lines, built);
+  return built;
+}
+
 export function pendingFor(lines: ReadonlyArray<ProposalLine>, run: string, nowMs: number) {
-  return Arr.filter(
-    unanswered(lines, nowMs),
-    (line) =>
-      line.escalation === undefined && Arr.some(line.targets, (target) => target.run === run),
-  );
+  return openIndexOf(lines, nowMs).byRun.get(run) ?? [];
 }
 
 export function escalationsFor(lines: ReadonlyArray<ProposalLine>, task: string, nowMs: number) {
-  return Arr.filter(unanswered(lines, nowMs), (line) => line.escalation?.task === task);
+  return openIndexOf(lines, nowMs).byTask.get(task) ?? [];
 }
 
 export const isGuidance = (line: ProposalRecord) =>

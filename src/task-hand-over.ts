@@ -3,8 +3,8 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Option, Result } from "effect";
 import type { HandOver, TaskView } from "./board-model";
-import { unanswered } from "./proposals";
-import type { ProposalLine } from "./proposals";
+import { openIndexOf } from "./proposals";
+import type { ProposalLine, ProposalRecord } from "./proposals";
 import type { RunFacts } from "./runs";
 import type { Readiness } from "./task-context";
 import { workSourceOf } from "./strategies";
@@ -73,52 +73,8 @@ export const planDirOf = (stateDir: string, task: string, revision: number) =>
 export const handOverLine = (task: string, revision: number) =>
   `hand ${task}'s spec revision ${revision} to Collie`;
 
-const indexedOpen = new WeakMap<
-  ReadonlyArray<ProposalLine>,
-  {
-    readonly now: number;
-    readonly byTask: ReadonlyMap<string, ReadonlyArray<string>>;
-    readonly byRun: ReadonlyMap<string, ReadonlyArray<string>>;
-  }
->();
-
-const openIndexOf = (proposals: ReadonlyArray<ProposalLine>, now: number) => {
-  const kept = indexedOpen.get(proposals);
-  if (kept?.now === now) {
-    return kept;
-  }
-  const byTask = new Map<string, Array<string>>();
-  const byRun = new Map<string, Array<string>>();
-  for (const line of unanswered(proposals, now)) {
-    if (line.escalation !== undefined) {
-      const task = line.escalation.task;
-      if (
-        task === undefined ||
-        (line.actions.length > 0 && Arr.every(line.actions, (one) => one.kind === "task_start"))
-      ) {
-        continue;
-      }
-      const list = byTask.get(task);
-      if (list === undefined) {
-        byTask.set(task, [line.id]);
-      } else {
-        list.push(line.id);
-      }
-    } else {
-      for (const target of line.targets) {
-        const list = byRun.get(target.run);
-        if (list === undefined) {
-          byRun.set(target.run, [line.id]);
-        } else {
-          list.push(line.id);
-        }
-      }
-    }
-  }
-  const built = { now, byTask, byRun };
-  indexedOpen.set(proposals, built);
-  return built;
-};
+const isHandOverProposal = (line: ProposalRecord) =>
+  line.actions.length > 0 && Arr.every(line.actions, (one) => one.kind === "task_start");
 
 // WARNING: a Task's own hand-over waiting for a yes is what readiness leads to, so it is not an open decision.
 export const openDecisionsOn = (
@@ -128,19 +84,17 @@ export const openDecisionsOn = (
   now: number,
 ) => {
   const { byTask, byRun } = openIndexOf(proposals, now);
-  const taskIds = byTask.get(task);
-  if (runs.length === 0) {
-    return taskIds === undefined ? 0 : new Set(taskIds).size;
+  const proposed = new Set<string>();
+  for (const line of byTask.get(task) ?? []) {
+    if (!isHandOverProposal(line)) {
+      proposed.add(line.id);
+    }
   }
-  const proposed = new Set<string>(taskIds);
   let asking = 0;
   for (const run of runs) {
     asking += run.asking.length;
-    const runIds = byRun.get(run.id);
-    if (runIds !== undefined) {
-      for (const id of runIds) {
-        proposed.add(id);
-      }
+    for (const line of byRun.get(run.id) ?? []) {
+      proposed.add(line.id);
     }
   }
   return proposed.size + asking;

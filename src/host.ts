@@ -2451,16 +2451,12 @@ const hostBoard = (dir: string) =>
     const projectsOf = (
       views: ReadonlyArray<TaskView>,
       preloaded?: {
-        readonly installation?: string | null;
         readonly projects?: ReadonlyArray<ProjectRecord>;
         readonly proposals?: ReadonlyArray<ProposalLine>;
       },
     ) =>
       Effect.gen(function* () {
-        const installation =
-          preloaded?.installation !== undefined
-            ? preloaded.installation
-            : yield* hostInstallation(env.stateDir);
+        const installation = yield* hostInstallation(env.stateDir);
         if (installation === null) {
           return [];
         }

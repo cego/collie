@@ -54,12 +54,14 @@ import { Host, WorkflowError } from "../src/sdk";
 import type { HostApi } from "../src/sdk";
 import { boardLookup, sideJobs } from "../src/side-jobs";
 import { herdOf } from "../src/steering";
+import { Store } from "../src/store";
 import { deriveSuggestions } from "../src/suggestions";
 import { Tasks } from "../src/task";
 import { TaskContext } from "../src/task-context";
 import { openDecisionsOn, readinessKeeper, withHandOvers } from "../src/task-hand-over";
 import { epochMs } from "../src/time";
 import { usageLayer } from "../src/usage";
+import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { serveFakeHc } from "./support/fake-hc";
 import { isVersionProbe } from "./support/records";
@@ -1240,7 +1242,7 @@ test("withHandOvers matches expected readiness across multiple queued tasks", ()
     }),
   ));
 
-test("deriveSuggestions returns empty suggestions cleanly when no repository matches projects root", () =>
+test("deriveSuggestions indexes Run checkouts per Task under projects root and respects loadedProjects", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1254,6 +1256,27 @@ test("deriveSuggestions returns empty suggestions cleanly when no repository mat
       yield* fs.makeDirectory(workDir, { recursive: true });
       yield* fs.makeDirectory(projectsRoot, { recursive: true });
       yield* writeConfigValue(userDir, "projects.root", projectsRoot);
+
+      const makeRepo = (dir: string, origin: string) =>
+        Effect.gen(function* () {
+          yield* fs.makeDirectory(dir, { recursive: true });
+          yield* exec(["git", "init", "-q"], { cwd: dir });
+          yield* exec(["git", "remote", "add", "origin", origin], { cwd: dir });
+          return dir;
+        });
+
+      const repoAlpha = yield* makeRepo(
+        `${projectsRoot}/acme/alpha`,
+        "https://github.com/acme/alpha.git",
+      );
+      const repoBeta = yield* makeRepo(
+        `${projectsRoot}/acme/beta`,
+        "https://github.com/acme/beta.git",
+      );
+      const repoNamed = yield* makeRepo(
+        `${projectsRoot}/acme/named`,
+        "https://github.com/acme/named.git",
+      );
 
       const env = readEnv({
         COLLIE_STATE_DIR: stateDir,
@@ -1277,6 +1300,28 @@ test("deriveSuggestions returns empty suggestions cleanly when no repository mat
 
       yield* Effect.gen(function* () {
         const tasks = yield* Tasks;
+        const store = yield* Store;
+        const placeRun = (run: string, task: string, cwd: string) =>
+          Effect.gen(function* () {
+            yield* store.admit({
+              request: `req-${run}`,
+              run,
+              workflow: "implement",
+              project: cwd,
+              input: {},
+              provenance: { origin: "cli" },
+              options: {},
+              generation: "implement@1",
+              execution: `exec-${run}`,
+              task,
+              parent: null,
+            });
+            yield* store.place(run, {
+              checkout: stringifyJson({ cwd, branch: null, workspace: null, worktree: null }),
+              task,
+            });
+          });
+
         yield* tasks.put({
           id: "t-a",
           workspace: workDir,
@@ -1286,13 +1331,60 @@ test("deriveSuggestions returns empty suggestions cleanly when no repository mat
         });
         yield* tasks.put({
           id: "t-b",
-          workspace: workDir,
+          workspace: repoAlpha,
           label: "b",
+          cwd: repoAlpha,
+          created_at: BASE_AT,
+        });
+        yield* tasks.put({
+          id: "t-c",
+          workspace: workDir,
+          label: "c",
           cwd: workDir,
           created_at: BASE_AT,
         });
-        const suggested = yield* deriveSuggestions(env, ["t-a", "t-b"]);
-        expect(suggested).toEqual([]);
+        yield* placeRun("run-a", "t-a", repoAlpha);
+        yield* placeRun("run-b", "t-b", repoBeta);
+        yield* placeRun("run-c", "t-c", repoNamed);
+
+        const loadedProjects = [
+          {
+            id: "proj-named",
+            name: "Named",
+            created_at: BASE_AT,
+            repository: "github.com/acme/named",
+            forge: "github" as const,
+          },
+        ];
+
+        const withLoaded = yield* deriveSuggestions(env, ["t-a", "t-b", "t-c"], loadedProjects);
+        expect(Arr.map(withLoaded, (one) => one.suggestion)).toEqual([
+          {
+            key: "repo:github.com/acme/alpha",
+            name: "Alpha",
+            repository: "github.com/acme/alpha",
+            forge: "github",
+            tasks: ["t-a"],
+          },
+        ]);
+
+        const withoutLoaded = yield* deriveSuggestions(env, ["t-a", "t-b", "t-c"]);
+        expect(Arr.map(withoutLoaded, (one) => one.suggestion)).toEqual([
+          {
+            key: "repo:github.com/acme/alpha",
+            name: "Alpha",
+            repository: "github.com/acme/alpha",
+            forge: "github",
+            tasks: ["t-a"],
+          },
+          {
+            key: "repo:github.com/acme/named",
+            name: "Named",
+            repository: "github.com/acme/named",
+            forge: "github",
+            tasks: ["t-c"],
+          },
+        ]);
       }).pipe(Effect.provide(baseLayer));
     }),
   ));
