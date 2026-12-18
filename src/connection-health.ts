@@ -254,7 +254,7 @@ export const makeConnectionHealth = (options: MakeConnectionHealthOptions) =>
         } else if (reading.state === "absent") {
           const detail = redact(reading.detail);
           const fix = redact(reading.fix);
-          const shouldAlert = prev.seenOk || source === "caller";
+          const shouldAlert = prev.seenOk || prev.since !== null || source === "caller";
           if (shouldAlert) {
             const since = prev.since ?? now;
             const runId = prev.since !== null ? prev.runId : observeOpts.runId;

@@ -27,6 +27,7 @@ import { settingOf } from "../src/settings";
 import { sayWhatHappened } from "../src/side-jobs";
 import { slackApi } from "../src/slack";
 import type { SlackGrant } from "../src/slack-grant";
+import { Store } from "../src/store";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
 import { openHost, workspace } from "./support/host";
@@ -356,6 +357,124 @@ test("ConnectionHealth enforces full transition matrix across all six Connection
         );
         expect(yield* health.alerts).toEqual([]);
 
+        yield* TestClock.setTime(t0 + 300_000);
+        yield* health.observe(
+          "docker",
+          {
+            state: "absent",
+            detail: "Docker config missing when run pulled image",
+            fix: "docker login registry.cego.dk",
+          },
+          { source: "caller", runId: "run-docker-absent" },
+        );
+        expect(yield* health.alerts).toEqual([
+          {
+            id: "docker",
+            state: "absent",
+            detail: "Docker config missing when run pulled image",
+            fix: "docker login registry.cego.dk",
+            since: "2026-12-18T10:05:00.000Z",
+            runId: "run-docker-absent",
+          },
+        ]);
+
+        yield* TestClock.setTime(t0 + 600_000);
+        yield* health.observe(
+          "docker",
+          {
+            state: "absent",
+            detail: "no Docker registry logins configured",
+            fix: "docker login <host>",
+          },
+          { source: "sweep" },
+        );
+        expect(yield* health.alerts).toEqual([
+          {
+            id: "docker",
+            state: "absent",
+            detail: "no Docker registry logins configured",
+            fix: "docker login <host>",
+            since: "2026-12-18T10:05:00.000Z",
+            runId: "run-docker-absent",
+          },
+        ]);
+
+        yield* health.observe("docker", {
+          state: "ok",
+          account: "registry.cego.dk",
+          detail: "registry.cego.dk",
+        });
+        expect(yield* health.alerts).toEqual([]);
+
+        const probedHealth = yield* makeConnectionHealth({
+          stateDir: `${env.stateDir}/probed`,
+          userDir: env.userDir,
+          probe: (id) =>
+            id === "docker"
+              ? Effect.succeed({
+                  state: "absent" as const,
+                  detail: "no Docker registry logins configured",
+                  fix: "docker login <host>",
+                })
+              : Effect.succeed({
+                  state: "ok" as const,
+                  account: "mk",
+                  detail: "ok",
+                }),
+        });
+        yield* probedHealth.reportFailure("docker", "image pull unauthorized", {
+          runId: "run-pull-1",
+        });
+        expect(yield* probedHealth.alerts).toEqual([
+          {
+            id: "docker",
+            state: "absent",
+            detail: "no Docker registry logins configured",
+            fix: "docker login <host>",
+            since: "2026-12-18T10:10:00.000Z",
+            runId: "run-pull-1",
+          },
+        ]);
+        yield* TestClock.setTime(t0 + 900_000);
+        yield* probedHealth.observe(
+          "docker",
+          {
+            state: "absent",
+            detail: "no Docker registry logins configured",
+            fix: "docker login <host>",
+          },
+          { source: "sweep" },
+        );
+        expect(yield* probedHealth.alerts).toEqual([
+          {
+            id: "docker",
+            state: "absent",
+            detail: "no Docker registry logins configured",
+            fix: "docker login <host>",
+            since: "2026-12-18T10:10:00.000Z",
+            runId: "run-pull-1",
+          },
+        ]);
+        yield* probedHealth.clearIntentional("docker");
+        expect(yield* probedHealth.alerts).toEqual([]);
+
+        yield* health.reportFailure("helle", "HTTP 401 token rejected", {
+          runId: "run-helle-1",
+          fix: "Update Helle token",
+        });
+        expect(yield* health.alerts).toEqual([
+          {
+            id: "helle",
+            state: "broken",
+            detail: "HTTP 401 token rejected",
+            fix: "Update Helle token",
+            since: "2026-12-18T10:15:00.000Z",
+            runId: "run-helle-1",
+          },
+        ]);
+        yield* health.observe("helle", { state: "ok", account: "mk", detail: "helle ok" });
+        expect(yield* health.alerts).toEqual([]);
+
         yield* health.observe(
           "github",
           {
@@ -378,7 +497,7 @@ test("ConnectionHealth enforces full transition matrix across all six Connection
             state: "broken",
             detail: "HTTP 401 bad credentials <github token>",
             fix: "gh auth login --web",
-            since: "2026-12-18T10:04:00.000Z",
+            since: "2026-12-18T10:15:00.000Z",
           },
         ]);
       }),
@@ -701,12 +820,33 @@ test("connection-broken fires one deduplicated toast per episode, respects setti
       yield* writeConfigValue(env.userDir, "slack.notification_channel", "C123");
       yield* signedInToSlack(env, "U456");
       const slack = fakeSlack();
-      yield* Effect.flatMap(Notifier, (notifier) =>
-        notifier.notify("run-slack-1", "connection-broken", "Slack token expired", {
+      yield* Effect.gen(function* () {
+        const store = yield* Store;
+        yield* store.admit({
+          request: "req-slack-1",
+          run: "run-slack-1",
+          workflow: "plan",
+          project: env.cwd,
+          input: {},
+          provenance: {},
+          options: {},
+          generation: "g",
+          execution: "exec-slack-1",
+          task: null,
+          parent: null,
+          placing: stringifyJson({ from: env.cwd, taskLabel: null }),
+        });
+        const notifier = yield* Notifier;
+        yield* notifier.notify("run-slack-1", "connection-broken", "Slack token expired", {
           key: "connection:slack:2026-12-18T11:02:00.000Z",
           subject: "slack",
-        }),
-      ).pipe(
+        });
+        expect(slack.calls).toEqual([]);
+        yield* notifier.notify("run-slack-1", "connection-broken", "Docker login expired", {
+          key: "connection:docker:2026-12-18T11:02:00.000Z",
+          subject: "docker",
+        });
+      }).pipe(
         Effect.provide(
           foundationLayer({
             dir: env.stateDir,
@@ -721,6 +861,6 @@ test("connection-broken fires one deduplicated toast per episode, respects setti
         ),
         Effect.scoped,
       );
-      expect(slack.calls).toEqual([]);
+      expect(Arr.filter(slack.calls, (call) => call.method === "chat.postMessage")).toHaveLength(1);
     }).pipe(Effect.provide(TestClock.layer())),
   ));
