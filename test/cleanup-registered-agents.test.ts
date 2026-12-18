@@ -214,3 +214,44 @@ test("registeredAgentsSweeper keeps core rows when core fails to answer agentLis
       expect(remaining).toEqual(["core-unverified"]);
     }),
   ));
+
+test("registeredAgentsSweeper lists core once and batches deletions across many defunct rows", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const oldIso = isoOf(now - REGISTERED_AGENT_GRACE_MS - 60_000);
+      for (let i = 0; i < 20; i += 1) {
+        yield* registerAgent(
+          scope,
+          entry(
+            {
+              agent: `defunct-${i}`,
+              runId: "r-settled",
+              paneId: `p-${i}`,
+              at: oldIso,
+            },
+            i % 2 === 0,
+          ),
+        );
+      }
+
+      let listCalls = 0;
+      const countingSession: Pick<Herdr, "agentList"> = {
+        agentList: () =>
+          Effect.sync(() => {
+            listCalls += 1;
+            return [];
+          }),
+      };
+
+      const sweeper = registeredAgentsSweeper({
+        runs: [runFacts({ id: "r-settled", task: "t-1", state: "succeeded", finished: oldIso })],
+        sessions: [countingSession],
+      });
+
+      const report = yield* sweep([sweeper], rig.stateDir, "host");
+      expect(report.remove.length).toBe(20);
+      expect((yield* everyRegistered).length).toBe(0);
+      expect(listCalls).toBe(1);
+    }),
+  ));

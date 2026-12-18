@@ -1408,7 +1408,6 @@ export const NOTHING_SETTLING: Settling = {
 
 interface InUse {
   paths: ReadonlyMap<string, string>;
-  agentPaths: ReadonlyMap<string, string>;
   agents: ReadonlyArray<AgentInfo>;
 }
 
@@ -1429,7 +1428,6 @@ const inUse = Effect.fn("worktree.inUse")(function* (
     return null;
   }
   const paths = new Map(opts.paths);
-  const agentPaths = new Map<string, string>();
   for (const agent of agents.success) {
     // WARNING: a finished Run's idle agent is what removal ends; counting it as work kept every checkout forever.
     if (opts.leftovers.has(agent.paneId) && agent.status !== "working") {
@@ -1439,7 +1437,6 @@ const inUse = Effect.fn("worktree.inUse")(function* (
     for (const dir of [agent.cwd, agent.foregroundCwd]) {
       if (dir) {
         paths.set(dir, "an agent is working in it");
-        agentPaths.set(dir, "an agent is working in it");
       }
     }
   }
@@ -1450,17 +1447,13 @@ const inUse = Effect.fn("worktree.inUse")(function* (
   for (const record of servers) {
     const why = `${record.agent}'s server may still be writing in it`;
     paths.set(record.cwd, why);
-    agentPaths.set(record.cwd, why);
   }
   if (opts.keep) {
     if (!paths.has(opts.keep)) {
       paths.set(opts.keep, "a run is starting in it");
     }
-    if (!agentPaths.has(opts.keep)) {
-      agentPaths.set(opts.keep, "a run is starting in it");
-    }
   }
-  return { paths, agentPaths, agents: agents.success } satisfies InUse;
+  return { paths, agents: agents.success } satisfies InUse;
 });
 
 const inside = (at: string, dir: string | null | undefined) =>
@@ -1557,7 +1550,6 @@ const settled = Effect.fn("worktree.settled")(function* (
     repo: string;
     hostCwd: string;
     use: InUse;
-    livePaths: ReadonlyMap<string, string>;
     run: Runner<ChildProcessSpawner.ChildProcessSpawner>;
     settling: Settling;
     project: string;
@@ -1618,8 +1610,10 @@ const settled = Effect.fn("worktree.settled")(function* (
     !dirtyReadable ||
     !unpushed.readable ||
     inside(worktree.path, opts.hostCwd) ||
-    heldByPaths(opts.livePaths, worktree) !== null ||
-    heldByPaths(opts.use.agentPaths, worktree) !== null ||
+    settling.owedAt.has(worktree.path) ||
+    anyOwedOn(settling, repoKeys, worktree.branch) ||
+    settling.taskHolds.has(worktree.path) ||
+    heldBy(opts.use, worktree) !== null ||
     (worktree.branch !== "" && firstOpenOn(settling, repoKeys, worktree.branch) !== undefined)
   ) {
     return normalVerdict;
@@ -1761,7 +1755,6 @@ function fromRuns(
   const mine = new Map<string, WorktreeRecord>();
   const projects = new Map<string, string>();
   const paths = new Map<string, string>();
-  const livePaths = new Map<string, string>();
   const lastActivity = new Map<string, number>();
   const meta = new Map<string, { readonly runId: string; readonly taskId: string | null }>();
   const panes = new Map<string, Set<string>>();
@@ -1797,10 +1790,8 @@ function fromRuns(
       !landed;
     if (going) {
       paths.set(run.cwd, "a run is still working in it");
-      livePaths.set(run.cwd, "a run is still working in it");
     } else if (checking.has(run.id)) {
       paths.set(run.cwd, "its check is still running in it");
-      livePaths.set(run.cwd, "its check is still running in it");
     } else if (resumable) {
       paths.set(run.cwd, `a ${run.state} run can resume in it`);
     }
@@ -1825,7 +1816,7 @@ function fromRuns(
     }
     panes.set(at, left);
   }
-  return { mine, paths, livePaths, lastActivity, meta, panes, projects };
+  return { mine, paths, lastActivity, meta, panes, projects };
 }
 
 interface PruneOptions {
@@ -1951,7 +1942,7 @@ const prune = Effect.fn("worktree.prune")(function* (
     [repo, remoteSlug],
     (key): key is string => key !== null && key !== "",
   );
-  const { paths, livePaths, lastActivity, meta, panes, projects } = fromRuns(
+  const { paths, lastActivity, meta, panes, projects } = fromRuns(
     opts.runs,
     opts.registered,
     settling,
@@ -1989,7 +1980,6 @@ const prune = Effect.fn("worktree.prune")(function* (
       repo,
       hostCwd,
       use,
-      livePaths,
       run,
       settling,
       project: projects.get(worktree.path) ?? "",

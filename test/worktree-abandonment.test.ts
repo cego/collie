@@ -2,7 +2,13 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, DateTime, Effect, FileSystem, Option, Path, Schema } from "effect";
-import { JOURNAL, sweep, worktreeArchivesSweeper, worktreesSweeper } from "../src/cleanup";
+import {
+  JOURNAL,
+  stateSweeper,
+  sweep,
+  worktreeArchivesSweeper,
+  worktreesSweeper,
+} from "../src/cleanup";
 import { Herdr } from "../src/herdr";
 import { stringifyJson } from "../src/json";
 import { shell } from "../src/mr";
@@ -140,7 +146,19 @@ test("clean pushed Collie worktree past 14d TTL is removed without --force while
       const nonCollieMade = yield* addWorktree(repo, nonColliePath, "feat/non-collie");
       yield* git(["push", "-u", "origin", "feat/non-collie"], nonColliePath);
 
+      const repoGitStat = yield* fs.stat(path.join(repo, ".git"));
+      const repoMade = Option.getOrThrow(repoGitStat.mtime).getTime();
+
       const runs = [
+        worktreeRun({
+          id: "r-main",
+          task: "t-main",
+          repo,
+          wtPath: repo,
+          branch: "main",
+          madeAt: repoMade,
+          createdByCollie: true,
+        }),
         worktreeRun({
           id: "r-clean",
           task: "t-clean",
@@ -236,18 +254,109 @@ test("clean pushed Collie worktree past 14d TTL is removed without --force while
 
       expect(yield* fs.exists(cleanPath)).toBe(false);
       expect(yield* fs.exists(repo)).toBe(true);
+      expect(yield* fs.readFileString(path.join(repo, "README.md"))).toBe("hello\n");
       expect(yield* fs.exists(livePath)).toBe(true);
       expect(yield* fs.exists(openMrPath)).toBe(true);
       expect(yield* fs.exists(pluginPath)).toBe(true);
       expect(yield* fs.exists(hostCwdPath)).toBe(true);
       expect(yield* fs.exists(nonColliePath)).toBe(true);
 
-      const removeCmd = Option.getOrUndefined(
-        Arr.findFirst(commands, (args) => args[0] === "worktree" && args[1] === "remove"),
+      const removeCmds = Arr.filter(
+        commands,
+        (args) => args[0] === "worktree" && args[1] === "remove",
       );
-      expect(removeCmd).toBeDefined();
-      expect(removeCmd).not.toContain("--force");
-      expect(removeCmd).toContain("--");
+      expect(removeCmds.length).toBe(1);
+      expect(removeCmds[0]).not.toContain("--force");
+      expect(removeCmds[0]).toContain("--");
+      expect(removeCmds[0]).not.toContain(repo);
+    }),
+  ));
+
+test("abandonment reclamation keeps worktrees held by open Tasks, owed Tasks, and resumable stopped runs past 30d TTL", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { repo } = yield* initRepoWithRemote;
+      const wtDir = path.join(rig.root, "wts");
+      yield* fs.makeDirectory(wtDir, { recursive: true });
+
+      const openTaskPath = path.join(wtDir, "open-task");
+      const openTaskMade = yield* addWorktree(repo, openTaskPath, "feat/open-task");
+      yield* git(["push", "-u", "origin", "feat/open-task"], openTaskPath);
+
+      const owedTaskPath = path.join(wtDir, "owed-task");
+      const owedTaskMade = yield* addWorktree(repo, owedTaskPath, "feat/owed-task");
+      yield* git(["push", "-u", "origin", "feat/owed-task"], owedTaskPath);
+
+      const stoppedRunPath = path.join(wtDir, "stopped-run");
+      const stoppedRunMade = yield* addWorktree(repo, stoppedRunPath, "feat/stopped-run");
+      yield* git(["push", "-u", "origin", "feat/stopped-run"], stoppedRunPath);
+      yield* fs.writeFileString(path.join(stoppedRunPath, "wip.txt"), "wip\n");
+
+      const runs = [
+        worktreeRun({
+          id: "r-open-task",
+          task: "t-open-task",
+          repo,
+          wtPath: openTaskPath,
+          branch: "feat/open-task",
+          madeAt: openTaskMade,
+        }),
+        worktreeRun({
+          id: "r-owed-task",
+          task: "t-owed-task",
+          repo,
+          wtPath: owedTaskPath,
+          branch: "feat/owed-task",
+          madeAt: owedTaskMade,
+        }),
+        worktreeRun({
+          id: "r-stopped",
+          task: "t-stopped",
+          repo,
+          wtPath: stoppedRunPath,
+          branch: "feat/stopped-run",
+          madeAt: stoppedRunMade,
+          state: "stopped",
+        }),
+      ];
+
+      const settling: Settling = {
+        ...NOTHING_SETTLING,
+        taskHolds: new Map([[openTaskPath, "its Task is still open"]]),
+        owedAt: new Set([owedTaskPath]),
+      };
+
+      const herdr = new Herdr(rig.pluginEnv());
+      const round = yield* judgeWorktrees({
+        herdr,
+        stateDir: rig.stateDir,
+        runs,
+        registered: [],
+        cwd: rig.root,
+        settling,
+        now: openTaskMade + WORKTREE_ABANDON_DIRTY_MS + DAY_MS,
+      });
+
+      expect(yield* fs.exists(openTaskPath)).toBe(true);
+      expect(yield* fs.exists(owedTaskPath)).toBe(true);
+      expect(yield* fs.exists(stoppedRunPath)).toBe(true);
+      expect(Arr.every(round.judged, (j) => !j.removed)).toBe(true);
+    }),
+  ));
+
+test("stateSweeper recognizes worktree-archives as a known state directory", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const archivesRoot = path.join(rig.stateDir, WORKTREE_ARCHIVES_DIR);
+      yield* fs.makeDirectory(archivesRoot, { recursive: true });
+
+      const judged = yield* stateSweeper(rig.stateDir, new Set()).judge;
+      expect(Arr.some(judged.remove, (one) => one.target === archivesRoot)).toBe(false);
+      expect(Arr.some(judged.keep, (one) => one.target === archivesRoot)).toBe(false);
     }),
   ));
 

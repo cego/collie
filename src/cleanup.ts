@@ -97,13 +97,28 @@ export interface Sweeper {
     never,
     PlatformServices | Records
   >;
+  readonly removeBatch?: (
+    items: ReadonlyArray<CleanupItem>,
+  ) => Effect.Effect<
+    ReadonlyArray<{ freed: number; archive?: string } | { kept: string }>,
+    never,
+    PlatformServices | Records
+  >;
 }
 
 export const sweepingWith = (fs: FileSystem.FileSystem) => (sweeper: Sweeper) => {
-  const returned: Sweeper = {
+  const base: Sweeper = {
     kind: sweeper.kind,
     judge: Effect.provideService(sweeper.judge, FileSystem.FileSystem, fs),
     remove: (item) => Effect.provideService(sweeper.remove(item), FileSystem.FileSystem, fs),
+  };
+  if (sweeper.removeBatch === undefined) {
+    return base;
+  }
+  const batch = sweeper.removeBatch;
+  const returned: Sweeper = {
+    ...base,
+    removeBatch: (items) => Effect.provideService(batch(items), FileSystem.FileSystem, fs),
   };
   return returned;
 };
@@ -575,8 +590,14 @@ export const sweep = <E = never, R = never>(
         const judged = yield* judgeOf(sweeper);
         const retried = new Set(Arr.map(judged.retry ?? [], (item) => item.target));
         keep.push(...Arr.filter(judged.keep, (one) => !retried.has(one.target)));
-        for (const item of [...judged.remove, ...(judged.retry ?? [])]) {
-          const outcome = yield* sweeper.remove(item);
+        const todo = [...judged.remove, ...(judged.retry ?? [])];
+        const outcomes =
+          sweeper.removeBatch !== undefined && todo.length > 0
+            ? yield* sweeper.removeBatch(todo)
+            : yield* Effect.forEach(todo, (item) => sweeper.remove(item));
+        for (let at = 0; at < todo.length; at += 1) {
+          const item = todo[at]!;
+          const outcome = outcomes[at] ?? { kept: "already gone" };
           if ("kept" in outcome) {
             keep.push({
               kind: item.kind,
@@ -1150,6 +1171,7 @@ const KEPT_KINDS = new Set([
   "renovate-repositories",
   "measurements",
   "uploads",
+  WORKTREE_ARCHIVES_DIR,
   "files",
   "claude.json.bak",
   "running-checks",
@@ -3162,12 +3184,71 @@ export const registeredAgentsSweeper: (opts: {
     return returned;
   };
 
+  let snapshot: {
+    readonly byTarget: ReadonlyMap<string, AgentEntry>;
+    readonly alive: ReadonlyArray<AgentInfo> | null;
+    readonly listedAt: number;
+  } | null = null;
+
+  const removeMany = (items: ReadonlyArray<CleanupItem>) =>
+    Effect.gen(function* () {
+      const current = snapshot;
+      snapshot = null;
+      const byTarget =
+        current !== null
+          ? current.byTarget
+          : new Map(Arr.map(yield* everyRegistered, (entry) => [targetOf(entry), entry] as const));
+      const listing = current !== null ? current : yield* listAlive;
+      const now = yield* Clock.currentTimeMillis;
+
+      const outcomes: Array<{ freed: number } | { kept: string }> = [];
+      const toDelete: Array<{
+        readonly index: number;
+        readonly agent: string;
+        readonly runId: string;
+        readonly paneId: string;
+      }> = [];
+
+      for (const item of items) {
+        const entry = byTarget.get(item.target);
+        if (entry === undefined) {
+          outcomes.push({ kept: "already gone" });
+          continue;
+        }
+        const verdict = verdictOf(entry, listing.alive, listing.listedAt, now);
+        if ("keep" in verdict) {
+          outcomes.push({ kept: verdict.keep });
+          continue;
+        }
+        const index = outcomes.length;
+        outcomes.push({ freed: 0 });
+        toDelete.push({ index, agent: entry.agent, runId: entry.runId, paneId: entry.paneId });
+      }
+
+      if (toDelete.length > 0) {
+        const removed = yield* removeRegistered(
+          Arr.map(toDelete, ({ agent, runId, paneId }) => ({ agent, runId, paneId })),
+        );
+        if (removed === 0) {
+          for (const one of toDelete) {
+            outcomes[one.index] = { kept: "already gone" };
+          }
+        }
+      }
+      return outcomes;
+    });
+
   return {
     kind,
     judge: Effect.gen(function* () {
       const entries = yield* everyRegistered;
       const { alive, listedAt } = yield* listAlive;
       const now = yield* Clock.currentTimeMillis;
+      snapshot = {
+        byTarget: new Map(Arr.map(entries, (entry) => [targetOf(entry), entry] as const)),
+        alive,
+        listedAt,
+      };
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       for (const entry of entries) {
@@ -3182,25 +3263,8 @@ export const registeredAgentsSweeper: (opts: {
       return { remove, keep };
     }),
     remove: (item) =>
-      Effect.gen(function* () {
-        const entries = yield* everyRegistered;
-        const entry = Option.getOrUndefined(
-          Arr.findFirst(entries, (one) => targetOf(one) === item.target),
-        );
-        if (entry === undefined) {
-          return { kept: "already gone" };
-        }
-        const { alive, listedAt } = yield* listAlive;
-        const now = yield* Clock.currentTimeMillis;
-        const verdict = verdictOf(entry, alive, listedAt, now);
-        if ("keep" in verdict) {
-          return { kept: verdict.keep };
-        }
-        const removed = yield* removeRegistered([
-          { agent: entry.agent, runId: entry.runId, paneId: entry.paneId },
-        ]);
-        return removed > 0 ? { freed: 0 } : { kept: "already gone" };
-      }),
+      Effect.map(removeMany([item]), (outcomes) => outcomes[0] ?? { kept: "already gone" }),
+    removeBatch: removeMany,
   };
 };
 
