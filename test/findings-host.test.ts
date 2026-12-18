@@ -19,9 +19,8 @@ const countOf = (state: string, id: string) =>
     state,
     RunRecords.use((records) => records.fact(id, "open-findings")),
   );
-const cardOf = (state: string, run: string) =>
+const cardOf = (client: Effect.Success<ReturnType<typeof connect>>, run: string) =>
   Effect.gen(function* () {
-    const client = yield* connect(state);
     const first = Option.getOrThrow(yield* client.board().pipe(Stream.runHead));
     return first._tag === "Snapshot"
       ? Option.getOrUndefined(Arr.findFirst(first.tasks, (card) => card.run === run))
@@ -51,7 +50,7 @@ test("dismissing the last observation clears the hold and reopening restores the
         ]);
         expect(yield* countOf(world.state, runId)).toBe("2");
         const waiting = yield* until(
-          () => cardOf(world.state, runId),
+          () => cardOf(client, runId),
           (card) => card?.state === "done",
         );
         expect(sectionOf(waiting!)).toBe("waiting");
@@ -66,7 +65,7 @@ test("dismissing the last observation clears the hold and reopening restores the
         yield* client.setFinding({ ...first, id: "stamped", request: "last" });
         expect(yield* countOf(world.state, runId)).toBe("0");
         yield* until(
-          () => cardOf(world.state, runId),
+          () => cardOf(client, runId),
           (card) => card?.landed === true,
         );
         yield* client.setFinding({ ...first, status: "open", reason: null, request: "restore" });
@@ -77,7 +76,7 @@ test("dismissing the last observation clears the hold and reopening restores the
         });
         expect(yield* countOf(world.state, runId)).toBe("1");
         yield* until(
-          () => cardOf(world.state, runId),
+          () => cardOf(client, runId),
           (card) => card?.landed === false,
         );
       }).pipe(Effect.orDie),
