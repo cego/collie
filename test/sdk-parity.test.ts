@@ -18,6 +18,7 @@ import type * as RealDefinitions from "${repoRoot}/src/definitions.ts";
 import type * as RealSdk from "${repoRoot}/src/sdk.ts";
 
 type AssertTrue<T extends true> = T;
+type AssertNotNever<T> = [T] extends [never] ? false : true;
 type SameKeys<A, B> = [Exclude<keyof A, keyof B>, Exclude<keyof B, keyof A>] extends [never, never]
   ? true
   : {
@@ -31,7 +32,33 @@ type AssignableBothWays<A, B> = [A] extends [B]
     : { readonly realNotAssignableToDeclared: [B, "not assignable to", A] }
   : { readonly declaredNotAssignableToReal: [A, "not assignable to", B] };
 
-// Nominal Schema.TaggedError classes declared in collie.d.ts vs src/ are compared by _tag and public fields.
+type NormalizeService<R> = R extends Declared.Run | RealSdk.Run
+  ? "collie/Run"
+  : R extends Declared.Host | RealSdk.Host
+    ? "collie/Host"
+    : R;
+
+type NormalizeStep<S> = S extends {
+  readonly meta: infer M;
+  (work: Effect.Effect<string, number, never>, place?: infer P): Effect.Effect<infer A, infer E, infer R>;
+}
+  ? {
+      readonly props: { readonly [K in keyof S]: S[K] };
+      readonly meta: M;
+      readonly place: P;
+      readonly A: A;
+      readonly E: E;
+      readonly R: NormalizeService<R>;
+    }
+  : never;
+
+type NormalizePath<P> = P extends ReadonlyArray<infer S>
+  ? ReadonlyArray<NormalizeStep<S>>
+  : P;
+
+type NormalizeDeclarations<D extends { readonly path?: unknown }> = Omit<D, "path"> & {
+  readonly path?: NormalizePath<D["path"]>;
+};
 type NormalizeTaggedError<E> = E extends { readonly _tag: "WorkflowError"; readonly reason: infer R }
   ? { readonly _tag: "WorkflowError"; readonly reason: R }
   : E extends { readonly _tag: "AgentUncertain"; readonly operation: infer O; readonly reason: infer R }
@@ -93,18 +120,25 @@ type _measurePlan = AssertTrue<
 >;
 type _benchmarkPlanType = AssertTrue<AssignableBothWays<Declared.BenchmarkPlan, RealSdk.BenchmarkPlan>>;
 
-// 4. Declarations (including hints: InputStrategy) match src/sdk.ts
+// 4. Declarations (including path, outcome, actions, hints) match src/sdk.ts
 type _inputStrategy = AssertTrue<
   AssignableBothWays<Declared.InputStrategy, RealDefinitions.InputStrategy>
 >;
-type _declarationsKeys = AssertTrue<SameKeys<RealSdk.Declarations, Declared.Declarations>>;
-type _declarationsHints = AssertTrue<
-  AssignableBothWays<Declared.Declarations["hints"], RealSdk.Declarations["hints"]>
+type _outcomeContract = AssertTrue<
+  AssignableBothWays<Declared.OutcomeContract, RealSdk.OutcomeContract>
 >;
-type _declarationsNonService = AssertTrue<
+type _actionProvider = AssertTrue<
+  AssignableBothWays<Declared.ActionProvider, RealSdk.ActionProvider>
+>;
+type _stepMeta = AssertTrue<AssignableBothWays<Declared.StepMeta, RealSdk.StepMeta>>;
+type _stepCall = AssertTrue<AssignableBothWays<Declared.StepCall, RealSdk.StepCall>>;
+type _stepNormalizedDeclared = AssertTrue<AssertNotNever<NormalizeStep<Declared.Step>>>;
+type _stepNormalizedReal = AssertTrue<AssertNotNever<NormalizeStep<RealSdk.Step>>>;
+type _declarationsKeys = AssertTrue<SameKeys<RealSdk.Declarations, Declared.Declarations>>;
+type _declarationsAll = AssertTrue<
   AssignableBothWays<
-    Omit<Declared.Declarations, "path" | "outcome" | "actions">,
-    Omit<RealSdk.Declarations, "path" | "outcome" | "actions">
+    NormalizeDeclarations<Declared.Declarations>,
+    NormalizeDeclarations<RealSdk.Declarations>
   >
 >;
 
@@ -130,9 +164,14 @@ export type Checked = [
   _measurePlan,
   _benchmarkPlanType,
   _inputStrategy,
+  _outcomeContract,
+  _actionProvider,
+  _stepMeta,
+  _stepCall,
+  _stepNormalizedDeclared,
+  _stepNormalizedReal,
   _declarationsKeys,
-  _declarationsHints,
-  _declarationsNonService,
+  _declarationsAll,
 ];
 `;
 

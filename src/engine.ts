@@ -2542,9 +2542,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | "unspecified" | "feature" | "bug" | "refactor" | "investigation"
     | "docs" | "migration" | "review" | "plan" | "performance";
 
-  export type OutcomeContract =
-    | { readonly fixed: Outcome; readonly selectable?: undefined }
-    | { readonly fixed?: undefined; readonly selectable: ReadonlyArray<Outcome> };
+  export interface OutcomeContract {
+    readonly fixed?: Outcome;
+    readonly selectable?: ReadonlyArray<Outcome>;
+  }
 
   /**
    * Where an offer's input comes from, as the Run it is offered about knows it. A closed
