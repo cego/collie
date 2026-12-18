@@ -3144,6 +3144,38 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     checks: ReadonlyArray<C>,
   ): ReadonlyArray<C>;
 
+  /** A builder or fixer Output's prose fields inspected for new-test claims or disclaimers. */
+  export interface BuilderClaims {
+    readonly changed?: string;
+    readonly summary?: string;
+    readonly fixed_on_the_way?: ReadonlyArray<string>;
+    readonly fixed?: ReadonlyArray<{
+      readonly title?: string;
+      readonly summary?: string;
+      readonly note?: string;
+    }>;
+    readonly disputed?: ReadonlyArray<
+      | string
+      | {
+          readonly title?: string;
+          readonly reason?: string;
+          readonly detail?: string;
+          readonly note?: string;
+        }
+    >;
+  }
+  export interface RedBeforeGreenInput {
+    readonly changedPaths: ReadonlyArray<string>;
+    readonly verifications: ReadonlyArray<Verification>;
+    readonly final: Snapshot;
+    readonly approved?: ReadonlyArray<Pick<VerifySpec, "executable" | "argv">>;
+    readonly claimsNewTests?: boolean;
+  }
+  export function claimsNewTestsIn(claims: BuilderClaims | undefined): boolean;
+  export function disclaimsNewTestsIn(claims: BuilderClaims | undefined): boolean;
+  export function isBunTestFile(path: string): boolean;
+  export function redBeforeGreenGap(input: RedBeforeGreenInput): string | null;
+
   /** The fingerprint of a tree too large to measure: two of them are not the same tree. */
   export const TOO_LARGE: "unstable:too-large";
   /** Whether two snapshots are the same bytes, whatever commit each was on. A tree too large to look at is never the same as another. */
@@ -7459,7 +7491,7 @@ export const hostLayer: (options: {
                     action: {
                       kind: "start" as const,
                       workflow: "revert-merge",
-                      inputs: { mr },
+                      inputs: { mr, then: "" },
                       ...(workspace !== undefined && { workspace }),
                       ...(task !== undefined && { task }),
                     },

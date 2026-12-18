@@ -3308,7 +3308,7 @@ scenario("a rally that runs out of rounds asks, with every option still on the m
       const fixed = { verdict: "clean", findings: [], fixed: [], disputed: [], checks: [] };
       const raising = (title: string) => ({
         ...SYNTHESIS,
-        findings: [{ severity: "major", title, file: "src/a.ts" }],
+        findings: [{ severity: "major", title, file: `src/${title}.ts` }],
       });
       yield* reviewedBranch();
       const target = "branch:main...feature";
@@ -23263,16 +23263,17 @@ scenario(
 
 const blockedThenFixed = (round: number) => {
   const title = `round ${round}: search drops a result`;
+  const file = `count-${round}`;
   const rounds: ReadonlyArray<Schema.Json> = [
     {
       ...TUNE_REVIEWED,
       verdict: "findings",
-      findings: [{ severity: "blocker", title, file: "count" }],
+      findings: [{ severity: "blocker", title, file }],
     },
     {
       writes: [],
       sh: inCheckout(`echo ${round} > note && git add note && git commit -qm fix-${round}`),
-      output: { ...GATE_FIX, fixed: [{ title, file: "count" }], checks: [{ name: "nuxi" }] },
+      output: { ...GATE_FIX, fixed: [{ title, file }], checks: [{ name: "nuxi" }] },
     },
   ];
   return rounds;

@@ -212,7 +212,12 @@ test("a Codex agent's question is a Decision on its Run, its next step waits whi
             Option.getOrElse(Arr.last(Str.split(one, "\n")), () => ""),
           );
           const reminded = `OUTPUT_PATH: ${dir}/agents/r1/review.json`;
-          expect(Arr.filter(lastLines, (line) => line !== reminded)).toEqual([
+          expect(
+            Arr.filter(
+              lastLines,
+              (line) => line !== reminded && !Str.includes("collie_submit")(line),
+            ),
+          ).toEqual([
             expect.stringContaining("/review.prompt.md"),
             "Your question Which colour should the file be, red or blue? is answered: Blue",
             expect.stringContaining("/fix.prompt.md"),

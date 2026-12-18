@@ -87,7 +87,12 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
     lastOutput: nextLastOutput,
     byKey: nextByKey,
   };
-  if (resolvedPath === null || queuePath === "" || !(yield* fs.exists(queuePath))) {
+  const toolSubmit = Str.includes("collie_submit")(text);
+  if (
+    (resolvedPath === null && !toolSubmit) ||
+    queuePath === "" ||
+    !(yield* fs.exists(queuePath))
+  ) {
     return unanswered;
   }
   const next = (yield* readQueue(queuePath))[answered];
@@ -99,7 +104,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
   if (scripted?.sh !== undefined) {
     const ran = yield* exec(["sh", "-c", scripted.sh], {
       cwd: path.dirname(queuePath),
-      env: { ...process.env, OUTPUT_PATH: resolvedPath, PROMPT_PATH: ref?.[1] ?? "" },
+      env: { ...process.env, OUTPUT_PATH: resolvedPath ?? "", PROMPT_PATH: ref?.[1] ?? "" },
     });
     if (ran.exitCode !== 0) {
       return yield* Effect.die(`the agent's sh failed: ${ran.stderr}`);
@@ -107,7 +112,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
   }
   const output = scripted === null ? next : scripted.output;
   const outputPath = resolvedPath;
-  if (output !== undefined && output !== null) {
+  if (output !== undefined && output !== null && outputPath !== null) {
     yield* fs.makeDirectory(path.dirname(outputPath), { recursive: true });
     const plain = Schema.decodeUnknownOption(Schema.String)(output);
     yield* fs.writeFileString(outputPath, Option.isSome(plain) ? plain.value : encodeJson(output));
@@ -115,7 +120,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
   return {
     answered: answered + 1,
     status: scripted?.owed === true ? "working" : (scripted?.status ?? "idle"),
-    owed: scripted?.owed === true ? outputPath : undefined,
+    owed: scripted?.owed === true && outputPath !== null ? outputPath : undefined,
     lastOutput: nextLastOutput,
     byKey: nextByKey,
   };

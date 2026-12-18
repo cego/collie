@@ -31,6 +31,8 @@ const runRevertMerge = (opts: {
         const host = watching(rig, undefined, {}, false, "20 millis");
         yield* rig.startCore();
         yield* repo(rig, false, false);
+        yield* git(rig.projectDir, "config", "user.name", "Tester");
+        yield* git(rig.projectDir, "config", "user.email", "t@example.com");
         const target = opts.shared ? SHARED : "master";
         yield* git(rig.projectDir, "switch", "-q", target);
         yield* fs.makeDirectory(`${rig.projectDir}/.collie`, { recursive: true });

@@ -4641,7 +4641,7 @@ export const register = (share: number) => {
             const sent = yield* carryOns;
             expect(sent).toHaveLength(1);
             expect(sent[0]).toContain(FILTERED);
-            expect(sent[0]).toContain(`OUTPUT_PATH: ${outputPath("r1")}`);
+            expect(sent[0]).toContain("collie_submit");
             expect(yield* reminders).toHaveLength(0);
             expect(yield* isSet(PARKED, "r1")).toBe(false);
           }),

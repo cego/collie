@@ -314,11 +314,11 @@ pub fn settings() -> Vec<Setting> {
         choice(
             "output_submit",
             &["file", "tool"],
-            "file",
+            "tool",
             words(
                 "Agents",
                 "How agents hand in their Output",
-                "Whether an agent writes its Output to a file (file), or may also submit it with the collie_submit tool, which names every problem at once (tool).",
+                "Whether an agent submits its Output with the collie_submit tool on harnesses with Collie's MCP tools (tool), or writes it to a file (file). Harnesses without Collie's MCP tools fall back to file.",
             ),
         ),
         choice(
