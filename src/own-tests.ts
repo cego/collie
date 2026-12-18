@@ -87,10 +87,102 @@ export interface RedBeforeGreenInput {
   readonly claimsNewTests?: boolean;
 }
 
-const BUN_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const BUN_TEST_FILE = /[._](?:test|spec)\.[cm]?[jt]sx?$/;
+const NEW_TESTS_CLAIM =
+  /\b(?:add(?:ed|ing)?|wr(?:ote|iting)|introduc(?:ed|ing)|new|creat(?:ed|ing))\b[^.!?\n]{0,40}\b(?:unit |integration |regression |e2e )?tests?\b/i;
 const UNMEASURED_FINGERPRINTS = new Set(["", "unstable:too-large", "unstable:unmeasured"]);
+const NON_PARSEABLE_RUNNERS: ReadonlySet<string> = new Set([
+  "pytest",
+  "vitest",
+  "jest",
+  "mocha",
+  "ava",
+  "tap",
+  "phpunit",
+  "playwright",
+  "cypress",
+  "rspec",
+]);
+const NON_PARSEABLE_TEST_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  "cargo",
+  "go",
+  "deno",
+  "npm",
+  "pnpm",
+  "yarn",
+  "composer",
+  "dotnet",
+  "mix",
+  "mvn",
+  "gradle",
+  "make",
+  "just",
+  "mise",
+  "uv",
+  "php",
+  "node",
+]);
 
 export const isBunTestFile = (path: string) => BUN_TEST_FILE.test(path);
+
+export interface BuilderClaims {
+  readonly changed?: string;
+  readonly summary?: string;
+  readonly fixed_on_the_way?: ReadonlyArray<string>;
+  readonly fixed?: ReadonlyArray<{
+    readonly title?: string;
+    readonly summary?: string;
+    readonly note?: string;
+  }>;
+}
+
+const textClaimsNewTests = (value: string | undefined) =>
+  value !== undefined && (NEW_TESTS_CLAIM.test(value) || BUN_TEST_FILE.test(value));
+
+export const claimsNewTestsIn = (claims: BuilderClaims | undefined) => {
+  if (claims === undefined) {
+    return false;
+  }
+  if (textClaimsNewTests(claims.changed) || textClaimsNewTests(claims.summary)) {
+    return true;
+  }
+  if (
+    claims.fixed_on_the_way !== undefined &&
+    Arr.some(claims.fixed_on_the_way, textClaimsNewTests)
+  ) {
+    return true;
+  }
+  return (
+    claims.fixed !== undefined &&
+    Arr.some(
+      claims.fixed,
+      (one) =>
+        textClaimsNewTests(one.title) ||
+        textClaimsNewTests(one.summary) ||
+        textClaimsNewTests(one.note),
+    )
+  );
+};
+
+const isNonParseableTestCommand = (executable: string, argv: ReadonlyArray<string>) => {
+  const tool = Str.split(executable, "/").at(-1) ?? executable;
+  if (tool === "bun") {
+    return false;
+  }
+  if (NON_PARSEABLE_RUNNERS.has(tool)) {
+    return true;
+  }
+  if (!NON_PARSEABLE_TEST_SUBCOMMANDS.has(tool)) {
+    return false;
+  }
+  return Arr.some(
+    argv,
+    (word) =>
+      word === "test" ||
+      word === "--test" ||
+      NON_PARSEABLE_RUNNERS.has(Str.split(word, "/").at(-1) ?? word),
+  );
+};
 
 export const isBunTestCommand = (executable: string, argv: ReadonlyArray<string>) => {
   const tool = Str.split(executable, "/").at(-1) ?? executable;
@@ -137,7 +229,13 @@ export function redBeforeGreenGap(input: RedBeforeGreenInput) {
   const approvedBun = Arr.some(input.approved ?? [], (spec) =>
     isBunTestCommand(spec.executable, spec.argv),
   );
-  if (bunRuns.length === 0 && !approvedBun) {
+  const hasNonParseableRunner =
+    Arr.some(
+      input.verifications,
+      (v) => v.test === undefined && isNonParseableTestCommand(v.asked ?? v.executable, v.argv),
+    ) ||
+    Arr.some(input.approved ?? [], (spec) => isNonParseableTestCommand(spec.executable, spec.argv));
+  if (bunRuns.length === 0 && !approvedBun && hasNonParseableRunner) {
     return null;
   }
   const targetsChanged = (v: Verification) => {

@@ -539,6 +539,7 @@ const preReviewWith = <A>(
     readonly asked: (operation: string) => Effect.Effect<boolean>;
     readonly prompt: (operation: string) => Effect.Effect<string>;
   }) => Effect.Effect<A, never, RunRecords>,
+  extra?: { readonly builderChanged?: string },
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -564,9 +565,13 @@ const preReviewWith = <A>(
     yield* RunRecords.use((recs) => recs.put(runId, "features.json", `{"before_review":true}`));
     const entry = yield* loadEntry(`${fixtures}/static-rally.workflow.ts`);
     const made = entry.make(`static-rally@${runId}`);
+    const input =
+      extra?.builderChanged === undefined
+        ? { cwd: rig.projectDir, fixes: false }
+        : { cwd: rig.projectDir, fixes: false, builderChanged: extra.builderChanged };
     // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Loaded workflows erase the author-declared error schema; this test inspects the captured result.
     const result = yield* made.workflow
-      .execute({ runId, input: { cwd: rig.projectDir, fixes: false } })
+      .execute({ runId, input })
       .pipe(Effect.provide(made.layer), Effect.result);
     const agentFile = (operation: string) => `${dir}/agents/${runId}/${operation}.prompt.md`;
     return yield* after({
@@ -676,7 +681,7 @@ test("pre-review proceeds to review when a genuine earlier-tree bun test failure
             tail: {
               stdout: "",
               stderr:
-                "test/feature.test.ts:\n(fail) works [1.00ms]\n 0 pass\n 1 fail\nRan 1 test across 1 file.",
+                'test/feature.test.ts:\nerror: expect(received).toContain("ENOENT")\n(fail) rejects ENOENT [1.00ms]\n 0 pass\n 1 fail\nRan 1 test across 1 file.',
             },
           }),
           bunRecord("r-rbg-genuine", "v-green", final),
@@ -717,6 +722,59 @@ test("pre-review leaves non-parseable test runners reviewer-checked", () =>
             expect(ran.said).toBe("settled");
             expect(yield* ran.asked("review-1")).toBe(true);
           }),
+      );
+    }),
+  ));
+
+test("pre-review blocks when bun test files change and no bun test verification was recorded", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(`${rig.projectDir}/test`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.projectDir}/test/feature.test.ts`,
+        `import { expect, test } from "bun:test";\ntest("works", () => expect(1).toBe(1));\n`,
+      );
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED, NOT_FIXED, NOT_FIXED, NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-no-bun-test",
+        [
+          bunRecord("r-rbg-no-bun-test", "v-tc", final, {
+            name: "typecheck",
+            executable: "/usr/bin/bun",
+            asked: "bun",
+            argv: ["run", "typecheck"],
+            tail: { stdout: "", stderr: "" },
+          }),
+        ],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toContain("before_review_failed");
+            expect(yield* ran.asked("review-1")).toBe(false);
+          }),
+      );
+    }),
+  ));
+
+test("pre-review hands back to the builder when builder Output claims new tests without red-before-green proof", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const final = yield* fingerprint(rig.projectDir);
+      yield* rig.queueOutputs([NOT_FIXED, NOT_FIXED, NOT_FIXED, NOT_FIXED]);
+      yield* preReviewWith(
+        "r-rbg-claimed",
+        [
+          bunRecord("r-rbg-claimed", "v-green", final, {
+            argv: ["test"],
+          }),
+        ],
+        (ran) =>
+          Effect.gen(function* () {
+            expect(ran.said).toContain("before_review_failed");
+            expect(yield* ran.asked("review-1")).toBe(false);
+          }),
+        { builderChanged: "Added unit tests for parser" },
       );
     }),
   ));

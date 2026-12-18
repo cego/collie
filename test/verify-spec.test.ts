@@ -276,6 +276,10 @@ test("multi-toolchain commands derive distinct descriptive Check names rather th
   expect(named("php artisan migrate:status")).toBe("php artisan migrate:status");
   expect(named("pytest tests/unit/test_auth.py")).toBe("pytest tests/unit/test_auth.py");
   expect(named("pytest tests/integration")).toBe("pytest tests/integration");
+  expect(named("pytest -k auth tests/a.py")).toBe("pytest tests/a.py");
+  expect(named("php -d memory_limit=-1 artisan test")).toBe("php artisan test");
+  expect(named("uv run --with pytest pytest")).toBe("uv pytest");
+  expect(named("make -C sub")).toBe("make");
   expect(named("make test")).toBe("make test");
   expect(named("make -C sub V=1 lint")).toBe("make lint");
   expect(named("just test")).toBe("just test");

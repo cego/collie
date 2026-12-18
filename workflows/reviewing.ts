@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import type { FixOutputSchema } from "collie";
+import type { BuilderClaims, FixOutputSchema } from "collie";
 import {
   Agents,
   Host,
@@ -12,6 +12,7 @@ import {
   COLLIE_REPOSITORY,
   WorkflowError,
   agentWork,
+  claimsNewTestsIn,
   contentOf,
   conflictingDispositions,
   findingKey,
@@ -583,11 +584,12 @@ type CheckedBeforeReview = (ask: {
   readonly name: string;
   readonly cwd: string;
   readonly base?: string;
+  readonly builderClaims?: BuilderClaims;
   readonly fix: (
     operation: string,
     findings: string,
     open: ReadonlyArray<Finding>,
-  ) => Effect.Effect<unknown, WorkflowError, Needs>;
+  ) => Effect.Effect<BuilderClaims, WorkflowError, Needs>;
 }) => Effect.Effect<
   { readonly halted: string; readonly failed: ReadonlyArray<Finding> } | null,
   WorkflowError,
@@ -602,6 +604,7 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
     if ((yield* host.place(runId)).features?.before_review !== true) {
       return null;
     }
+    let claimedNewTests = claimsNewTestsIn(ask.builderClaims);
     for (let attempt = 1; ; attempt++) {
       const failed: ReadonlyArray<Finding> = yield* Activity.make({
         name: `${ask.name}.${attempt}`,
@@ -630,6 +633,7 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
             verifications: evidence.verifications,
             final: evidence.final,
             approved,
+            claimsNewTests: claimedNewTests,
           });
           if (rbg !== null) {
             findings.push({
@@ -653,7 +657,8 @@ export const checkedBeforeReview: CheckedBeforeReview = (ask) =>
           failed,
         };
       }
-      yield* ask.fix(`${ask.name}-fix-${attempt}`, formatFindings(failed), failed);
+      const fixed = yield* ask.fix(`${ask.name}-fix-${attempt}`, formatFindings(failed), failed);
+      claimedNewTests = claimedNewTests || claimsNewTestsIn(fixed);
     }
   });
 
@@ -678,6 +683,7 @@ export const rally = (ask: {
   readonly peerAgent?: string;
   readonly avoidProvider?: string;
   readonly peerChoice?: { readonly harness: string; readonly model: string };
+  readonly builderClaims?: BuilderClaims;
   readonly integrate: (
     operation: string,
   ) => Effect.Effect<Integration & { readonly base: string }, WorkflowError, Needs>;
@@ -700,6 +706,7 @@ export const rally = (ask: {
     let seen: { readonly at: number; readonly keys: ReadonlyArray<string> } | null = null;
     const delta = (yield* host.place(runId)).features?.review_delta === true;
     let prior: { readonly head: string; readonly open: ReadonlyArray<Finding> } | null = null;
+    let latestClaims = ask.builderClaims;
 
     for (let at = 1; at <= ROUNDS; at++) {
       ask.rounds.n += 1;
@@ -711,6 +718,7 @@ export const rally = (ask: {
             name: `${prefix}before-review-${at}`,
             cwd: ask.cwd,
             base: merged.base,
+            builderClaims: latestClaims,
             fix: (operation, findings, open) => ask.fix({ operation, at, proves, findings, open }),
           });
           if (unopened !== null) {
@@ -828,6 +836,7 @@ export const rally = (ask: {
             open: round.live,
             head,
           });
+          latestClaims = fixed;
           const settledNow = new Set(Arr.map([...fixed.fixed, ...fixed.disputed], findingKey));
           disputed = [
             ...Arr.filter(disputed, (one) => !settledNow.has(findingKey(one))),

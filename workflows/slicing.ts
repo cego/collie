@@ -18,6 +18,7 @@ import {
   agentWork,
   benchmarkFile,
   checkProof,
+  claimsNewTestsIn,
   ask as askUser,
   conflictsWithTarget,
   contentOf,
@@ -47,6 +48,7 @@ import {
   stepFailed,
 } from "collie";
 import type {
+  BuilderClaims,
   Finding,
   Integration,
   Place,
@@ -682,6 +684,13 @@ const ontoOf = (place: Place) =>
         stacked: place.options.stacked,
       });
 
+const GateClaimsSchema = Schema.Struct({
+  changed: Schema.optionalKey(Schema.String),
+  summary: Schema.optionalKey(Schema.String),
+  fixed_on_the_way: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+const decodeGateClaims = Schema.decodeUnknownOption(GateClaimsSchema);
+
 // WARNING: the outcome is proved on the tree the merge request opens with, so a gap goes back before it.
 const provenBy = <R, RS, ES>(ask: {
   readonly place: Place;
@@ -884,11 +893,41 @@ const provenBy = <R, RS, ES>(ask: {
             roots: evidenceRoots(place.dir, cwd, told.inputs.plan),
             tickets: Arr.map(ask.tickets, (one) => ({ file: one.file, checks: one.checks })),
           } as const;
+          const gaps = [...evidenceGapsOf(proving)];
+          const judgedOnly = reviewGapsOf(proving);
+          const diffBase = since !== "" && since !== head ? since : ask.base;
+          if (since !== "" || reviewOwed || judgedOnly.length > 0) {
+            const gateDiff =
+              diffBase === "" || diffBase === head
+                ? null
+                : yield* git(cwd, [
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "--diff-filter=AM",
+                    diffBase,
+                    "HEAD",
+                  ]);
+            const gateChanged =
+              gateDiff === null || gateDiff === "" ? [] : Str.split(gateDiff, "\n");
+            const decodedClaim = decodeGateClaims(claimed);
+            const rbg = redBeforeGreenGap({
+              changedPaths: gateChanged,
+              verifications: evidence.verifications,
+              final: evidence.final,
+              approved,
+              claimsNewTests:
+                decodedClaim._tag === "Some" ? claimsNewTestsIn(decodedClaim.value) : false,
+            });
+            if (rbg !== null) {
+              gaps.push(rbg);
+            }
+          }
           return {
             kind,
             head,
-            gaps: evidenceGapsOf(proving),
-            judgedOnly: reviewGapsOf(proving),
+            gaps,
+            judgedOnly,
             changed: changed === null || changed === "" ? [] : Str.split(changed, "\n"),
           };
         }),
@@ -1407,7 +1446,7 @@ export const slicePath = (ask: {
         : "";
     });
 
-    const checked = (name: string, since: string, base?: string) =>
+    const checked = (name: string, since: string, base?: string, built?: BuilderClaims) =>
       Activity.make({
         name,
         success: Checked,
@@ -1451,15 +1490,19 @@ export const slicePath = (ask: {
               }. Read its output with \`collie run read ${runId} verification:${ran.id}\`.`,
             });
           }
-          if (base !== undefined && base !== "" && base !== head) {
-            const sliceDiff = yield* git(cwd, [
-              "diff",
-              "--name-only",
-              "--no-renames",
-              "--diff-filter=AM",
-              base,
-              "HEAD",
-            ]);
+          const claimedNewTests = claimsNewTestsIn(built);
+          if ((base !== undefined && base !== "" && base !== head) || claimedNewTests) {
+            const sliceDiff =
+              base === undefined || base === "" || base === head
+                ? null
+                : yield* git(cwd, [
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "--diff-filter=AM",
+                    base,
+                    "HEAD",
+                  ]);
             const sliceChanged =
               sliceDiff === null || sliceDiff === "" ? [] : Str.split(sliceDiff, "\n");
             const evidence = yield* host.evidence(runId, cwd);
@@ -1468,6 +1511,7 @@ export const slicePath = (ask: {
               verifications: evidence.verifications,
               final: evidence.final,
               approved: checks,
+              claimsNewTests: claimedNewTests,
             });
             if (rbg !== null) {
               const testFiles = Arr.filter(sliceChanged, isBunTestFile);
@@ -1748,7 +1792,7 @@ export const slicePath = (ask: {
             rounds = [];
           }
           handed = ruled?.again ?? [];
-          const now = yield* checked(`${stem}.round-${n}.checks`, since, base);
+          const now = yield* checked(`${stem}.round-${n}.checks`, since, base, built);
           let failures = [...now.failures, ...(ruled?.failures ?? [])];
           // WARNING: review only a head whose Checks pass (D3).
           if (failures.length === 0) {

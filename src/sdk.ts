@@ -291,7 +291,13 @@ export {
 export { checkProof, owedLocally, type CheckProof, type Unmatched } from "./check-proof";
 
 /** Host-side red-before-green proof check for parseable test runners. */
-export { isBunTestFile, redBeforeGreenGap, type RedBeforeGreenInput } from "./own-tests";
+export {
+  claimsNewTestsIn,
+  isBunTestFile,
+  redBeforeGreenGap,
+  type BuilderClaims,
+  type RedBeforeGreenInput,
+} from "./own-tests";
 
 /** Text with every credential-shaped value replaced, before it is published. */
 export { redact } from "./redact";

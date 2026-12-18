@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { isGenuineBunTestFailure } from "../src/bun-tests";
-import { ownTests, redBeforeGreenGap } from "../src/own-tests";
+import { isBunTestFile, ownTests, redBeforeGreenGap } from "../src/own-tests";
 import type { Verification } from "../src/verify-model";
 
 const CHANGE = {
@@ -119,6 +119,15 @@ test("redBeforeGreenGap blocks when bun test files change without a prior genuin
   expect(enoentOnly).toContain("ENOENT");
 });
 
+const GENUINE_ENOENT_ASSERTION_STDERR = `test/new-thing.test.ts:
+error: expect(received).toContain(expected)
+Expected substring: "ENOENT"
+Received string:    "OK"
+(fail) rejects ENOENT errors [1.00ms]
+ 0 pass
+ 1 fail
+Ran 1 test across 1 file.`;
+
 test("redBeforeGreenGap passes when a genuine earlier-tree bun test failure precedes the green pass", () => {
   const passed = redBeforeGreenGap({
     changedPaths: ["test/new-thing.test.ts"],
@@ -138,9 +147,29 @@ test("redBeforeGreenGap passes when a genuine earlier-tree bun test failure prec
     final: FINAL,
   });
   expect(passed).toBeNull();
+
+  expect(isGenuineBunTestFailure(GENUINE_ENOENT_ASSERTION_STDERR)).toBe(true);
+  const genuineWithEnoentText = redBeforeGreenGap({
+    changedPaths: ["test/new-thing.test.ts"],
+    verifications: [
+      record({
+        id: "v-red-enoent-text",
+        start: EARLIER,
+        end: EARLIER,
+        exit: 1,
+        expect: "fail",
+        result: "pass",
+        at: "2026-12-18T14:59:00Z",
+        tail: { stdout: "", stderr: GENUINE_ENOENT_ASSERTION_STDERR },
+      }),
+      record({ id: "v-green", at: "2026-12-18T15:00:00Z" }),
+    ],
+    final: FINAL,
+  });
+  expect(genuineWithEnoentText).toBeNull();
 });
 
-test("redBeforeGreenGap leaves non-parseable runners reviewer-checked", () => {
+test("redBeforeGreenGap leaves non-parseable runners reviewer-checked, but blocks when no test verification was recorded", () => {
   const pytestRun = redBeforeGreenGap({
     changedPaths: ["test/new-thing.test.ts", "tests/test_auth.py"],
     verifications: [
@@ -155,4 +184,32 @@ test("redBeforeGreenGap leaves non-parseable runners reviewer-checked", () => {
     final: FINAL,
   });
   expect(pytestRun).toBeNull();
+
+  const typecheckOnly = redBeforeGreenGap({
+    changedPaths: ["test/new-thing.test.ts"],
+    verifications: [
+      record({
+        name: "typecheck",
+        executable: "/usr/bin/bun",
+        asked: "bun",
+        argv: ["run", "typecheck"],
+        tail: { stdout: "", stderr: "" },
+      }),
+    ],
+    final: FINAL,
+  });
+  expect(typecheckOnly).not.toBeNull();
+  expect(typecheckOnly).toContain("Red-before-green proof is missing");
+});
+
+test("isBunTestFile and redBeforeGreenGap recognize _test and _spec bun test filenames", () => {
+  expect(isBunTestFile("test/auth_test.ts")).toBe(true);
+  expect(isBunTestFile("test/auth_spec.tsx")).toBe(true);
+  const gap = redBeforeGreenGap({
+    changedPaths: ["test/auth_test.ts"],
+    verifications: [record({ argv: ["test", "test/auth_test.ts"] })],
+    final: FINAL,
+  });
+  expect(gap).not.toBeNull();
+  expect(gap).toContain("test/auth_test.ts");
 });

@@ -1483,5 +1483,17 @@ test("a command that mutates a source file is rejected as unstable without isola
         { path: "bun.lock", change: "added", class: "lockfile" },
         { path: "tracked.txt", change: "modified", class: "tracked" },
       ]);
+
+      const nestedSource = yield* collect(runDir, {
+        run: "r1",
+        name: "nested-tmp-source",
+        executable: "sh",
+        argv: ["-c", "mkdir -p src/tmp && echo 'export const x = 1;' > src/tmp/generated.ts"],
+        cwd: repo,
+        by: "agent",
+        checkouts,
+      });
+      expect(nestedSource.result).toBe("unstable");
+      expect(nestedSource.isolated).toBeUndefined();
     }),
   ));

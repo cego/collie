@@ -1130,6 +1130,7 @@ export const runReview = (requested: ReviewRequest) =>
       const unopened = yield* checkedBeforeReview({
         name: `${operation}-before-review`,
         cwd: reviewed.cwd,
+        builderClaims: fixed,
         fix: fixWith,
       });
       if (unopened !== null) {

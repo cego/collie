@@ -451,9 +451,9 @@ const BENIGN_CACHE_DIRS: ReadonlySet<string> = new Set([
   ".nyc_output",
   ".phpunit.cache",
   ".tmp",
-  "tmp",
-  "coverage",
 ]);
+
+const BENIGN_ROOT_DIRS: ReadonlySet<string> = new Set(["tmp", "coverage"]);
 
 const BENIGN_CACHE_FILES: ReadonlySet<string> = new Set([
   ".eslintcache",
@@ -474,6 +474,7 @@ export const isBenignSideEffect = (moved: MovedPath) => {
   const segments = Str.split(moved.path, "/");
   const base = segments.at(-1) ?? moved.path;
   return (
+    (segments.length > 1 && BENIGN_ROOT_DIRS.has(segments[0])) ||
     Arr.some(segments.slice(0, -1), (segment) => BENIGN_CACHE_DIRS.has(segment)) ||
     BENIGN_CACHE_FILES.has(base) ||
     Arr.some(BENIGN_CACHE_SUFFIXES, (suffix) => pipe(base, Str.endsWith(suffix)))

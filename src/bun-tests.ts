@@ -82,12 +82,7 @@ export function failedAlone(exit: number, output: string, test: FailedTest) {
 
 export const NAMED_FAILURES = 50;
 
-const MISSING_FILE_ERROR = /\bENOENT\b|File not found|No tests found|Ran 0 tests\b/i;
-
 export function isGenuineBunTestFailure(output: string) {
-  if (MISSING_FILE_ERROR.test(output)) {
-    return false;
-  }
   if (failedTests(output) !== null) {
     return true;
   }
