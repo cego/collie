@@ -362,7 +362,10 @@ test("leader host renews at 60m and pushes generation to peer while non-leader s
         const waitForRound = (rounds: Queue.Queue<number>) =>
           Effect.gen(function* () {
             const target = yield* Clock.currentTimeMillis;
-            while ((yield* Queue.take(rounds)) < target) {}
+            let at = yield* Queue.take(rounds);
+            while (at < target) {
+              at = yield* Queue.take(rounds);
+            }
           });
 
         const followerFiber = yield* Effect.forkScoped(
