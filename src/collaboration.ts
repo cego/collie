@@ -31,6 +31,7 @@ import {
   MAX_THREAD_HOPS,
   MAX_THREAD_TURNS,
   THREAD_WAIT,
+  THREADS,
   ThreadConflict,
   ThreadCrossProject,
   ThreadGrantLocked,
@@ -44,6 +45,7 @@ import {
   nextRungUp,
   rungRank,
   summarizeSpecDiff,
+  waitingLabel,
 } from "./collaboration-model";
 import type {
   AskInput,
@@ -244,6 +246,9 @@ const inquiryPrompt = (thread: ThreadRecord, message: ThreadMessage) =>
 const replyPrompt = (thread: ThreadRecord, message: ThreadMessage) =>
   `[Collie Thread ${thread.id} · reply turn ${message.turn}] ${message.body}`;
 
+const humanAnsweredPrompt = (thread: ThreadRecord, message: ThreadMessage) =>
+  `[Collie Thread ${thread.id} · answered] The human answered turn ${message.turn}, so it no longer needs your reply: ${message.body}`;
+
 const reminderPrompt = (thread: ThreadRecord) =>
   `[Collie Thread ${thread.id} · reminder] You went idle while owning unanswered Thread ${thread.id} (turn ${thread.turnCount}). Answer with collie_reply thread "${thread.id}" or escalate with collie_escalate.`;
 
@@ -359,6 +364,9 @@ export interface CollaborationApi {
   readonly flushNotifications: Effect.Effect<void>;
   readonly threads: (input: ThreadsInput) => Effect.Effect<ThreadsResult, CollaborationError>;
   readonly taskRoom: (input: TaskRoomInput) => Effect.Effect<TaskRoomResult, CollaborationError>;
+  readonly taskRoomFeed: (
+    input: TaskRoomInput,
+  ) => Stream.Stream<TaskRoomResult, CollaborationError>;
   readonly onAgentIdle: (agent: string) => Effect.Effect<void>;
   readonly events: Stream.Stream<ThreadEvent>;
 }
@@ -366,6 +374,38 @@ export interface CollaborationApi {
 export class Collaboration extends Context.Service<Collaboration, CollaborationApi>()(
   "collie/Collaboration",
 ) {}
+
+export const threadWaits = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{
+    readonly task: string;
+    readonly owner: string;
+    readonly owner_rung: AuthorityRung;
+  }>`
+    SELECT task, owner, owner_rung
+    FROM collie_threads
+    WHERE status IN ('open', 'waiting', 'escalated') AND task IS NOT NULL
+  `.pipe(Effect.orDie);
+  const humanOwned = new Set(
+    Arr.filterMap(rows, (row) =>
+      row.owner_rung === "human" ? Result.succeed(row.task) : Result.failVoid,
+    ),
+  );
+  const highest = new Map<string, { readonly rung: AuthorityRung; readonly owner: string }>();
+  for (const row of rows) {
+    const had = highest.get(row.task);
+    if (
+      !humanOwned.has(row.task) &&
+      (had === undefined || rungRank(row.owner_rung) > rungRank(had.rung))
+    ) {
+      highest.set(row.task, { rung: row.owner_rung, owner: row.owner });
+    }
+  }
+  const waits: ReadonlyMap<string, string> = new Map(
+    Arr.map([...highest], ([task, one]) => [task, waitingLabel(one.rung, one.owner)] as const),
+  );
+  return waits;
+});
 
 export const waitingOnThreadOf = (runId: string, agent: string) =>
   Effect.gen(function* () {
@@ -426,6 +466,11 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
             `.pipe(Effect.asVoid);
       const configuredWait = yield* defaultWaitDuration;
       const bus = yield* PubSub.unbounded<ThreadEvent>();
+      const published = (event: ThreadEvent) =>
+        Effect.andThen(
+          PubSub.publish(bus, event),
+          reactivity === undefined ? Effect.void : reactivity.invalidate([THREADS]),
+        );
       const waiters = yield* Ref.make(new Map<string, Deferred.Deferred<InlineResolution>>());
       const threadLocks = yield* SynchronizedRef.make(new Map<string, Semaphore.Semaphore>());
 
@@ -892,7 +937,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               yield* syncWaitControl(ctx.actor.run, ctx.actor.agent, actorMachine);
               const updated = (yield* readThread(existing.id)) ?? existing;
               const capEvent: ThreadEvent = { _tag: "Message", thread: updated, message: capMsg };
-              yield* PubSub.publish(bus, capEvent);
+              yield* published(capEvent);
               const res: AskResult = {
                 status: "waiting",
                 thread: existing.id,
@@ -1038,7 +1083,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               const event: ThreadEvent = recorded.opened
                 ? { _tag: "Opened", thread: afterDeliver, message: recorded.message }
                 : { _tag: "Message", thread: afterDeliver, message: recorded.message };
-              yield* PubSub.publish(bus, event);
+              yield* published(event);
             }
 
             if (resolvedRung === "human") {
@@ -1362,6 +1407,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     return {
                       _tag: "ok" as const,
                       duplicate: true,
+                      previousOwner: existing.owner,
+                      previousOwnerRung: existing.ownerRung,
                       previousWaitingRun: existing.waitingRun,
                       previousWaitingAgent: existing.waitingAgent,
                       recordedDecision: priorDecisionPost?.id ?? null,
@@ -1573,6 +1620,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   return {
                     _tag: "ok" as const,
                     duplicate: false,
+                    previousOwner: existing.owner,
+                    previousOwnerRung: existing.ownerRung,
                     previousWaitingRun: existing.waitingRun,
                     previousWaitingAgent: existing.waitingAgent,
                     previousWaitingMachine:
@@ -1638,7 +1687,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               thread: settled.thread,
               message: settled.message,
             };
-            yield* PubSub.publish(bus, settledEvent);
+            yield* published(settledEvent);
 
             const key = waiterKey(threadId, settled.message.turn);
             const inlineWaiter = (yield* Ref.get(waiters)).get(key);
@@ -1670,6 +1719,23 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   .pipe(Effect.result);
                 woke = Result.isSuccess(sent) && sent.success.delivered;
               }
+            }
+            if (
+              !settled.duplicate &&
+              isHumanReplyOrigin(ctx.actor.origin) &&
+              settled.previousOwnerRung !== "human"
+            ) {
+              yield* deliverer
+                .deliver({
+                  target: settled.previousOwner,
+                  text: humanAnsweredPrompt(settled.thread, settled.message),
+                  request: `${ctx.request}:answered:${settled.previousOwner}`,
+                  actor: ctx.actor,
+                  thread: threadId,
+                  task: settled.thread.task,
+                  project: settled.thread.project,
+                })
+                .pipe(Effect.ignore);
             }
 
             const res: ReplyResult = {
@@ -1853,7 +1919,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
 
         const updated = (yield* readThread(threadId)) ?? existing;
         const escEvent: ThreadEvent = { _tag: "Message", thread: updated, message: msg };
-        yield* PubSub.publish(bus, escEvent);
+        yield* published(escEvent);
 
         const res: EscalateResult = {
           status: "escalated",
@@ -2383,7 +2449,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               ? { _tag: "Opened", thread: recorded.thread, message: recorded.message }
               : { _tag: "Message", thread: recorded.thread, message: recorded.message };
             if (!recorded.duplicate) {
-              yield* PubSub.publish(bus, event);
+              yield* published(event);
               yield* Queue.offer(notifyQueue, {
                 target: to,
                 thread: recorded.thread.id,
@@ -2587,6 +2653,33 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
 
       const events = Stream.fromPubSub(bus);
 
+      // ponytail: any Thread or Task write rereads every open feed once; key invalidation by Task if many rooms stay open.
+      const taskRoomFeed = (input: TaskRoomInput) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const cursor = yield* Ref.make(input.lastSeq ?? 0);
+            const read = Effect.gen(function* () {
+              const entries: Array<TaskRoomEntry> = [];
+              let page = yield* taskRoom({ task: input.task, lastSeq: yield* Ref.get(cursor) });
+              entries.push(...page.entries);
+              while (page.entries.length >= DEFAULT_TASK_ROOM_LIMIT) {
+                page = yield* taskRoom({ task: input.task, lastSeq: page.lastSeq });
+                entries.push(...page.entries);
+              }
+              yield* Ref.set(cursor, page.lastSeq);
+              const delta: TaskRoomResult = { task: page.task, entries, lastSeq: page.lastSeq };
+              return delta;
+            });
+            const moved =
+              reactivity === undefined
+                ? Stream.empty
+                : reactivity
+                    .stream([THREADS, TASK_CONTEXT], read)
+                    .pipe(Stream.filter((delta) => delta.entries.length > 0));
+            return Stream.concat(Stream.fromEffect(read), moved);
+          }),
+        );
+
       return Collaboration.of({
         ask,
         reply,
@@ -2595,6 +2688,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
         flushNotifications,
         threads,
         taskRoom,
+        taskRoomFeed,
         onAgentIdle,
         events,
       });

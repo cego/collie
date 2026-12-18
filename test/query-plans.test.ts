@@ -1128,6 +1128,15 @@ test("collie_threads and collie_thread_messages hot queries use indexed plans wi
           { requireSubstrings: ["collie_threads_last_seq"] },
         );
         assertIndexed(
+          "Threads.boardWaits",
+          yield* explain(
+            sql,
+            `SELECT task, owner, owner_rung
+             FROM collie_threads
+             WHERE status IN ('open', 'waiting', 'escalated') AND task IS NOT NULL`,
+          ),
+        );
+        assertIndexed(
           "Threads.waitingByRunAgent",
           yield* explain(
             sql,

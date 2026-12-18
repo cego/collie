@@ -16,8 +16,13 @@ import {
   MAX_THREAD_TURNS,
   deliveryPhaseOf,
 } from "../src/collaboration-model";
-import { Collaboration, collaborationLayer, waitingOnThreadOf } from "../src/collaboration";
-import type { ThreadDeliverer } from "../src/collaboration";
+import {
+  Collaboration,
+  collaborationLayer,
+  threadWaits,
+  waitingOnThreadOf,
+} from "../src/collaboration";
+import type { DeliveryOutcome, ThreadDeliverer } from "../src/collaboration";
 import { runEffect } from "./support/effect";
 
 interface RecordedDelivery {
@@ -37,7 +42,7 @@ const makeTestLayer = (
       readonly request: string;
       readonly thread: string;
       readonly requesterMachine?: string | null;
-    }) => Effect.Effect<{ readonly delivered: boolean; readonly resolvedTarget: string }>;
+    }) => Effect.Effect<DeliveryOutcome>;
   },
 ) => {
   const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
@@ -2367,6 +2372,168 @@ test("remote asker preserves requester machine, respects preferredThread idempot
         const wake = deliveries.at(-1);
         expect(wake?.target).toBe("run:run-remote-1:remote-builder");
         expect(wake?.requesterMachine).toBe("inst-remote-a");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("a human reply settles an agent-owned Thread, wakes the asker and tells the displaced owner the human answered", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const askedGate = yield* Deferred.make<void>();
+      const layer = makeTestLayer(deliveries, {
+        deliveredGate: askedGate,
+        deliver: (opts) =>
+          Effect.succeed(
+            opts.target === "task"
+              ? {
+                  delivered: true,
+                  resolvedTarget: "task:task-7",
+                  ownerRung: "task" as const,
+                  ownerAgent: "task-chat-7",
+                }
+              : { delivered: true, resolvedTarget: opts.target },
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const askFiber = yield* Effect.forkChild(
+          collab.ask(
+            {
+              to: "task",
+              question: "Is the cache key per tenant?",
+              task: "task-7",
+              waitSeconds: 5,
+            },
+            {
+              request: "req-ask-displaced",
+              actor: {
+                origin: "agent",
+                name: "run-a-build-r1",
+                run: "run-a",
+                agent: "run-a-build-r1",
+              },
+            },
+          ),
+        );
+        yield* Deferred.await(askedGate);
+        yield* TestClock.adjust(Duration.seconds(6));
+        const asked = yield* Fiber.join(askFiber);
+        expect(asked.status).toBe("waiting");
+
+        const settled = yield* collab.reply(
+          { thread: asked.thread, answer: "Per tenant, yes." },
+          {
+            request: "req-human-reply",
+            actor: { origin: "desktop", name: "desktop", run: null, agent: null },
+          },
+        );
+        expect(settled.status).toBe("answered");
+        expect(settled.woke).toBe(true);
+        expect(Arr.map(deliveries, (one) => one.target)).toEqual([
+          "task",
+          "run:run-a:run-a-build-r1",
+          "task:task-7",
+        ]);
+        expect(deliveries[1]!.text).toContain("Per tenant, yes.");
+        expect(deliveries[2]!.text).toContain(asked.thread);
+        expect(deliveries[2]!.text).toContain("The human answered");
+        expect(deliveries[2]!.request).toBe("req-human-reply:answered:task:task-7");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("threadWaits labels Tasks waiting on an agent and leaves a Task with a human-owned Thread to Needs You", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const owners: Record<string, DeliveryOutcome> = {
+        task: { delivered: true, resolvedTarget: "task:t", ownerRung: "task", ownerAgent: "chat" },
+        pm: { delivered: true, resolvedTarget: "pm:p", ownerRung: "pm", ownerAgent: "pm" },
+        human: { delivered: true, resolvedTarget: "human", ownerRung: "human", ownerAgent: null },
+      };
+      const layer = makeTestLayer(deliveries, {
+        deliver: (opts) =>
+          Effect.succeed(owners[opts.target] ?? { delivered: true, resolvedTarget: opts.target }),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const asking = (task: string, to: string, request: string) =>
+          collab.ask(
+            { to, question: `${task} asks ${to}`, task, waitSeconds: 0 },
+            {
+              request,
+              actor: {
+                origin: "agent",
+                name: "run-a-build-r1",
+                run: "run-a",
+                agent: "run-a-build-r1",
+              },
+            },
+          );
+        yield* asking("task-chat", "task", "r1");
+        yield* asking("task-pm", "pm", "r2");
+        yield* asking("task-pm", "run:run-z", "r2b");
+        yield* asking("task-human", "task", "r3");
+        yield* asking("task-human", "human", "r4");
+        yield* asking("task-peer", "run:run-z", "r5");
+        const answered = yield* asking("task-done", "task", "r6");
+        yield* collab.reply(
+          { thread: answered.thread, answer: "done" },
+          { request: "r7", actor: { origin: "agent", name: "chat", run: null, agent: "chat" } },
+        );
+        const waits = yield* threadWaits;
+        expect(Object.fromEntries(waits)).toEqual({
+          "task-chat": "Waiting on Task chat",
+          "task-pm": "Waiting on Project Manager",
+          "task-peer": "Waiting on run-z",
+        });
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("taskRoomFeed emits the Task Room, then only seq > lastSeq deltas as its Threads move", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const layer = makeTestLayer(deliveries);
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const asked = yield* collab.ask(
+          { to: "run:run-b", question: "Which queue?", task: "task-feed", waitSeconds: 0 },
+          {
+            request: "feed-ask",
+            actor: {
+              origin: "agent",
+              name: "run-a-build-r1",
+              run: "run-a",
+              agent: "run-a-build-r1",
+            },
+          },
+        );
+        const firstSeen = yield* Deferred.make<void>();
+        const feed = yield* Effect.forkChild(
+          collab.taskRoomFeed({ task: "task-feed" }).pipe(
+            Stream.tap(() => Deferred.succeed(firstSeen, undefined)),
+            Stream.take(2),
+            Stream.runCollect,
+          ),
+        );
+        yield* Deferred.await(firstSeen);
+        yield* collab.reply(
+          { thread: asked.thread, answer: "The bounded one." },
+          {
+            request: "feed-reply",
+            actor: { origin: "desktop", name: "desktop", run: null, agent: null },
+          },
+        );
+        const [first, second] = yield* Fiber.join(feed);
+        expect(Arr.map(first!.entries, (entry) => entry._tag)).toEqual(["ThreadMessage"]);
+        expect(second!.entries).toHaveLength(1);
+        const reply = second!.entries[0]!;
+        expect(reply.seq).toBeGreaterThan(first!.lastSeq);
+        expect(reply._tag === "ThreadMessage" && reply.message.body).toBe("The bounded one.");
+        expect(reply._tag === "ThreadMessage" && reply.thread.status).toBe("answered");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));

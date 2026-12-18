@@ -4,6 +4,7 @@ import { Data, flow, Result, Schema } from "effect";
 import type { SpecComparison } from "./task-spec";
 
 export const THREAD_WAIT = "waiting_on_thread";
+export const THREADS = "collie/threads";
 export const MAX_INLINE_WAIT_SECONDS = 120;
 export const DEFAULT_INLINE_WAIT_SECONDS = 60;
 export const DEFAULT_THREADS_LIMIT = 50;
@@ -29,6 +30,13 @@ export const nextRungUp = (rung: AuthorityRung) => {
   const next: EscalateTarget | null = rung === "task" ? "pm" : rung === "pm" ? "human" : null;
   return next;
 };
+
+export const waitingLabel = (rung: AuthorityRung, owner: string) =>
+  rung === "task"
+    ? "Waiting on Task chat"
+    : rung === "pm"
+      ? "Waiting on Project Manager"
+      : `Waiting on ${Str.split(Str.replace(/^(run|agent):/, "")(owner), ":")[0]}`;
 
 export const ThreadStatus = Schema.Literals([
   "open",

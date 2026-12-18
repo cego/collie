@@ -113,7 +113,8 @@ import {
 } from "./host-metrics";
 import { Host } from "./sdk";
 import * as Scheduler from "effect/Scheduler";
-import { Collaboration, collaborationLayer } from "./collaboration";
+import { Collaboration, collaborationLayer, threadWaits } from "./collaboration";
+import { THREADS } from "./collaboration-model";
 import type { DeliveryOutcome, ThreadDeliverer } from "./collaboration";
 import {
   AskInput,
@@ -163,7 +164,8 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
 import { changingFindings, findingsWithStatus, setFinding } from "./finding-status";
-import { FindingDisposition, RequestedBy, sortBoard } from "./board-model";
+import { FindingDisposition, RequestedBy, heldOver, sortBoard, waitingOver } from "./board-model";
+import { TaskChatInbox, taskChatInboxLayer } from "./task-chat-inbox";
 import { TaskContext } from "./task-context";
 import { readinessKeeper, withHandOvers } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
@@ -2428,6 +2430,8 @@ const hostBoard = (dir: string) =>
     const checks = yield* CheckProcesses;
     const bun = yield* Effect.context<PlatformServices | Records>();
     const hosted = yield* Effect.context<HostServices>();
+    const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+    const inbox = Option.getOrUndefined(yield* Effect.serviceOption(TaskChatInbox));
     const env = yield* servingEnv(dir);
     const herdr = new Herdr(env);
     let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
@@ -2489,6 +2493,15 @@ const hostBoard = (dir: string) =>
             const chat = chatsRead.get(view.id);
             return chat === undefined ? view : { ...view, chat };
           });
+    const withThreads = (views: ReadonlyArray<TaskView>) =>
+      Effect.gen(function* () {
+        const waits =
+          sql === undefined
+            ? new Map<string, string>()
+            : yield* threadWaits.pipe(Effect.provideService(SqlClient.SqlClient, sql));
+        const held = inbox === undefined ? new Map<string, number>() : yield* inbox.held;
+        return heldOver(waitingOver(views, waits), held);
+      });
     const readinessKept = readinessKeeper();
     let boardProposals: ReadonlyArray<ProposalLine> = [];
     const handOversOn = (
@@ -2836,7 +2849,9 @@ const hostBoard = (dir: string) =>
       ).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
-        const finalViews = withChats(yield* handOversOn(built.views, built.run));
+        const finalViews = yield* withThreads(
+          withChats(yield* handOversOn(built.views, built.run)),
+        );
         yield* recordBoardBuild((yield* Clock.currentTimeMillis) - started, {
           liveRuns: built.runs().length,
           tasks: finalViews.length,
@@ -2861,7 +2876,7 @@ const hostBoard = (dir: string) =>
           `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
-      const finalViews = withChats(yield* handOversOn(views, built.run));
+      const finalViews = yield* withThreads(withChats(yield* handOversOn(views, built.run)));
       yield* recordBoardBuild(took, {
         liveRuns: built.runs().length,
         tasks: finalViews.length,
@@ -3102,6 +3117,7 @@ class SharedBoard extends Context.Service<
 >()("collie/SharedBoard") {}
 
 const BOARD_TABLES = [
+  THREADS,
   MANAGER_LOG,
   SETTINGS_MOVED,
   DELIVERIES,
@@ -4764,6 +4780,19 @@ export const frontDoorHandlers = (
         }
         return null;
       });
+      const inbox = yield* Effect.flatMap(
+        Effect.serviceOption(TaskChatInbox),
+        Option.match({
+          onSome: Effect.succeed,
+          onNone: () =>
+            Effect.provide(
+              Effect.gen(function* () {
+                return yield* TaskChatInbox;
+              }),
+              taskChatInboxLayer,
+            ),
+        }),
+      );
       const threadDeliverer: ThreadDeliverer = {
         deliver: ({
           target,
@@ -4971,6 +5000,13 @@ export const frontDoorHandlers = (
                 const resolvedTask =
                   taskId !== undefined && taskId !== null && taskId !== "" ? taskId : null;
                 if (resolvedTask !== null) {
+                  const inquiry = { text, from: actor.name, at: yield* Clock.currentTimeMillis };
+                  const typedInto = (terminal: string) =>
+                    inbox.deliver(
+                      resolvedTask,
+                      inquiry,
+                      promptTaskChat(herdr, terminal, text, asker).pipe(Effect.asVoid),
+                    );
                   const liveChat = yield* herdr
                     .taskChat(resolvedTask)
                     .pipe(Effect.orElseSucceed(() => undefined));
@@ -5003,9 +5039,7 @@ export const frontDoorHandlers = (
                         return out;
                       }
                     }
-                    const sent = yield* promptTaskChat(herdr, liveChat.terminal, text, asker).pipe(
-                      Effect.result,
-                    );
+                    const sent = yield* typedInto(liveChat.terminal).pipe(Effect.result);
                     if (Result.isSuccess(sent)) {
                       const out: DeliveryOutcome = {
                         delivered: true,
@@ -5124,12 +5158,7 @@ export const frontDoorHandlers = (
                         : { compactThreadContext: text },
                     ).pipe(Effect.result);
                     if (Result.isSuccess(reopened)) {
-                      const sent = yield* promptTaskChat(
-                        herdr,
-                        reopened.success.terminal,
-                        text,
-                        asker,
-                      ).pipe(Effect.result);
+                      const sent = yield* typedInto(reopened.success.terminal).pipe(Effect.result);
                       if (Result.isSuccess(sent)) {
                         const out: DeliveryOutcome = {
                           delivered: true,
@@ -8317,6 +8346,9 @@ export const frontDoorHandlers = (
               cursors: nextCursors,
             };
           }),
+        taskRoomFeed: (input) => collaboration.taskRoomFeed(input),
+        taskChatFocus: ({ task, focused }) => inbox.focus(task, focused),
+        taskChatFlush: ({ task }) => inbox.flush(task),
         taskRoom: (input, { client }) =>
           Effect.gen(function* () {
             const actor = threadActorOf(client);
@@ -9599,6 +9631,7 @@ const own = (
                       ),
                     ),
                     Layer.succeed(Usage, usage),
+                    taskChatInboxLayer,
                     Layer.succeed(HarnessCatalogues, harnesses),
                   ),
                 ),

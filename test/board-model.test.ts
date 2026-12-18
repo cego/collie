@@ -24,6 +24,7 @@ import {
   TaskView,
 } from "../src/board-model";
 import { task } from "./support/task";
+import { waitingOver } from "../src/board-model";
 import { flowNode, mainFlow } from "./support/flow";
 import type { FlowNode, TaskMr, TaskView as Task } from "../src/board-model";
 import { stringifyJson, parseJson } from "../src/json";
@@ -936,4 +937,25 @@ test("a Task's phase is where its work is, and needs marks blockers and ready sh
     "Ready to ship: review, needs you",
     "Finished: done",
   ]);
+});
+
+test("an agent-only Thread wait is drawn on a working card and never moves it out of Working", () => {
+  const waits = new Map([
+    ["working", "Waiting on Task chat"],
+    ["blocked", "Waiting on Project Manager"],
+  ]);
+  const [working, blocked, idle] = waitingOver(
+    [
+      phased(task({ id: "working", state: "active" }), ""),
+      phased(task({ id: "blocked", state: "blocked" }), ""),
+      phased(task({ id: "idle", state: "quiet" }), ""),
+    ],
+    waits,
+  );
+  expect(working!.waiting).toBe("Waiting on Task chat");
+  expect(working!.phase).toBe("building");
+  expect(working!.needs).toBeUndefined();
+  expect(blocked!.waiting).toBeUndefined();
+  expect(blocked!.needs).toBe(true);
+  expect(idle!.waiting).toBeUndefined();
 });

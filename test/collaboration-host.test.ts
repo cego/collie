@@ -1688,3 +1688,120 @@ test("live spec amendment skips Implement Runs whose work source is outside task
       }),
     ["attended.workflow.ts", "hand-over.workflow.ts"],
   ));
+
+test("a Task's card says who its agent-owned Thread waits on while it works, and asks the human only for a human-owned one", () =>
+  proves(
+    "collie-collab-waits-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Waits Project" }, "w-proj"))
+            ?.project ?? "";
+        const task =
+          (yield* act(world, { kind: "create_task", instruction: "Waits Task", project }, "w-task"))
+            ?.task ?? "";
+        const builder = yield* startLiveAgentInTask(world, core, "builder", task);
+        const advisor = yield* startLiveAgentInTask(world, core, "advisor", task);
+        core.reportedOnly([builder.agent, advisor.agent]);
+        yield* core.report(builder.agent, "working");
+        yield* core.report(advisor.agent, "idle");
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.declare({ frontDoor: "cli-tty" });
+        const card = (
+          want: (view: { readonly waiting?: string; readonly needs?: boolean }) => boolean,
+        ) =>
+          until(
+            () =>
+              Effect.map(door.boardFresh(), (msg) =>
+                msg._tag === "Snapshot"
+                  ? Option.getOrUndefined(Arr.findFirst(msg.tasks, (t) => t.id === task))
+                  : undefined,
+              ),
+            (view) => view !== undefined && want(view),
+          );
+
+        const asked = yield* collie(world, [
+          "ask",
+          `run:${advisor.runId}`,
+          "Which index?",
+          "--task",
+          task,
+          "--wait-seconds",
+          "0",
+          "--request-id",
+          "w-ask-1",
+        ]);
+        const thread = (yield* decodeAsk(asked.envelope.data).pipe(Effect.orDie)).thread;
+        const waiting = yield* card((view) => view.waiting !== undefined);
+        expect(waiting!.waiting).toBe(`Waiting on ${advisor.runId}`);
+        expect(waiting!.needs).toBeUndefined();
+        expect(waiting!.phase).toBe("building");
+
+        yield* door.threadReply({ thread, answer: "The status index.", request: "w-reply-1" });
+        const settled = yield* card((view) => view.waiting === undefined);
+        expect(settled!.needs).toBeUndefined();
+
+        yield* collie(world, [
+          "ask",
+          "human",
+          "May I drop the table?",
+          "--task",
+          task,
+          "--wait-seconds",
+          "0",
+          "--request-id",
+          "w-ask-2",
+        ]);
+        const human = yield* card((view) => view.needs === true);
+        expect(human!.waiting).toBeUndefined();
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("an agent's question to a Task chat the human has focused waits behind a badge count until the human lets it in", () =>
+  proves(
+    "collie-collab-inbox-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Inbox" }, "i-proj"))?.project ?? "";
+        const task =
+          (yield* act(world, { kind: "create_task", instruction: "Inbox task", project }, "i-task"))
+            ?.task ?? "";
+        const asker = yield* startLiveAgentInTask(world, core, "asker", task);
+        const opened = yield* act(world, { kind: "task_chat", task }, "i-chat");
+        const terminal = opened?.chat?.terminal ?? "";
+        core.reportedOnly([asker.agent, terminal]);
+        yield* core.report(terminal, "idle");
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.declare({ frontDoor: "desktop" });
+        yield* door.taskChatFocus({ task, focused: true });
+
+        const asked = yield* collie(
+          world,
+          ["ask", "task", "Which tenant key?", "--task", task, "--wait-seconds", "0"],
+          { COLLIE_RUN: asker.runId, COLLIE_AGENT: asker.agent },
+        );
+        expect(asked.envelope.ok).toBe(true);
+        const typedQuestion = Effect.map(sendsTo(core, terminal), (sent) =>
+          Arr.some(sent, (text) => Str.includes("Which tenant key?")(text)),
+        );
+        expect(yield* typedQuestion).toBe(false);
+        const card = yield* until(
+          () =>
+            Effect.map(door.boardFresh(), (msg) =>
+              msg._tag === "Snapshot"
+                ? Option.getOrUndefined(Arr.findFirst(msg.tasks, (t) => t.id === task))
+                : undefined,
+            ),
+          (view) => view?.chat?.held !== undefined,
+        );
+        expect(card!.chat!.held).toBe(1);
+
+        expect(yield* door.taskChatFlush({ task })).toBe(1);
+        expect(yield* typedQuestion).toBe(true);
+      }),
+    ["attended.workflow.ts"],
+  ));
