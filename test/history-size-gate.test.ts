@@ -1,6 +1,6 @@
 import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
-import { judged } from "../bench/history-size/gate";
+import { gated, judged } from "../bench/history-size/gate";
 import type { Sample } from "../bench/history-size/gate";
 import { enter, worldOf } from "../bench/history-size/world";
 
@@ -66,4 +66,44 @@ test("enter clears SHELL so the benchmark host skips login profiles", () => {
     }
     Object.assign(Bun.env, saved);
   }
+});
+
+test("gated confirms a timing-only failure with a second sample pair before failing", () => {
+  const pairs = [
+    { small: at(1000, { first_board_ms: 468 }), large: at(10_000, { first_board_ms: 705 }) },
+    { small: at(1000, { first_board_ms: 411 }), large: at(10_000, { first_board_ms: 490 }) },
+  ];
+  let calls = 0;
+  const result = gated(() => pairs[calls++]!);
+  expect(calls).toBe(2);
+  expect(result.failures).toEqual([]);
+  expect(result.large.first_board_ms).toBe(490);
+});
+
+test("gated still fails when a timing regression reproduces on the confirming pair", () => {
+  const pair = {
+    small: at(1000, { first_board_ms: 468 }),
+    large: at(10_000, { first_board_ms: 900 }),
+  };
+  let calls = 0;
+  const result = gated(() => {
+    calls++;
+    return pair;
+  });
+  expect(calls).toBe(2);
+  expect(result.failures).toHaveLength(1);
+  expect(result.failures[0]).toStartWith("first_board_ms grows with History");
+});
+
+test("gated does not retry when a deterministic counter fails", () => {
+  let calls = 0;
+  const result = gated(() => {
+    calls++;
+    return {
+      small: at(1000),
+      large: at(10_000, { rows_read: 1200 + 10_000, first_board_ms: 900 }),
+    };
+  });
+  expect(calls).toBe(1);
+  expect(result.failures[0]).toStartWith("rows_read");
 });

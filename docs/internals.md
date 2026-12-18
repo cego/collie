@@ -2574,7 +2574,9 @@ times 1,000's and its memory nearly twice.
 `bun bench/history-size/gate.ts` runs `prepare.ts`, then one sample at 1,000 and one at 10,000.
 It exits 1 when a cost grows with History: `host_cpu_ms`, `rows_read`, `cards_derived` or
 `first_board_ms` at 10,000 above 1,000's by more than 10 % plus a floor (1,500 ms, 200 rows, 20
-cards and 150 ms). The floor keeps a small number's noise from counting as growth. `derivations`
+cards and 150 ms). The floor keeps a small number's noise from counting as growth; when only timing
+metrics (`host_cpu_ms`, `first_board_ms`, or `build_p99_ms`) fail while deterministic counters pass,
+the gate confirms with one second sample pair before failing. `derivations`
 is reported but not judged: the same cards are derived again more or less often as the workload's
 moves coalesce into builds, so one CI run read 119 and 154 at the two sizes, and 126 and 116 in
 its `--plant` samples, whose planted read derives nothing. It also
