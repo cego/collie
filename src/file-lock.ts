@@ -8,10 +8,10 @@ import {
   Effect,
   Option,
   Path,
-  Random,
   flow,
   Result,
 } from "effect";
+import { atomicWriteString } from "./atomic-write";
 import { exited, startedOf } from "./processes";
 import { retryOnProcesses } from "./syncers/processes";
 
@@ -137,7 +137,6 @@ export const breakStaleLock = Effect.fn("breakStaleLock")(function* (lock: strin
 
 // WARNING: Take over a stale guard by renaming over it, never remove then create: two breakers would each delete the other's claim.
 const claimBreakGuard = Effect.fn("claimBreakGuard")(function* (guard: string) {
-  const fs = yield* FileSystem.FileSystem;
   if (yield* tryClaimLock(guard)) {
     return true;
   }
@@ -147,10 +146,7 @@ const claimBreakGuard = Effect.fn("claimBreakGuard")(function* (guard: string) {
   if (fresh) {
     return false;
   }
-  // WARNING: Per claim, not per process: fibers of one process share a guard too.
-  const tmp = `${guard}.${yield* currentPid}.${yield* Random.nextInt}.tmp`;
-  yield* fs.writeFileString(tmp, yield* ownClaim());
-  yield* fs.rename(tmp, guard);
+  yield* atomicWriteString(guard, yield* ownClaim());
   return yield* holdsLock(guard);
 });
 

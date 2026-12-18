@@ -1,5 +1,6 @@
 import * as Cause from "effect/Cause";
 import { catchNonInterrupt } from "./syncers/rounds";
+import { atomicWriteString } from "./atomic-write";
 
 import * as Rec from "effect/Record";
 import * as Arr from "effect/Array";
@@ -138,15 +139,11 @@ export const peersOf = (stateDir: string) =>
     Effect.orElseSucceed(() => []),
   );
 
-const writePeers = Effect.fn("Peers.write")(function* (
+export const writePeers = Effect.fn("Peers.write")(function* (
   stateDir: string,
   peers: ReadonlyArray<Peer>,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  const tmp = `${fileOf(stateDir)}.${process.pid}.tmp`;
-  yield* fs.writeFileString(tmp, `${encodePeers(peers)}\n`, { mode: 0o600 });
-  yield* fs.chmod(tmp, 0o600);
-  yield* fs.rename(tmp, fileOf(stateDir));
+  yield* atomicWriteString(fileOf(stateDir), `${encodePeers(peers)}\n`, { mode: 0o600 });
 });
 
 const samePeer = Schema.toEquivalence(Peer);

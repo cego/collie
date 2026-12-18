@@ -5,6 +5,7 @@ import { Clock, Effect, FileSystem, Option, Path, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import { RELEASE_TAG } from "./release";
+import { atomicWriteString } from "./atomic-write";
 import { epochMs } from "./time";
 import { appliedSignatureOf, RELEASE_PUBLIC_KEY, verifyRelease } from "./signing";
 
@@ -349,18 +350,13 @@ export const trimUsage = (usage: {
   readonly target: string;
   readonly kept: ReadonlyArray<string>;
 }) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const tmp = `${usage.target}.${process.pid}.tmp`;
-    yield* fs.writeFileString(
-      tmp,
-      Arr.join(
-        Arr.map(usage.kept, (line) => `${line}\n`),
-        "",
-      ),
-    );
-    yield* fs.rename(tmp, usage.target);
-  }).pipe(Effect.ignore);
+  atomicWriteString(
+    usage.target,
+    Arr.join(
+      Arr.map(usage.kept, (line) => `${line}\n`),
+      "",
+    ),
+  ).pipe(Effect.ignore);
 
 export const sshControlsPrefix = (pid: number) => `collie-ssh-${pid}-`;
 

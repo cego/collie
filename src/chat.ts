@@ -7,6 +7,7 @@ import { CommandLine } from "effect/process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { everyAgentText } from "./agents";
 import { agyAutoSettings, agyMcpScript, ensureAgyConfig } from "./antigravity";
+import { atomicWriteString } from "./atomic-write";
 import { autoCompactWindowAsWritten, readConfig, standingDirectionOn } from "./config";
 import { standingDirectionContext } from "./standing-direction";
 import { redact } from "./redact";
@@ -66,12 +67,7 @@ export const readChat = Effect.fn("Chat.read")(function* (file: string) {
 });
 
 export const writeChat = Effect.fn("Chat.write")(function* (file: string, record: ChatRecord) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  yield* fs.writeFileString(tmp, `${encodeRecord(record)}\n`);
-  yield* fs.rename(tmp, file);
+  yield* atomicWriteString(file, `${encodeRecord(record)}\n`, { makeDirectory: true });
 });
 
 export const chatDir = Effect.fn("Chat.dir")(function* (stateDir: string, key: string) {
@@ -501,17 +497,14 @@ export const hear = Effect.fn("Chat.hear")(function* (env: PluginEnv, input: str
     }
     return;
   }
-  const path = yield* Path.Path;
-  yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  yield* fs.writeFileString(
-    tmp,
+  yield* atomicWriteString(
+    file,
     yield* Schema.encodeEffect(HeardJson)({
       session: given.value.session_id,
       said: heardOf(given.value.prompt),
     }).pipe(Effect.orDie),
+    { makeDirectory: true },
   );
-  yield* fs.rename(tmp, file);
 });
 
 export const heardVoice = Effect.fn("Chat.heardVoice")(function* (env: PluginEnv) {

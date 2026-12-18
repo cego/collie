@@ -1,7 +1,8 @@
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
-import { Data, DateTime, Effect, FileSystem, Path, Schema, flow, Result } from "effect";
+import { Data, DateTime, Effect, Path, Schema, flow, Result } from "effect";
+import { atomicWriteString } from "./atomic-write";
 import { readJournal } from "./journal";
 import { redact } from "./redact";
 import { ensureLockDir, withLock } from "./lock";
@@ -70,7 +71,6 @@ export const append = Effect.fn("Conversation.append")(function* (
   turn: NewTurn,
   roots: ReadonlyArray<string> = [],
 ) {
-  const fs = yield* FileSystem.FileSystem;
   const at = yield* nowIso;
   const written: Draft = {
     id: `t-${Bun.hash(`${at}${turn.role}${turn.text}`).toString(16)}`,
@@ -97,15 +97,13 @@ export const append = Effect.fn("Conversation.append")(function* (
     Effect.gen(function* () {
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const kept = keep([...(yield* read(file)), written], nowMs);
-      const tmp = `${file}.${process.pid}.tmp`;
-      yield* fs.writeFileString(
-        tmp,
+      yield* atomicWriteString(
+        file,
         Arr.join(
           Arr.map(kept, (line) => `${encodeTurn(line)}\n`),
           "",
         ),
       );
-      yield* fs.rename(tmp, file);
     }),
   );
   return written;

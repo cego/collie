@@ -6,6 +6,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { Data, Effect, FileSystem, Path, Schema, flow, Result } from "effect";
 import { RunRecords, runOfDir } from "./run-records";
+import { atomicWriteString } from "./atomic-write";
 import type { Voice } from "./proposals";
 import type { IntentSeedSchema, RuleSpecSchema } from "./intent-model";
 import { AuthoritySchema, ConstraintSchema, DefaultsSchema } from "./intent-model";
@@ -430,15 +431,11 @@ export const writeDefaults = Effect.fn("Intent.writeDefaults")(function* (
   file: string,
   defaults: Defaults,
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  yield* fs.writeFileString(
-    tmp,
+  yield* atomicWriteString(
+    file,
     `${yield* Schema.encodeEffect(DefaultsJson)(defaults).pipe(Effect.orDie)}\n`,
+    { makeDirectory: true },
   );
-  yield* fs.rename(tmp, file);
 });
 
 export const EMPTY_DEFAULTS: Defaults = { constraints: [], authority: DEFAULT_AUTHORITY };
