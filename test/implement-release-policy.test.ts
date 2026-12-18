@@ -6,9 +6,13 @@ import { Clock, Effect, FileSystem, Result, Schema, Stream, flow } from "effect"
 import { BoardSnapshot, mrId, sectionOf } from "../src/board-model";
 import { ConnectionRows } from "../src/connection-rows";
 import { Registry, evidenceDir, runDir } from "../src/engine";
+import type { HostServices } from "../src/engine";
 import { MergeRequests } from "../src/merge-requests";
 import { readProject, writeProject } from "../src/project";
 import { Wired } from "../src/publication";
+import { factsOfView } from "../src/runs";
+import { autoReleaseOver } from "../src/side-jobs";
+import { Store } from "../src/store";
 import { nowIso } from "../src/time";
 import { appendVerification } from "../src/verify";
 import { checked } from "./board.test-utils";
@@ -75,6 +79,7 @@ const runImplement = (opts: {
   readonly release: "automatic" | "manual";
   readonly then?: "" | "finish" | "release";
   readonly shared?: boolean;
+  readonly autoRelease?: boolean;
 }) =>
   fastForward(
     Effect.scoped(
@@ -88,6 +93,7 @@ const runImplement = (opts: {
           installed: true,
           loggedIn: [FORGE_HOST.gitlab, "gitlab.cego.dk"],
           login: "tester",
+          defaultBranch: "master",
           mrs: [],
         });
         yield* rig.queueOutputs([OWED, CLEAN, OWED]);
@@ -97,7 +103,16 @@ const runImplement = (opts: {
             const fs = yield* FileSystem.FileSystem;
             const registry = yield* Registry;
             yield* registry.load(`${ROOT}workflows/implement.workflow.ts`);
-            yield* registry.load(`${ROOT}workflows/release.workflow.ts`);
+            if (opts.autoRelease) {
+              yield* fs.makeDirectory(`${rig.projectDir}/.collie/workflows`, { recursive: true });
+              yield* fs.copyFile(
+                `${ROOT}test/fixtures/workflows/release.workflow.ts`,
+                `${rig.projectDir}/.collie/workflows/release.workflow.ts`,
+              );
+              yield* registry.load(`${rig.projectDir}/.collie/workflows/release.workflow.ts`);
+            } else {
+              yield* registry.load(`${ROOT}workflows/release.workflow.ts`);
+            }
             yield* registry.load(`${ROOT}workflows/stage.workflow.ts`);
             const door = yield* host.door;
             yield* door.declare({ frontDoor: "desktop" });
@@ -225,6 +240,7 @@ const runImplement = (opts: {
                 result: null,
                 offers: {},
                 section: null,
+                autoReleased: null,
               };
             }
             const settled = yield* until(
@@ -304,6 +320,73 @@ const runImplement = (opts: {
               );
               section = card === undefined ? null : sectionOf(card);
             }
+            let autoReleased: {
+              readonly runId: string;
+              readonly waiting: ReadonlyArray<{
+                readonly name: string;
+                readonly answer: string | null;
+                readonly by?: string | null | undefined;
+                readonly shipping?: { readonly action: string } | null | undefined;
+              }>;
+            } | null = null;
+            if (settled.status.status === "complete" && opts.autoRelease) {
+              const afterModel = yield* forge.model();
+              yield* forge.set({
+                ...afterModel,
+                mrs: Arr.map(afterModel.mrs, (one) =>
+                  one.sourceBranch === view.branch
+                    ? {
+                        ...one,
+                        sourceBranch: "feat/deploy",
+                        targetBranch: "master",
+                        head,
+                        approvers: ["alice"],
+                        mergeable: "yes",
+                        checks: [{ name: "test", state: "passed" }],
+                      }
+                    : one,
+                ),
+              });
+              const store = yield* Store;
+              const hosted = yield* Effect.context<HostServices>();
+              const owner = factsOfView(dir, settled.view!);
+              const sweep = autoReleaseOver(registry, store, host.env(), hosted);
+              yield* sweep([
+                {
+                  id: mrId(opened.url)!,
+                  url: opened.url,
+                  projectId: project,
+                  taskId: task,
+                  owner,
+                  cwd: view.cwd,
+                  head,
+                  sourceBranch: "feat/deploy",
+                  targetBranch: "master",
+                },
+              ]);
+              const releaseRow = yield* until(
+                () =>
+                  Effect.map(store.inTask(task), (all) =>
+                    Option.getOrUndefined(
+                      Arr.findFirst(
+                        all,
+                        (one) => one.workflow === "release" && one.parent === null,
+                      ),
+                    ),
+                  ),
+                (found) => found !== undefined,
+                120,
+              );
+              const releaseView = yield* until(
+                () => registry.view(releaseRow!.run),
+                (current) => Arr.some(current?.waiting ?? [], (q) => q.name === "production"),
+                120,
+              );
+              autoReleased = {
+                runId: releaseRow!.run,
+                waiting: releaseView?.waiting ?? [],
+              };
+            }
             return {
               url: opened.url,
               waiting: settled.view?.waiting ?? [],
@@ -313,6 +396,7 @@ const runImplement = (opts: {
               result,
               offers,
               section,
+              autoReleased,
             };
           }),
         );
@@ -328,6 +412,31 @@ test("implement in an automatic Project with no then ends at its merge request w
       expect(outcome.result).toBe(outcome.url);
       expect(outcome.waiting).toEqual([]);
       expect(outcome.childStarted).toBe(false);
+    }),
+  ));
+
+test("implement in an automatic Project with no then chains through host auto-release into Release while keeping deploy Go human-gated", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const outcome = yield* runImplement({ release: "automatic", autoRelease: true });
+      expect(outcome.result).toBe(outcome.url);
+      expect(outcome.waiting).toEqual([]);
+      expect(outcome.childStarted).toBe(false);
+      expect(outcome.autoReleased).not.toBeNull();
+      expect(outcome.autoReleased?.waiting).toEqual([
+        expect.objectContaining({
+          name: "go-1",
+          answer: "Release",
+          by: "host",
+          shipping: expect.objectContaining({ action: "merge" }),
+        }),
+        expect.objectContaining({
+          name: "production",
+          answer: null,
+          by: null,
+          shipping: expect.objectContaining({ action: "deploy" }),
+        }),
+      ]);
     }),
   ));
 

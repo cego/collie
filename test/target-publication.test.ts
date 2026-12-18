@@ -304,20 +304,8 @@ test.each([
                 mr_url: opened.url,
                 pushed: true,
               });
-              if (mode === "plan offer") {
-                yield* until(
-                  () => registry.view(runId),
-                  (after) => Arr.some(after?.waiting ?? [], (question) => question.name === "next"),
-                  120,
-                );
-                yield* door.answer({
-                  runId,
-                  decision: "next",
-                  value: "Finish",
-                  request: "finish-build",
-                });
-              }
               expect(yield* registry.result(runId)).toBe(opened.url);
+              expect((yield* registry.view(runId))?.waiting ?? []).toEqual([]);
               expect(mr).toMatchObject({ targetBranch: target });
             }),
           );

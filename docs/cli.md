@@ -1067,9 +1067,9 @@ collie run start revert-merge --mr https://gitlab.example.com/group/project/-/me
 written, with nothing asked of anyone; empty, its end menu is asked
 ([`plan`](workflows.md#plan)). `implement` takes `plan`, `recovery`, `onto`, and `then`. Leave
 `recovery=` empty for new work; an explicit follow-up supplies the finished Run it recovers.
-`then=release` releases
-its merge request on a human's go, `finish` ends at the merge request, and empty asks
-([`implement`](workflows.md#implement)). A typed start neither reads nor saves the
+`then=release` chains directly into `release` (still waiting on a human's go before
+merging or deploying), while empty or `finish` finishes directly at the open merge request
+without asking ([`implement`](workflows.md#implement), [`revert-merge`](workflows.md#revert-merge)). A typed start neither reads nor saves the
 [Reach](../CONTEXT.md) the board and chat remember: what `--input then=` says is all it goes by.
 
 A start that leaves anything out comes back as `needs_input`, one entry per missing field:
