@@ -433,7 +433,7 @@ const send = Effect.fn("Dispatcher.send")(function* (
   const about = steer
     ? Arr.filter(yield* deliveriesOf(draft.run), (one) => one.causal_key === key)
     : yield* deliveriesAbout(terminalId, key);
-  const sentBefore = steer ? Arr.findFirst(about, alreadySent) : Option.none();
+  const sentBefore = Arr.findFirst(about, alreadySent);
   if (Option.isSome(sentBefore)) {
     yield* deps.log(`not sent to ${entry.agent}: delivery ${sentBefore.value.id} was already sent`);
     return {

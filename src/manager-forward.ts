@@ -177,7 +177,8 @@ export const offerLogEntry = Effect.fn("ManagerForward.offerLog")(function* (
   yield* fs.makeDirectory(dir, { recursive: true });
   written += 1;
   // WARNING: named by when it was acted, and once per write, so the drain offers in that order and never removes a later write.
-  const name = `${encodeURIComponent(entry.at)}-${written}-${encodeURIComponent(`${manager.id}:${request}`)}.json`;
+  const seq = Str.padStart(12, "0")(String(written));
+  const name = `${encodeURIComponent(entry.at)}-${seq}-${encodeURIComponent(`${manager.id}:${request}`)}.json`;
   const staged = path.join(dir, `.${name}.tmp`);
   yield* fs.writeFileString(
     staged,

@@ -348,7 +348,7 @@ export function blocked(lines: ReadonlyArray<LedgerLine>, causal_key: string, re
     if (delivery.causal_key !== causal_key) {
       continue;
     }
-    if (TERMINAL_STATES.has(delivery.state)) {
+    if (TERMINAL_STATES.has(delivery.state) && !reconciledSent(delivery)) {
       continue;
     }
     if (delivery.id === resending && delivery.state === "deferred") {

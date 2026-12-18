@@ -104,7 +104,7 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
   const ran = yield* checkoutsOfTasks(Arr.map(unsorted, (task) => task.id));
   const named = new Set(
     Arr.flatMap(projects, (one) =>
-      isArchived(one) || one.repository === undefined ? [] : [one.repository],
+      isArchived(one) || one.repository === undefined ? [] : [Str.toLowerCase(one.repository)],
     ),
   );
   const linked = new Set(
@@ -136,7 +136,7 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
     const rooted = Arr.findFirst(checkouts, (one) => under(one.main));
     if (rooted._tag === "Some") {
       const { repository, forge } = rooted.value;
-      if (!named.has(repository)) {
+      if (!named.has(Str.toLowerCase(repository))) {
         const group = byRepository.get(repository) ?? { forge, tasks: [] };
         group.tasks.push(task);
         byRepository.set(repository, group);
