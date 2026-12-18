@@ -1,7 +1,7 @@
 # Collie corrects drift by default
 
 **Status: accepted, amended 2026-12-18.** In effect for Collie-owned `herdr-core` loop
-incarnations (with no external human input or interactive attachment) and harnesses with
+incarnations (with no external human input) and harnesses with
 filtered external-submission hooks (`claude`, `antigravity`). Non-core incarnations on
 harnesses without filtered hooks (`codex`, `opencode`, `pi`) still require
 `exclusive_steering`.
@@ -37,15 +37,17 @@ correction in flight, the bound and the attribution gate each still refuse on th
 
 **D4 (amended 2026-12-18). Boundary correction eligibility and `Manual override`.**
 Collie-owned `herdr-core` loop incarnations (`backend: "core"`) with no detected external
-human input or interactive attachment — and harnesses whose external-submission hook
+human input — and harnesses whose external-submission hook
 reliably filters Collie-injected and harness-injected turns (`claude` via
 `UserPromptSubmit`, `antigravity` via `PreInvocation`) — are eligible for automatic
 **boundary** Drift Corrections by default without requiring `exclusive_steering`.
 `CAPABILITIES.*.attribution` in `src/steering-caps.ts` remains strictly a record of live
 `tools/steering-live.ts` probe results and is not claimed without a recorded probe.
-Whenever external human input or interactive attachment is detected on an incarnation,
+Whenever external human input is detected on an incarnation (via filtered hooks on `claude`
+and `antigravity`, or unattributed `herdr-core` turns on `codex`, `opencode`, and `pi`),
 Collie records `manual_override` on that incarnation's steering ledger and immediately
-halts automatic boundary Corrections on it until `collie run clear-override`. Non-core
+halts automatic boundary Corrections on it until `collie run clear-override`. Passively
+viewing or attaching to a pane without typing does not trigger `manual_override`. Non-core
 incarnations on harnesses without filtered external-submission hooks still require
 `exclusive_steering`.
 
@@ -59,8 +61,9 @@ line so `collie_report` steering telemetry accounts for host-initiated Correctio
 - Boundary Drift Corrections fire by default on Collie-owned `herdr-core` loop incarnations
   and filtered-hook harnesses, using the fixed template and only at work boundaries (`now`,
   `interrupt`, and `stop` remain off by default).
-- A human who types into a pane or attaches interactively triggers `Manual override` and
-  stops automatic Corrections for that incarnation until `collie run clear-override`.
+- A human who types into a pane triggers `Manual override` and
+  stops automatic Corrections for that incarnation until `collie run clear-override`;
+  passively viewing a pane does not.
 - Host-initiated Corrections appear under `origin: "host"` in `collie_report` steering
   telemetry.
 - After `max_corrections_per_constraint` (2) corrections, a report is escalated to the

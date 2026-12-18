@@ -226,9 +226,10 @@ the harness stopped, and no such proof exists at this boundary — so the log sa
 
 ## Manual override
 
-If someone types into an agent's pane or attaches interactively, Collie records a `Manual
+If someone types into an agent's pane, Collie records a `Manual
 override` (`manual_override` on that incarnation's steering ledger) and immediately stops
-correcting that agent automatically. On Claude this is detected by a `UserPromptSubmit`
+correcting that agent automatically. Passively viewing or attaching to a pane does not
+trigger an override. On Claude human input is detected by a `UserPromptSubmit`
 hook, and on Antigravity by a `PreInvocation` hook. Every prompt Collie sends — a
 step's pointer, a repair, a hand-off, a steer, a compaction request — carries a line of
 its own, `collie-delivery:<id>`, first or straight after a slash command, and the hook records that id with the submission, so a
@@ -242,7 +243,7 @@ lifts it — nothing times it back on, because a human who took the keyboard is 
 still have it until they say otherwise.
 
 Collie-owned `herdr-core` loop incarnations (`backend: "core"`) with no detected human
-input or interactive attachment, and harnesses with filtered external-submission hooks
+input, and harnesses with filtered external-submission hooks
 (`claude`, `antigravity`), are eligible for automatic **boundary** Drift Corrections by
 default ([ADR-0037](adr/0037-collie-corrects-by-default.md)). On non-core incarnations of
 harnesses without filtered external-submission hooks (`codex`, `opencode`, `pi`), automatic
@@ -487,11 +488,11 @@ Drift Correction is stamped with `actor: { origin: "host" }` on its delivery led
 so `collie_report` accounts for it under `host`. Every gate below still applies, and each
 one is somebody being deferred to:
 
-- **Somebody typed into that pane or attached interactively.** A `Manual override` stops
-  automatic corrections to that incarnation immediately until `run clear-override`. Collie
-  does not take turns with a human.
+- **Somebody typed into that pane.** A `Manual override` stops
+  automatic corrections to that incarnation immediately until `run clear-override`; passively
+  viewing a pane does not trigger it. Collie does not take turns with a human.
 - **Boundary attribution.** Collie-owned `herdr-core` loop incarnations with no detected
-  human input or interactive attachment, and harnesses with filtered external-submission
+  human input, and harnesses with filtered external-submission
   hooks (`claude`, `antigravity`), are attributable for boundary corrections by default.
   Non-core incarnations on harnesses without filtered hooks (`codex`, `opencode`, `pi`) still
   need `authority.exclusive_steering`, and the row says `⚠ unattributed` while it is being
