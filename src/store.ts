@@ -418,6 +418,21 @@ const placingMetaOf = (placing: string | null | undefined, report: string | null
   return { requesterRun, reportPending };
 };
 
+const reverseString = (value: string) => Arr.join(Arr.reverse(Array.from(value)), "");
+
+const prefixUpperBound = (prefix: string) => {
+  const cps = Arr.map(Array.from(prefix), (ch) => Option.getOrThrow(Str.codePointAt(0)(ch)));
+  while (cps.length > 0 && cps.at(-1) === 0x10_ff_ff) {
+    cps.pop();
+  }
+  const last = cps.at(-1);
+  if (last === undefined) {
+    return null;
+  }
+  cps[cps.length - 1] = last === 0xd7_ff ? 0xe0_00 : last + 1;
+  return String.fromCodePoint(...cps);
+};
+
 const REQUESTER =
   "CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END";
 const BRANCH = "CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END";
@@ -963,6 +978,50 @@ export const migrations = (imports: {
     yield* sql`
       CREATE INDEX IF NOT EXISTS collie_release_claims_pending ON collie_release_claims (request)
       WHERE run_id IS NULL
+    `;
+  }),
+  "68_run_request_rev": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_runs)`;
+    if (!Arr.some(cols, (col) => col.name === "request_rev")) {
+      yield* sql`ALTER TABLE collie_runs ADD COLUMN request_rev TEXT`;
+    }
+    for (;;) {
+      // oxlint-disable-next-line collie/no-n-plus-one-query -- Keyset-paged one-time backfill inside migration 68 transaction.
+      const rows = yield* sql<{ readonly run: string; readonly request: string }>`
+        SELECT run, request FROM collie_runs
+        WHERE request_rev IS NULL
+        ORDER BY run
+        LIMIT 500
+      `;
+      if (rows.length === 0) {
+        break;
+      }
+      for (const row of rows) {
+        // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside migration 68 transaction.
+        yield* sql`
+          UPDATE collie_runs SET request_rev = ${reverseString(row.request)} WHERE run = ${row.run}
+        `;
+      }
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_runs_request_rev ON collie_runs (request_rev)
+    `;
+  }),
+  "69_task_post_kind": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_task_posts)`;
+    if (!Arr.some(cols, (col) => col.name === "kind")) {
+      yield* sql`ALTER TABLE collie_task_posts ADD COLUMN kind TEXT`;
+    }
+    yield* sql`
+      UPDATE collie_task_posts
+      SET kind = CASE WHEN json_valid(record) THEN json_extract(record, '$.kind') END
+      WHERE kind IS NULL
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_task_posts_kind
+      ON collie_task_posts (task, kind, seq)
     `;
   }),
   "66_manager_pending_undos": Effect.gen(function* () {
@@ -2066,8 +2125,16 @@ function makeStore(stateDir: string | undefined) {
     const byRequestEnding = SqlSchema.findAll({
       Request: Schema.String,
       Result: Run,
-      execute: (suffix) =>
-        sql`SELECT ${columns} FROM collie_runs WHERE substr(request, ${-suffix.length}) = ${suffix}`,
+      execute: (suffix) => {
+        if (suffix === "") {
+          return sql`SELECT ${columns} FROM collie_runs WHERE request_rev = '' LIMIT 1`;
+        }
+        const rev = reverseString(suffix);
+        const upper = prefixUpperBound(rev);
+        return upper === null
+          ? sql`SELECT ${columns} FROM collie_runs WHERE request_rev >= ${rev} LIMIT 1`
+          : sql`SELECT ${columns} FROM collie_runs WHERE request_rev >= ${rev} AND request_rev < ${upper} LIMIT 1`;
+      },
     });
 
     const byRun = SqlSchema.findAll({
@@ -2560,12 +2627,12 @@ function makeStore(stateDir: string | undefined) {
           [admission.run],
           sql`
               INSERT INTO collie_runs
-                (run, request, workflow, project, input, generation, execution,
+                (run, request, request_rev, workflow, project, input, generation, execution,
                  task, parent, provenance, options, asked, placing, admitted,
                  requester_run, report_pending)
               VALUES (
-                ${admission.run}, ${admission.request}, ${admission.workflow},
-                ${admission.project}, ${input}, ${admission.generation},
+                ${admission.run}, ${admission.request}, ${reverseString(admission.request)},
+                ${admission.workflow}, ${admission.project}, ${input}, ${admission.generation},
                 ${admission.execution}, ${admission.task}, ${admission.parent},
                 ${asJsonText(admission.provenance)}, ${asJsonText(admission.options)},
                 ${asked}, ${admission.placing ?? null}, ${at},
@@ -2897,11 +2964,13 @@ function makeStore(stateDir: string | undefined) {
           Effect.map((rows) => rows[0] ?? null),
           Effect.orDie,
         ),
-      releaseClaim: (row) =>
-        mutation(
+      releaseClaim: (row) => {
+        const released = `${row.request}:finished:${row.run}`;
+        return mutation(
           [row.run],
-          sql`UPDATE collie_runs SET request = ${`${row.request}:finished:${row.run}`} WHERE run = ${row.run} AND request = ${row.request}`,
-        ).pipe(Effect.asVoid, Effect.orDie),
+          sql`UPDATE collie_runs SET request = ${released}, request_rev = ${reverseString(released)} WHERE run = ${row.run} AND request = ${row.request}`,
+        ).pipe(Effect.asVoid, Effect.orDie);
+      },
       requestedEnding: (suffix: string) =>
         byRequestEnding(suffix).pipe(
           Effect.map((rows) => rows[0] ?? null),

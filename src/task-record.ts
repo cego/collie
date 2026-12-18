@@ -86,6 +86,8 @@ const postView = (post: TaskPost) => {
   return returned;
 };
 
+const CHECKLIST_HISTORY_BATCH = 50;
+
 export const checklistTickets = Effect.fn("TaskContext.checklistTickets")(function* (
   stateDir: string,
   task: string,
@@ -102,23 +104,33 @@ export const checklistTickets = Effect.fn("TaskContext.checklistTickets")(functi
   const path = yield* Path.Path;
   let after: { readonly admitted: string; readonly run: string } | null = null;
   for (;;) {
-    const [run]: ReadonlyArray<RunView> = yield* registry.value.history(after, 1, { task });
-    if (run === undefined) {
+    const page: ReadonlyArray<RunView> = yield* registry.value.history(
+      after,
+      CHECKLIST_HISTORY_BATCH,
+      { task },
+    );
+    if (page.length === 0) {
       return null;
     }
-    const plan = yield* planDirOf(factsOfView(stateDir, run)).pipe(
-      Effect.orElseSucceed(() => null),
-    );
-    if (
-      plan !== null &&
-      (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false)))
-    ) {
-      return Arr.map(yield* orderedTicketsOf(plan), ({ number, criteria }) => ({
-        id: number,
-        criteria,
-      }));
+    for (const run of page) {
+      const plan = yield* planDirOf(factsOfView(stateDir, run)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (
+        plan !== null &&
+        (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false)))
+      ) {
+        return Arr.map(yield* orderedTicketsOf(plan), ({ number, criteria }) => ({
+          id: number,
+          criteria,
+        }));
+      }
     }
-    after = { admitted: run.created, run: run.runId };
+    if (page.length < CHECKLIST_HISTORY_BATCH) {
+      return null;
+    }
+    const last = page.at(-1)!;
+    after = { admitted: last.created, run: last.runId };
   }
 });
 

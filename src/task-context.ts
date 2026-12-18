@@ -1,7 +1,7 @@
 // WARNING: append-only: a revision, a pin or a post is never rewritten, so an older link keeps opening what it recorded.
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import { Context, Effect, Layer, Option, Order, Result, Schema, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -126,6 +126,10 @@ const encodePost = flow(Schema.encodeResult(PostJson), Result.getOrThrow);
 const decodeSpec = Schema.decodeOption(SpecJson);
 const decodePin = Schema.decodeOption(PinJson);
 const decodePost = Schema.decodeOption(PostJson);
+const ResolutionAboutJson = Schema.fromJsonString(
+  Schema.Struct({ about: Schema.Array(Schema.String) }),
+);
+const decodeResolutionAbout = Schema.decodeOption(ResolutionAboutJson);
 
 export const TASK_CONTEXT = "collie/task-context";
 
@@ -149,6 +153,11 @@ export interface ContextApi {
     limit: number,
     before: number | null,
   ) => Effect.Effect<ReadonlyArray<TaskPost>>;
+  readonly activity: (
+    task: string,
+    limit: number,
+    before: number | null,
+  ) => Effect.Effect<TaskActivity>;
   readonly add: (post: TaskPost) => Effect.Effect<TaskPost | null>;
   readonly ticks: (task: string) => Effect.Effect<ReadonlyArray<CriterionTickRow>>;
   readonly tick: (
@@ -163,6 +172,13 @@ export interface ContextApi {
   readonly readinessOf: (
     tasks: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyMap<string, Readiness>>;
+}
+
+export interface TaskActivity {
+  readonly posts: ReadonlyArray<TaskPost>;
+  readonly older: number;
+  readonly decisions: ReadonlyArray<string>;
+  readonly unresolved: ReadonlyArray<string>;
 }
 
 export interface Readiness {
@@ -187,6 +203,24 @@ export const taskContextLayer = Layer.effect(TaskContext)(
         Effect.sync(() => told?.([task])),
         reactivity.invalidate([TASK_CONTEXT, TASKS]),
       );
+    const readPosts = (task: string, limit: number, before: number | null) =>
+      (before === null
+        ? sql<{ readonly record: string }>`
+            SELECT record FROM collie_task_posts
+            WHERE task = ${task}
+            ORDER BY seq DESC LIMIT ${limit}
+          `
+        : sql<{ readonly record: string }>`
+            SELECT record FROM collie_task_posts
+            WHERE task = ${task} AND seq < ${before}
+            ORDER BY seq DESC LIMIT ${limit}
+          `
+      ).pipe(
+        Effect.map((rows) =>
+          Arr.reverse(Arr.flatMap(rows, (row) => Option.toArray(decodePost(row.record)))),
+        ),
+      );
+    const bySeq = Order.mapInput(Order.Number, (row: { readonly seq: number }) => row.seq);
     return {
       revisions: (task) =>
         sql<{ readonly record: string }>`
@@ -217,21 +251,58 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           Effect.map((rows) => Option.getOrNull(decodePin(rows[0]?.record ?? ""))),
           Effect.orDie,
         ),
-      posts: (task, limit, before) =>
-        sql<{ readonly record: string }>`
-          SELECT record FROM collie_task_posts
-          WHERE task = ${task} AND (${before} IS NULL OR seq < ${before})
-          ORDER BY seq DESC LIMIT ${limit}
-        `.pipe(
-          Effect.map((rows) =>
-            Arr.reverse(Arr.flatMap(rows, (row) => Option.toArray(decodePost(row.record)))),
-          ),
-          Effect.orDie,
-        ),
+      posts: (task, limit, before) => readPosts(task, limit, before).pipe(Effect.orDie),
+      activity: (task, limit, before) =>
+        Effect.gen(function* () {
+          const page = yield* readPosts(task, limit, before);
+          const first = page[0]?.seq;
+          const older =
+            first === undefined
+              ? 0
+              : ((yield* sql<{ readonly count: number }>`
+                    SELECT COUNT(*) AS count FROM collie_task_posts
+                    WHERE task = ${task} AND seq < ${first}
+                  `)[0]?.count ?? 0);
+          const tagged = yield* sql<{
+            readonly seq: number;
+            readonly id: string;
+            readonly kind: string;
+            readonly record: string | null;
+          }>`
+            SELECT seq, id, kind, CASE WHEN kind = 'resolution' THEN record ELSE NULL END AS record
+            FROM collie_task_posts INDEXED BY collie_task_posts_kind
+            WHERE task = ${task} AND kind IN ('decision', 'challenge', 'resolution')
+          `;
+          const answered = new Set<string>();
+          const decisionRows: Array<{ readonly seq: number; readonly id: string }> = [];
+          const challengeRows: Array<{ readonly seq: number; readonly id: string }> = [];
+          for (const row of tagged) {
+            if (row.kind === "resolution") {
+              if (row.record !== null) {
+                const parsed = decodeResolutionAbout(row.record);
+                if (Option.isSome(parsed)) {
+                  for (const id of parsed.value.about) {
+                    answered.add(id);
+                  }
+                }
+              }
+            } else if (row.kind === "decision") {
+              decisionRows.push({ seq: row.seq, id: row.id });
+            } else if (row.kind === "challenge") {
+              challengeRows.push({ seq: row.seq, id: row.id });
+            }
+          }
+          const decisions = Arr.map(Arr.sort(decisionRows, bySeq), (row) => row.id);
+          const unresolved = Arr.filterMap(Arr.sort(challengeRows, bySeq), (row) =>
+            answered.has(row.id) ? Result.failVoid : Result.succeed(row.id),
+          );
+          const returned: TaskActivity = { posts: page, older, decisions, unresolved };
+          return returned;
+        }).pipe(Effect.orDie),
       add: (post) =>
         sql`
-          INSERT INTO collie_task_posts (task, seq, id, at, record)
-          VALUES (${post.task}, ${post.seq}, ${post.id}, ${post.at}, ${encodePost(post)})
+          INSERT INTO collie_task_posts (task, seq, id, at, kind, record)
+          VALUES (${post.task}, ${post.seq}, ${post.id}, ${post.at}, ${post.kind}, ${encodePost(post)})
           ON CONFLICT (task, id) DO NOTHING
           RETURNING id
         `.pipe(
@@ -294,8 +365,15 @@ export const taskContextLayer = Layer.effect(TaskContext)(
                 WHERE task IN ${sql.in(tasks)}
                   AND revision = (SELECT MAX(revision) FROM collie_task_specs AS later WHERE later.task = collie_task_specs.task)
               `;
-              const posts = yield* sql<{ readonly task: string; readonly record: string }>`
-                SELECT task, record FROM collie_task_posts WHERE task IN ${sql.in(tasks)}
+              const posts = yield* sql<{
+                readonly task: string;
+                readonly id: string;
+                readonly kind: string;
+                readonly record: string | null;
+              }>`
+                SELECT task, id, kind, CASE WHEN kind = 'resolution' THEN record ELSE NULL END AS record
+                FROM collie_task_posts INDEXED BY collie_task_posts_kind
+                WHERE task IN ${sql.in(tasks)} AND kind IN ('challenge', 'resolution')
               `;
               const latest = new Map(
                 Arr.flatMap(specs, (row) =>
@@ -304,16 +382,39 @@ export const taskContextLayer = Layer.effect(TaskContext)(
                   ),
                 ),
               );
-              const postsOf = Arr.groupBy(
-                Arr.flatMap(posts, (row) => Option.toArray(decodePost(row.record))),
-                (post) => post.task,
-              );
+              const answeredByTask = new Map<string, Set<string>>();
+              for (const row of posts) {
+                if (row.kind !== "resolution" || row.record === null) {
+                  continue;
+                }
+                const parsed = decodeResolutionAbout(row.record);
+                if (Option.isNone(parsed)) {
+                  continue;
+                }
+                let set = answeredByTask.get(row.task);
+                if (set === undefined) {
+                  set = new Set<string>();
+                  answeredByTask.set(row.task, set);
+                }
+                for (const id of parsed.value.about) {
+                  set.add(id);
+                }
+              }
+              const challengesByTask = new Map<string, number>();
+              for (const row of posts) {
+                if (row.kind !== "challenge") {
+                  continue;
+                }
+                if (!answeredByTask.get(row.task)?.has(row.id)) {
+                  challengesByTask.set(row.task, (challengesByTask.get(row.task) ?? 0) + 1);
+                }
+              }
               return new Map(
                 Arr.map(tasks, (task) => [
                   task,
                   {
                     spec: latest.get(task) ?? null,
-                    challenges: unanswered(postsOf[task] ?? []).length,
+                    challenges: challengesByTask.get(task) ?? 0,
                   },
                 ]),
               );
@@ -587,15 +688,6 @@ export const renderBriefing = (input: {
     "\n",
   );
 
-const unanswered = (posts: ReadonlyArray<TaskPost>) => {
-  const answered = new Set(
-    Arr.flatMap(posts, (post) => (post.kind === "resolution" ? post.about : [])),
-  );
-  return Arr.filterMap(posts, (post) =>
-    post.kind === "challenge" && !answered.has(post.id) ? Result.succeed(post.id) : Result.failVoid,
-  );
-};
-
 export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
   readonly task: string;
   readonly run: string;
@@ -807,20 +899,9 @@ export const activityOf = Effect.fn("TaskContext.activityOf")(function* (
   task: string,
   options: { readonly limit?: number | undefined; readonly before?: number | undefined } = {},
 ) {
-  const limit = options.limit ?? 50;
-  const posts = yield* TaskContext.use((context) =>
-    context.posts(task, limit, options.before ?? null),
+  return yield* TaskContext.use((context) =>
+    context.activity(task, options.limit ?? 50, options.before ?? null),
   );
-  const all = yield* TaskContext.use((context) => context.posts(task, 10_000, null));
-  const first = posts[0]?.seq;
-  return {
-    posts,
-    older: first === undefined ? 0 : Arr.length(Arr.filter(all, (post) => post.seq < first)),
-    decisions: Arr.filterMap(all, (post) =>
-      post.kind === "decision" ? Result.succeed(post.id) : Result.failVoid,
-    ),
-    unresolved: unanswered(all),
-  };
 });
 
 export interface TicketEvidenceEntry {
