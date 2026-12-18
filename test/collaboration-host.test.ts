@@ -1077,9 +1077,11 @@ test("locked human-only grant rejects non-TTY cli reply and stale turn-1 Decisio
           request: "grant-stale-ask-1",
         });
         expect(grantData.status).toBe("waiting");
+        const grantDecision = grantData.status === "waiting" ? grantData.decision : undefined;
         if (grantData.status === "waiting") {
           expect(grantData.waitingOn).toBe("human");
         }
+        expect(grantDecision).toBe(`thread:${grantData.thread}:t1:h0`);
 
         const nonTtyReply = yield* collie(world, [
           "reply",
@@ -1088,12 +1090,36 @@ test("locked human-only grant rejects non-TTY cli reply and stale turn-1 Decisio
         ]);
         expect(nonTtyReply.envelope.ok).toBe(false);
 
-        const humanGrantReply = yield* humanDoor.threadReply({
-          thread: grantData.thread,
-          answer: "Approved by human at TTY",
-          request: "grant-human-tty-reply",
+        const nonTtyDecisionAnswer = yield* collie(world, [
+          "run",
+          "answer",
+          a.runId,
+          "Approved via non-TTY cli answer",
+          "--decision",
+          grantDecision!,
+        ]);
+        expect(nonTtyDecisionAnswer.envelope.ok).toBe(false);
+
+        const agentDecisionAnswer = yield* peerDoor
+          .answer({
+            runId: a.runId,
+            decision: grantDecision!,
+            value: "Approved by peer agent",
+            request: "grant-agent-decision-answer",
+          })
+          .pipe(Effect.flip);
+        expect(agentDecisionAnswer._tag).toBe("HostRefused");
+
+        const humanDecisionAnswer = yield* humanDoor.answer({
+          runId: a.runId,
+          decision: grantDecision!,
+          value: "Approved by human at TTY",
+          request: "grant-human-tty-decision-answer",
         });
-        expect(humanGrantReply.status).toBe("answered");
+        expect(humanDecisionAnswer.decision).toBe(grantDecision!);
+
+        const afterGrantAnswer = yield* humanDoor.threadList({ thread: grantData.thread });
+        expect(afterGrantAnswer.threads[0]!.thread.status).toBe("answered");
 
         const t1Data = yield* askerDoor.threadAsk({
           to: "human",

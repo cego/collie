@@ -385,6 +385,7 @@ import {
   Proposals,
   proposalsOf,
   raisedByManagers,
+  isHuman,
   speaksForHuman,
   everyProposal,
   read as readProposals,
@@ -4922,34 +4923,61 @@ export const frontDoorHandlers = (
         },
         answer: ({ runId, decision, value: given, request }, { client }) => {
           const { text: value, removed } = scrub(given);
+          const caller = whoOf(client);
           return serve(
             fresh(
               () => runId,
               {
                 operation: "answer",
                 request,
-                ...whoOf(client),
+                ...caller,
                 result: Answered,
               },
-              registry.answer({ runId, decision, value, request, by: whoOf(client) }).pipe(
-                Effect.tap((answered) => {
-                  const linked = threadDecisionOf(answered.decision);
-                  return linked !== null
-                    ? collaboration
-                        .reply(
-                          { thread: linked.thread, answer: value },
-                          {
-                            request: `${request}:thread-decision`,
-                            actor: threadActorOf(client),
-                            expectedTurn: linked.turn,
-                            expectedDecision: answered.decision,
-                          },
+              Effect.gen(function* () {
+                if (!isHuman(caller)) {
+                  const asked = yield* hostStore.asked(runId);
+                  const open = Arr.filter(
+                    asked,
+                    (row) => row.answer === null && row.superseded === null,
+                  );
+                  const target =
+                    decision !== null
+                      ? Option.getOrUndefined(
+                          Arr.findFirst(asked, (row) => row.decision === decision),
                         )
-                        .pipe(Effect.ignore)
-                    : Effect.void;
-                }),
-                Effect.map(saying(removed)),
-              ),
+                      : open.length === 1
+                        ? open[0]
+                        : undefined;
+                  if (
+                    target !== undefined &&
+                    target.humans_say !== null &&
+                    Str.startsWith("thread:")(target.decision)
+                  ) {
+                    return yield* new HostRefused({
+                      reason: `Grant "${target.humans_say}" on decision "${target.decision}" is locked to human approval and cannot be answered from origin "${caller.origin}".`,
+                    });
+                  }
+                }
+                return yield* registry.answer({ runId, decision, value, request, by: caller }).pipe(
+                  Effect.tap((answered) => {
+                    const linked = threadDecisionOf(answered.decision);
+                    return linked !== null
+                      ? collaboration
+                          .reply(
+                            { thread: linked.thread, answer: value },
+                            {
+                              request: `${request}:thread-decision`,
+                              actor: threadActorOf(client),
+                              expectedTurn: linked.turn,
+                              expectedDecision: answered.decision,
+                            },
+                          )
+                          .pipe(Effect.ignore)
+                      : Effect.void;
+                  }),
+                  Effect.map(saying(removed)),
+                );
+              }),
             ),
           );
         },
