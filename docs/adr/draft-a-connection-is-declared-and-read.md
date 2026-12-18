@@ -51,8 +51,9 @@ A working login on any Machine makes the service available in the Flock view.
 Without one, a broken reading takes precedence over an absent one.
 A Machine lacking a working login gets `reusable.from` naming a Machine whose login works.
 Reading Connections never moves credentials. An explicit reuse action reads a working
-Machine's GitLab or GitHub login through its host and gives it to missing Machines on
-stdin. Source credentials remain in place. Desktop keeps the reused GitLab token;
+Machine's GitLab or GitHub login through its host (`connectionLogin`, accepted only from
+the `desktop` front door and refused for every other origin) and gives it to missing
+Machines on stdin. Source credentials remain in place. Desktop keeps the reused GitLab token;
 Helle uses its shared token flow, and Slack uses Desktop's sign-in. Linear sets up each Machine's MCP and
 browser login without copying OAuth credentials.
 

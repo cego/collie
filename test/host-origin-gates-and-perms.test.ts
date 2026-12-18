@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { Config, Effect, FileSystem, Path, Schema } from "effect";
-import { HostRefused } from "../src/board-model";
+import { FrontDoor, HostRefused } from "../src/board-model";
 import type { Declaration } from "../src/board-model";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { stringifyJson } from "../src/json";
@@ -22,29 +22,33 @@ const modeOf = (target: string) =>
     Effect.map(fs.stat(target), (info) => info.mode & 0o777),
   );
 
-const nonDesktopLocalDoors: ReadonlyArray<Declaration> = [
-  { frontDoor: "cli" },
-  { frontDoor: "cli-tty" },
-  { frontDoor: "board" },
-  { frontDoor: "chat", conversation: "flock@mk-pc", said: "read my login" },
-  { frontDoor: "agent", from: { agent: "build-1" } },
-  { frontDoor: "driver" },
-  { frontDoor: "evaluator" },
-];
+const declarationFor = (door: FrontDoor) =>
+  (door === "chat"
+    ? { frontDoor: door, conversation: "flock@mk-pc", said: "test" }
+    : door === "agent"
+      ? { frontDoor: door, from: { agent: "build-1" } }
+      : { frontDoor: door }) satisfies Declaration;
 
-const shellRefusedDoors: ReadonlyArray<Declaration> = [
-  { frontDoor: "agent", from: { agent: "build-1" } },
-  { frontDoor: "chat", conversation: "flock@mk-pc", said: "run a shell" },
-  { frontDoor: "board" },
-  { frontDoor: "driver" },
-  { frontDoor: "evaluator" },
-];
+const localDoors = Arr.filter(FrontDoor.literals, (door) => door !== "host");
 
-const shellPermittedLocalDoors: ReadonlyArray<Declaration> = [
-  { frontDoor: "desktop" },
-  { frontDoor: "cli" },
-  { frontDoor: "cli-tty" },
-];
+const HOST_ONLY_DOORS: ReadonlySet<FrontDoor> = new Set(["schedule", "collie"]);
+
+const nonDesktopLocalDoors: ReadonlyArray<Declaration> = Arr.map(
+  Arr.filter(localDoors, (door) => door !== "desktop"),
+  declarationFor,
+);
+
+const SHELL_PERMITTED_LOCAL: ReadonlySet<FrontDoor> = new Set(["desktop", "cli", "cli-tty"]);
+
+const shellPermittedLocalDoors: ReadonlyArray<Declaration> = Arr.map(
+  Arr.filter(localDoors, (door) => SHELL_PERMITTED_LOCAL.has(door)),
+  declarationFor,
+);
+
+const shellRefusedDoors: ReadonlyArray<Declaration> = Arr.map(
+  Arr.filter(localDoors, (door) => !SHELL_PERMITTED_LOCAL.has(door)),
+  declarationFor,
+);
 
 const seedAgent = (stateDir: string) =>
   Effect.gen(function* () {
@@ -138,6 +142,14 @@ test("connectionLogin succeeds only for desktop and refuses all other local Fron
 
         for (const declaration of nonDesktopLocalDoors) {
           const client = yield* connect(world.state);
+          if (HOST_ONLY_DOORS.has(declaration.frontDoor)) {
+            const refusedDeclare = yield* client.declare(declaration).pipe(Effect.flip);
+            expect([declaration.frontDoor, refusedDeclare._tag]).toEqual([
+              declaration.frontDoor,
+              "HostRefused",
+            ]);
+            continue;
+          }
           yield* client.declare(declaration);
           const refused = yield* client.connectionLogin({ id: "gitlab" }).pipe(Effect.flip);
           expect([declaration.frontDoor, refused._tag]).toEqual([
@@ -153,7 +165,7 @@ test("connectionLogin succeeds only for desktop and refuses all other local Fron
     [],
   ));
 
-test("shell refuses agent, chat, board, driver and evaluator origins while permitting desktop, cli and cli-tty", () =>
+test("shell permits only desktop, cli and cli-tty locally and refuses all other local Front Doors", () =>
   proves(
     "collie-shell-origin-",
     (world) =>
@@ -187,6 +199,14 @@ test("shell refuses agent, chat, board, driver and evaluator origins while permi
 
         for (const [index, declaration] of shellRefusedDoors.entries()) {
           const client = yield* connect(world.state);
+          if (HOST_ONLY_DOORS.has(declaration.frontDoor)) {
+            const refusedDeclare = yield* client.declare(declaration).pipe(Effect.flip);
+            expect([declaration.frontDoor, refusedDeclare._tag]).toEqual([
+              declaration.frontDoor,
+              "HostRefused",
+            ]);
+            continue;
+          }
           yield* client.declare(declaration);
           const refused = yield* client
             .shell({

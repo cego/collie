@@ -3509,6 +3509,9 @@ collie --machine vm-mk connections --json
 Read the services this Machine is logged in to: GitLab, GitHub, Linear, Helle and Slack.
 `--machine <name>` asks that paired Machine's host. The same registry serves
 `collie_connections` in chat and the optional Connection lines in `collie doctor`.
+The host's `connectionLogin` operation, which returns a raw GitLab or GitHub token for
+Desktop's explicit credential reuse, is accepted only from the `desktop` front door and
+refused for every other origin.
 See [Connection](../CONTEXT.md) and
 [ADR-draft-a-connection-is-declared-and-read](adr/draft-a-connection-is-declared-and-read.md).
 
@@ -4373,6 +4376,11 @@ is killed after one second. The host records its Actor and
 request in the shell audit. Stdin is hashed in the request record, so tokens passed on
 stdin are not copied into it. Desktop uses this operation for a paired Machine's
 commands and credentials.
+
+Only `host`, `desktop`, `cli`, and `cli-tty` front doors may call `shell`. The host refuses
+`agent`, `chat`, `board`, `driver`, `evaluator`, `schedule`, and `collie` origins (including
+an agent running `collie doctor --machine`) so a non-operator front door cannot bypass its
+harness's permission review or run commands on paired remote Machines.
 
 Hosts share settings without Desktop. When paired releases differ, the newer host
 upgrades the older one through `shell`. The `refresh` operation starts the

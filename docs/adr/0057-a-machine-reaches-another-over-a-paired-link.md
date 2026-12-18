@@ -130,7 +130,10 @@ keeps for it.
   script, and optionally stdin, run in the Machine's login shell, with the code and output
   returned within a bound. Desktop's upgrades, doctor and credentials go through it on a
   paired Machine, so no SSO approval is asked for something the link already
-  authenticated.
+  authenticated. Only `host`, `desktop`, `cli`, and `cli-tty` origins may call `shell`;
+  the host refuses `agent`, `chat`, `board`, `driver`, `evaluator`, `schedule`, and
+  `collie` callers so an agent or non-operator front door cannot bypass its harness's
+  permission review or execute commands on paired remote Machines.
 - **The newer side wins across Machines too**
   ([ADR-0015](0015-one-local-host-owns-a-state-directory.md) D5).
   - When a link comes up between two releases, the newer host upgrades the older one
