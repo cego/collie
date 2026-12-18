@@ -1,6 +1,7 @@
 import * as Cause from "effect/Cause";
 
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Clock, Effect, Fiber, FileSystem, Schema, flow, Result } from "effect";
 import { TestClock } from "effect/testing";
@@ -526,7 +527,8 @@ test("a compaction waits for room before it is asked for, and a stop in that wai
 test("pollCompaction waits for herdr-core to settle on failure confirmations and reconciled outcomes", () =>
   runEffect(
     Effect.gen(function* () {
-      const failureDir = yield* controlled({ deadline: Date.now() - 1000 });
+      const now = yield* Clock.currentTimeMillis;
+      const failureDir = yield* controlled({ deadline: now - 1000 });
       let failureStatus: AgentStatus = "working";
       const warnings: Array<string> = [];
       const failureDeps = {
@@ -554,10 +556,10 @@ test("pollCompaction waits for herdr-core to settle on failure confirmations and
       failureStatus = "idle";
       expect(yield* pollCompaction(failureDeps, "build-r1")).toEqual({ dispatch: true });
       expect((yield* readControl(failureDir, "build-r1"))?.attempt).toBeNull();
-      expect(warnings.some((line) => line.includes("compaction rejected"))).toBe(true);
+      expect(Arr.some(warnings, Str.includes("compaction rejected"))).toBe(true);
 
       const reconcileDir = yield* controlled({
-        deadline: Date.now() - RECONCILE_AFTER_MS - 1000,
+        deadline: now - RECONCILE_AFTER_MS - 1000,
       });
       let reconcileStatus: AgentStatus = "working";
       const reconcileDeps = {
@@ -590,7 +592,9 @@ test("pollCompaction waits for herdr-core to settle on failure confirmations and
 test("pollCompaction degrades to unknown and resolves when herdr-core fails after reporting working", () =>
   runEffect(
     Effect.gen(function* () {
-      const stateDir = yield* controlled({ deadline: Date.now() - 1000 });
+      const stateDir = yield* controlled({
+        deadline: (yield* Clock.currentTimeMillis) - 1000,
+      });
       let calls = 0;
       const pollDeps = {
         ...deps(

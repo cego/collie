@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { describe, expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { Cause, Effect, FileSystem, Schema } from "effect";
@@ -1092,7 +1093,7 @@ describe("Antigravity compaction turn settlement", () => {
           expect(submitted).toEqual(["/compact"]);
           expect(whileWorking.dispatch).toBe(false);
           expect((yield* readControl(stateDir, "agy-compact-1"))?.attempt).not.toBeNull();
-          expect(logs.some((line) => line.includes("completed"))).toBe(false);
+          expect(Arr.some(logs, Str.includes("completed"))).toBe(false);
 
           status = "idle";
           const onceIdle = yield* atBoundary(
@@ -1103,7 +1104,7 @@ describe("Antigravity compaction turn settlement", () => {
 
           expect(onceIdle).toEqual({ dispatch: true });
           expect((yield* readControl(stateDir, "agy-compact-1"))?.attempt).toBeNull();
-          expect(logs.some((line) => line.includes("completed"))).toBe(true);
+          expect(Arr.some(logs, Str.includes("completed"))).toBe(true);
         }),
       ),
     ));
