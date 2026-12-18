@@ -533,3 +533,42 @@ test("turns, tokens and context in the manager RPC follow Codex's session file",
       }),
     [],
   ));
+
+test("when promptManager fails right after rotate, the unprompted Manager is terminated and the next wake cleanly re-initializes it", () =>
+  proves(
+    "collie-manager-rotate-prompt-fail-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { project, terminal } = yield* opened(world, core, "idle");
+        yield* act(world, { kind: "manager_set", project, agent: "codex" }, "s-1");
+        yield* rotations(world, project, 1);
+        yield* until(
+          () => sendsTo(core, terminal),
+          (sent) => sent.length === 1,
+        );
+        yield* core.report(terminal, "idle");
+
+        core.refuseOnce("terminal.send", "internal", "send failed after rotate");
+        const failedRotate = yield* act(world, { kind: "manager_rotate", project }, "rot-fail");
+        expect(failedRotate?.state).toBe("applied");
+
+        expect(yield* kills(core)).toHaveLength(3);
+        expect(Arr.some(core.held(), (one) => one.name === terminal)).toBe(false);
+
+        const told = yield* act(
+          world,
+          { kind: "manager_tell", project, words: "Are you there?" },
+          "tell-after",
+        );
+        expect(told?.state).toBe("applied");
+        const sent = yield* until(
+          () => sendsTo(core, terminal),
+          (all) => all.length === 3,
+        );
+        expect(sent[2]).toContain('You are the Project Manager of the Project "Payments"');
+        expect(sent[2]).toContain("open commitment(s)");
+        expect(sent[2]).toContain("Are you there?");
+        expect(yield* launches(core, terminal)).toHaveLength(4);
+      }),
+    [],
+  ));

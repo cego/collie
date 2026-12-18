@@ -405,6 +405,7 @@ export const createLinearIssue = Effect.fn("Linear.createIssue")(function* (
     Schema.Struct({
       issueCreate: Schema.Struct({ success: Schema.Boolean, issue: Schema.NullOr(Published) }),
     }),
+    true,
   );
   if (!made.issueCreate.success || made.issueCreate.issue === null) {
     return yield* new LinearError({
@@ -480,6 +481,7 @@ export const createLinearComment = Effect.fn("Linear.createComment")(function* (
         comment: Schema.NullOr(ProgressComment),
       }),
     }),
+    true,
   );
   if (!made.commentCreate.success || made.commentCreate.comment === null) {
     return yield* new LinearError({

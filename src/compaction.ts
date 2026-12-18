@@ -424,19 +424,23 @@ export const installControls = Effect.fn("Compaction.installControls")(function*
     ctx.session = resumed.session;
   }
   const installed = yield* port.install(ctx);
-  const started = installed.pid === undefined ? null : yield* startedOf(installed.pid);
-  yield* writeControl(deps.stateDir, {
-    ...agent,
-    dir,
-    endpoint: installed.endpoint ?? null,
-    pid: installed.pid ?? null,
-    command: installed.command ?? null,
-    started,
-    attempt: null,
-    stop: null,
-  });
-  yield* deps.log(`${agent.agent}: compaction controls installed in ${dir}`);
-  return { args: installed.args, session: installed.session ?? null };
+  return yield* Effect.gen(function* () {
+    const started = installed.pid === undefined ? null : yield* startedOf(installed.pid);
+    yield* writeControl(deps.stateDir, {
+      ...agent,
+      dir,
+      endpoint: installed.endpoint ?? null,
+      pid: installed.pid ?? null,
+      command: installed.command ?? null,
+      started,
+      attempt: null,
+      stop: null,
+    });
+    yield* deps.log(`${agent.agent}: compaction controls installed in ${dir}`);
+    return { args: installed.args, session: installed.session ?? null };
+  }).pipe(
+    Effect.onError(() => (installed.pid === undefined ? Effect.void : terminate(installed.pid))),
+  );
 });
 
 const stopFacts = (target: StopTarget, turns: Stopped["turns"]) => {

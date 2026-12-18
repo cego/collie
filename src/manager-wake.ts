@@ -137,6 +137,7 @@ export interface ManagerMemo {
   readonly rotated?: { readonly at: string; readonly cause: ManagerRotation };
   readonly fallback?: { readonly from: string; readonly why: string } | undefined;
   readonly pending?: ManagerRotation | undefined;
+  readonly deferredWake?: "resume" | "check-in" | undefined;
   readonly outOfUsage?: { readonly until?: string } | undefined;
 }
 
@@ -393,20 +394,54 @@ export const wakeManagerDetailed = (
             : pending === "setting" && choice !== null
               ? judged
               : pending;
+        const keptPending = pending === "setting" && asked === undefined ? undefined : pending;
         if (pending === "setting" && asked === undefined) {
           yield* remember(project, { pending: undefined });
         }
-        const outcome: DetailedWakeOutcome =
-          asked === undefined
-            ? yield* decide(project, by, policy, held.items, live)
-            : busy(live?.status)
-              ? "held"
-              : "woke";
+        if (by === "rotate" && busy(live?.status)) {
+          if (asked !== undefined || judged !== undefined) {
+            yield* remember(project, { pending: keptPending ?? asked ?? judged });
+          }
+          const deferred: DetailedWakeOutcome = "held";
+          return deferred;
+        }
+        const deferredWake = memos.get(project)?.deferredWake;
+        let wakeBy: ManagerWokenBy = by;
+        let outcome: DetailedWakeOutcome;
+        if (by === "turn" && !busy(live?.status) && deferredWake !== undefined) {
+          const deferredOutcome = yield* decide(project, deferredWake, policy, held.items, live);
+          if (deferredOutcome === "woke") {
+            wakeBy = deferredWake;
+            outcome = "woke";
+          } else {
+            yield* remember(project, { deferredWake: undefined });
+            outcome =
+              asked === undefined ? yield* decide(project, by, policy, held.items, live) : "woke";
+          }
+        } else {
+          outcome =
+            asked === undefined || by === "tell" || by === "resume" || by === "check-in"
+              ? yield* decide(project, by, policy, held.items, live)
+              : busy(live?.status)
+                ? "held"
+                : "woke";
+        }
         if (outcome !== "woke") {
+          if (outcome === "held" && busy(live?.status)) {
+            if (by === "resume") {
+              yield* remember(project, { deferredWake: "resume" });
+            } else if (by === "check-in" && deferredWake !== "resume") {
+              yield* remember(project, { deferredWake: "check-in" });
+            }
+          }
           return outcome;
         }
-        const cause = live === undefined ? "started" : (asked ?? judged);
-        return yield* deliver(env, record, by, held, live, words, cause, choice);
+        if (live !== undefined && busy(live.status) && (asked ?? judged) !== undefined) {
+          yield* remember(project, { pending: keptPending ?? asked ?? judged });
+        }
+        const cause =
+          live === undefined ? "started" : busy(live.status) ? undefined : (asked ?? judged);
+        return yield* deliver(env, record, wakeBy, held, live, words, cause, choice);
       }),
     )
     .pipe(
@@ -435,11 +470,18 @@ const decide = Effect.fn("ManagerWake.decide")(function* (
   if (policy.paused === true) {
     return said("paused");
   }
-  if (by === "tell" || by === "resume") {
+  if (by === "tell") {
     return said("woke");
   }
+  if (by === "resume") {
+    return busy(live?.status) ? said("held") : said("woke");
+  }
   if (by === "check-in") {
-    return isQuiet(policy, localMinute(now)) ? said("quiet") : said("woke");
+    return isQuiet(policy, localMinute(now))
+      ? said("quiet")
+      : busy(live?.status)
+        ? said("held")
+        : said("woke");
   }
   const ended = memos.get(project)?.lastTurnEnded;
   const decided = judge({
@@ -519,7 +561,7 @@ const deliver = Effect.fn("ManagerWake.deliver")(function* (
 ) {
   const herdr = new Herdr(env);
   const seed = rotation === undefined ? [] : [yield* rotate(env, record, live, rotation, choice)];
-  const kept = held.items.length > NEWS_BATCH ? held.items.slice(-NEWS_BATCH) : held.items;
+  const kept = held.items.length > NEWS_BATCH ? held.items.slice(0, NEWS_BATCH) : held.items;
   const batch = { items: kept, omitted: held.items.length - kept.length };
   const told = [...seed, ...(words === undefined || words === "" ? [] : [words])];
   const said =
@@ -534,6 +576,10 @@ const deliver = Effect.fn("ManagerWake.deliver")(function* (
     managerTerminal(record.id),
     Arr.join(said, "\n\n"),
     `manager-${record.id}-${epochMs(at)}`,
+  ).pipe(
+    Effect.onError(() =>
+      rotation === undefined ? Effect.void : endManager(env, record.id).pipe(Effect.ignore),
+    ),
   );
   const delivery = sent === "observed" ? "read" : "uncertain";
   for (const item of kept) {
@@ -555,7 +601,11 @@ const deliver = Effect.fn("ManagerWake.deliver")(function* (
     kind: "wake",
     ...wake,
   });
-  yield* remember(record.id, { woke: { at, by }, held: held.items.length - kept.length });
+  yield* remember(record.id, {
+    woke: { at, by },
+    held: held.items.length - kept.length,
+    ...(!busy(live?.status) && { deferredWake: undefined }),
+  });
   const woke: WakeOutcome = "woke";
   return woke;
 });

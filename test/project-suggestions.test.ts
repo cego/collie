@@ -16,6 +16,7 @@ import { readEnv } from "../src/env";
 import { frontDoor, socketOf } from "../src/host";
 import { registerAgent } from "../src/registry";
 import { Store } from "../src/store";
+import { writeProject } from "../src/project";
 import { deriveSuggestions } from "../src/suggestions";
 import { newQueuedTask, writeTask } from "../src/task";
 import { toolNamed } from "../src/tools";
@@ -1053,4 +1054,22 @@ test("the CLI and chat's board read list the suggestions, a terminal dismisses o
         ]);
       }),
     ["hello.workflow.ts"],
+  ));
+
+test("deriveSuggestions matches existing Project repositories case-insensitively", () =>
+  hosting((_host, root) =>
+    Effect.gen(function* () {
+      const env = rig.pluginEnv();
+      yield* writeProject({
+        id: "project-shop-case",
+        name: "Shop",
+        repository: "github.com/CEGO/Shop",
+        created_at: "2026-12-01T00:00:00.000Z",
+      });
+      const dir = yield* checkout(`${root}/cego/shop`, "https://github.com/cego/shop.git");
+      yield* ranAt(yield* unsorted(dir), dir);
+
+      const suggested = yield* deriveSuggestions(env);
+      expect(suggested).toEqual([]);
+    }),
   ));

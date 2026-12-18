@@ -6,7 +6,7 @@ import type { TaskView } from "./board-model";
 import type { PluginEnv } from "./env";
 import { defaultBase } from "./inputs";
 import { fetchOriginBranch, shell, whatItSaid } from "./mr";
-import { listProjects } from "./project";
+import { hostInstallation, listProjects } from "./project";
 import type { ProjectRecord } from "./project";
 import type { SharedBranch, SharedBranchRead, SharedBranchTrial } from "./project-model";
 import { forgeIdentity, projectRepositories, projectsRoot } from "./projects";
@@ -171,15 +171,21 @@ export const progressOf = (
   project: Repository,
   branch: string,
   behind: SharedBranchRead["behind"],
+  localInstallation?: string | null,
 ) => {
   const repository = Str.toLowerCase(project.repository ?? "");
   const repositoryOf = (view: TaskView) =>
     Str.toLowerCase(
       (view.mr === null ? null : readMrRef(view.mr)?.project) ??
-        Arr.findFirst(projects, (one) => one.id === view.projectId?.id).pipe(
-          Option.flatMapNullishOr((one) => one.repository),
-          Option.getOrElse(() => ""),
-        ),
+        (view.projectId !== null &&
+        view.projectId !== undefined &&
+        (localInstallation === undefined ||
+          (localInstallation !== null && view.projectId.installation === localInstallation))
+          ? Arr.findFirst(projects, (one) => one.id === view.projectId?.id).pipe(
+              Option.flatMapNullishOr((one) => one.repository),
+              Option.getOrElse(() => ""),
+            )
+          : ""),
     );
   const tasks = Arr.map(
     Arr.filter(
@@ -223,12 +229,13 @@ const readOne = Effect.fn("SharedBranches.readOne")(function* (
   base: { readonly ref: string } | { readonly why: string },
   one: SharedBranch,
   views: ReadonlyArray<TaskView>,
+  localInstallation: string | null,
 ) {
   const head = yield* fetched(path, one.branch);
   if ("why" in base || "why" in head) {
     const returned: SharedBranchRead = {
       ...one,
-      ...progressOf(views, projects, project, one.branch, null),
+      ...progressOf(views, projects, project, one.branch, null, localInstallation),
       target,
       behind: null,
       trial: {
@@ -239,21 +246,45 @@ const readOne = Effect.fn("SharedBranches.readOne")(function* (
     return returned;
   }
   const range = `${head.ref}..${base.ref}`;
-  const count = Number(
-    Str.trim((yield* shell("git", ["rev-list", "--count", range], path)).stdout),
-  );
+  const revList = yield* shell("git", ["rev-list", "--count", range], path);
+  const countText = Str.trim(revList.stdout);
+  const count = countText === "" ? Number.NaN : Number(countText);
+  if (revList.code !== 0 || !Number.isInteger(count) || count < 0) {
+    const why =
+      revList.code !== 0
+        ? `git rev-list failed: ${whatItSaid(revList)}`
+        : `git rev-list returned an invalid count: ${countText || "(empty)"}`;
+    const returned: SharedBranchRead = {
+      ...one,
+      ...progressOf(views, projects, project, one.branch, null, localInstallation),
+      target,
+      behind: null,
+      trial: { state: "unavailable", why },
+    };
+    return returned;
+  }
   const logged = yield* shell(
     "git",
     ["log", "-n", String(COMMITS_SHOWN), "--format=%H%x1f%s%x1f%cI", range],
     path,
   );
+  if (logged.code !== 0) {
+    const returned: SharedBranchRead = {
+      ...one,
+      ...progressOf(views, projects, project, one.branch, null, localInstallation),
+      target,
+      behind: null,
+      trial: { state: "unavailable", why: `git log failed: ${whatItSaid(logged)}` },
+    };
+    return returned;
+  }
   const commits = Arr.flatMap(Str.split(Str.trim(logged.stdout), "\n"), (line) => {
     const [sha, subject = "", at = ""] = Str.split(line, FIELD);
     return sha === "" ? [] : [{ sha, subject, at }];
   });
   const returned: SharedBranchRead = {
     ...one,
-    ...progressOf(views, projects, project, one.branch, { count, commits }),
+    ...progressOf(views, projects, project, one.branch, { count, commits }, localInstallation),
     target,
     behind: { count, commits },
     trial: yield* mergeTrial(path, head.ref, base.ref),
@@ -275,7 +306,10 @@ export const readSharedBranches = Effect.fn("SharedBranches.read")(function* (
   const { path, target } = yield* checkoutOf(env, project);
   const base = yield* fetched(path, target);
   const projects = yield* listProjects;
+  const localInstallation = yield* hostInstallation(env.stateDir).pipe(
+    Effect.orElseSucceed(() => null),
+  );
   return yield* Effect.forEach(shared, (one) =>
-    readOne(path, projects, project, target, base, one, views),
+    readOne(path, projects, project, target, base, one, views, localInstallation),
   );
 });

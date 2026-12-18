@@ -770,3 +770,40 @@ test("a prompt's delivery token is near its top, and a slash command keeps its f
   );
   expect(carriedDelivery(marked("item\ncollie-delivery:item-1", "d1"))).toBe("d1");
 });
+
+test("a non-steer delivery reconciled as sent blocks duplicate redelivery", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const key = causalKey(draft.run, draft.cause, draft.intentVersion);
+      yield* appendLine({
+        id: "req-1-1",
+        at: "2026-09-09T09:00:00Z",
+        run: draft.run,
+        incarnation: "term-1",
+        agent: entry.agent,
+        causal_key: key,
+        request_id: "req-1",
+        cause: draft.cause,
+        mode: draft.mode,
+        text_hash: "h",
+        intent_version: draft.intentVersion,
+        attempt: 1,
+        state: "superseded",
+        note: "reconciled as sent by human:req-2",
+      });
+
+      const h = fake();
+      const outcome = yield* transaction(h.deps, entry, (channel) =>
+        channel.submit("build the feature", { ...draft, attempt: 2 }),
+      );
+
+      expect(outcome).toMatchObject({
+        ok: false,
+        id: "req-1-1",
+        reason: "blocked",
+        held: "superseded",
+        sent: true,
+      });
+      expect(Arr.some(h.calls, (call) => pipe_(call, Str.startsWith("agentPrompt")))).toBe(false);
+    }),
+  ));

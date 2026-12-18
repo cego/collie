@@ -1367,20 +1367,22 @@ export const servedEndpoint = Effect.fn("Compactors.servedEndpoint")(function* (
     }),
   );
 
-  const budget = (yield* ServerStartDeadline) ?? Duration.millis(opts.startMs);
-  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(budget);
-  const said = yield* untilHarness(
-    fs.readFileString(opts.log).pipe(Effect.map((log) => opts.listening.exec(log))),
-    (said) => said !== null,
-    200,
-    deadline,
-  );
-  if (said) {
-    return { pid, found: said[1] ?? "" };
-  }
-  return yield* new Cause.TimeoutError(
-    `${opts.what} did not come up within ${opts.startMs}ms — see ${opts.log}`,
-  );
+  return yield* Effect.gen(function* () {
+    const budget = (yield* ServerStartDeadline) ?? Duration.millis(opts.startMs);
+    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(budget);
+    const said = yield* untilHarness(
+      fs.readFileString(opts.log).pipe(Effect.map((log) => opts.listening.exec(log))),
+      (said) => said !== null,
+      200,
+      deadline,
+    );
+    if (said) {
+      return { pid, found: said[1] ?? "" };
+    }
+    return yield* new Cause.TimeoutError(
+      `${opts.what} did not come up within ${opts.startMs}ms — see ${opts.log}`,
+    );
+  }).pipe(Effect.onError(() => terminate(pid)));
 });
 
 // WARNING: a loopback port 0, not a picked port (which races); unix:// binds but nothing sent over it is answered on 0.153.4.
@@ -1512,7 +1514,6 @@ const stopCodex = (
             noted.push(seen(one));
           }
         }
-        yield* once(server);
         const interrupt = (one: (typeof running)[number]) =>
           Effect.gen(function* () {
             const about = `thread ${one.thread} turn ${one.turn}, server ${target.endpoint} pid ${target.pid}${one.transcript === null ? "" : `, transcript ${one.transcript}`}`;
@@ -1535,6 +1536,7 @@ const stopCodex = (
           }
           yield* interrupt(one);
         }
+        yield* once(server);
         const busy = Arr.filter(threads, (thread) => thread.running.length > 0);
         for (;;) {
           if (!(yield* stillRunning(server))) {
@@ -1936,20 +1938,20 @@ const opencodeLaunch = Effect.fn("Compactors.opencodeLaunch")(function* (ctx: La
     what: OPENCODE_SERVER,
     env: [...(ctx.env ?? []), `export OPENCODE_SERVER_PASSWORD=${quotedPassword}`],
   });
-  const base = `http://127.0.0.1:${served.found}`;
-  const session =
-    ctx.session ??
-    (yield* createSession(base, password).pipe(Effect.onError(() => terminate(served.pid))));
+  return yield* Effect.gen(function* () {
+    const base = `http://127.0.0.1:${served.found}`;
+    const session = ctx.session ?? (yield* createSession(base, password));
 
-  // WARNING: recorded before the agent starts, so the first boundary reads the session Collie made.
-  yield* writeEvent(ctx.dir, { session, kind: "session" });
-  return {
-    args: ["--server", base, "--session", session],
-    endpoint: base,
-    pid: served.pid,
-    command: OPENCODE_SERVER_MATCH,
-    session,
-  };
+    // WARNING: recorded before the agent starts, so the first boundary reads the session Collie made.
+    yield* writeEvent(ctx.dir, { session, kind: "session" });
+    return {
+      args: ["--server", base, "--session", session],
+      endpoint: base,
+      pid: served.pid,
+      command: OPENCODE_SERVER_MATCH,
+      session,
+    };
+  }).pipe(Effect.onError(() => terminate(served.pid)));
 });
 
 // WARNING: one SIGTERM only, never SIGKILL; a running session is interrupted first, then its server and session processes are proven quiet.
@@ -2004,11 +2006,34 @@ const stopOpencode = (
       return refused(`pid ${target.pid} started at ${server.started}, not ${target.started}`);
     }
 
-    const sessionProcs = yield* sessionOf(target.pid).pipe(Effect.orElseSucceed(() => []));
-    const inspected = yield* stillRunning(server);
-    const noted = [...target.noted];
     const seen = (one: ProcessInfo) =>
       ({ pid: one.pid, started: one.started }) satisfies SeenProcess;
+    const sessionRead = yield* sessionOf(target.pid).pipe(Effect.result);
+    if (sessionRead._tag === "Failure") {
+      if (yield* stillRunning(server)) {
+        return {
+          state: "failed",
+          turns: null,
+          reason: `pid ${target.pid} session could not be inspected (${reason(sessionRead.failure)})`,
+          signalled,
+          left: [seen(server), ...target.noted],
+          noted: target.noted,
+        } satisfies Stopped;
+      }
+      return yield* survivors(
+        target.pid,
+        target.noted,
+        null,
+        deadline,
+        "failed",
+        signalled,
+        once,
+        false,
+      );
+    }
+    const sessionProcs = sessionRead.success;
+    const inspected = yield* stillRunning(server);
+    const noted = [...target.noted];
     for (const one of sessionProcs) {
       if (!Arr.some(noted, (s) => s.pid === one.pid && s.started === one.started)) {
         noted.push(seen(one));

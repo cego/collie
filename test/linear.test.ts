@@ -248,3 +248,35 @@ test("a progress comment is created with the id Collie chose and read back by th
       expect((yield* readBackComment(creds, `${id}c`)).comment).toBeNull();
     }),
   ));
+
+test("createLinearIssue and createLinearComment report write-scope refusal when Linear rejects with FORBIDDEN", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+
+      linear.faults.push("scope");
+      const issueErr = yield* Effect.flip(
+        createLinearIssue(creds, {
+          id: "4b0c1d2e-0000-4000-8000-0000000000ff",
+          team: "team-pay",
+          title: "Scope check",
+          description: "Needs write access",
+          project: linear.projects[0]!.id,
+        }),
+      );
+      expect(issueErr.message).toContain("Linear refused PublishIssue");
+      expect(issueErr.fix).toContain("write access");
+
+      linear.faults.push("scope");
+      const commentErr = yield* Effect.flip(
+        createLinearComment(creds, {
+          id: "5c1d2e3f-0000-4000-8000-0000000000ff",
+          issue: "issue-3f2a1b9c8d7e-1",
+          body: "Needs write access",
+        }),
+      );
+      expect(commentErr.message).toContain("Linear refused ProgressCreate");
+      expect(commentErr.fix).toContain("write access");
+    }),
+  ));

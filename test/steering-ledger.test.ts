@@ -327,6 +327,12 @@ test("an explicit reconciliation works from automation and stops an unknown bloc
     throw new Error(settled.error);
   }
   expect(blocked([unknown, settled], unknown.causal_key)).toBeNull();
+
+  const reconciledAsSent = reconcile([unknown], "d1", "sent", "human:req-2", "t");
+  if ("error" in reconciledAsSent) {
+    throw new Error(reconciledAsSent.error);
+  }
+  expect(blocked([unknown, reconciledAsSent], unknown.causal_key)).toEqual(reconciledAsSent);
 });
 
 test("an override lasts until it is explicitly cleared", () => {
