@@ -13,12 +13,14 @@ import {
   Layer,
   Option,
   Schema,
+  pipe,
 } from "effect";
 import { TestClock } from "effect/testing";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type { PlatformServices } from "../src/platform";
 import { Agents, agentWork, agentsLayer } from "../src/agents";
 import type { AgentHost } from "../src/agents";
+import { COMPACTION_PORTS } from "../src/compactors";
 import { foundationLayer } from "../src/engine";
 import type { Collecting } from "../src/collecting";
 import { Store } from "../src/store";
@@ -37,6 +39,7 @@ import { focusPane, liveHerds } from "../src/herds";
 import { connect } from "../src/hc";
 import { askWith, piTools } from "./support/pi";
 import { isString } from "../src/schema";
+import { stringifyJson } from "../src/json";
 import { startedOf } from "../src/processes";
 import { SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 
@@ -115,6 +118,12 @@ const OpenCodeLaunch = Schema.Struct({
 
 interface OpenCodePlugin {
   readonly handleEvent: (event: Schema.Json) => void;
+  readonly default: {
+    readonly id: string;
+    readonly setup: (api: {
+      data: { listen: (fn: (ev: { details: Schema.Json }) => void) => () => void };
+    }) => () => void;
+  };
 }
 
 const PiLaunch = Schema.Struct({ argv: Schema.Array(Schema.String) });
@@ -170,11 +179,14 @@ const session = <A, E>(
   >,
   env: Record<string, string>,
   workflows: typeof body = body,
+  hostOver: Partial<AgentHost> = {},
 ) =>
   run.pipe(
     Effect.provide(
       workflows.pipe(
-        Layer.provideMerge(agentsLayer(hostOf(env)).pipe(Layer.provide(forgeHttpOnPath))),
+        Layer.provideMerge(
+          agentsLayer({ ...hostOf(env), ...hostOver }).pipe(Layer.provide(forgeHttpOnPath)),
+        ),
         Layer.provideMerge(foundationLayer({ dir })),
       ),
     ),
@@ -412,6 +424,99 @@ test("an OpenCode agent on core is launched with its reporter and its first prom
 
       const launched = yield* launchedAt(dir, "r1", "review");
       expect(launched.agentSession).toEqual({ kind: "opencode", value: "ses_review" });
+    }),
+  ));
+
+test("a fresh controlled OpenCode launch records its pre-created session immediately and binds tui.js without premature idle", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const core = yield* rig.startCore();
+      yield* quietConfig;
+      yield* rig.queueOutputs([{ verdict: "clean" }, { verdict: "fixed" }]);
+      const precreated = "ses_precreated_launch";
+      const readyMs = 10_000;
+      const before = yield* Clock.currentTimeMillis;
+      const result = yield* session(
+        opencodeWork.execute({ runId: "r1", input: {} }).pipe(Effect.result),
+        {
+          ...coreOnly(core),
+          OPENCODE_CONFIG_CONTENT: '{"theme":"night","plugin":["their-plugin"]}',
+        },
+        opencodeBody,
+        {
+          compactAtTokens: 100_000,
+          readyMs,
+          ports: {
+            opencode: {
+              ...COMPACTION_PORTS.opencode!,
+              gate: Effect.void,
+              ready: () => Effect.succeed(true),
+              install: () =>
+                Effect.succeed({
+                  args: ["--server", "http://127.0.0.1:4321", "--session", precreated],
+                  endpoint: "http://127.0.0.1:4321",
+                  session: precreated,
+                }),
+              usage: () => Effect.succeed(null),
+            },
+          },
+        },
+      );
+      const elapsed = (yield* Clock.currentTimeMillis) - before;
+      expect(result._tag === "Success" && result.success).toEqual([
+        { verdict: "clean" },
+        { verdict: "fixed" },
+      ]);
+      expect(elapsed).toBeLessThan(readyMs);
+
+      const launched = yield* launchedAt(dir, "r1", "review");
+      expect(launched.agentSession).toEqual({ kind: "opencode", value: precreated });
+      const runLog = yield* fs
+        .readFileString(`${dir}/agents/r1/agents.log`)
+        .pipe(Effect.orElseSucceed(() => ""));
+      expect(runLog).not.toContain("OpenCode opened no session");
+
+      const onCore = coreCalls(yield* rig.calls());
+      const runs = Arr.filter(onCore, (call) => call.cmd === "terminal.run");
+      const { env } = yield* Schema.decodeUnknownEffect(OpenCodeLaunch)(runs[0]?.params);
+      const pluginDir = env.OPENCODE_CONFIG_CONTENT.plugins[1]!;
+      const probeDir = `${rig.root}/oc-probe`;
+      yield* fs.makeDirectory(probeDir, { recursive: true });
+      const probeTty = `${probeDir}/tty`;
+      const probeSession = `${probeDir}/agent.session`;
+      yield* fs.writeFileString(probeTty, "");
+      const source = yield* fs.readFileString(`${pluginDir}/tui.js`);
+      const rewritten = pipe(
+        source,
+        Str.replace('"/dev/tty"', stringifyJson(probeTty)),
+        Str.replace(stringifyJson(`${dir}/agents/r1/review.session`), stringifyJson(probeSession)),
+      );
+      yield* fs.writeFileString(`${probeDir}/tui.js`, rewritten);
+      const reporter = yield* Effect.promise(() => {
+        const returned: Promise<OpenCodePlugin> = import(`${probeDir}/tui.js`);
+        return returned;
+      });
+      let listener: (ev: { details: Schema.Json }) => void = () => {};
+      reporter.default.setup({
+        data: {
+          listen: (fn) => {
+            listener = fn;
+            return () => {
+              listener = () => {};
+            };
+          },
+        },
+      });
+      expect(yield* fs.readFileString(probeSession)).toBe(precreated);
+      expect(yield* fs.readFileString(probeTty)).toBe("");
+      listener({ details: { type: "session.execution.started", data: { sessionID: precreated } } });
+      listener({
+        details: { type: "session.execution.succeeded", data: { sessionID: precreated } },
+      });
+      expect(yield* fs.readFileString(probeTty)).toBe(
+        "\u001b]7501;state=working:app=opencode\u001b\\\u001b]7501;state=idle:app=opencode\u001b\\",
+      );
     }),
   ));
 

@@ -1131,7 +1131,7 @@ export const register = (share: number) => {
             runLog: `${dir}/agents/r2/agents.log`,
           },
         );
-        expect(installed.length).toBeGreaterThan(0);
+        expect(installed.args.length).toBeGreaterThan(0);
         expect(yield* recorded()).toMatchObject({ stop: { state: "acknowledged" } });
       }),
     ));

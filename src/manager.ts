@@ -354,6 +354,14 @@ export const openManager = (
         const session = yield* createSession(base, password, ALLOW_ALL_PERMISSIONS).pipe(
           Effect.onError(() => terminate(served.pid)),
         );
+        yield* fs.writeFileString(
+          path.join(own, "collie-plugin", "tui.js"),
+          opencodeReporter({
+            sessionFile: path.join(own, "session"),
+            tty: "/dev/tty",
+            session,
+          }),
+        );
         const started = yield* startedOf(served.pid);
         yield* fs.writeFileString(
           path.join(own, MANAGER_SERVER_FILE),

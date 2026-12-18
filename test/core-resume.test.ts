@@ -42,6 +42,7 @@ import { registerAgent, scopeFor } from "../src/registry";
 import { COMPACT_AT_TOKENS } from "../src/settings";
 import { COMPACTION_PORTS, codexPort, writeEvent } from "../src/compactors";
 import { isString } from "../src/schema";
+import { stringifyJson } from "../src/json";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 
@@ -157,7 +158,7 @@ const hostOf: () => AgentHost = () => ({
           const session = ctx.session ?? "ses_notes";
           const endpoint = `http://127.0.0.1:${port}`;
           yield* writeEvent(ctx.dir, { session, kind: "session" });
-          return { args: ["--server", endpoint, "--session", session], endpoint };
+          return { args: ["--server", endpoint, "--session", session], endpoint, session };
         }),
     },
   },
@@ -689,6 +690,122 @@ const runningNow: RunNow = {
   authority: Effect.succeed({ created: [], roaming: false, started: null }),
   questions: { ask: () => Effect.void, asked: Effect.succeed([]), close: () => Effect.void },
 };
+
+test("reviving an OpenCode agent when controls pre-create a fresh session records agentSession and binds tui.js with initial idle", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const core = yield* rig.startCore();
+      yield* rig.queueOutputs([null, null]);
+      const runId = "r-opencode-revive-fresh";
+      const output = `${launchDir(dir(), runId)}/opencode.json`;
+      yield* hosted(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          const initial = yield* agents.launch({
+            runId,
+            operation: "opencode",
+            agent: "opencode",
+            role: "implementer",
+            workflow: "agent-work",
+            harness: "opencode",
+            model: "opus",
+            effort: null,
+            permissions: "auto",
+            task: null,
+            cwd: rig.projectDir,
+            prompt: "Do the step.",
+            output,
+            skill: null,
+          });
+          expect(initial.agentSession).toBeUndefined();
+          yield* fs.writeFileString(output, '{"verdict":"done"}');
+        }),
+        { ...hostOf(), readyMs: 20 },
+      );
+      yield* core.lose;
+
+      const revivedSession = "ses_revived_fresh";
+      const base = hostOf();
+      const revived = yield* hosted(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          yield* agents.resumeLost(runId, runningNow);
+          return yield* readLaunches(runId);
+        }),
+        {
+          ...base,
+          compactAtTokens: COMPACT_AT_TOKENS,
+          ports: {
+            ...base.ports,
+            opencode: {
+              ...COMPACTION_PORTS.opencode!,
+              gate: Effect.void,
+              install: () =>
+                Effect.succeed({
+                  args: ["--server", "http://127.0.0.1:4322", "--session", revivedSession],
+                  endpoint: "http://127.0.0.1:4322",
+                  session: revivedSession,
+                }),
+              usage: () => Effect.succeed(null),
+            },
+          },
+        },
+      );
+      expect(revived.at(-1)?.agentSession).toEqual({
+        kind: "opencode",
+        value: revivedSession,
+      });
+
+      const pluginPath = `${dir()}/agents/${runId}/opencode.opencode-plugin/tui.js`;
+      const probeDir = `${rig.root}/oc-revive-probe`;
+      yield* fs.makeDirectory(probeDir, { recursive: true });
+      const probeTty = `${probeDir}/tty`;
+      const probeSession = `${probeDir}/agent.session`;
+      yield* fs.writeFileString(probeTty, "");
+      const source = yield* fs.readFileString(pluginPath);
+      const rewritten = pipe(
+        source,
+        Str.replace('"/dev/tty"', stringifyJson(probeTty)),
+        Str.replace(
+          stringifyJson(`${dir()}/agents/${runId}/opencode.session`),
+          stringifyJson(probeSession),
+        ),
+      );
+      yield* fs.writeFileString(`${probeDir}/tui.js`, rewritten);
+      const reporter = yield* Effect.promise(() => {
+        const returned: Promise<{
+          readonly default: {
+            readonly setup: (api: {
+              data: { listen: (fn: (ev: { details: Schema.Json }) => void) => () => void };
+            }) => () => void;
+          };
+        }> = import(`${probeDir}/tui.js`);
+        return returned;
+      });
+      let listener: (ev: { details: Schema.Json }) => void = () => {};
+      reporter.default.setup({
+        data: {
+          listen: (fn) => {
+            listener = fn;
+            return () => {
+              listener = () => {};
+            };
+          },
+        },
+      });
+      expect(yield* fs.readFileString(probeSession)).toBe(revivedSession);
+      expect(yield* fs.readFileString(probeTty)).toBe(
+        "\u001b]7501;state=idle:app=opencode\u001b\\",
+      );
+      listener({
+        details: { type: "session.execution.started", data: { sessionID: revivedSession } },
+      });
+      expect(yield* fs.readFileString(probeTty)).toBe(
+        "\u001b]7501;state=idle:app=opencode\u001b\\\u001b]7501;state=working:app=opencode\u001b\\",
+      );
+    }),
+  ));
 
 for (const [hasSession, sessionOnlyAnchor, outcome] of [
   [true, false, "resumes only the latest session"],

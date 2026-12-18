@@ -2351,18 +2351,26 @@ function makeStore(stateDir: string | undefined) {
       asking: (question) =>
         Effect.gen(function* () {
           const at = yield* nowIso;
-          yield* sql`
-              INSERT INTO collie_decisions (run, decision, prompt, options, asked, asker, revises, reached, shortfall, shipping, humans_say)
-              VALUES (
-                ${question.run}, ${question.decision}, ${question.prompt},
-                ${asJsonText([...question.options])}, ${at}, ${question.asker ?? null},
-                ${question.revises ?? null}, ${question.asker === undefined ? at : null},
-                ${question.shortfall ?? null}, ${question.shipping === undefined ? null : asJsonText(question.shipping)},
-                ${question.humansSay ?? null}
-              )
-              ON CONFLICT(run, decision) DO UPDATE SET reached = excluded.reached
-                WHERE excluded.reached IS NOT NULL
-            `;
+          yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`
+                INSERT INTO collie_decisions (run, decision, prompt, options, asked, asker, revises, reached, shortfall, shipping, humans_say)
+                VALUES (
+                  ${question.run}, ${question.decision}, ${question.prompt},
+                  ${asJsonText([...question.options])}, ${at}, ${question.asker ?? null},
+                  ${question.revises ?? null}, ${question.asker === undefined ? at : null},
+                  ${question.shortfall ?? null}, ${question.shipping === undefined ? null : asJsonText(question.shipping)},
+                  ${question.humansSay ?? null}
+                )
+                ON CONFLICT(run, decision) DO UPDATE SET reached = excluded.reached
+                  WHERE excluded.reached IS NOT NULL
+              `;
+              yield* reviveCardsOf([question.run]).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.provideService(Reactivity.Reactivity, reactivity),
+              );
+            }),
+          );
           yield* decide(question.run);
           yield* wrote([question.run]);
           yield* reactivity.invalidate(RUNS);
@@ -2474,20 +2482,29 @@ function makeStore(stateDir: string | undefined) {
         yield* decide(revising.run);
         const opened = yield* mutation(
           [revising.run],
-          sql`
-            INSERT INTO collie_decisions (run, decision, prompt, options, asked, revises, shortfall, shipping, humans_say)
-            SELECT run, ${revising.name}, prompt, options, ${at}, decision, shortfall, shipping, humans_say
-            FROM collie_decisions
-            WHERE run = ${revising.run} AND decision = ${revising.decision}
-              AND asker IS NULL AND answer IS NULL AND superseded IS NOT NULL
-              AND json(messaged) = json(${asJsonText(revising.messaged)})
-              AND NOT EXISTS (
-                SELECT 1 FROM collie_decisions revision
-                WHERE revision.run = ${revising.run} AND revision.revises = ${revising.decision}
-              )
-            ON CONFLICT(run, decision) DO NOTHING
-            RETURNING decision
-          `,
+          Effect.gen(function* () {
+            const rows = yield* sql`
+              INSERT INTO collie_decisions (run, decision, prompt, options, asked, revises, shortfall, shipping, humans_say)
+              SELECT run, ${revising.name}, prompt, options, ${at}, decision, shortfall, shipping, humans_say
+              FROM collie_decisions
+              WHERE run = ${revising.run} AND decision = ${revising.decision}
+                AND asker IS NULL AND answer IS NULL AND superseded IS NOT NULL
+                AND json(messaged) = json(${asJsonText(revising.messaged)})
+                AND NOT EXISTS (
+                  SELECT 1 FROM collie_decisions revision
+                  WHERE revision.run = ${revising.run} AND revision.revises = ${revising.decision}
+                )
+              ON CONFLICT(run, decision) DO NOTHING
+              RETURNING decision
+            `;
+            if (rows.length > 0) {
+              yield* reviveCardsOf([revising.run]).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.provideService(Reactivity.Reactivity, reactivity),
+              );
+            }
+            return rows;
+          }),
           "decisions",
         ).pipe(Effect.orDie);
         return opened.length > 0;

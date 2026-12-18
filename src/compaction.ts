@@ -104,6 +104,7 @@ export interface Installed {
   pid?: number;
   // WARNING: a pid alone is not an identity; the command line shows it is still the endpoint's process.
   command?: string;
+  session?: string;
 }
 
 export interface ReadyContext extends LaunchContext {
@@ -326,7 +327,7 @@ export interface CompactionDeps {
   ports: CompactionPorts;
   stateDir: string;
   configured: number;
-  herdr: Pick<Herdr, "agentList"> & Partial<Pick<Herdr, "terminalRead">>;
+  herdr: Pick<Herdr, "agentList"> & Partial<Pick<Herdr, "terminalRead" | "agentTurn">>;
   log: (line: string) => Effect.Effect<void, PortError, PortServices>;
   warn: (line: string) => Effect.Effect<void, PortError, PortServices>;
   sample?: (
@@ -391,11 +392,11 @@ export const installControls = Effect.fn("Compaction.installControls")(function*
   }
   const port = deps.ports[agent.harness];
   if (!limit && port?.questions === undefined) {
-    return [];
+    return { args: [], session: null };
   }
   if (!port) {
     yield* deps.log(`${agent.agent}: ${agent.harness} has no compaction controls in Collie`);
-    return [];
+    return { args: [], session: null };
   }
   const supported = yield* port.gate.pipe(
     Effect.as(true),
@@ -406,7 +407,7 @@ export const installControls = Effect.fn("Compaction.installControls")(function*
     ),
   );
   if (!supported) {
-    return [];
+    return { args: [], session: null };
   }
   // WARNING: the engine holds the control lock through install and start; a parallel launch must not prune before herdr lists the agent.
   yield* Effect.ignore(putDownStaleControls(deps, agent.agent));
@@ -435,7 +436,7 @@ export const installControls = Effect.fn("Compaction.installControls")(function*
     stop: null,
   });
   yield* deps.log(`${agent.agent}: compaction controls installed in ${dir}`);
-  return installed.args;
+  return { args: installed.args, session: installed.session ?? null };
 });
 
 const stopFacts = (target: StopTarget, turns: Stopped["turns"]) => {
@@ -997,6 +998,16 @@ const resolved = Effect.fn("Compaction.resolved")(function* (
         )
       : outcome;
   if (settled === null) {
+    return null;
+  }
+  const status =
+    deps.herdr.agentTurn === undefined
+      ? ("unknown" as const)
+      : yield* deps.herdr.agentTurn(ctx.agent).pipe(
+          Effect.map((turn) => turn.status),
+          Effect.orElseSucceed(() => "unknown" as const),
+        );
+  if (status === "working" || status === "blocked") {
     return null;
   }
   yield* writeControl(deps.stateDir, { ...record, attempt: null });

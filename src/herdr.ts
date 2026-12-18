@@ -485,6 +485,8 @@ const liveView = (socket: string) =>
   });
 
 export class Herdr {
+  private readonly promptedTurns = new Map<string, number>();
+
   constructor(readonly env: PluginEnv) {}
 
   private onCore<A, R>(use: (socket: string) => Effect.Effect<A, HerdrError, R>) {
@@ -692,10 +694,16 @@ export class Herdr {
     return returned;
   }
 
+  promptedTurn(target: string) {
+    return this.promptedTurns.get(target);
+  }
+
   // WARNING: A send that started no turn gets one Enter, never the text again: the work would run twice.
   agentPrompt(target: string, text: string, handing: Effect.Effect<void> = Effect.void) {
+    const promptedTurns = this.promptedTurns;
     const returned: HerdrEffect<Submission> = this.onCore((socket) =>
       Effect.gen(function* () {
+        promptedTurns.delete(target);
         const sent = yield* coreCall(
           socket,
           "terminal.send",
@@ -703,6 +711,7 @@ export class Herdr {
           handing,
         ).pipe(answeredWithin("terminal.send"));
         if (sent.started === true) {
+          promptedTurns.set(target, sent.status === "working" ? sent.turn + 1 : sent.turn);
           return "observed";
         }
         if (sent.started !== false) {

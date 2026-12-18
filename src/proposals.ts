@@ -25,6 +25,7 @@ import { ActionSchema, EscalationOption } from "./actions";
 import { nowIso, epochMs } from "./time";
 import { isArchived, listProjects, readProject } from "./project";
 import { Artefacts } from "./artefacts";
+import { reviveCards, reviveCardsOf } from "./archive";
 import type { ProjectRef } from "./project";
 import type { DescriptionProposal, ProjectAbout } from "./project-model";
 
@@ -189,19 +190,37 @@ export const proposalsLayer = Layer.effect(Proposals)(
         ),
       append: (journal, line) =>
         Effect.gen(function* () {
-          yield* sql`INSERT INTO collie_proposals (journal, line) VALUES (${journal}, ${encodeLine(line)})`;
-          const runs = yield* sql<{ readonly run: string }>`
-            SELECT run FROM collie_proposal_runs WHERE proposal = (
-              SELECT proposal FROM collie_proposals WHERE seq = last_insert_rowid()
-            )
-          `;
+          const { runs, escalated } = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`INSERT INTO collie_proposals (journal, line) VALUES (${journal}, ${encodeLine(line)})`;
+              const runs = yield* sql<{ readonly run: string }>`
+                SELECT run FROM collie_proposal_runs WHERE proposal = (
+                  SELECT proposal FROM collie_proposals WHERE seq = last_insert_rowid()
+                )
+              `;
+              const escalated = yield* sql<{ readonly task: string | null }>`
+                SELECT json_extract(line, '$.escalation.task') AS task FROM collie_proposals
+                WHERE kind = 'proposal' AND proposal = (
+                  SELECT proposal FROM collie_proposals WHERE seq = last_insert_rowid()
+                )
+              `;
+              if (line.kind === "proposal") {
+                const targetRuns = Arr.map(line.targets, (target) => target.run);
+                const targetTasks =
+                  line.escalation?.task === undefined ? [] : [line.escalation.task];
+                yield* reviveCardsOf(targetRuns).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                  Effect.provideService(Reactivity.Reactivity, reactivity),
+                );
+                yield* reviveCards(targetTasks).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                  Effect.provideService(Reactivity.Reactivity, reactivity),
+                );
+              }
+              return { runs, escalated };
+            }),
+          );
           told?.(Arr.map(runs, (row) => row.run));
-          const escalated = yield* sql<{ readonly task: string | null }>`
-            SELECT json_extract(line, '$.escalation.task') AS task FROM collie_proposals
-            WHERE kind = 'proposal' AND proposal = (
-              SELECT proposal FROM collie_proposals WHERE seq = last_insert_rowid()
-            )
-          `;
           toldTasks?.(Arr.flatMap(escalated, (row) => (row.task === null ? [] : [row.task])));
           yield* reactivity.invalidate([PROPOSALS]);
         }).pipe(Effect.orDie),

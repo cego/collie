@@ -8,7 +8,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import { dataVersion, HeldRecords, StoreWrites, journalTopic } from "./store-writes";
 import type { RecordTopic } from "./store-writes";
-import { touchCardsOf } from "./archive";
+import { reviveCardsOf, touchCardsOf } from "./archive";
 import { decodeBlob, decodeOptionalBlob, encodeBlob } from "./blob-codec";
 import type { BlobValue } from "./blob-codec";
 import { Disposition, mrId, mrsNamedIn } from "./board-model";
@@ -694,6 +694,11 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     };
     const touched = (run: string) =>
       touchCardsOf(run === "" ? [] : [run]).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+    const revived = (run: string) =>
+      reviveCardsOf(run === "" ? [] : [run]).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.provideService(Reactivity.Reactivity, reactivity),
+      );
     const moved = (run: string, topic: RecordTopic) =>
       Effect.andThen(
         Effect.sync(() => told?.(run === "" ? [] : [run], topic)),
@@ -1037,11 +1042,15 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               `;
               let seq = last?.seq ?? -1;
               let stepLeaves = 0;
+              let stepEntered = false;
               for (const raw of lines) {
                 const nextSeq = ++seq;
                 const prepared = prepareLine(journal, raw);
                 if (journal === STEPS && prepared.kind === "leave") {
                   stepLeaves += 1;
+                }
+                if (journal === STEPS && prepared.kind === "enter") {
+                  stepEntered = true;
                 }
                 // oxlint-disable-next-line collie/no-n-plus-one-query -- Executed inside append()'s sql.withTransaction.
                 yield* sql`
@@ -1201,7 +1210,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                 }
               }
               yield* worked(run, journal);
-              yield* touched(run);
+              yield* stepEntered ? revived(run) : touched(run);
               if (journal === STEPS && stepLeaves > 0) {
                 stepSampleWrites += 1;
                 stepLeavesSinceTrim += stepLeaves;
@@ -1435,7 +1444,13 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               RETURNING 1
             `
         ).pipe(
-          Effect.tap((rows) => (rows.length === 0 ? Effect.void : touched(moves))),
+          Effect.tap((rows) =>
+            rows.length === 0
+              ? Effect.void
+              : control === RUNNING_CHECK && data !== null
+                ? revived(moves)
+                : touched(moves),
+          ),
           sql.withTransaction,
           Effect.flatMap((rows) =>
             rows.length === 0

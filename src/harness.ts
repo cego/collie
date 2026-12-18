@@ -269,6 +269,7 @@ export const opencodeReporter = (files: {
   sessionFile: string;
   tty: string;
   session?: string;
+  reportIdle?: boolean;
 }) => `import { linkSync, unlinkSync, writeFileSync } from "node:fs";
 
 const tty = ${stringifyJson(files.tty)};
@@ -299,6 +300,7 @@ const record = (id, parentID) => {
 };
 
 const resumed = ${stringifyJson(files.session ?? null)};
+const reportIdle = ${stringifyJson(files.reportIdle ?? true)};
 
 export const handleEvent = (event) => {
   if (!event) return;
@@ -337,7 +339,7 @@ export default {
     // A resumed session says nothing of itself until it is prompted.
     if (resumed !== null) {
       keep(resumed);
-      report("idle");
+      if (reportIdle) report("idle");
     }
     const unsubscribe = api?.data?.listen?.(({ details }) => handleEvent(details));
     return () => {

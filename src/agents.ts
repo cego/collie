@@ -1996,7 +1996,8 @@ function contractSection(contract: Projection) {
   return `That file must match this contract. Where a field carries a description, it is asking for your judgment — answer it, do not fill it in.\n\n\`\`\`json\n${stringifyJson(contract.document, 2)}\n\`\`\`${limits}`;
 }
 
-type DeliveringHerdr = Pick<Herdr, "agentPrompt" | "agentList" | "agentSendKeys" | "agentStatus">;
+type DeliveringHerdr = Pick<Herdr, "agentPrompt" | "agentList" | "agentSendKeys" | "agentStatus"> &
+  Partial<Pick<Herdr, "promptedTurn">>;
 
 export interface AgentHost {
   readonly dir: string;
@@ -2555,11 +2556,12 @@ const makeAgents: (
         );
       }
       const id = outcome.id;
-      if (
-        outcome.submission === "observed" &&
-        (delivery.kind === "step" || delivery.kind === "repair")
-      ) {
-        turnBegun.add(about.agent);
+      if (delivery.kind === "step" || delivery.kind === "repair") {
+        if (outcome.submission === "observed" && outcome.turn !== undefined) {
+          turnBaseline.set(about.agent, outcome.turn);
+        } else {
+          turnBaseline.delete(about.agent);
+        }
       }
       if (outcome.submission === "observed") {
         return {
@@ -2586,6 +2588,9 @@ const makeAgents: (
       };
     }
     if (outcome.reason === "blocked" && outcome.sent === true) {
+      if (delivery.kind === "step" || delivery.kind === "repair") {
+        turnBaseline.delete(about.agent);
+      }
       return {
         sent: true,
         why: outcome.detail,
@@ -3088,10 +3093,26 @@ const makeAgents: (
             ),
           ),
         );
+        const opencodeSession =
+          adapter.id === "opencode"
+            ? (controls.session ?? (session?.resumed === true ? session.id : null))
+            : null;
+        if (opencodeSession !== null) {
+          const pluginDir = `${dirFor(ask.runId)}/${stemOf(ask)}.opencode-plugin`;
+          yield* write(
+            `${pluginDir}/tui.js`,
+            opencodeReporter({
+              sessionFile: sessionFileOf(ask),
+              tty: "/dev/tty",
+              session: opencodeSession,
+              reportIdle: prompt === null,
+            }),
+          );
+        }
         const settingsArgs =
           adapter.id === "claude"
             ? yield* claudeSettings(
-                controls,
+                controls.args,
                 withoutCollieInstructions(profile.claude ?? {}, ask.cwd, host.env.collieDir),
                 autoModeBlock(
                   yield* autoModeFacts(
@@ -3112,7 +3133,7 @@ const makeAgents: (
                 yield* quietFor(ask, agent, personaBody, profile),
                 ask.claudeSubagents,
               )
-            : controls;
+            : controls.args;
         const args = [
           ...startArgs(
             adapter,
@@ -3190,6 +3211,7 @@ const makeAgents: (
         return {
           incarnation: rooted(found.entry.incarnation, yield* rootOf(host.herdr, terminal)),
           resumed: session?.resumed === true,
+          session: opencodeSession,
         };
       }),
     );
@@ -3440,18 +3462,30 @@ const makeAgents: (
                 { agents: listing.success, listedAt },
                 atLaunch ? pointer : null,
                 session,
-              ).pipe(Effect.flatMap((opened) => recorded(opened?.incarnation, chosen))),
+              ).pipe(
+                Effect.flatMap((opened) =>
+                  recorded(
+                    opened?.incarnation,
+                    opened?.session != null
+                      ? { kind: adapter.kind, value: opened.session }
+                      : chosen,
+                  ),
+                ),
+              ),
             );
         if (atLaunch) {
           if (!replayed) {
             yield* orderLaunch(ask);
           }
-          turnBegun.add(launched.agent);
+          turnBaseline.set(launched.agent, 0);
           yield* write(sentPath(launched, "step"), pointer);
           yield* log(
             ask.runId,
             `${agent}: launched for ${ask.operation}, given its prompt at launch`,
           );
+          if (launched.agentSession !== undefined) {
+            return launched;
+          }
           return yield* withSession(
             launched,
             openedSession(launched),
@@ -3853,19 +3887,22 @@ const makeAgents: (
             yield* submitted(queued, sent);
           }
         }
-        const liveAgents = new Set(
-          Arr.flatMap([...(yield* launchesOfRuns(live)).values()], (launches) =>
-            Arr.map(launches, (one) => one.agent),
-          ),
-        );
-        const named = Arr.filter(
+        const named =
           agents === undefined
-            ? yield* fs
-                .readDirectory(yield* controlDir(host.env.stateDir, ""))
-                .pipe(Effect.orElseSucceed(() => []))
-            : [...agents],
-          (agent) => liveAgents.has(agent),
-        );
+            ? yield* Effect.gen(function* () {
+                const liveAgents = new Set(
+                  Arr.flatMap([...(yield* launchesOfRuns(live)).values()], (launches) =>
+                    Arr.map(launches, (one) => one.agent),
+                  ),
+                );
+                return Arr.filter(
+                  yield* fs
+                    .readDirectory(yield* controlDir(host.env.stateDir, ""))
+                    .pipe(Effect.orElseSucceed(() => [])),
+                  (agent) => liveAgents.has(agent),
+                );
+              })
+            : [...agents];
         yield* Effect.forEach(named, (agent) =>
           takeHarnessQuestions(host.env.stateDir, ports, agent).pipe(
             withQuestionPass(agent),
@@ -4068,18 +4105,41 @@ const makeAgents: (
         const statusNow = Effect.suspend(() => host.herdr.agentStatus(launched.agent)).pipe(
           Effect.orElseSucceed(() => null),
         );
+        const takeBaseline = () => {
+          const turn = turnBaseline.get(launched.agent);
+          if (turn !== undefined) {
+            turnBaseline.delete(launched.agent);
+          }
+          return turn;
+        };
+        let deliveredTurn = takeBaseline();
+        let working = deliveredTurn !== undefined;
+        const refreshBaseline = () => {
+          const refreshed = takeBaseline();
+          if (refreshed !== undefined) {
+            deliveredTurn = refreshed;
+            working = true;
+          }
+        };
         // WARNING: confirmed with core itself: the events view can lag a send that started a turn.
         const settled = Effect.flatMap(statusNow, (seen) =>
           seen !== null && isSettled(seen)
-            ? Effect.suspend(() => host.herdr.agentTurn(launched.agent)).pipe(
-                Effect.map((core) => isSettled(core.status)),
+            ? Effect.suspend(() => {
+                refreshBaseline();
+                return host.herdr.agentTurn(launched.agent);
+              }).pipe(
+                Effect.map(
+                  (core) =>
+                    isSettled(core.status) &&
+                    (deliveredTurn === undefined || core.turn > deliveredTurn),
+                ),
                 Effect.orElseSucceed(() => false),
               )
             : Effect.succeed(false),
         );
-        let working = turnBegun.delete(launched.agent);
         const next = yield* wakesOf(launched);
         for (;;) {
+          refreshBaseline();
           const status = yield* statusNow;
           working ||= status === "working";
           if (
@@ -4261,7 +4321,7 @@ const makeAgents: (
     string,
     { readonly terminal: string | undefined; readonly at: number; readonly quick: number }
   >();
-  const turnBegun = new Set<string>();
+  const turnBaseline = new Map<string, number>();
   const resuming = Semaphore.makeUnsafe(1);
 
   const posting: (base: string, session: string, password: string | null) => DeliveringHerdr = (
@@ -4390,16 +4450,17 @@ const makeAgents: (
       const resumed = opened?.resumed === true;
       const told = step === null || !resumed ? step : `${RESUMED}\n\n${step}`;
       if (atLaunch) {
-        turnBegun.add(agent);
+        turnBaseline.set(agent, 0);
       }
+      const openedSession = opened?.session ?? session?.id ?? null;
       let now = latest;
       for (const one of own) {
         const updated: Launched =
-          one === latest && had === null && session !== null
+          one === latest && had === null && openedSession !== null
             ? {
                 ...one,
                 terminalId: incarnation.terminalId,
-                agentSession: { kind: adapter.kind, value: session.id },
+                agentSession: { kind: adapter.kind, value: openedSession },
               }
             : { ...one, terminalId: incarnation.terminalId };
         yield* recordLaunch(updated);

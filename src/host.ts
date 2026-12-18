@@ -466,6 +466,7 @@ import {
   Launched,
   LAUNCHES,
   launchesOf,
+  launchesOfAgents,
   operationsOf,
   readLaunches,
   runAgents,
@@ -2297,7 +2298,7 @@ const hostBoard = (dir: string) =>
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
     const rosterTold = (alive: ReadonlyArray<AgentInfo>) =>
-      Effect.suspend(() => {
+      Effect.gen(function* () {
         const was = new Map(
           Arr.map(agentsRead?.alive ?? [], (agent) => [agent.name, agent.status]),
         );
@@ -2305,10 +2306,29 @@ const hostBoard = (dir: string) =>
         for (const told of agentsSeen) {
           told(alive);
         }
-        return alive.length === was.size &&
-          Arr.every(alive, (agent) => was.get(agent.name) === agent.status)
-          ? Effect.void
-          : CardRows.use((rows) => rows.agentTurned).pipe(Effect.provideContext(bun));
+        const unchanged =
+          alive.length === was.size &&
+          Arr.every(alive, (agent) => was.get(agent.name) === agent.status);
+        if (unchanged) {
+          return;
+        }
+        yield* CardRows.use((rows) => rows.agentTurned).pipe(Effect.provideContext(bun));
+        const active = Arr.filter(
+          alive,
+          (agent) =>
+            (agent.status === "working" || agent.status === "blocked") &&
+            was.get(agent.name) !== agent.status,
+        );
+        if (active.length === 0) {
+          return;
+        }
+        const launched = yield* launchesOfAgents(Arr.map(active, (agent) => agent.name)).pipe(
+          Effect.provideContext(bun),
+        );
+        const runIds = Arr.dedupe(Arr.map(launched, (one) => one.runId));
+        if (runIds.length > 0) {
+          yield* store.revive(runIds);
+        }
       });
     let chatsRead: ReadonlyMap<string, TaskChat> = new Map();
     const chatsTold = (chats: ReadonlyArray<TaskChatTerminal>) =>
@@ -3424,6 +3444,7 @@ export const frontDoorHandlers = (
         ),
       );
       const first = projected();
+      const projectedAt = shared.noted();
       const head = liveHerds(herdr, env).pipe(
         Effect.map((sessions) => ({
           installation,
@@ -3445,9 +3466,9 @@ export const frontDoorHandlers = (
               projectsOf(first).pipe(
                 Effect.provideContext(bun),
                 Effect.orDie,
-                // WARNING: the projection is served to every reader until the first build, as covering what it has seen.
+                // WARNING: the projection covers only what the host saw at startup, so a post-restart write waits for a real build.
                 Effect.map((projects) => ({
-                  covers: Number.POSITIVE_INFINITY,
+                  covers: projectedAt,
                   board: { tasks: first, projects },
                 })),
               ),

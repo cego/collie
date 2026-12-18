@@ -1948,6 +1948,7 @@ const opencodeLaunch = Effect.fn("Compactors.opencodeLaunch")(function* (ctx: La
     endpoint: base,
     pid: served.pid,
     command: OPENCODE_SERVER_MATCH,
+    session,
   };
 });
 
@@ -2031,8 +2032,8 @@ const stopOpencode = (
     }
 
     yield* once(server);
-    const stopped = yield* untilProcesses(stillRunning(server), (alive) => !alive, 50, deadline);
-    if (!stopped) {
+    const alive = yield* untilProcesses(stillRunning(server), (alive) => !alive, 50, deadline);
+    if (alive) {
       const seconds = Math.round(budgetMs / 1000);
       return {
         state: "submitted",
