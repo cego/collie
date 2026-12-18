@@ -387,24 +387,28 @@ const compressWithoutFrameContentSize = (totalBytes: number) =>
     compressor.end();
   });
 
-test("a high-ratio zstd bomb without Frame_Content_Size is rejected before signature verification and leaves nothing behind", () => {
+const repeatFrame = (frame: Uint8Array, repeats: number) => {
+  const out = new Uint8Array(frame.byteLength * repeats);
+  for (let index = 0; index < repeats; index += 1) {
+    out.set(frame, index * frame.byteLength);
+  }
+  return out;
+};
+
+test("a 600 MiB zstd bomb without Frame_Content_Size is rejected before signature verification without allocating the full payload", () => {
   const key = pair();
-  const bombBytes = 16 * 1024 * 1024;
   return run((data) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const bomb = yield* compressWithoutFrameContentSize(bombBytes);
-      expect((bomb[4] ?? 0xff) & 0xe0).toBe(0);
-      expect(bomb.byteLength).toBeLessThan(8 * 1024);
+      const frame = yield* compressWithoutFrameContentSize(1024 * 1024);
+      expect((frame[4] ?? 0xff) & 0xe0).toBe(0);
+      const bomb = repeatFrame(frame, 600);
+      expect(bomb.byteLength).toBeLessThan(64 * 1024);
 
-      const release = yield* serveRelease(
-        signRelease(new Uint8Array(bombBytes), key.privateKey),
-        TAR,
-        "0.34.0",
-        bomb,
-      );
+      const release = yield* serveRelease(signRelease(TAR, key.privateKey), TAR, "0.34.0", bomb);
       yield* install(data, release.base, "0.33.0");
 
+      const rssBefore = process.memoryUsage.rss();
       const step = yield* updateDesktop("0.34.0", {
         dataHome: data,
         key: key.publicKey,
@@ -412,9 +416,11 @@ test("a high-ratio zstd bomb without Frame_Content_Size is rejected before signa
         running: () => Effect.succeed(false),
         bounds: { maxUncompressedBytes: 256 * 1024 },
       });
+      const rssAfter = process.memoryUsage.rss();
 
       expect(step).toMatchObject({ step: "desktop", state: "failed" });
       expect(step?.detail).toContain("exceeds");
+      expect(rssAfter - rssBefore).toBeLessThan(64 * 1024 * 1024);
       expect(release.asked).not.toContain("stable-linux-x64-collie-desktop.tar.sig");
       expect(yield* staged(data)).toBeNull();
       expect(yield* fs.exists(`${data}/${ROOT}/self-extraction`)).toBe(false);

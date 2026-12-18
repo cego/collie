@@ -249,13 +249,22 @@ const compressWithoutFrameContentSize = (totalBytes: number) =>
     compressor.end();
   });
 
-test("Desktop Core rejects a high-ratio zstd bomb without Frame_Content_Size before signature verification and cleans up partial files", () =>
+const repeatFrame = (frame: Uint8Array, repeats: number) => {
+  const out = new Uint8Array(frame.byteLength * repeats);
+  for (let index = 0; index < repeats; index += 1) {
+    out.set(frame, index * frame.byteLength);
+  }
+  return out;
+};
+
+test("Desktop Core rejects a 600 MiB zstd bomb without Frame_Content_Size without allocating the full payload and cleans up partial files", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const bomb = yield* compressWithoutFrameContentSize(16 * 1024 * 1024);
-      expect((bomb[4] ?? 0xff) & 0xe0).toBe(0);
-      expect(bomb.byteLength).toBeLessThan(8 * 1024);
+      const frame = yield* compressWithoutFrameContentSize(1024 * 1024);
+      expect((frame[4] ?? 0xff) & 0xe0).toBe(0);
+      const bomb = repeatFrame(frame, 600);
+      expect(bomb.byteLength).toBeLessThan(64 * 1024);
 
       yield* fs.remove(`${install}/.update`, { recursive: true, force: true });
       yield* fs.remove(`${install}/data`, { recursive: true, force: true });
@@ -267,6 +276,7 @@ test("Desktop Core rejects a high-ratio zstd bomb without Frame_Content_Size bef
 
       const port = yield* bundleUpdater(standIn.updaterOf({ maxUncompressedBytes: 256 * 1024 }));
       const updates = yield* updatesOf(port, "0.130.0", KEY);
+      const rssBefore = process.memoryUsage.rss();
       const news = yield* updates.check.pipe(
         Effect.ensuring(
           Effect.sync(() => {
@@ -275,9 +285,11 @@ test("Desktop Core rejects a high-ratio zstd bomb without Frame_Content_Size bef
           }),
         ),
       );
+      const rssAfter = process.memoryUsage.rss();
 
       expect(news).toMatchObject({ _tag: "Failed" });
       expect(news._tag === "Failed" && news.reason).toContain("exceeds");
+      expect(rssAfter - rssBefore).toBeLessThan(64 * 1024 * 1024);
       expect(signatureAsked).toBe(false);
       expect(yield* fs.exists(`${install}/data/self-extraction/bomb0131.tar`)).toBe(false);
       expect(yield* fs.exists(`${install}/data/self-extraction/bomb0131.tar.partial`)).toBe(false);

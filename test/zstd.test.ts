@@ -19,6 +19,14 @@ const streamOf = (bytes: Uint8Array, chunkSize = 4096) =>
     },
   });
 
+const repeatFrame = (frame: Uint8Array, repeats: number) => {
+  const out = new Uint8Array(frame.byteLength * repeats);
+  for (let index = 0; index < repeats; index += 1) {
+    out.set(frame, index * frame.byteLength);
+  }
+  return out;
+};
+
 const compressWithoutFrameContentSize = (totalBytes: number) =>
   Effect.callback<Uint8Array, Error>((resume) => {
     const compressor = zlib.createZstdCompress();
@@ -33,6 +41,27 @@ const compressWithoutFrameContentSize = (totalBytes: number) =>
     }
     compressor.end();
   });
+
+const countedStreamOf = (bytes: Uint8Array, chunkSize: number) => {
+  let offset = 0;
+  let pulledBytes = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      const slice = bytes.subarray(offset, offset + chunkSize);
+      offset += slice.byteLength;
+      pulledBytes += slice.byteLength;
+      controller.enqueue(slice);
+    },
+  });
+  return {
+    stream,
+    pulled: () => pulledBytes,
+  };
+};
 
 test("default Desktop archive caps are 512 MiB for both compressed and uncompressed bytes", () => {
   expect(MAX_DESKTOP_ARCHIVE_BYTES).toBe(512 * 1024 * 1024);
@@ -62,25 +91,34 @@ test("decompressZstdStream accepts payloads up to the exact uncompressed cap and
     }),
   ));
 
-test("decompressZstdStream rejects high-ratio bombs with and without Frame_Content_Size headers", () =>
+test("decompressZstdStream rejects 600 MiB bombs with and without Frame_Content_Size without allocating the full payload", () =>
   runEffect(
     Effect.gen(function* () {
-      const payload = new Uint8Array(16 * 1024 * 1024);
-      const withFcs = Bun.zstdCompressSync(payload);
-      expect((withFcs[4] ?? 0) & 0xe0).not.toBe(0);
+      const frameBytes = 1024 * 1024;
+      const repeats = 600;
+      const withFcsFrame = Bun.zstdCompressSync(new Uint8Array(frameBytes));
+      expect((withFcsFrame[4] ?? 0) & 0xe0).not.toBe(0);
+      const withFcs = repeatFrame(withFcsFrame, repeats);
 
-      const withoutFcs = yield* compressWithoutFrameContentSize(payload.byteLength);
-      expect((withoutFcs[4] ?? 0xff) & 0xe0).toBe(0);
+      const withoutFcsFrame = yield* compressWithoutFrameContentSize(frameBytes);
+      expect((withoutFcsFrame[4] ?? 0xff) & 0xe0).toBe(0);
+      const withoutFcs = repeatFrame(withoutFcsFrame, repeats);
 
       for (const bomb of [withFcs, withoutFcs]) {
-        const failed = yield* decompressZstdStream(streamOf(bomb), {
+        const source = countedStreamOf(bomb, 256);
+        const rssBefore = process.memoryUsage.rss();
+        const failed = yield* decompressZstdStream(source.stream, {
           maxUncompressedBytes: 256 * 1024,
           label: "bomb.tar.zst",
         }).pipe(Effect.result);
+        const rssAfter = process.memoryUsage.rss();
+
         expect(Result.isFailure(failed)).toBe(true);
         if (Result.isFailure(failed)) {
           expect(failed.failure).toContain("bomb.tar.zst uncompressed archive exceeds");
         }
+        expect(source.pulled()).toBeLessThan(bomb.byteLength / 4);
+        expect(rssAfter - rssBefore).toBeLessThan(64 * 1024 * 1024);
       }
     }),
   ));
