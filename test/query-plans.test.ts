@@ -396,10 +396,12 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
 
         const activityOlderPlan = yield* explain(
           sql,
-          `SELECT COUNT(*) AS count FROM collie_task_posts WHERE task = ? AND seq < ?`,
+          `SELECT COUNT(*) AS count FROM collie_task_posts INDEXED BY collie_task_posts_kind WHERE task = ? AND seq < ?`,
           ["task-1", 50],
         );
-        assertIndexed("TaskContext.activity(older)", activityOlderPlan);
+        assertIndexed("TaskContext.activity(older)", activityOlderPlan, {
+          requireSubstrings: ["COVERING INDEX collie_task_posts_kind"],
+        });
 
         const requestedEndingPlan = yield* explain(
           sql,

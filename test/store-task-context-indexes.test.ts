@@ -6,7 +6,7 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
-import { Effect, FileSystem, Layer } from "effect";
+import { Effect, FileSystem, Layer, Option } from "effect";
 import { agentsLayer } from "../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../src/engine";
 import { Herdr } from "../src/herdr";
@@ -73,10 +73,15 @@ const traced = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     const plans = yield* Effect.forEach(queries, ([query, params]) =>
       sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
     );
+    const byQuery = Arr.map(queries, ([query], index) => ({
+      sql: query,
+      plans: Arr.map(plans[index] ?? [], (row) => row.detail),
+    }));
     return {
       value,
       sqls: Arr.map(queries, ([query]) => query),
       plans: Arr.map(Arr.flatten(plans), (row) => row.detail),
+      byQuery,
     };
   });
 
@@ -167,11 +172,26 @@ test("upgrading a pre-change host.db backfills request_rev and post kind, and qu
         expect(activity.value.older).toBe(2);
         expect(activity.value.decisions).toEqual(["p-2"]);
         expect(activity.value.unresolved).toEqual(["p-5"]);
-        expect(Arr.some(activity.sqls, (query) => /\bCOUNT\s*\(\s*\*\s*\)/i.test(query))).toBe(
-          true,
-        );
         expect(Arr.some(activity.sqls, (query) => /\bLIMIT\s+10000\b/i.test(query))).toBe(false);
-        expect(Arr.some(activity.plans, Str.includes("collie_task_posts_kind"))).toBe(true);
+        const olderCount = Arr.findFirst(activity.byQuery, ({ sql: query }) =>
+          /\bCOUNT\s*\(\s*\*\s*\)/i.test(query),
+        );
+        expect(Option.isSome(olderCount)).toBe(true);
+        if (Option.isSome(olderCount)) {
+          expect(
+            Arr.some(olderCount.value.plans, Str.includes("COVERING INDEX collie_task_posts_kind")),
+          ).toBe(true);
+          expect(Arr.some(olderCount.value.plans, Str.includes("PRIMARY KEY"))).toBe(false);
+        }
+        const taggedQuery = Arr.findFirst(activity.byQuery, ({ sql: query }) =>
+          /\bkind\s+IN\b/i.test(query),
+        );
+        expect(Option.isSome(taggedQuery)).toBe(true);
+        if (Option.isSome(taggedQuery)) {
+          expect(Arr.some(taggedQuery.value.plans, Str.includes("collie_task_posts_kind"))).toBe(
+            true,
+          );
+        }
         expect(
           Arr.filter(activity.plans, (detail) => /\bSCAN collie_task_posts\b/.test(detail)),
         ).toEqual([]);

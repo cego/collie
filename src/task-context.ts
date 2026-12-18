@@ -261,6 +261,7 @@ export const taskContextLayer = Layer.effect(TaskContext)(
               ? 0
               : ((yield* sql<{ readonly count: number }>`
                     SELECT COUNT(*) AS count FROM collie_task_posts
+                    INDEXED BY collie_task_posts_kind
                     WHERE task = ${task} AND seq < ${first}
                   `)[0]?.count ?? 0);
           const tagged = yield* sql<{
