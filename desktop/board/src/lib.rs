@@ -67,6 +67,8 @@ pub struct App {
     /// The Diff tab's other source while one is shown: the Run's own patch or a change's.
     pub kept_diff: Option<DiffTab>,
     pub flow: Option<flow::FlowMap>,
+    /// The current Run Flow returns to after inspecting an earlier one from its history rail.
+    pub flow_return: Option<String>,
     stop_record: Option<Box<dyn FnOnce()>>,
     /// The record streams read for each drawn pane's own Run, by Run, each with its own serial.
     launch_reads: std::collections::HashMap<String, (u64, calls::Stop)>,

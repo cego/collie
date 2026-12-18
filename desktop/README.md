@@ -232,9 +232,10 @@ on lavapipe. Its first frame took 387 ms. The live board was one Snapshot of 21 
 
 ### Go to pane's terminal
 
-Selecting a Flow Step gives its detail and work the remaining record height. The map,
-details and action forms scroll independently. On a narrow record the details sit above
-the work. Resizing the window or Flock chat refits the terminal without reconnecting its pane.
+Selecting a Flow Step gives its detail and work to the Inspector beside the full-height
+Execution Graph. The graph, details and action forms scroll independently. Below about 900
+points the Inspector stacks under the graph, with the details above the work. Resizing the
+window or Flock chat refits the terminal without reconnecting its pane.
 
 The `terminal` stream brings frames from core's attach channel; `terminalSend` carries
 input and resizes back over that channel. The view encodes mouse reports as input and
@@ -462,9 +463,14 @@ check's output, a kept log or a handoff note opens under its row on a press, Ent
 read from `runFile` the first time, as `EvidenceText.vue` does. A record attaches its Run's pane
 only while Agents is the tab shown, and leaves it as the tab is left.
 
-The Flow tab draws each lane as a map of Step cards that wraps to the record's width, with
-the status language's state marks drawn on a canvas (`board/src/status.rs`) and the Step's
-inspector beside it once there is room. A Step's open questions are answered one at a time,
+The Flow tab is a full-height master-detail split: the Execution Graph on the left draws the
+open Run's Steps down a vertical phase spine, its parallel Change runs in Wave swimlanes under
+their workflow Step and genuine earlier standalone Runs in an expandable history rail, under a
+pinned control bar, conditional attention strip and standalone Run overflow menu; the Inspector
+on the right draws the selected Step or Change summary and work. Below about 900 points the
+Inspector stacks under the graph. `board/src/flow/model.rs` owns rollup, filter, density, Wave,
+history and keyboard state, and `board/tests/integration/flow_shell.rs` drives the shell
+headless. A Step's open questions are answered one at a time,
 "Question k of n", each its own `Answer`. A question the board also has is answered through the
 board's questionnaire, as `FlowDecision.vue` does: Hold the Run among its options, words for the
 agent instead, a status line, and the next question once the host takes the answer. Its Start asks the Run what it `offers` now and sends

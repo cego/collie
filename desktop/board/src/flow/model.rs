@@ -92,6 +92,7 @@ pub struct Phase {
     pub title: String,
     pub shown: Shown,
     pub said: Option<String>,
+    pub pause: Option<String>,
     pub waves: Vec<Wave>,
 }
 
@@ -261,45 +262,62 @@ pub fn change_of(entry: &NodeRun) -> Change {
     }
 }
 
-/// The Steps of `run`'s lane, each workflow Step with the Change runs it started by Wave.
-pub fn graph(flow: &DetailFlow, run: &str) -> Graph {
-    let Some(lane) = flow.lanes.iter().find(|lane| lane.run == run) else {
-        return Graph::default();
-    };
-    let phases = lane
-        .nodes
+fn phase_of(run: &str, node: &Node) -> Phase {
+    let mut waves: Vec<Wave> = Vec::new();
+    let changes = node
+        .runs
         .iter()
-        .map(|node| {
-            let mut waves: Vec<Wave> = Vec::new();
-            let changes = node
-                .runs
-                .iter()
-                .filter(|_| node.kind == NodeKind::Workflow)
-                .filter(|entry| entry.link.clone().flatten().is_some());
-            for entry in changes {
-                let n = entry.wave.flatten().map_or(1, |w| w.max(1.0) as u32);
-                match waves.iter_mut().find(|w| w.n == n) {
-                    Some(wave) => wave.changes.push(change_of(entry)),
-                    None => waves.push(Wave {
-                        n,
-                        changes: vec![change_of(entry)],
-                    }),
-                }
-            }
-            waves.sort_by_key(|w| w.n);
-            let wait = phase_wait(node);
-            Phase {
-                spot: Spot {
-                    run: lane.run.clone(),
-                    node: node.id.clone(),
-                },
-                title: node.title.clone(),
-                shown: shown_of(&node.state, wait.as_ref()),
-                said: phase_said(node),
-                waves,
-            }
+        .filter(|_| node.kind == NodeKind::Workflow)
+        .filter(|entry| entry.link.clone().flatten().is_some());
+    for entry in changes {
+        let n = entry.wave.flatten().map_or(1, |w| w.max(1.0) as u32);
+        match waves.iter_mut().find(|w| w.n == n) {
+            Some(wave) => wave.changes.push(change_of(entry)),
+            None => waves.push(Wave {
+                n,
+                changes: vec![change_of(entry)],
+            }),
+        }
+    }
+    waves.sort_by_key(|w| w.n);
+    let wait = phase_wait(node);
+    Phase {
+        spot: Spot {
+            run: run.into(),
+            node: node.id.clone(),
+        },
+        title: node.title.clone(),
+        shown: shown_of(&node.state, wait.as_ref()),
+        said: phase_said(node),
+        pause: node.pause.clone().flatten().map(|pause| pause.by),
+        waves,
+    }
+}
+
+/// The Steps of `run`'s lane, each workflow Step with the Change runs it started by Wave, and
+/// the Task's Release row below them.
+pub fn graph(flow: &DetailFlow, run: &str) -> Graph {
+    let lane = flow
+        .lanes
+        .iter()
+        .find(|lane| lane.run == run)
+        .or_else(|| {
+            flow.current
+                .as_ref()
+                .and_then(|cur| flow.lanes.iter().find(|lane| lane.run == cur.run))
         })
-        .collect();
+        .or_else(|| flow.lanes.first());
+    let mut phases: Vec<Phase> = lane
+        .map(|lane| {
+            lane.nodes
+                .iter()
+                .map(|node| phase_of(&lane.run, node))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(release) = &flow.release {
+        phases.extend(release.iter().map(|node| phase_of("release", node)));
+    }
     Graph { phases }
 }
 

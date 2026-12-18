@@ -1899,57 +1899,74 @@ record: what is done there goes to that Machine's host, never to another. A card
 merge request on one Machine, and every card from a host older than the list, is drawn as
 before.
 
-A record opened through its Task lists every Run of the Task on **Flow**, newest first and
-numbered from the Task's first. The Run the record has open is expanded with its map; every
-other Run is folded to one line: its number, Workflow, state, when it started, its Machine,
-what it did to each merge request (**opened !609**, **pushed 3 heads to !609**, **no
-change to !609**, or **pushes to !609 not recorded** for a Run from before its host kept the
-push ledger), each naming its merge request,
-and its Disposition. Pressing a folded line opens that Run on Flow and folds the one open
-before, so one Run is expanded at a time; **Older Runs** pages in the rest. A superseded Run
-is greyed but keeps its own status: a failed Run still reads **failed**, followed by
-**superseded by Run 8**, which opens Run 8, or **superseded by Run … on <Machine>** when its
-successor is on another Machine, which opens that Run on its Machine. The successor's line
-reads **takes over from Run 7**, linking back. A link to a Run on a page not yet read pages
-it in and expands it, and one to a Run of another Task opens that Task's Runs. A host older than these facts draws the lines without the merge request words
-or the Disposition, and a record opened outside a Task shows its map alone.
+A record opened through its Task draws the open Run on **Flow**. A pinned control bar holds
+the rollup counts and filters for **All**, **Active**, **Needs you**, **Done**, **Queued**,
+and **Held** or **Failed** when present; filtering narrows the Change runs shown under each
+Phase without hiding the Phase itself. **Detailed** and **Compact** change how much each
+Change swimlane shows. The open Run's Hold or Release and Stop or Resume are there too, sent
+through the host as any other action. When any Step or Change run waits on a Decision or
+Proposal, or has a failed check, a strip below the bar names the first and offers **Inspect &
+Answer**, which selects the blocked Step or micro-step; when nothing needs attention the
+strip takes no space.
 
-Every Run but the Task's newest offers **Mark superseded by…**: a picker of the Task's Runs
-admitted after it, the newest picked, which records `superseded` naming the Run you pick.
-The Run's own status stays as it is; what it owes moves to the Run picked. The Task's latest
-Run, while it is parked or failed and its host offers the follow-up that takes over its
-directory, also offers **Take over in a new Run…**: one confirmation starts that follow-up and
-then marks the Run superseded by the Run it started. Should the second step fail, the record
-says the new Run started but the old one was not marked, and **Mark superseded by…** is still
-there to do it. A card's **Mark superseded**, for a Task with a Run later than the card's,
-opens the same picker on the Task's Flow; with none, it is recorded as before.
+Below the bar, the Execution Graph sits on the left and the Inspector on the right, full
+height and side by side, with a draggable divider between them that holds its ratio. Below
+about 900 points the Inspector stacks under the graph. The graph runs the open Run's Steps
+down a vertical phase spine, joined by rail connectors coloured by the Step's state, with the
+Task's Release rows beneath them. A workflow Step that started parallel Change runs draws
+each Wave in place under it (**Wave 1 — N parallel**, **Wave 2 — queued · depends on Wave
+1**): its Change swimlanes have a clean name, state, branch, model, one-line heartbeat, merge
+request, elapsed time and armed pause badge, and clickable micro-steps for that Change's own
+Steps joined by `›`. Selecting a Change or micro-step keeps the parent graph in place and
+loads that Change's summary and record in the Inspector, with a breadcrumb back through Wave
+and Step.
 
-The map has one row per Run, oldest first, then Release. A Change run's row whose
-starting Step is a Step of the open Run is drawn beneath that Step, with its merge request
-named beside its Machine; any other row is drawn as its own. A row
-wraps its Steps to the record's width under a line naming the Run, its Machine and who
-started it; a long Step name is shortened, and its hover and spoken name give it whole.
-Selecting a Step turns the map into a rail: each Run on one line, its Steps
-scrolling along it, with the selected Step kept in view. Below the rail, a context
-column holds the Step's name, its status and time, its actions, what the Step is for,
-then its role, agent, model, start and end, later attempts and answers, and its Slices,
-rounds and Repo runs; a fact a Step lacks is left out. The rest of the record is the
-Step's work. Drag the line under the rail or beside the column to resize them,
-or focus the line and use the arrow keys; double-click resets it, and the sizes hold
-for every record. A record narrower than about 670 px puts the column above the work
-and folds all but what the Step is for behind **Details and runs**. Repo runs stay grouped under their
-Wave headings. A completed prefix of Slices or rounds folds into a counted entry that can
-be expanded. **Open in** follows the selected Step's work to Plan, Review, Evidence,
-the merge request, Terminal or Log. Selecting an earlier Run keeps the same Task's
-map in view; the header names that Run and links back to the leading one.
+Genuine earlier standalone Runs collapse into an expandable history rail above the graph:
+**N earlier runs**, with **· Superseded** when any was superseded. Opening it lists them
+newest first, each with its number, Workflow, state, when it started, its Machine, what it
+did to each merge request (**opened !609**, **pushed 3 heads to !609**, **no change to
+!609**, or **pushes to !609 not recorded** for a Run from before its host kept the push
+ledger), its Disposition and any hand-over links; **Older Runs** pages in the rest. Pressing
+one opens it on Flow read-only, with **Return to current Run** in the control bar to go back.
+A superseded Run is greyed but keeps its own status: a failed Run still reads **failed**,
+followed by **superseded by Run 8**, which opens Run 8, or **superseded by Run … on
+<Machine>** when its successor is on another Machine, which opens that Run on its Machine.
+The successor's line reads **takes over from Run 7**, linking back. A link to a Run on a page
+not yet read pages it in and opens it, and one to a Run of another Task opens that Task's
+Runs. A host older than these facts draws the lines without the merge request words or the
+Disposition, and a record opened outside a Task shows its Flow alone. Parallel child Change
+runs never appear in the history rail.
 
-The map is one Tab stop. Left and Right move along a row, Home and End go to its
-ends, and Up and Down move to the nearest position in the adjacent Run's row. Enter
-inspects a Step; Escape closes it and returns focus to the map. Current Steps
-and Steps that need you are announced once as they change. A link to a Machine out
-of reach is faded and says **as of** its last notice's time. A Run absent from the
-board is named **not on the board** and opens nothing. A host without a Flow keeps
-the record's earlier tabs and opens on Summary.
+The open standalone Run's overflow menu (**⋯**) offers **Mark superseded by…** when the Task
+has a later Run: a picker of the Task's Runs admitted after it, the newest picked, which
+records `superseded` naming the Run you pick. It is never shown for a child Change run. The
+Run's own status stays as it is; what it owes moves to the Run picked. The Task's latest Run,
+while it is parked or failed and its host offers the follow-up that takes over its directory,
+also offers **Take over in a new Run…** in the same menu: one confirmation starts that
+follow-up and then marks the Run superseded by the Run it started. Should the second step
+fail, the record says the new Run started but the old one was not marked, and **Mark
+superseded by…** is still there to do it. A card's **Mark superseded**, for a Task with a Run
+later than the card's, opens the same picker on the Task's Flow; with none, it is recorded as
+before.
+
+Selecting a Step shows its name, status and time, its actions, what the Step is for, then its
+role, agent, model, start and end, later attempts and answers, and its Slices, rounds and Repo
+runs; a fact a Step lacks is left out. The rest of the Inspector is the Step's work. Drag the
+divider between the graph and the Inspector to resize them, or focus the line and use the
+arrow keys; the ratio and the bar's choices hold as tabs and Runs of the Task change. Repo runs
+stay grouped under their Wave headings.
+A completed prefix of Slices or rounds folds into a counted entry that can be expanded. **Open
+in** follows the selected Step's work to Plan, Review, Evidence, the merge request, Terminal or
+Log. Selecting an earlier Run keeps the same Task's Flow in view; the header names that Run
+and the control bar returns to the leading one.
+
+On Flow, `j` and `k`, and Up and Down, move between Steps and Change swimlanes; Left and Right
+move between the micro-steps of the chosen Change; Enter opens a Change's best micro-step and
+Escape steps back out; `1`–`5` pick the Inspector's sub-views. While a text field or the
+terminal has focus those keys stay there. Current Steps and Steps that need you are announced
+once as they change. A link to a Machine out of reach is faded and says **as of** its last
+notice's time. A Run absent from the board is named **not on the board** and opens nothing. A
+host without a Flow keeps the record's earlier tabs and opens on Summary.
 
 Each non-workflow Step's inspector and hover show its usual time once this Machine
 has three completed, uninterrupted calls of that Step in the same Workflow. Calls

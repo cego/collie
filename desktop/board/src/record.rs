@@ -213,6 +213,16 @@ pub struct Record {
     /// The plan reader's drawn width, which decides whether its drafts sit beside it or under it.
     pub reader_width: f32,
     pub flow_height: f32,
+    /// The Flow control bar's status filter.
+    pub flow_filter: flow::model::Filter,
+    /// Whether Flow swimlanes show their metadata or sit compact.
+    pub flow_density: flow::model::Density,
+    /// Whether Flow's earlier-Runs history rail is open.
+    pub flow_history_open: bool,
+    /// The Master–Detail split ratio: the graph's share beside or above the inspector.
+    pub flow_split: f32,
+    /// The standalone Run whose overflow menu is open on Flow, by id.
+    pub flow_run_menu: Option<String>,
     /// The height Review & test's stacked parts scroll in, which a diff below its rail fills.
     pub review_height: f32,
     /// Whether the Run's active Step is chosen on Flow once its Flow is read.
@@ -292,6 +302,11 @@ impl Record {
             width: 0.0,
             reader_width: 0.0,
             flow_height: 0.0,
+            flow_filter: flow::model::Filter::All,
+            flow_density: flow::model::Density::Detailed,
+            flow_history_open: false,
+            flow_split: 0.56,
+            flow_run_menu: None,
             review_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
@@ -455,6 +470,10 @@ pub struct Kept {
     pub folds: Vec<String>,
     /// Whether the plan's files are shown as their markdown source.
     pub raw: bool,
+    pub flow_filter: flow::model::Filter,
+    pub flow_density: flow::model::Density,
+    pub flow_history_open: bool,
+    pub flow_split: Option<f32>,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -549,6 +568,7 @@ impl App {
         let tab = self.record.open_on;
         self.record.trail.clear();
         self.nav.returns_to = None;
+        self.flow_return = None;
         self.open_record_in(installation, run, machine, Some(task), tab, Kept::default());
     }
 
@@ -588,6 +608,10 @@ impl App {
                 archived: record.archived.clone(),
                 folds: record.folds.clone(),
                 raw: record.raw,
+                flow_filter: record.flow_filter,
+                flow_density: record.flow_density,
+                flow_history_open: record.flow_history_open,
+                flow_split: Some(record.flow_split),
             },
         };
         let said = (
@@ -722,6 +746,7 @@ impl App {
     ) {
         self.record.trail.clear();
         self.nav.returns_to = None;
+        self.flow_return = None;
         self.open_record_in(installation, run, machine, None, tab, Kept::default());
     }
 
@@ -743,6 +768,10 @@ impl App {
         record.chosen = opening.as_ref().map(|o| o.view.clone());
         record.folds = kept.folds;
         record.raw = kept.raw;
+        record.flow_filter = kept.flow_filter;
+        record.flow_density = kept.flow_density;
+        record.flow_history_open = kept.flow_history_open;
+        record.flow_split = kept.flow_split.unwrap_or(0.56);
         if let Some(fold) = opening
             .and_then(|o| o.fold)
             .filter(|f| !record.folds.contains(f))
@@ -857,6 +886,7 @@ impl App {
 
     /// Leaves the records for the page they were opened from.
     pub fn back(&mut self) {
+        self.flow_return = None;
         self.record.trail.clear();
         self.close_record();
         if let Some(page) = self.nav.returns_to.take() {
@@ -1121,6 +1151,19 @@ impl App {
             if let Some(fold) = opening.fold.filter(|f| !record.folds.contains(f)) {
                 record.folds.push(fold);
             }
+        }
+        if tab == "flow"
+            && self.flow.as_ref().is_some_and(|map| map.selected.is_none())
+            && let Some(target) =
+                self.record
+                    .open
+                    .as_ref()
+                    .zip(self.flow.as_ref())
+                    .and_then(|(record, map)| {
+                        flow::model::auto_focus(&flow::model::graph(&map.flow, &record.run))
+                    })
+        {
+            self.select(target);
         }
         self.tab_opened();
     }
@@ -2189,6 +2232,64 @@ pub struct ChildRead {
 }
 
 impl App {
+    /// Shows an earlier standalone Run in Flow, remembering the current one to return to.
+    pub fn flow_previous(&mut self, run: String) {
+        if self.record.open.as_ref().is_some_and(|r| r.run == run) {
+            return;
+        }
+        if self.flow_return.is_none() {
+            self.flow_return = self.record.open.as_ref().map(|r| r.run.clone());
+        }
+        self.choose_run(run);
+    }
+
+    /// Returns from an earlier Run in Flow to the current one it was opened from.
+    pub fn flow_return_to_current(&mut self) {
+        if let Some(run) = self.flow_return.take() {
+            self.choose_run(run);
+        }
+    }
+
+    pub fn flow_filter_set(&mut self, filter: flow::model::Filter) {
+        if let Some(record) = &mut self.record.open {
+            record.flow_filter = filter;
+        }
+    }
+
+    pub fn flow_density_set(&mut self, density: flow::model::Density) {
+        if let Some(record) = &mut self.record.open {
+            record.flow_density = density;
+        }
+    }
+
+    pub fn flow_history_toggle(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.flow_history_open = !record.flow_history_open;
+        }
+    }
+
+    pub fn flow_run_menu_toggle(&mut self, run: &str) {
+        if let Some(record) = &mut self.record.open {
+            record.flow_run_menu = if record.flow_run_menu.as_deref() == Some(run) {
+                None
+            } else {
+                Some(run.to_string())
+            };
+        }
+    }
+
+    pub fn flow_run_menu_close(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.flow_run_menu = None;
+        }
+    }
+
+    pub fn flow_split_set(&mut self, ratio: f32) {
+        if let Some(record) = &mut self.record.open {
+            record.flow_split = ratio.clamp(0.0, 1.0);
+        }
+    }
+
     /// The chosen Step, or the Change run of it and the micro-step chosen.
     pub fn flow_target(&self) -> Option<flow::model::Target> {
         let record = self.record.open.as_ref()?;
