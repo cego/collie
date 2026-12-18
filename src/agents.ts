@@ -577,7 +577,11 @@ export interface AgentsApi {
     readonly actor?: Asker;
     readonly workflowNotice?: string;
   }) => Effect.Effect<Steered>;
-  readonly atWork: (runId: string) => Effect.Effect<Launched | null>;
+  readonly atWork: (
+    runId: string,
+  ) => Effect.Effect<
+    (Launched & { readonly backend?: "core"; readonly interactive?: boolean }) | null
+  >;
   readonly correct: (
     runId: string,
     correction: {
@@ -5755,9 +5759,16 @@ const makeAgents: (
     resumeLost,
     onLosses: (resumed) => under(Stream.runForEach(host.herdr.terminalsEnded(), () => resumed)),
     atWork: (runId) =>
-      under(candidatesOf(runId).pipe(Effect.map((all) => steerTarget(all, {}) ?? null))).pipe(
-        Effect.orElseSucceed(() => null),
-      ),
+      under(
+        Effect.gen(function* () {
+          const target = steerTarget(yield* candidatesOf(runId), {});
+          if (target === undefined) {
+            return null;
+          }
+          const onCore = yield* registeredOnCore(runId, target.agent, target.terminalId);
+          return onCore ? { ...target, backend: "core" as const } : target;
+        }),
+      ).pipe(Effect.orElseSucceed(() => null)),
     correct: (runId, correction) =>
       under(
         Effect.gen(function* () {
@@ -5772,6 +5783,7 @@ const makeAgents: (
             intentVersion: correction.intentVersion,
             attempt: correction.attempt,
             requestId: correction.requestId,
+            actor: { origin: "host" },
           });
           yield* log(
             runId,

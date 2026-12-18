@@ -62,7 +62,7 @@ import { pendingFor, proposalsOf, record as recordProposal } from "./proposals";
 import { appendLine, deliveriesOf, newestById, overrideActive, readLedger } from "./steering";
 import type { Records } from "./records";
 import { RunRecords, runOfDir } from "./run-records";
-import { capabilitiesOf } from "./steering-caps";
+import { boundaryAttributable, capabilitiesOf } from "./steering-caps";
 import { externalSubmissions } from "./compactors";
 import { controlDir } from "./compaction";
 import { nowIso } from "./time";
@@ -249,14 +249,16 @@ const JudgedJson = Schema.fromJsonString(
     semantic: Schema.Boolean,
     truncated: Schema.Boolean,
     at: Schema.optionalKey(Schema.String),
+    workHash: Schema.optionalKey(Schema.String),
   }),
 );
+type StoredJudged = Schema.Schema.Type<typeof JudgedJson>;
 const JUDGED = "steering/judged.json";
 
 const judgedOf = (at: Watched) =>
   RunRecords.use((records) => records.fact(runOfDir(at.runDir), JUDGED)).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(JudgedJson)),
-    Effect.orElseSucceed(() => NOT_JUDGED),
+    Effect.orElseSucceed((): StoredJudged => NOT_JUDGED),
   );
 
 export const ruleFacts = Effect.fn("Oversight.ruleFacts")(function* (at: Watched) {
@@ -329,7 +331,7 @@ const checkRuleDrift = Effect.fn("Oversight.checkRuleDrift")(function* (
   const added = newReports(found, before);
   const clearedAt = yield* nowIso;
   const cleared = Arr.flatMap(openReports(before), (report) =>
-    Arr.some(found, (still) => still.constraint === report.constraint)
+    report.kind !== "rule" || Arr.some(found, (still) => still.constraint === report.constraint)
       ? []
       : [{ ...report, at: clearedAt, resolution: "verified" as const }],
   );
@@ -360,6 +362,7 @@ const judgeDrift = Effect.fn("Oversight.judgeDrift")(function* (
     );
     return;
   }
+  const previous = yield* judgedOf(at);
   const judgedAt = yield* nowIso;
   const outcome = yield* judge(deps, intent, {
     runDir: at.runDir,
@@ -372,24 +375,50 @@ const judgeDrift = Effect.fn("Oversight.judgeDrift")(function* (
     Effect.catch((cause) =>
       recordSkipped(at.runDir, at.runId, `the judgement failed: ${reason(cause)}`).pipe(
         Effect.ignore({ log: "Unhandled" }),
-        Effect.as({ judged: NOT_JUDGED, reports: [] }),
+        Effect.as({ judged: NOT_JUDGED, reports: [], workHash: undefined, shownFiles: undefined }),
       ),
     ),
   );
-  const answeredAt = outcome.judged.semantic ? judgedAt : (yield* judgedOf(at)).at;
+  const answeredAt = outcome.judged.semantic ? judgedAt : previous.at;
+  const workHash = outcome.judged.semantic ? outcome.workHash : previous.workHash;
   const judged = yield* Schema.encodeEffect(JudgedJson)({
     ...outcome.judged,
     ...(answeredAt !== undefined && { at: answeredAt }),
+    ...(workHash !== undefined && { workHash }),
   }).pipe(Effect.orDie);
   yield* RunRecords.use((records) => records.put(runOfDir(at.runDir), JUDGED, judged));
   const before = yield* readDrift(at.runDir).pipe(Effect.orElseSucceed(() => []));
   const added = newReports(outcome.reports, before);
-  yield* appendDrifts(at.runDir, added).pipe(Effect.ignore({ log: "Unhandled" }));
+  const newerWork =
+    outcome.judged.semantic &&
+    (previous.workHash === undefined ||
+      (outcome.workHash !== undefined && outcome.workHash !== previous.workHash));
+  const shown = new Set(outcome.shownFiles ?? []);
+  const covered = (report: (typeof before)[number]) =>
+    report.kind === "semantic" &&
+    (!outcome.judged.truncated ||
+      Arr.every(
+        report.evidence,
+        (ref) => ref.kind !== "diff" || ref.path === undefined || shown.has(ref.path),
+      ));
+  const cleared = newerWork
+    ? Arr.flatMap(openReports(before), (report) =>
+        report.kind !== "semantic" ||
+        !covered(report) ||
+        Arr.some(outcome.reports, (still) => still.constraint === report.constraint)
+          ? []
+          : [{ ...report, at: judgedAt, resolution: "verified" as const }],
+      )
+    : [];
+  yield* appendDrifts(at.runDir, [...added, ...cleared]).pipe(Effect.ignore({ log: "Unhandled" }));
   for (const report of added) {
     yield* said(
       at,
       `drift at ${where}: ${report.constraint} (${report.severity}) — judged against ${report.evidence.length} piece(s) of evidence`,
     );
+  }
+  for (const report of cleared) {
+    yield* said(at, `drift ${report.constraint} cleared at ${where}`);
   }
 });
 
@@ -398,6 +427,8 @@ export interface Correcting {
     readonly agent: string;
     readonly harness: string;
     readonly terminalId?: string | undefined;
+    readonly backend?: "core" | undefined;
+    readonly interactive?: boolean | undefined;
   };
   readonly send: (correction: {
     readonly text: string;
@@ -420,6 +451,22 @@ const noticeOverride = Effect.fn("Oversight.noticeOverride")(function* (
   at: Watched,
   to: Correcting["agent"],
 ) {
+  if (to.terminalId === undefined) {
+    return;
+  }
+  if (to.interactive === true) {
+    const existing = yield* readLedger(to.terminalId);
+    if (!overrideActive(existing)) {
+      yield* appendLine({
+        kind: "manual_override",
+        at: yield* nowIso,
+        incarnation: to.terminalId,
+        by: "interactive_attachment",
+      }).pipe(Effect.ignore({ log: "Unhandled" }));
+      yield* said(at, `${to.agent}: manual_override — interactive attachment detected`);
+    }
+    return;
+  }
   const records = yield* RunRecords;
   const seen = yield* externalSubmissions(yield* controlDir(at.stateDir, to.agent)).pipe(
     Effect.orElseSucceed(() => 0),
@@ -427,7 +474,7 @@ const noticeOverride = Effect.fn("Oversight.noticeOverride")(function* (
   const run = runOfDir(at.runDir);
   const counted = `steering/externals.${to.agent}`;
   const before = Number((yield* records.fact(run, counted)) ?? "0");
-  if (seen <= before || to.terminalId === undefined) {
+  if (seen <= before) {
     return;
   }
   yield* records.put(run, counted, String(seen));
@@ -435,7 +482,7 @@ const noticeOverride = Effect.fn("Oversight.noticeOverride")(function* (
     kind: "manual_override",
     at: yield* nowIso,
     incarnation: to.terminalId,
-    by: "hook:UserPromptSubmit",
+    by: to.harness === "antigravity" ? "hook:PreInvocation" : "hook:UserPromptSubmit",
   }).pipe(Effect.ignore({ log: "Unhandled" }));
   yield* said(at, `${to.agent}: manual_override — someone typed into its pane`);
 });
@@ -459,8 +506,8 @@ const correctDrift = Effect.fn("Oversight.correctDrift")(function* (
   const sentSoFar = correctionsSent(deliveries);
   const capabilities = capabilitiesOf(to.agent.harness);
   const decided = decideCorrections(intent, open, {
-    overridden: overrideActive(lines),
-    attributable: capabilities?.attribution.status === "proven",
+    overridden: overrideActive(lines) || to.agent.interactive === true,
+    attributable: boundaryAttributable(to.agent),
     held: at.held,
     sent: sentSoFar,
     inFlight: new Set(

@@ -7,13 +7,14 @@ import type { PlatformServices } from "./platform";
 import { Data, Effect, FileSystem, Path, Schema, flow, Result } from "effect";
 import type { Constraint, Intent, RuleSpec } from "./intent";
 import {
-  appendJournal,
   appendRunJournal,
   appendRunJournalMany,
   readJournal,
   readRunJournal,
   runJournal,
+  appendJournal,
 } from "./journal";
+import { RunRecords, runOfDir } from "./run-records";
 import { shell } from "./mr";
 import { isRecord, isString } from "./schema";
 import { nowIso } from "./time";
@@ -320,10 +321,89 @@ const outsideGit = (dir: string) =>
     ),
   );
 
+const BoundaryDigestsJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
+const BOUNDARY_FILES = "steering/boundary-files.json";
+
+const matchesConstraintPath = (pattern: string, filePath: string) => {
+  if (pipe(pattern, Str.includes("*"))) {
+    return matchesGlob(pattern, filePath);
+  }
+  const prefix = pipe(pattern, Str.endsWith("/")) ? pattern : `${pattern}/`;
+  return filePath === pattern || pipe(filePath, Str.startsWith(prefix));
+};
+
+const untrackedBlocks = Effect.fn("Drift.untrackedBlocks")(function* (
+  worktree: string,
+  scope: ReadonlyArray<string>,
+  seen: ReadonlySet<string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const listed = yield* gitOutput(
+    ["ls-files", "--others", "--exclude-standard", ...scope],
+    worktree,
+  );
+  const blocks: Array<EvidenceBlock> = [];
+  for (const rawLine of Str.split(listed, "\n")) {
+    const file = Str.trim(rawLine);
+    if (file === "" || seen.has(file) || looksSecret(file)) {
+      continue;
+    }
+    const content = yield* fs
+      .readFileString(path.join(worktree, file))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (content === null) {
+      continue;
+    }
+    if (pipe(content, Str.includes("\0"))) {
+      blocks.push({ path: file, diff: "Binary file", truncated: false });
+      continue;
+    }
+    const fileLines = Str.split(content, "\n");
+    const added = Arr.map(fileLines.slice(0, MAX_LINES_PER_FILE), (line) => `+${line}`);
+    blocks.push({
+      path: file,
+      diff: Arr.join(added, "\n"),
+      truncated: fileLines.length > MAX_LINES_PER_FILE,
+    });
+  }
+  return blocks;
+});
+
+const prioritizeBlocks = (
+  blocks: ReadonlyArray<EvidenceBlock>,
+  scopedPaths: ReadonlyArray<string>,
+  previousDigests: Readonly<Record<string, string>> | undefined,
+  digests: Readonly<Record<string, string>>,
+) => {
+  if (scopedPaths.length === 0 && previousDigests === undefined) {
+    return blocks;
+  }
+  const rank = (block: EvidenceBlock) => {
+    const scoped = Arr.some(scopedPaths, (pattern) => matchesConstraintPath(pattern, block.path));
+    const recent =
+      previousDigests !== undefined && previousDigests[block.path] !== digests[block.path];
+    if (scoped && recent) return 0;
+    if (scoped) return 1;
+    if (recent) return 2;
+    return 3;
+  };
+  return Arr.map(
+    [...Arr.map(blocks, (block, index) => ({ block, index, rank: rank(block) }))].sort(
+      (a, b) => a.rank - b.rank || a.index - b.index,
+    ),
+    (one) => one.block,
+  );
+};
+
 export const evidenceFor = Effect.fn("Drift.evidenceFor")(function* (
   worktree: string,
   paths: ReadonlyArray<string>,
   base: string,
+  priority?: {
+    readonly scopedPaths?: ReadonlyArray<string>;
+    readonly previousDigests?: Readonly<Record<string, string>>;
+  },
 ) {
   const scope = paths.length === 0 ? [] : ["--", ...paths];
   const diff = (yield* merging(worktree))
@@ -335,10 +415,24 @@ export const evidenceFor = Effect.fn("Drift.evidenceFor")(function* (
         ],
         "\n",
       );
-  const blocks = splitDiff(diff);
+  const diffBlocks = splitDiff(diff);
+  const seen = new Set(Arr.map(diffBlocks, (block) => block.path));
+  const untracked = yield* untrackedBlocks(worktree, scope, seen);
+  const allBlocks = [...diffBlocks, ...untracked];
+  const digests: Record<string, string> = {};
+  for (const block of allBlocks) {
+    digests[block.path] = Bun.hash(block.diff).toString(16);
+  }
+  const ordered = prioritizeBlocks(
+    allBlocks,
+    priority?.scopedPaths ?? [],
+    priority?.previousDigests,
+    digests,
+  );
   return {
-    blocks: blocks.slice(0, MAX_FILES),
-    truncated: blocks.length > MAX_FILES || Arr.some(blocks, (block) => block.truncated),
+    blocks: ordered.slice(0, MAX_FILES),
+    truncated: allBlocks.length > MAX_FILES || Arr.some(allBlocks, (block) => block.truncated),
+    digests,
   };
 });
 
@@ -487,6 +581,8 @@ export const NOT_JUDGED: Judged = { semantic: false, truncated: false };
 export interface Judgement {
   readonly judged: Judged;
   readonly reports: ReadonlyArray<DriftReport>;
+  readonly workHash?: string;
+  readonly shownFiles?: ReadonlyArray<string>;
 }
 
 const NOTHING: Judgement = { judged: NOT_JUDGED, reports: [] };
@@ -506,6 +602,15 @@ export function judgementPaths(intent: Intent) {
     Arr.flatMap((constraint) => [...(constraint.paths ?? [])]),
   );
   return [...new Set(named)];
+}
+
+function judgementScope(intent: Intent) {
+  const semantic = Arr.filter(intent.constraints, (constraint) => constraint.kind === "semantic");
+  if (semantic.length === 0) {
+    return [];
+  }
+  const allScoped = Arr.every(semantic, (constraint) => (constraint.paths?.length ?? 0) > 0);
+  return allScoped ? judgementPaths(intent) : [];
 }
 
 export const PLAN_NARROWS_GOAL = [
@@ -661,9 +766,20 @@ export const judge = Effect.fn("Drift.judge")(function* (
     return NOTHING;
   }
 
-  const read = yield* evidenceFor(what.worktree, judgementPaths(intent), what.base).pipe(
-    Effect.result,
-  );
+  const scopedPaths = judgementPaths(intent);
+  const previousDigests =
+    what.boundary === undefined
+      ? undefined
+      : yield* RunRecords.use((records) =>
+          records.fact(runOfDir(what.runDir), BOUNDARY_FILES),
+        ).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(BoundaryDigestsJson)),
+          Effect.orElseSucceed(() => undefined),
+        );
+  const read = yield* evidenceFor(what.worktree, judgementScope(intent), what.base, {
+    scopedPaths,
+    ...(previousDigests !== undefined && { previousDigests }),
+  }).pipe(Effect.result);
   const unread =
     read._tag === "Failure" ? `the diff could not be read: ${read.failure.reason}` : null;
   // WARNING: no checkout is an empty diff; any other git failure is never judged on nothing.
@@ -671,7 +787,8 @@ export const judge = Effect.fn("Drift.judge")(function* (
     yield* recordSkipped(what.runDir, intent.run, unread);
     return NOTHING;
   }
-  const diff = read._tag === "Success" ? read.success : { blocks: [], truncated: false };
+  const diff =
+    read._tag === "Success" ? read.success : { blocks: [], truncated: false, digests: {} };
   const shown =
     what.agentsDir === undefined
       ? { outputs: [], truncated: false }
@@ -683,11 +800,9 @@ export const judge = Effect.fn("Drift.judge")(function* (
   };
   // WARNING: a report must cite shown work, so with none the call could find nothing.
   if (evidence.blocks.length === 0 && evidence.outputs.length === 0) {
-    yield* recordSkipped(what.runDir, intent.run, unread ?? "no change to judge");
-    return NOTHING;
-  }
-  if (evidence.truncated && what.boundary !== undefined) {
-    yield* deps.log(`not judged at ${what.boundary}: evidence past the cap; judged at the finish`);
+    if (what.boundary === undefined || unread !== null) {
+      yield* recordSkipped(what.runDir, intent.run, unread ?? "no change to judge");
+    }
     return NOTHING;
   }
 
@@ -697,10 +812,30 @@ export const judge = Effect.fn("Drift.judge")(function* (
     return NOTHING;
   }
 
+  if (what.boundary !== undefined) {
+    const encodedDigests = yield* Schema.encodeEffect(BoundaryDigestsJson)(diff.digests).pipe(
+      Effect.orElseSucceed(() => "{}"),
+    );
+    yield* RunRecords.use((records) =>
+      records.put(runOfDir(what.runDir), BOUNDARY_FILES, encodedDigests),
+    ).pipe(Effect.ignore);
+  }
+
+  const shownFiles = Arr.map(evidence.blocks, (block) => block.path);
+  const workHash = Bun.hash(
+    Arr.join(
+      [
+        ...Arr.map(evidence.blocks, (block) => `f:${block.path}\n${block.diff}`),
+        ...Arr.map(evidence.outputs, (output) => `o:${output.operation}\n${output.text}`),
+      ],
+      "\n---\n",
+    ),
+  ).toString(16);
+
   const known = new Set(Arr.map(semantic, (constraint) => constraint.id));
   const cited = citedIn(
     {
-      files: Arr.map(evidence.blocks, (block) => block.path),
+      files: shownFiles,
       outputs: Arr.map(evidence.outputs, (output) => output.operation),
     },
     what.worktree,
@@ -729,6 +864,8 @@ export const judge = Effect.fn("Drift.judge")(function* (
   return {
     judged: { semantic: true, truncated: evidence.truncated },
     reports,
+    workHash,
+    shownFiles,
   };
 });
 

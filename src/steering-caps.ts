@@ -90,6 +90,26 @@ export function capabilitiesOf(harness: string) {
   return rowFor(harness);
 }
 
+const FILTERED_EXTERNAL_HOOK_HARNESSES: ReadonlySet<string> = new Set(["claude", "antigravity"]);
+
+export function hasFilteredExternalHook(harness: string) {
+  return FILTERED_EXTERNAL_HOOK_HARNESSES.has(harness);
+}
+
+export function boundaryAttributable(agent: {
+  readonly harness: string;
+  readonly backend?: "core" | undefined;
+  readonly interactive?: boolean | undefined;
+}) {
+  if (agent.interactive === true) {
+    return false;
+  }
+  if (rowFor(agent.harness)?.attribution.status === "proven") {
+    return true;
+  }
+  return agent.backend === "core" || hasFilteredExternalHook(agent.harness);
+}
+
 export function needed(mode: "boundary" | "now" | "interrupt") {
   return mode === "boundary" ? null : mode;
 }

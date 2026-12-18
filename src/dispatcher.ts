@@ -396,6 +396,9 @@ function deliveryOf(
   if (draft.workflowNotice !== undefined) {
     line = { ...line, workflowNotice: draft.workflowNotice };
   }
+  if (draft.actor !== undefined) {
+    line = { ...line, actor: { origin: draft.actor.origin } };
+  }
   return draft.human == null ? line : { ...line, human: draft.human };
 }
 

@@ -81,14 +81,14 @@ export const outcomeRecordsOf = Effect.fn("Outcomes.records")(function* (
       }
     }
   }
-  const corrections = new Set<string>();
+  const corrections = new Map<string, string>();
   for (const delivery of yield* deliveriesOf(runId)) {
     if (delivery.cause.kind === "correction") {
-      corrections.add(delivery.causal_key);
+      corrections.set(delivery.causal_key, delivery.actor?.origin ?? "host");
     }
   }
-  for (const _ of corrections) {
-    steering.push({ kind: "correction", origin: "evaluator" });
+  for (const origin of corrections.values()) {
+    steering.push({ kind: "correction", origin });
   }
   const verifications = yield* readVerifications(evidenceDir(stateDir, runId)).pipe(
     Effect.orElseSucceed(() => []),

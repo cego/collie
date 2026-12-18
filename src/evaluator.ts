@@ -98,12 +98,13 @@ export const REQUIRED_FLAGS = [
   "--output-format",
   "--json-schema",
   "--tools",
-  "--restricted",
   "--strict-mcp-config",
   "--setting-sources",
   "--no-session-persistence",
   "--append-system-prompt-file",
 ] as const;
+
+export const OPTIONAL_FLAGS = ["--restricted"] as const;
 
 export interface CallLimits {
   readonly maxSeconds: number;
@@ -113,7 +114,12 @@ export interface CallLimits {
 }
 
 // WARNING: this list is the whole isolation; a dropped flag shows in no test.
-export function argvFor(limits: CallLimits, schema: string, systemPromptFile: string) {
+export function argvFor(
+  limits: CallLimits,
+  schema: string,
+  systemPromptFile: string,
+  options?: { readonly restricted?: boolean },
+) {
   return [
     "-p",
     "--output-format",
@@ -122,7 +128,7 @@ export function argvFor(limits: CallLimits, schema: string, systemPromptFile: st
     schema,
     "--tools",
     "",
-    "--restricted",
+    ...((options?.restricted ?? true) ? ["--restricted"] : []),
     "--strict-mcp-config",
     "--setting-sources",
     "",
@@ -184,9 +190,16 @@ export interface EvaluatorDeps {
 }
 
 // WARNING: a bracketed suffix such as [-file] names both spellings.
+const expandHelpFlags = (help: string) =>
+  pipe_(help, Str.replaceAll(/(--[a-z-]+)\[(-[a-z-]+)\]/g, "$1 $1$2"));
+
 export function missingFlags(help: string) {
-  const named = pipe_(help, Str.replaceAll(/(--[a-z-]+)\[(-[a-z-]+)\]/g, "$1 $1$2"));
+  const named = expandHelpFlags(help);
   return Arr.filter(REQUIRED_FLAGS, (flag) => !pipe_(named, Str.includes(flag)));
+}
+
+export function supportsOptionalFlag(help: string, flag: (typeof OPTIONAL_FLAGS)[number]) {
+  return pipe_(expandHelpFlags(help), Str.includes(flag));
 }
 
 const HELP_TAIL = 500;
@@ -261,14 +274,17 @@ export const call = Effect.fn("Evaluator.call")(function* (
   kind: EvaluationKind,
   pack: string,
 ) {
-  const missing = yield* flagsPresent(deps);
+  const help = yield* deps.help;
+  const missing = missingFlags(help);
   if (missing.length > 0) {
     return yield* new EvaluatorUnavailable({
       reason: `the installed claude does not take ${Arr.join(missing, ", ")}`,
     });
   }
 
-  const argv = argvFor(deps.limits, jsonSchemaFor(kind), deps.systemPromptFile);
+  const argv = argvFor(deps.limits, jsonSchemaFor(kind), deps.systemPromptFile, {
+    restricted: supportsOptionalFlag(help, "--restricted"),
+  });
   const started = yield* Clock.currentTimeMillis;
   const ran = yield* Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;

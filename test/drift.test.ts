@@ -605,12 +605,13 @@ const judgedWithNoCall = Effect.fn("DriftTest.judgedWithNoCall")(function* (
   base: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const evaluator = yield* fakeEvaluator(dir);
+  const evalDir = yield* fs.makeTempDirectoryScoped({ prefix: "hw-eval-" });
+  const evaluator = yield* fakeEvaluator(evalDir);
   yield* evaluator.reply(envelope({ result: { reports: [] } }));
-  const deps = judgementDeps(dir);
+  const deps = judgementDeps(evalDir);
   const out = yield* judge(deps, intent, { runDir: dir, worktree: dir, base, at: "t0" });
   evaluator.restore();
-  expect(yield* fs.exists(`${dir}/pack.txt`)).toBe(false);
+  expect(yield* fs.exists(`${evalDir}/pack.txt`)).toBe(false);
   expect(Arr.filter(yield* readBudget(deps.budgetFile), (line) => line.kind === "reserve")).toEqual(
     [],
   );
@@ -651,6 +652,149 @@ test("a judgement of named paths the change did not touch is skipped without a c
       expect(Arr.map(lines, (line) => (line.kind === "skipped" ? line.reason : line.kind))).toEqual(
         ["no change to judge"],
       );
+    }),
+  ));
+
+test("an empty pre-work boundary makes no call and writes no skip record", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* checkout("hw-judge-empty-boundary-");
+      const evalDir = yield* fs.makeTempDirectoryScoped({ prefix: "hw-eval-" });
+      const evaluator = yield* fakeEvaluator(evalDir);
+      yield* evaluator.reply(envelope({ result: { reports: [] } }));
+      const deps = judgementDeps(evalDir);
+      const out = yield* judge(deps, semanticIntent(), {
+        runDir: dir,
+        worktree: dir,
+        base: "HEAD",
+        at: "t0",
+        boundary: "build-1",
+      });
+      evaluator.restore();
+
+      expect(out).toEqual({ judged: { semantic: false, truncated: false }, reports: [] });
+      expect(yield* fs.exists(`${evalDir}/pack.txt`)).toBe(false);
+      expect(yield* readDrift(dir)).toEqual([]);
+    }),
+  ));
+
+test("untracked non-secret files are included in semantic evidence while untracked secrets are excluded", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* checkout("hw-judge-untracked-");
+      yield* fs.writeFileString(`${dir}/new-file.ts`, "export const created = 42;\n");
+      yield* fs.writeFileString(`${dir}/.env`, "API_SECRET=super-secret\n");
+
+      const evidence = yield* evidenceFor(dir, [], "HEAD");
+      expect(Arr.map(evidence.blocks, (block) => block.path)).toEqual(["new-file.ts"]);
+      expect(evidence.blocks[0]?.diff).toContain("+export const created = 42;");
+
+      const evaluator = yield* fakeEvaluator(dir);
+      yield* evaluator.reply(
+        envelope({
+          result: {
+            reports: [
+              {
+                id: "x",
+                at: "t",
+                run: "r1",
+                intent_version: 1,
+                constraint: "no-new-deps",
+                kind: "semantic",
+                severity: "warn",
+                evidence: [{ kind: "diff", path: "new-file.ts" }],
+                evidence_truncated: false,
+                resolution: "open",
+              },
+            ],
+          },
+        }),
+      );
+      const out = yield* judge(judgementDeps(dir), semanticIntent(), {
+        runDir: dir,
+        worktree: dir,
+        base: "HEAD",
+        at: "t1",
+        boundary: "build-1",
+      });
+      evaluator.restore();
+
+      const pack = yield* evaluator.pack;
+      expect(pack).toContain("--- new-file.ts");
+      expect(pack).toContain("+export const created = 42;");
+      expect(pack).not.toContain("super-secret");
+      expect(pack).not.toContain("--- .env");
+      expect(out.judged.semantic).toBe(true);
+      expect(out.reports).toHaveLength(1);
+      expect(out.reports[0]?.evidence).toEqual([{ kind: "diff", path: "new-file.ts" }]);
+    }),
+  ));
+
+test("a large diff at a work boundary judges a prioritized slice of constraint-scoped and newly changed files", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* checkout("hw-judge-prioritized-");
+      const files: Record<string, string> = {};
+      for (let i = 0; i < MAX_FILES + 5; i += 1) {
+        files[`f${String(i).padStart(2, "0")}.ts`] = `export const v = ${i};\n`;
+      }
+      files["z-scoped.ts"] = "export const scoped = 1;\n";
+      const base = yield* committed(dir, files);
+
+      const intent = semanticIntent({
+        constraints: [
+          {
+            id: "scoped-rule",
+            kind: "semantic",
+            text: "keep z-scoped clean",
+            severity: "warn",
+            source: "human",
+            since: 1,
+            paths: ["z-scoped.ts"],
+          },
+          {
+            id: "general-rule",
+            kind: "semantic",
+            text: "stay focused",
+            severity: "warn",
+            source: "human",
+            since: 1,
+          },
+        ],
+      });
+
+      const evaluator = yield* fakeEvaluator(dir);
+      yield* evaluator.reply(envelope({ result: { reports: [] } }));
+      const first = yield* judge(judgementDeps(dir), intent, {
+        runDir: dir,
+        worktree: dir,
+        base,
+        at: "t1",
+        boundary: "build-1",
+      });
+      const firstPack = yield* evaluator.pack;
+      expect(first.judged).toEqual({ semantic: true, truncated: true });
+      // z-scoped.ts is alphabetically last (past MAX_FILES), so it only appears if prioritized.
+      expect(firstPack).toContain("--- z-scoped.ts");
+
+      // Now touch a late-alphabetical file after boundary 1; boundary 2 must prioritize it.
+      yield* fs.writeFileString(`${dir}/z-recent.ts`, "export const recent = 99;\n");
+      const second = yield* judge(judgementDeps(dir), intent, {
+        runDir: dir,
+        worktree: dir,
+        base,
+        at: "t2",
+        boundary: "build-2",
+      });
+      const secondPack = yield* evaluator.pack;
+      evaluator.restore();
+
+      expect(second.judged).toEqual({ semantic: true, truncated: true });
+      expect(secondPack).toContain("--- z-scoped.ts");
+      expect(secondPack).toContain("--- z-recent.ts");
     }),
   ));
 

@@ -1239,7 +1239,13 @@ the piece of work, the revision it was written against, and how
 A card on the board says there is something here to see without your opening the record:
 drift is one amber `↯` line in the task's own words, and a held task carries its `⏸` line
 under the sentence. Nothing about any of this takes your focus — only a pending question
-does that.
+does that. When drift is detected at a work boundary on a Collie-managed `herdr-core`
+incarnation with no human input, the Host sends a boundary correction stamped
+`origin: "host"` (counted under `host` in `collie_report`; see
+[Correcting drift](steering.md#correcting-drift)). Once a subsequent passing semantic
+judgement over newer work clears open semantic warnings to `verified`, the card closes
+`aligned` rather than staying `unverified`, and empty pre-work boundaries leave no false
+`no change to judge` entry in **missing**.
 
 A report about a Run that had already finished when it was judged is shown as
 `pending report (undelivered)`. It was never written to that Run's inbox: the Run is over,

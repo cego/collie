@@ -1,10 +1,10 @@
 # Collie corrects drift by default
 
-**Status: accepted, not yet in effect.** Built: `auto_correct` is on in `DEFAULT_AUTHORITY`.
-It reaches no shipped harness yet: attribution is `unproven` on Claude and `none` on codex,
-opencode and pi, so a Run nobody granted anything is still not corrected. On Claude it
-takes effect once attribution is proven; until then, a Run is corrected only where
-`exclusive_steering` was granted too.
+**Status: accepted, amended 2026-12-18.** In effect for Collie-owned `herdr-core` loop
+incarnations (with no external human input or interactive attachment) and harnesses with
+filtered external-submission hooks (`claude`, `antigravity`). Non-core incarnations on
+harnesses without filtered hooks (`codex`, `opencode`, `pi`) still require
+`exclusive_steering`.
 
 The `auto_correct` grant is on for every Run, so that the only thing between a Run and a
 boundary correction is a gate that defers to somebody. Every other grant stays off.
@@ -35,24 +35,34 @@ content or worker output.
 **D3. Every gate stays.** `decideCorrections` is unchanged: a hold, a manual override, a
 correction in flight, the bound and the attribution gate each still refuse on their own.
 
-**D4. Attribution is not claimed.** Claude's `attribution` row moves to `proven` only from
-a recorded live result of `tools/steering-live.ts`. Until then a correction on Claude, as on any harness
-without attribution, needs `exclusive_steering`.
+**D4 (amended 2026-12-18). Boundary correction eligibility and `Manual override`.**
+Collie-owned `herdr-core` loop incarnations (`backend: "core"`) with no detected external
+human input or interactive attachment — and harnesses whose external-submission hook
+reliably filters Collie-injected and harness-injected turns (`claude` via
+`UserPromptSubmit`, `antigravity` via `PreInvocation`) — are eligible for automatic
+**boundary** Drift Corrections by default without requiring `exclusive_steering`.
+`CAPABILITIES.*.attribution` in `src/steering-caps.ts` remains strictly a record of live
+`tools/steering-live.ts` probe results and is not claimed without a recorded probe.
+Whenever external human input or interactive attachment is detected on an incarnation,
+Collie records `manual_override` on that incarnation's steering ledger and immediately
+halts automatic boundary Corrections on it until `collie run clear-override`. Non-core
+incarnations on harnesses without filtered external-submission hooks still require
+`exclusive_steering`.
+
+**D5 (added 2026-12-18). Host attribution.** Every Drift Correction delivered by the Host
+through `Agents.correct` is stamped with `actor: { origin: "host" }` on its delivery ledger
+line so `collie_report` steering telemetry accounts for host-initiated Corrections under
+`host`.
 
 ## Consequences
 
-- Today nothing changes on a Run nobody granted anything: no shipped harness has proven
-  attribution. A Run granted `exclusive_steering` is now corrected without also needing
-  `auto_correct`.
-- Claude's attribution cannot be proven yet. Its `UserPromptSubmit` hook also fires on
-  turns Claude injects itself, such as a task notification, and records them as external,
-  so every Claude agent shows external submissions nobody typed, and oversight's
-  `noticeOverride` may read them as a manual override. The probe cannot pass either: it
-  looks for a `manual_override` that only a live Run's oversight writes. Both are fixed
-  separately.
-- Once Claude's attribution is proven, Collie types into Claude panes unasked, but only
-  at a work boundary and with the fixed template.
-- A human who types into a pane stops it for that agent until `run clear-override`.
+- Boundary Drift Corrections fire by default on Collie-owned `herdr-core` loop incarnations
+  and filtered-hook harnesses, using the fixed template and only at work boundaries (`now`,
+  `interrupt`, and `stop` remain off by default).
+- A human who types into a pane or attaches interactively triggers `Manual override` and
+  stops automatic Corrections for that incarnation until `collie run clear-override`.
+- Host-initiated Corrections appear under `origin: "host"` in `collie_report` steering
+  telemetry.
 - After `max_corrections_per_constraint` (2) corrections, a report is escalated to the
   human.
 - Opting out is `run intent authority <run> auto_correct=false`, or a workspace default.

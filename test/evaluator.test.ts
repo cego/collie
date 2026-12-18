@@ -9,6 +9,8 @@ import {
   REQUIRED_FLAGS,
   RouteSchema,
   argvFor,
+  call,
+  evaluate,
   flagsPresent,
   helpOf,
   jsonSchemaFor,
@@ -79,12 +81,90 @@ test("a CLI missing any of those flags is not one Collie will call", () =>
       const older = { ...deps, help: Effect.succeed("--print --output-format --json-schema") };
       expect(yield* flagsPresent(older)).toEqual([
         "--tools",
-        "--restricted",
         "--strict-mcp-config",
         "--setting-sources",
         "--no-session-persistence",
         "--append-system-prompt-file",
       ]);
+    }),
+  ));
+
+test("an evaluator binary without optional --restricted is not skipped and is invoked without that flag", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "hw-eval-opt-" });
+      const bin = `${dir}/bin`;
+      yield* fs.makeDirectory(bin, { recursive: true });
+      const seenArgs = `${dir}/args.txt`;
+      yield* fs.writeFileString(
+        `${bin}/claude`,
+        [
+          "#!/bin/sh",
+          `printf '%s\\n' "$@" > ${seenArgs}`,
+          'for arg in "$@"; do',
+          '  if [ "$arg" = "--restricted" ]; then',
+          '    echo "error: unknown option --restricted" >&2',
+          "    exit 1",
+          "  fi",
+          "done",
+          "cat > /dev/null",
+          `echo '{"result":{"reports":[]}}'`,
+        ].join("\n"),
+      );
+      yield* fs.chmod(`${bin}/claude`, 0o755);
+      const withoutRestricted = Arr.join(
+        [
+          "--print",
+          "--output-format",
+          "--json-schema",
+          "--tools",
+          "--strict-mcp-config",
+          "--setting-sources",
+          "--no-session-persistence",
+          "--append-system-prompt-file",
+        ],
+        " ",
+      );
+      const deps = {
+        help: Effect.succeed(withoutRestricted),
+        systemPromptFile: `${dir}/steward.md`,
+        limits,
+      };
+
+      expect(yield* flagsPresent(deps)).toEqual([]);
+
+      const before = Bun.env.PATH ?? "";
+      Bun.env.PATH = `${bin}:${before}`;
+      const result = yield* evaluate(deps, "judgement", "pack").pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            Bun.env.PATH = before;
+          }),
+        ),
+      );
+      expect(result.error).toBeNull();
+      expect(result.value).toEqual({ reports: [] });
+      const invoked = yield* fs.readFileString(seenArgs);
+      expect(invoked).not.toContain("--restricted");
+      expect(invoked).toContain("--tools");
+      expect(invoked).toContain("--strict-mcp-config");
+
+      // When --restricted is advertised in --help, call includes it.
+      const withRestricted = {
+        ...deps,
+        help: Effect.succeed(`${withoutRestricted} --restricted`),
+      };
+      Bun.env.PATH = `${bin}:${before}`;
+      const rejected = yield* call(withRestricted, "judgement", "pack").pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            Bun.env.PATH = before;
+          }),
+        ),
+      );
+      expect(rejected.outcome).toBe("failed");
+      expect(yield* fs.readFileString(seenArgs)).toContain("--restricted");
     }),
   ));
 

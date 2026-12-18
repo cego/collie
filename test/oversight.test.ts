@@ -14,8 +14,7 @@ import { Rig } from "./support/recorder";
 import { exec } from "./support/command";
 import { runEffect as runShared } from "./support/effect";
 import { issued, overHost } from "./support/records";
-import type { Agents } from "../src/agents";
-import { agentsLayer } from "../src/agents";
+import { Agents, agentsLayer } from "../src/agents";
 import type { Host } from "../src/sdk";
 import { Children } from "../src/sdk";
 import { foundationLayer, loadEntry, runDir } from "../src/engine";
@@ -45,7 +44,12 @@ import {
 import type { JudgementDeps } from "../src/drift";
 import { read as readProposals } from "../src/proposals";
 import { recordsAt } from "../src/records";
-import { herdOf } from "../src/steering";
+import type { Records } from "../src/records";
+import { deliveriesOf, herdOf, overrideActive, readLedger } from "../src/steering";
+import { outcomeRecordsOf, measuresOf } from "../src/outcomes";
+import { recordLaunch } from "../src/launches";
+import { registerAgent, scopeFor } from "../src/registry";
+import { controlDir } from "../src/compaction";
 import { Herdr } from "../src/herdr";
 import { readVerifications } from "../src/verify";
 import { updateApproved } from "../src/verify-spec";
@@ -90,7 +94,7 @@ const session = <A, E>(
     | Host
     | Oversight
     | Store
-    | RunRecords
+    | Records
     | FileSystem.FileSystem
     | Path.Path
     | ChildProcessSpawner.ChildProcessSpawner
@@ -555,7 +559,7 @@ test("a judgement that fails after one that answered leaves only its own failure
     }),
   ));
 
-test("a boundary with no change is skipped, and one after an edit leaves the Run aligned", () =>
+test("an empty pre-work boundary writes no skip record, and one after an edit leaves the Run aligned", () =>
   runEffect(
     Effect.gen(function* () {
       yield* repository();
@@ -565,7 +569,8 @@ test("a boundary with no change is skipped, and one after an edit leaves the Run
       yield* session(boundaryThenCard, herd);
       const before = (yield* cardsOf("r1")).at(-1)!;
       expect(before.aligned).toBe("unverified");
-      expect(before.missing).toEqual(["a judgement was skipped: no change to judge"]);
+      expect(before.missing).toEqual([]);
+      expect(yield* readDrift(runDir(dir, "r1"))).toEqual([]);
 
       yield* edited();
       yield* session(boundaryThenCard, herd);
@@ -662,7 +667,7 @@ test("a Run that finishes with a semantic constraint asks for its one judgement"
     }),
   ));
 
-test("a branch past the cap is judged once, at the finish, and each boundary says so", () =>
+test("a branch past the cap judges a prioritized slice at boundaries instead of deferring solely to finish", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -682,17 +687,60 @@ test("a branch past the cap is judged once, at the finish, and each boundary say
       yield* session(
         Effect.gen(function* () {
           const oversight = yield* Oversight;
-          for (const where of ["build-1", "build-2", "build-3"]) {
-            yield* oversight.drift("r1", where, "boundary");
-          }
+          yield* oversight.drift("r1", "build-1", "boundary");
           yield* oversight.drift("r1", "finish", "finish");
         }),
         { socketPath: `${rig.root}/herd.sock`, pluginRoot: rig.root },
       );
       const asked = yield* fs.readFileString(calls).pipe(Effect.orElseSucceed(() => ""));
-      expect(Arr.filter(Str.split(asked, "\n"), (line) => line === "asked")).toHaveLength(1);
-      const log = yield* fs.readFileString(`${runDir(dir, "r1")}/log.txt`);
-      expect(log).toContain("not judged at build-2: evidence past the cap; judged at the finish");
+      expect(Arr.filter(Str.split(asked, "\n"), (line) => line === "asked")).toHaveLength(2);
+    }),
+  ));
+
+test("a passing semantic judgement over newer work auto-resolves prior open semantic warnings so the card closes aligned", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* repository();
+      yield* edited();
+      yield* intended("r1", [SMALL]);
+      const herd = { socketPath: `${rig.root}/herd.sock`, pluginRoot: rig.root };
+      const warning = JSON.stringify({
+        result: {
+          reports: [
+            {
+              id: "w1",
+              at: "t1",
+              run: "r1",
+              intent_version: 1,
+              constraint: SMALL.id,
+              kind: "semantic",
+              severity: "warn",
+              evidence: [{ kind: "diff", path: "src/work.ts" }],
+              evidence_truncated: false,
+              resolution: "open",
+            },
+          ],
+        },
+      });
+      yield* evaluatorAnswering(`cat > /dev/null\nprintf '%s\\n' '${warning}'`);
+      yield* session(boundaryThenCard, herd);
+      const firstCard = (yield* cardsOf("r1")).at(-1)!;
+      expect(firstCard.aligned).toBe("unverified");
+      expect(
+        Arr.map(currentReports(yield* readDrift(runDir(dir, "r1"))), (r) => r.resolution),
+      ).toEqual(["open"]);
+
+      // Agent fixes the work; subsequent passing semantic judgement resolves the warning.
+      yield* fs.writeFileString(`${dir}/src/work.ts`, "export const work = 2;\n");
+      yield* evaluatorAnswering(`cat > /dev/null\necho '{"result":{"reports":[]}}'`);
+      yield* session(boundaryThenCard, herd);
+
+      const reports = currentReports(yield* readDrift(runDir(dir, "r1")));
+      expect(Arr.map(reports, (r) => r.resolution)).toEqual(["verified"]);
+      const finalCard = (yield* cardsOf("r1")).at(-1)!;
+      expect(finalCard.aligned).toBe("true");
+      expect(finalCard.missing).toEqual([]);
     }),
   ));
 
@@ -825,8 +873,12 @@ test("a held Run is not corrected, and one whose bound is spent is given up on a
       expect(held).toEqual({ sent: [], escalated: [] });
 
       yield* intended("r2", [SRC_ONLY], { auto_correct: true });
+      const unattributable: Correcting = {
+        agent: { agent: "r2-build", harness: "codex", terminalId: "term-2" },
+        send: (correction) => Effect.sync(() => sent.push(correction.text)).pipe(Effect.as(true)),
+      };
       expect(
-        yield* checkDrift(watchedAt("r2"), "build collected", "none", null, recipient(sent)),
+        yield* checkDrift(watchedAt("r2"), "build collected", "none", null, unattributable),
       ).toEqual({ sent: [], escalated: [] });
 
       yield* intended("r3", [SRC_ONLY], {
@@ -844,6 +896,135 @@ test("a held Run is not corrected, and one whose bound is spent is given up on a
       expect(spent).toEqual({ sent: [], escalated: ["src-only"] });
       expect(currentReports(yield* readDrift(runDir(dir, "r3")))[0]!.resolution).toBe("escalated");
       expect(sent).toEqual([]);
+    }),
+  ));
+
+test("a Collie-owned herdr-core incarnation with default authority receives a host-attributed boundary correction while now/interrupt/stop stay off", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* repository();
+      // Default authority: auto_correct=true, exclusive_steering=false, now/interrupt/stop=false.
+      yield* intended("r1", [SRC_ONLY]);
+      yield* fs.writeFileString(`${dir}/notes.txt`, "outside src\n");
+
+      const terminalId = yield* rig.addAgent("r1-build", dir, { run: "r1" });
+      const { deliveries, records } = yield* session(
+        Effect.gen(function* () {
+          yield* registerAgent(scopeFor(dir), {
+            role: "implementer",
+            agent: "r1-build",
+            paneId: terminalId,
+            workspaceId: null,
+            runId: "r1",
+            workflow: "implement",
+            at: "2026-12-18T10:00:00Z",
+            incarnation: { terminalId, agentSession: null, backend: "core" },
+          });
+          yield* recordLaunch({
+            agent: "r1-build",
+            output: `${dir}/agents/r1/build.json`,
+            reused: false,
+            runId: "r1",
+            operation: "build",
+            role: "implementer",
+            workflow: "implement",
+            harness: "codex",
+            terminalId,
+          });
+          const active = yield* (yield* Agents).atWork("r1");
+          expect(active?.backend).toBe("core");
+          yield* (yield* Oversight).drift("r1", "build-1", "boundary");
+          return {
+            deliveries: yield* deliveriesOf("r1"),
+            records: yield* outcomeRecordsOf(dir, "r1"),
+          };
+        }),
+      );
+
+      expect(deliveries.length).toBeGreaterThan(0);
+      const correction = deliveries.find((d) => d.cause.kind === "correction");
+      expect(correction).toBeDefined();
+      expect(correction!.mode).toBe("boundary");
+      expect(correction!.actor).toEqual({ origin: "host" });
+
+      expect(records.steering).toContainEqual({ kind: "correction", origin: "host" });
+      const measures = measuresOf([{ runId: "r1", records, metrics: [] }]);
+      expect(measures.steering.byOrigin.host.count).toBe(1);
+
+      const intent = (yield* readIntent(runDir(dir, "r1")))!;
+      expect(intent.authority.now_allowed).toBe(false);
+      expect(intent.authority.interrupt_allowed).toBe(false);
+      expect(intent.authority.stop_allowed).toBe(false);
+    }),
+  ));
+
+test("human input or interactive attachment triggers Manual override and suppresses automatic boundary corrections", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* repository();
+      yield* intended("r1", [SRC_ONLY]);
+      yield* intended("r2", [SRC_ONLY]);
+      yield* fs.writeFileString(`${dir}/notes.txt`, "outside src\n");
+
+      // Case 1: external human input via telemetry hook on a hosted core incarnation.
+      const terminalId = yield* rig.addAgent("r1-build", dir, { run: "r1" });
+      const ctrl = yield* controlDir(dir, "r1-build");
+      yield* fs.makeDirectory(ctrl, { recursive: true });
+      yield* fs.writeFileString(
+        `${ctrl}/events.jsonl`,
+        `${JSON.stringify({ at: Date.now(), session: "s1", kind: "session" })}\n${JSON.stringify({ at: Date.now(), session: "s1", kind: "submit", reason: "external" })}\n`,
+      );
+      const { ledger, deliveries } = yield* session(
+        Effect.gen(function* () {
+          yield* registerAgent(scopeFor(dir), {
+            role: "implementer",
+            agent: "r1-build",
+            paneId: terminalId,
+            workspaceId: null,
+            runId: "r1",
+            workflow: "implement",
+            at: "2026-12-18T10:00:00Z",
+            incarnation: { terminalId, agentSession: null, backend: "core" },
+          });
+          yield* recordLaunch({
+            agent: "r1-build",
+            output: `${dir}/agents/r1/build.json`,
+            reused: false,
+            runId: "r1",
+            operation: "build",
+            role: "implementer",
+            workflow: "implement",
+            harness: "claude",
+            terminalId,
+          });
+          yield* (yield* Oversight).drift("r1", "build-1", "boundary");
+          return {
+            ledger: yield* readLedger(terminalId),
+            deliveries: yield* deliveriesOf("r1"),
+          };
+        }),
+      );
+      expect(overrideActive(ledger)).toBe(true);
+      expect(deliveries).toEqual([]);
+
+      // Case 2: interactive attachment on a core incarnation triggers Manual override immediately.
+      const sent: Array<string> = [];
+      const attached: Correcting = {
+        agent: {
+          agent: "r2-build",
+          harness: "claude",
+          terminalId: "term-attached",
+          backend: "core",
+          interactive: true,
+        },
+        send: (correction) => Effect.sync(() => sent.push(correction.text)).pipe(Effect.as(true)),
+      };
+      const done = yield* checkDrift(watchedAt("r2"), "build-1", "none", null, attached);
+      expect(done).toEqual({ sent: [], escalated: [] });
+      expect(sent).toEqual([]);
+      expect(overrideActive(yield* readLedger("term-attached"))).toBe(true);
     }),
   ));
 
@@ -1692,9 +1873,11 @@ test("with no merge under way, drift's evidence is what was committed and what i
       expect(Arr.map(evidence.blocks, (block) => block.path)).toEqual([
         "src/kept.ts",
         "src/kept.ts",
+        "notes.txt",
       ]);
       expect(evidence.blocks[0]?.diff).toContain("+one");
       expect(evidence.blocks[1]?.diff).toContain("+two");
+      expect(evidence.blocks[2]?.diff).toContain("+new");
       expect((yield* ruleFacts(watchedAt("r1"))).changedFiles).toEqual([
         "src/kept.ts",
         "notes.txt",
