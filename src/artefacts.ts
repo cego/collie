@@ -120,6 +120,10 @@ export const ArtefactCopyDeadline = Context.Reference<Duration.Duration>(
   "collie/ArtefactCopyDeadline",
   { defaultValue: () => Duration.seconds(4) },
 );
+export const ArtefactHasher = Context.Reference<(data: Uint8Array) => string>(
+  "collie/ArtefactHasher",
+  { defaultValue: () => sha256Hex },
+);
 
 const KIND = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -201,10 +205,26 @@ const located = (url: string | undefined) => {
 const jsonText = (value: Schema.Json | undefined) =>
   value === undefined ? "" : Option.getOrElse(Schema.encodeOption(JSON_TEXT)(value), () => "");
 
+const statTime = (value: FileSystem.File.Info["mtime"]) => Option.getOrUndefined(value)?.getTime();
+const sourceChanged = (before: FileSystem.File.Info, after: FileSystem.File.Info, length: number) =>
+  length > ATTACHMENT_BYTES ||
+  length !== Number(before.size) ||
+  before.size !== after.size ||
+  statTime(before.mtime) !== statTime(after.mtime) ||
+  statTime(before.birthtime) !== statTime(after.birthtime) ||
+  before.dev !== after.dev ||
+  Option.getOrUndefined(before.ino) !== Option.getOrUndefined(after.ino);
+const retrySourceChanged = {
+  schedule: Schedule.recurs(2),
+  while: (error: CopyFailure) =>
+    error._tag === "HostRefused" && Str.startsWith("The source changed")(error.reason),
+};
+
 const retain = Effect.fn("Artefacts.retain")(function* (run: Owner, source: string, root: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
+  const hash = yield* ArtefactHasher;
   const [base, real] = yield* Effect.all([fs.realPath(root), fs.realPath(source)]);
   const state = yield* fs.realPath(path.resolve(run.dir, "../.."));
   const uploaded = Str.startsWith(`${path.join(state, "uploads")}${path.sep}`)(real);
@@ -220,22 +240,11 @@ const retain = Effect.fn("Artefacts.retain")(function* (run: Owner, source: stri
     return yield* refused("The source exceeds the 100 MiB file limit");
   }
   const bytes = yield* fs.readFile(real);
-  const other = yield* fs.readFile(real);
   const after = yield* fs.stat(real);
-  const date = (value: typeof before.mtime) => Option.getOrUndefined(value)?.getTime();
-  if (
-    bytes.length > ATTACHMENT_BYTES ||
-    bytes.length !== Number(before.size) ||
-    before.size !== after.size ||
-    date(before.mtime) !== date(after.mtime) ||
-    date(before.birthtime) !== date(after.birthtime) ||
-    before.dev !== after.dev ||
-    Option.getOrUndefined(before.ino) !== Option.getOrUndefined(after.ino) ||
-    sha256Hex(bytes) !== sha256Hex(other)
-  ) {
+  if (sourceChanged(before, after, bytes.length)) {
     return yield* refused("The source changed while copying; refresh to retry");
   }
-  const digest = sha256Hex(bytes);
+  const digest = hash(bytes);
   const target = blob(run, digest);
   if (!(yield* fs.exists(target))) {
     yield* fs.makeDirectory(`${run.dir}/.artefacts`, { recursive: true });
@@ -261,11 +270,7 @@ const copied = Effect.fn("Artefacts.copied")(function* (run: Owner, source: stri
   const path = yield* Path.Path;
   const deadline = yield* ArtefactCopyDeadline;
   return yield* retain(run, source, path.dirname(source)).pipe(
-    Effect.retry({
-      schedule: Schedule.recurs(2),
-      while: (error) =>
-        error._tag === "HostRefused" && Str.startsWith("The source changed")(error.reason),
-    }),
+    Effect.retry(retrySourceChanged),
     Effect.timeout(deadline),
   );
 });
@@ -791,6 +796,7 @@ const make = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const random = yield* SecureRandom.SecureRandom;
+    const hash = yield* ArtefactHasher;
     const ref = `${prefix}:${name}`;
     let read = false;
     if (prior?.tracking === "snapshot") {
@@ -831,18 +837,10 @@ const make = Effect.gen(function* () {
       }
       const bytes = yield* fs.readFile(real);
       const after = yield* fs.stat(real);
-      if (
-        bytes.length > ATTACHMENT_BYTES ||
-        before.size !== after.size ||
-        Option.getOrUndefined(before.mtime)?.getTime() !==
-          Option.getOrUndefined(after.mtime)?.getTime()
-      ) {
+      if (sourceChanged(before, after, bytes.length)) {
         return yield* refused("The source changed while reading; refresh to retry");
       }
-      const digest = sha256Hex(bytes);
-      if (digest !== sha256Hex(yield* fs.readFile(real))) {
-        return yield* refused("The source changed while copying; refresh to retry");
-      }
+      const digest = hash(bytes);
       const target = blob(run, digest);
       if (!(yield* fs.exists(target))) {
         yield* fs.makeDirectory(`${run.dir}/.artefacts`, { recursive: true });
@@ -857,7 +855,7 @@ const make = Effect.gen(function* () {
           ? { at: before.mtime.value.toISOString(), provenance: "filesystem-mtime" }
           : null,
       };
-    }).pipe(Effect.result);
+    }).pipe(Effect.retry(retrySourceChanged), Effect.result);
     if (observed._tag === "Failure") {
       const failure = observed.failure;
       const availability =
@@ -866,7 +864,7 @@ const make = Effect.gen(function* () {
           : failure._tag === "PlatformError" && failure.reason._tag === "PermissionDenied"
             ? "denied"
             : "refresh-failed";
-      const reason = String(failure);
+      const reason = reasonOf(failure);
       if (
         prior === undefined ||
         (prior.sourceAvailability === availability && prior.reason === reason)
