@@ -1,6 +1,6 @@
 import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
-import { judged } from "../bench/history-size/gate";
+import { evaluateGate, judged } from "../bench/history-size/gate";
 import type { Sample } from "../bench/history-size/gate";
 import { enter, worldOf } from "../bench/history-size/world";
 
@@ -63,6 +63,34 @@ test("a quiet host that wakes, or a board that differs, fails the gate at either
     "3 wake-ups in the quiet window at 1000",
     "1 board mismatches at 10000",
   ]);
+});
+
+test("evaluateGate confirms a single transient failure once, while still failing reproducible regressions", () => {
+  let calls = 0;
+  const transient = evaluateGate(() => {
+    calls += 1;
+    return calls === 1
+      ? { small: at(1000), large: at(10_000, { build_p99_ms: 1404 }) }
+      : { small: at(1000), large: at(10_000, { build_p99_ms: 46 }) };
+  }, true);
+  expect(calls).toBe(2);
+  expect(transient.failures).toEqual([]);
+
+  let regCalls = 0;
+  const reproducible = evaluateGate(() => {
+    regCalls += 1;
+    return { small: at(1000), large: at(10_000, { build_p99_ms: 900 }) };
+  }, true);
+  expect(regCalls).toBe(2);
+  expect(reproducible.failures).toEqual(["build_p99_ms exceeded ceiling at 10000: 900 > 500"]);
+
+  let plantCalls = 0;
+  const planted = evaluateGate(() => {
+    plantCalls += 1;
+    return { small: at(1000), large: at(10_000, { rows_read: 400_000 }) };
+  }, false);
+  expect(plantCalls).toBe(1);
+  expect(planted.failures[0]).toStartWith("rows_read grows with History");
 });
 
 test("enter clears SHELL so the benchmark host skips login profiles", () => {

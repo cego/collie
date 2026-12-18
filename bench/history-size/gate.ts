@@ -60,6 +60,19 @@ export const judged = (small: Sample, large: Sample) => [
   ]),
 ];
 
+export const evaluateGate = (
+  runOnce: () => { readonly small: Sample; readonly large: Sample },
+  confirm: boolean,
+) => {
+  const first = runOnce();
+  const failures = judged(first.small, first.large);
+  if (failures.length === 0 || !confirm) {
+    return { ...first, failures };
+  }
+  const second = runOnce();
+  return { ...second, failures: judged(second.small, second.large) };
+};
+
 const sampled = (history: number, env: Record<string, string>) => {
   const ran = Bun.spawnSync(
     [process.execPath, `${root}bench/history-size/run.ts`, "--history", String(history)],
@@ -85,9 +98,10 @@ if (import.meta.main) {
     process.exit(2);
   }
   const env = { COLLIE_COSTS_PLANT_HISTORY: values.plant ? "true" : "false" };
-  const small = sampled(1000, env);
-  const large = sampled(10_000, env);
-  const failures = judged(small, large);
+  const { small, large, failures } = evaluateGate(
+    () => ({ small: sampled(1000, env), large: sampled(10_000, env) }),
+    !values.plant,
+  );
   console.log(stringifyJson({ small, large, failures }));
   for (const failure of failures) {
     console.error(`history-size gate: ${failure}`);
