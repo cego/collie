@@ -24682,20 +24682,16 @@ export const register = (pass: "shipped" | "unrelated", share: number) => {
 
   afterEach(() => runEffect(rig.close()));
   for (const one of Arr.filter(scenarios, (one) => mine.has(one.name))) {
-    test(
-      pass === "unrelated" ? `${one.name} (under an unrelated id)` : one.name,
-      () => {
-        renamed = pass === "unrelated";
-        return withForges(() =>
-          one
-            .body()
-            .then(() => runEffect(noCommandSubstitution()))
-            .then(() => runEffect(undeclaredWork()))
-            .then((loose) => expect(loose).toEqual([])),
-        );
-      },
-      60_000,
-    );
+    test(pass === "unrelated" ? `${one.name} (under an unrelated id)` : one.name, () => {
+      renamed = pass === "unrelated";
+      return withForges(() =>
+        one
+          .body()
+          .then(() => runEffect(noCommandSubstitution()))
+          .then(() => runEffect(undeclaredWork()))
+          .then((loose) => expect(loose).toEqual([])),
+      );
+    });
   }
   if (pass === "shipped" && share === 0) {
     for (const one of shippedOnly) {

@@ -45,6 +45,7 @@ import {
   stepFailed,
 } from "collie";
 import type {
+  Failure,
   Finding,
   HandOverGiven,
   Integration,
@@ -353,7 +354,7 @@ const Checked = Schema.Struct({
       said: text,
       forge: Schema.optionalKey(Schema.Boolean),
       tests: Schema.optionalKey(Schema.Array(text)),
-      count: Schema.optionalKey(Schema.Number),
+      count: Schema.optionalKey(Schema.Finite),
       digest: Schema.optionalKey(text),
     }),
   ),
@@ -441,13 +442,19 @@ const noteOf = (built: Built) =>
     "\n",
   );
 
-const failureOf = ({ key, files, tests, count, digest }: Failed) => ({
-  key,
-  files,
-  ...(tests === undefined ? {} : { tests }),
-  ...(count === undefined ? {} : { count }),
-  ...(digest === undefined ? {} : { digest }),
-});
+const failureOf = ({ key, files, tests, count, digest }: Failed) => {
+  let out: Failure = { key, files };
+  if (tests !== undefined) {
+    out = { ...out, tests };
+  }
+  if (count !== undefined) {
+    out = { ...out, count };
+  }
+  if (digest !== undefined) {
+    out = { ...out, digest };
+  }
+  return out;
+};
 
 const diagnosticHandOver = (about: {
   readonly reason: string;
@@ -1525,10 +1532,9 @@ export const slicePath = (ask: {
             }
             const tests = ran.failed ?? [];
             const testIds = Arr.dedupe(Arr.map(tests, (one) => `${one.file}: ${one.name}`));
-            failures.push({
+            const entry: Failed = {
               key: `check:${spec.name}`,
               files: tests.length === 0 ? null : Arr.dedupe(Arr.map(tests, (one) => one.file)),
-              ...(testIds.length > 0 ? { tests: testIds, count: testIds.length } : {}),
               digest: `${ran.result}:${ran.exit}`,
               said: `Check ${spec.name} was ${ran.result} (exit ${ran.exit}) at ${short(head)}${
                 tests.length === 0
@@ -1538,7 +1544,12 @@ export const slicePath = (ask: {
                       "; ",
                     )}`
               }. Read its output with \`collie run read ${runId} verification:${ran.id}\`.`,
-            });
+            };
+            if (testIds.length > 0) {
+              failures.push({ ...entry, tests: testIds, count: testIds.length });
+            } else {
+              failures.push(entry);
+            }
           }
           // WARNING: a diff that cannot be read counts as no change; the park it may cause is resumed with a fresh budget.
           const changed =

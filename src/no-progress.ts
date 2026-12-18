@@ -23,7 +23,7 @@ const isTestFile = (path: string) => TEST_FILE.test(path);
 const isReviewKey = (key: string) =>
   Str.startsWith("review:")(key) || Str.startsWith("ruled:")(key);
 
-const failureProgressed = (earlier: Failure, current: Failure): boolean => {
+const failureProgressed = (earlier: Failure, current: Failure) => {
   const prevTests =
     earlier.tests !== undefined && earlier.tests.length > 0 ? new Set(earlier.tests) : null;
   const currTests =
@@ -54,10 +54,7 @@ const failureProgressed = (earlier: Failure, current: Failure): boolean => {
   return false;
 };
 
-const reviewSetStagnated = (
-  before: ReadonlyArray<Failure>,
-  last: ReadonlyArray<Failure>,
-): boolean => {
+const reviewSetStagnated = (before: ReadonlyArray<Failure>, last: ReadonlyArray<Failure>) => {
   if (before.length === 0 || last.length === 0) {
     return false;
   }
