@@ -229,11 +229,22 @@ fn csp_does_not_treat_stray_quotes_as_quoted_attribute_values() {
         r#"<html "a"><script>evil()</script><x "a"><head></head>"#,
         r#"<!x "><script>evil()</script><!x "><head></head>"#,
         r#"<div="><script>evil()</script><div="><head></head>"#,
+        r#"<html ='><script>evil()</script><x '><head></head>"#,
+        r#"<html a="1"='><script>evil()</script><x '><head></head>"#,
+        r#"<html /='><script>evil()</script><x '><head></head>"#,
     ];
     for source in payloads {
         let html = confined(source);
         assert_csp_before(&html, source, "<script>");
     }
+    let source = r#"<head =">"><script>evil()</script></head>"#;
+    let html = confined(source);
+    assert_csp_before(&html, source, "<script>");
+    let first_gt = source.find('>').unwrap();
+    assert!(
+        html.starts_with(&format!("{}<meta ", &source[..=first_gt])),
+        "{html}"
+    );
 }
 
 #[test]

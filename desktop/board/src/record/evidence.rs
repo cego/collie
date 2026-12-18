@@ -251,6 +251,9 @@ fn scan_tag(bytes: &[u8], start: usize) -> Option<usize> {
                 } else if byte == b'>' {
                     return Some(at + 1);
                 } else {
+                    if byte == b'=' {
+                        at += 1;
+                    }
                     state = State::AttrName;
                 }
             }
