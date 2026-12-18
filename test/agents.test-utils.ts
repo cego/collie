@@ -2852,6 +2852,89 @@ export const register = (share: number) => {
       }),
     ));
 
+  class CountingHerdr extends Herdr {
+    asked = 0;
+    constructor() {
+      super(rig.pluginEnv());
+    }
+    override agentTurn(target: string) {
+      return super.agentTurn(target).pipe(Effect.tap(() => Effect.sync(() => this.asked++)));
+    }
+  }
+
+  test("a Step whose terminal.send starts while core stays idle at the delivery turn is not reminded until a post-delivery turn completes", () =>
+    runEffect(
+      Effect.gen(function* () {
+        core.reportedOnly([agentFor("r1")]);
+        const herdr = new CountingHerdr();
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* until(Effect.map(rig.calls(), (calls) => prompts(calls).length === 1));
+            yield* until(Effect.map(reminders, (sent) => sent.length > 0 || herdr.asked >= 2));
+            expect(yield* reminders).toEqual([]);
+            yield* core.turnEnds(agentFor("r1"));
+            yield* until(Effect.map(reminders, (sent) => sent.length === 1));
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.writeFileString(
+              outputPath("r1"),
+              '{"verdict":"clean","note":"after turn advanced"}',
+            );
+            return yield* Fiber.join(fiber);
+          }),
+          { herdr, collectMs: 60_000 },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("after turn advanced");
+        expect(yield* reminders).toHaveLength(1);
+      }),
+    ));
+
+  test("a Step delivered while core reports working at turn N is not reminded when turn N+1 settles, only after a subsequent turn advances past N+1", () =>
+    runEffect(
+      Effect.gen(function* () {
+        core.reportedOnly([agentFor("r1")]);
+        const herdr = new CountingHerdr();
+        const release = core.hold("terminal.send");
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* until(
+              Effect.map(rig.calls(), (calls) =>
+                Arr.some(calls, (call) => call.cmd === "terminal.send"),
+              ),
+            );
+            yield* core.report(agentFor("r1"), "working");
+            release();
+            yield* until(
+              Effect.map(deliveredTo(dir, "r1"), (lines) =>
+                Arr.some(
+                  lines,
+                  (line) => line.cause.kind === "step" && line.state === "acknowledged",
+                ),
+              ),
+            );
+            yield* core.report(agentFor("r1"), "idle");
+            const before = herdr.asked;
+            yield* until(
+              Effect.map(reminders, (sent) => sent.length > 0 || herdr.asked >= before + 2),
+            );
+            expect(yield* reminders).toEqual([]);
+            yield* core.turnEnds(agentFor("r1"));
+            yield* until(Effect.map(reminders, (sent) => sent.length === 1));
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.writeFileString(
+              outputPath("r1"),
+              '{"verdict":"clean","note":"after subsequent turn"}',
+            );
+            return yield* Fiber.join(fiber);
+          }),
+          { herdr, collectMs: 60_000 },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("after subsequent turn");
+        expect(yield* reminders).toHaveLength(1);
+      }),
+    ));
+
   test("an agent that writes no Output after two reminders parks its step as output-absent, and is not reminded again", () =>
     runEffect(
       Effect.gen(function* () {
@@ -4564,6 +4647,41 @@ export const register = (share: number) => {
           }),
           piOver,
         );
+      }),
+    ));
+
+  test("a mid-collection carry on delivered while core stays idle at the stopped turn refreshes the Output reminder baseline", () =>
+    runEffect(
+      Effect.gen(function* () {
+        core.reportedOnly([agentFor("r1")]);
+        const herdr = new CountingHerdr();
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* until(Effect.map(rig.calls(), (calls) => prompts(calls).length === 1));
+            yield* core.report(agentFor("r1"), "working");
+            yield* stopsOnError(agentFor("r1"), FILTERED);
+            yield* until(prompted(CARRY_ON));
+            const before = herdr.asked;
+            yield* spend(3000);
+            yield* until(
+              Effect.map(reminders, (sent) => sent.length > 0 || herdr.asked >= before + 2),
+            );
+            expect(yield* carryOns).toHaveLength(1);
+            expect(yield* reminders).toEqual([]);
+            yield* core.turnEnds(agentFor("r1"));
+            yield* until(Effect.map(reminders, (sent) => sent.length === 1));
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.writeFileString(
+              outputPath("r1"),
+              '{"verdict":"clean","note":"after carry-on turn"}',
+            );
+            return yield* Fiber.join(fiber);
+          }),
+          { ...piOver, herdr },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("after carry-on turn");
+        expect(yield* reminders).toHaveLength(1);
       }),
     ));
 
@@ -9309,6 +9427,102 @@ export const register = (share: number) => {
     );
 
   const NOT_FINISHED = "has not finished after 1 minutes; Collie keeps waiting and sends 02-ui";
+
+  test("a multi-Step Run reusing an agent through native compaction holds the next Step until core settles and delivers zero Output reminders when Step 2 writes Output", () =>
+    runEffect(
+      Effect.gen(function* () {
+        core.reportedOnly([sweeper]);
+        const herdr = new CountingHerdr();
+        const { state, ports } = slowCompaction();
+        let polledAfterCheckpoint = 0;
+        const base = ports.claude!;
+        const trackedPorts: CompactionPorts = {
+          claude: {
+            ...base,
+            poll: (ctx, id) =>
+              base.poll(ctx, id).pipe(
+                Effect.tap((outcome) =>
+                  Effect.sync(() => {
+                    if (outcome !== null) {
+                      polledAfterCheckpoint += 1;
+                    }
+                  }),
+                ),
+              ),
+          },
+        };
+        const result = yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const fiber = yield* Effect.forkChild(
+            listing.execute({ runId: "r1", input: ITEMS }).pipe(Effect.result),
+          );
+          yield* until(Effect.map(rig.calls(), (calls) => sent(calls, "01-api") === 1));
+          yield* core.report(sweeper, "working");
+          yield* fs.writeFileString(
+            `${dir}/agents/r1/01-api.json`,
+            '{"verdict":"clean","note":"first"}',
+          );
+          yield* core.report(sweeper, "idle");
+
+          yield* until(Effect.sync(() => state.asked.length === 1));
+          yield* core.report(sweeper, "working");
+          state.ended = { kind: "success" };
+          yield* until(Effect.sync(() => polledAfterCheckpoint >= 2));
+          expect(sent(yield* rig.calls(), "02-ui")).toBe(0);
+
+          yield* core.report(sweeper, "idle");
+          yield* until(Effect.map(rig.calls(), (calls) => sent(calls, "02-ui") === 1));
+          const before = herdr.asked;
+          yield* until(
+            Effect.map(reminders, (sent) => sent.length > 0 || herdr.asked >= before + 2),
+          );
+          expect(yield* reminders).toEqual([]);
+
+          yield* core.report(sweeper, "working");
+          yield* fs.writeFileString(
+            `${dir}/agents/r1/02-ui.json`,
+            '{"verdict":"clean","note":"second"}',
+          );
+          yield* core.report(sweeper, "idle");
+          return yield* Fiber.join(fiber);
+        }).pipe(
+          Effect.provide(
+            listingBody.pipe(
+              Layer.provideMerge(
+                agentsLayer({
+                  ...hostOf(),
+                  herdr,
+                  compactAtTokens: 1000,
+                  ports: trackedPorts,
+                  compactionWaitMs: 60_000,
+                  collectMs: 60_000,
+                }),
+              ),
+              Layer.provideMerge(
+                foundationLayer({
+                  dir,
+                }),
+              ),
+            ),
+          ),
+          Effect.scoped,
+          Effect.orDie,
+        );
+        expect(result._tag === "Success" && result.success).toBe("01-api:first+02-ui:second");
+        expect(yield* reminders).toEqual([]);
+        const reminderDeliveries = Arr.filter(
+          yield* deliveredTo(dir, "r1"),
+          (delivery) =>
+            delivery.cause.kind === "repair" && pipe(delivery.cause.ref, Str.includes("remind")),
+        );
+        expect(reminderDeliveries).toEqual([]);
+        const reminderMetrics = Arr.filter(
+          yield* readMetrics(evidenceDir(dir, "r1")).pipe(Effect.provide(recordsAt(dir))),
+          (metric) => metric.kind === "recovery" && metric.cause === "output-absent",
+        );
+        expect(reminderMetrics).toEqual([]);
+      }),
+    ));
 
   test("a compaction past its wait keeps the Run waiting, says so, and sends the work once it completes", () =>
     runEffect(

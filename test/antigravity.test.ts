@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { describe, expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { Cause, Effect, FileSystem, Schema } from "effect";
@@ -22,8 +23,9 @@ import {
 import { chatArgs } from "../src/chat";
 import { agyEntries } from "../src/catalogue-model";
 import { COMPACTION_PORTS, VERIFIED_VERSIONS, writeEvent } from "../src/compactors";
-import { awaitReady } from "../src/compaction";
-import type { AgentContext, ReadyContext } from "../src/compaction";
+import { atBoundary, awaitReady, readControl } from "../src/compaction";
+import type { AgentContext, CompactionDeps, ReadyContext } from "../src/compaction";
+import type { AgentStatus } from "../src/herdr";
 import { probeAntigravity, probeLinearMcp } from "../src/connection-probes";
 import { HARNESSES, harnessBinary, resolveChoice, sessionArgs, startArgs } from "../src/harness";
 import { parseJson, stringifyJson } from "../src/json";
@@ -997,6 +999,112 @@ describe("Antigravity startup readiness", () => {
           );
           expect(late).toBeNull();
           expect(polls).toBe(3);
+        }),
+      ),
+    ));
+});
+
+describe("Antigravity compaction turn settlement", () => {
+  test("atBoundary waits for herdr-core to leave working after Antigravity writes a CHECKPOINT", () =>
+    runEffect(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-agy-settle-" });
+          const controlDir = `${stateDir}/compaction/agy-compact-1`;
+          const transcript = agyTranscriptPath(stateDir, "conv-settle-1");
+          yield* fs.makeDirectory(controlDir, { recursive: true });
+          yield* fs.makeDirectory(
+            `${stateDir}/.gemini/antigravity-cli/brain/conv-settle-1/.system_generated/logs`,
+            { recursive: true },
+          );
+          yield* fs.writeFileString(
+            transcript,
+            `${stringifyJson({
+              step_index: 1,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              created_at: "2026-12-15T09:00:00Z",
+              input_tokens: 10_000,
+              cache_read_tokens: 150_000,
+              output_tokens: 500,
+            })}\n`,
+          );
+          yield* writeEvent(controlDir, {
+            session: "conv-settle-1",
+            kind: "session",
+            transcript,
+          });
+          yield* fs.writeFileString(
+            `${controlDir}/control.json`,
+            stringifyJson({
+              agent: "agy-compact-1",
+              harness: "antigravity",
+              cwd: stateDir,
+              dir: controlDir,
+              endpoint: null,
+              pid: null,
+              command: null,
+              started: null,
+              attempt: null,
+              runLog: null,
+              stop: null,
+            }),
+          );
+
+          let status: AgentStatus = "working";
+          const submitted: Array<string> = [];
+          const logs: Array<string> = [];
+          const boundaryDeps: CompactionDeps = {
+            ports: COMPACTION_PORTS,
+            stateDir,
+            configured: 100_000,
+            herdr: {
+              agentList: () => Effect.succeed([]),
+              agentTurn: () => Effect.succeed({ status, turn: 2, since: null }),
+            },
+            log: (line) => Effect.sync(() => void logs.push(line)),
+            warn: (line) => Effect.sync(() => void logs.push(line)),
+            waitMs: 0,
+            pollMs: 1,
+          };
+
+          const whileWorking = yield* atBoundary(
+            boundaryDeps,
+            { agent: "agy-compact-1", run: "run-1", step: "02-next" },
+            (body) =>
+              body(fakeChannel(submitted)).pipe(
+                Effect.tap(() =>
+                  fs.writeFileString(
+                    transcript,
+                    `${stringifyJson({
+                      step_index: 2,
+                      source: "SYSTEM",
+                      type: "CHECKPOINT",
+                      created_at: "2026-12-15T09:05:00Z",
+                      content: "# Resuming from a compaction",
+                    })}\n`,
+                    { flag: "a" },
+                  ),
+                ),
+              ),
+          );
+
+          expect(submitted).toEqual(["/compact"]);
+          expect(whileWorking.dispatch).toBe(false);
+          expect((yield* readControl(stateDir, "agy-compact-1"))?.attempt).not.toBeNull();
+          expect(Arr.some(logs, Str.includes("completed"))).toBe(false);
+
+          status = "idle";
+          const onceIdle = yield* atBoundary(
+            boundaryDeps,
+            { agent: "agy-compact-1", run: "run-1", step: "02-next" },
+            (body) => body(fakeChannel(submitted)),
+          );
+
+          expect(onceIdle).toEqual({ dispatch: true });
+          expect((yield* readControl(stateDir, "agy-compact-1"))?.attempt).toBeNull();
+          expect(Arr.some(logs, Str.includes("completed"))).toBe(true);
         }),
       ),
     ));

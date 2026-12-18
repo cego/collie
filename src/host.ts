@@ -3424,6 +3424,7 @@ export const frontDoorHandlers = (
         ),
       );
       const first = projected();
+      const projectedAt = shared.noted();
       const head = liveHerds(herdr, env).pipe(
         Effect.map((sessions) => ({
           installation,
@@ -3445,9 +3446,9 @@ export const frontDoorHandlers = (
               projectsOf(first).pipe(
                 Effect.provideContext(bun),
                 Effect.orDie,
-                // WARNING: the projection is served to every reader until the first build, as covering what it has seen.
+                // WARNING: the projection covers only what the host saw at startup, so a post-restart write waits for a real build.
                 Effect.map((projects) => ({
-                  covers: Number.POSITIVE_INFINITY,
+                  covers: projectedAt,
                   board: { tasks: first, projects },
                 })),
               ),

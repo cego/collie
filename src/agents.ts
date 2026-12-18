@@ -1996,7 +1996,8 @@ function contractSection(contract: Projection) {
   return `That file must match this contract. Where a field carries a description, it is asking for your judgment — answer it, do not fill it in.\n\n\`\`\`json\n${stringifyJson(contract.document, 2)}\n\`\`\`${limits}`;
 }
 
-type DeliveringHerdr = Pick<Herdr, "agentPrompt" | "agentList" | "agentSendKeys" | "agentStatus">;
+type DeliveringHerdr = Pick<Herdr, "agentPrompt" | "agentList" | "agentSendKeys" | "agentStatus"> &
+  Partial<Pick<Herdr, "promptedTurn">>;
 
 export interface AgentHost {
   readonly dir: string;
@@ -2555,11 +2556,12 @@ const makeAgents: (
         );
       }
       const id = outcome.id;
-      if (
-        outcome.submission === "observed" &&
-        (delivery.kind === "step" || delivery.kind === "repair")
-      ) {
-        turnBegun.add(about.agent);
+      if (delivery.kind === "step" || delivery.kind === "repair") {
+        if (outcome.submission === "observed" && outcome.turn !== undefined) {
+          turnBaseline.set(about.agent, outcome.turn);
+        } else {
+          turnBaseline.delete(about.agent);
+        }
       }
       if (outcome.submission === "observed") {
         return {
@@ -2586,6 +2588,9 @@ const makeAgents: (
       };
     }
     if (outcome.reason === "blocked" && outcome.sent === true) {
+      if (delivery.kind === "step" || delivery.kind === "repair") {
+        turnBaseline.delete(about.agent);
+      }
       return {
         sent: true,
         why: outcome.detail,
@@ -3472,7 +3477,7 @@ const makeAgents: (
           if (!replayed) {
             yield* orderLaunch(ask);
           }
-          turnBegun.add(launched.agent);
+          turnBaseline.set(launched.agent, 0);
           yield* write(sentPath(launched, "step"), pointer);
           yield* log(
             ask.runId,
@@ -4097,18 +4102,41 @@ const makeAgents: (
         const statusNow = Effect.suspend(() => host.herdr.agentStatus(launched.agent)).pipe(
           Effect.orElseSucceed(() => null),
         );
+        const takeBaseline = () => {
+          const turn = turnBaseline.get(launched.agent);
+          if (turn !== undefined) {
+            turnBaseline.delete(launched.agent);
+          }
+          return turn;
+        };
+        let deliveredTurn = takeBaseline();
+        let working = deliveredTurn !== undefined;
+        const refreshBaseline = () => {
+          const refreshed = takeBaseline();
+          if (refreshed !== undefined) {
+            deliveredTurn = refreshed;
+            working = true;
+          }
+        };
         // WARNING: confirmed with core itself: the events view can lag a send that started a turn.
         const settled = Effect.flatMap(statusNow, (seen) =>
           seen !== null && isSettled(seen)
-            ? Effect.suspend(() => host.herdr.agentTurn(launched.agent)).pipe(
-                Effect.map((core) => isSettled(core.status)),
+            ? Effect.suspend(() => {
+                refreshBaseline();
+                return host.herdr.agentTurn(launched.agent);
+              }).pipe(
+                Effect.map(
+                  (core) =>
+                    isSettled(core.status) &&
+                    (deliveredTurn === undefined || core.turn > deliveredTurn),
+                ),
                 Effect.orElseSucceed(() => false),
               )
             : Effect.succeed(false),
         );
-        let working = turnBegun.delete(launched.agent);
         const next = yield* wakesOf(launched);
         for (;;) {
+          refreshBaseline();
           const status = yield* statusNow;
           working ||= status === "working";
           if (
@@ -4290,7 +4318,7 @@ const makeAgents: (
     string,
     { readonly terminal: string | undefined; readonly at: number; readonly quick: number }
   >();
-  const turnBegun = new Set<string>();
+  const turnBaseline = new Map<string, number>();
   const resuming = Semaphore.makeUnsafe(1);
 
   const posting: (base: string, session: string, password: string | null) => DeliveringHerdr = (
@@ -4419,7 +4447,7 @@ const makeAgents: (
       const resumed = opened?.resumed === true;
       const told = step === null || !resumed ? step : `${RESUMED}\n\n${step}`;
       if (atLaunch) {
-        turnBegun.add(agent);
+        turnBaseline.set(agent, 0);
       }
       const openedSession = opened?.session ?? session?.id ?? null;
       let now = latest;
