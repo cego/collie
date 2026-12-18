@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { DateTime } from "effect";
-import { whenOf } from "../desktop/src/shared/flow";
+import { whenOf } from "../desktop/src/shared/when";
 import { epochMs } from "../src/time";
 
 const now = epochMs("2026-11-04T10:00:00Z");

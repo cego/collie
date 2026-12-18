@@ -12,7 +12,7 @@ import {
 } from "../../../src/settings";
 import type { Setting, SettingGroup, SettingKind, SettingUnit } from "../../../src/settings";
 import type { DesktopSettings, DesktopSettingsChange, MachineRow } from "./flock";
-import { whenOf } from "./flow";
+import { whenOf } from "./when";
 import { percent } from "./scale";
 
 export const DESKTOP = "Desktop";

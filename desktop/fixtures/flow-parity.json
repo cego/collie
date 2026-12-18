@@ -1,0 +1,953 @@
+{
+  "now": "2026-10-23T09:20:00.000Z",
+  "timeZone": "UTC",
+  "cases": [
+    {
+      "name": "one merge request",
+      "flow": {
+        "lanes": [
+          {
+            "run": "build-run",
+            "workflow": "implement",
+            "title": "Implement",
+            "machine": "laptop",
+            "requestedBy": null,
+            "execution": "running",
+            "declared": true,
+            "nodes": [
+              {
+                "id": "build",
+                "title": "Build",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "running",
+                "said": "Longer than usual · Slice 4 of 6 · 12 min",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": "2026-10-23T09:00:00.000Z",
+                "ended": null,
+                "attempts": [],
+                "ranOn": "claude/opus",
+                "questions": [],
+                "runs": [
+                  {
+                    "id": "build@01",
+                    "title": "01",
+                    "kind": "agent",
+                    "description": "Work on the current Slice.",
+                    "role": "builder",
+                    "declared": true,
+                    "state": "done",
+                    "said": null,
+                    "wait": null,
+                    "produces": null,
+                    "offPath": false,
+                    "place": null,
+                    "started": null,
+                    "ended": null,
+                    "attempts": [],
+                    "ranOn": null,
+                    "questions": [],
+                    "runs": []
+                  },
+                  {
+                    "id": "build@02",
+                    "title": "02",
+                    "kind": "agent",
+                    "description": "Work on the current Slice.",
+                    "role": "builder",
+                    "declared": true,
+                    "state": "running",
+                    "said": null,
+                    "wait": null,
+                    "produces": null,
+                    "offPath": false,
+                    "place": null,
+                    "started": "2026-10-23T09:05:00.000Z",
+                    "ended": null,
+                    "attempts": [],
+                    "ranOn": null,
+                    "questions": [],
+                    "runs": []
+                  }
+                ],
+                "long": true,
+                "usual": 600000
+              },
+              {
+                "id": "review",
+                "title": "Review",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "done",
+                "said": "Approved · 1 h 5 min",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": "2026-10-22T07:00:00.000Z",
+                "ended": "2026-10-22T08:05:00.000Z",
+                "attempts": [
+                  {
+                    "at": "2026-10-22T06:50:00.000Z",
+                    "cause": null
+                  },
+                  {
+                    "at": "2026-10-22T07:00:00.000Z",
+                    "cause": "restarted"
+                  }
+                ],
+                "ranOn": null,
+                "questions": [
+                  {
+                    "name": "scope",
+                    "asked": "2026-10-22T07:10:00.000Z",
+                    "answered": "2026-10-22T07:30:00.000Z",
+                    "by": "mk"
+                  },
+                  {
+                    "name": "later",
+                    "asked": "2026-10-22T07:40:00.000Z",
+                    "answered": null,
+                    "by": null
+                  }
+                ],
+                "runs": [],
+                "agent": "reviewer-1"
+              },
+              {
+                "id": "mr",
+                "title": "Mr",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "expected",
+                "said": null,
+                "wait": null,
+                "produces": "merge-request",
+                "offPath": false,
+                "place": null,
+                "started": null,
+                "ended": null,
+                "attempts": [],
+                "ranOn": null,
+                "questions": [],
+                "runs": [],
+                "usual": 120000
+              }
+            ]
+          }
+        ],
+        "current": {
+          "run": "build-run",
+          "node": "build"
+        },
+        "release": [
+          {
+            "id": "ci",
+            "title": "Ci",
+            "kind": "release",
+            "description": "Work on the current Slice.",
+            "role": "builder",
+            "declared": true,
+            "state": "running",
+            "said": "Pipeline running",
+            "wait": null,
+            "produces": null,
+            "offPath": false,
+            "place": null,
+            "started": null,
+            "ended": null,
+            "attempts": [],
+            "ranOn": null,
+            "questions": [],
+            "runs": []
+          },
+          {
+            "id": "merged",
+            "title": "Merged",
+            "kind": "release",
+            "description": "Work on the current Slice.",
+            "role": "builder",
+            "declared": true,
+            "state": "expected",
+            "said": null,
+            "wait": null,
+            "produces": null,
+            "offPath": false,
+            "place": null,
+            "started": null,
+            "ended": null,
+            "attempts": [],
+            "ranOn": null,
+            "questions": [],
+            "runs": []
+          }
+        ]
+      },
+      "rows": [
+        {
+          "run": "build-run",
+          "name": "Implement, build-run, on laptop, running",
+          "title": "Implement",
+          "nodes": ["build", "review", "mr"]
+        },
+        {
+          "run": "release",
+          "name": "Release",
+          "title": "Release",
+          "nodes": ["ci", "merged"]
+        }
+      ],
+      "steps": [
+        {
+          "run": "build-run",
+          "node": "build",
+          "name": "Build, running, Longer than usual · Slice 4 of 6 · 12 min",
+          "status": "Slice 4 of 6 · 15 min so far, usually 10",
+          "facts": [
+            {
+              "label": "Role",
+              "value": "builder"
+            },
+            {
+              "label": "Model",
+              "value": "claude/opus"
+            },
+            {
+              "label": "Started",
+              "value": "09:00"
+            }
+          ]
+        },
+        {
+          "run": "build-run",
+          "node": "review",
+          "name": "Review, done, Approved · 1 h 5 min",
+          "status": "Approved · 1 h 5 min total",
+          "facts": [
+            {
+              "label": "Role",
+              "value": "builder"
+            },
+            {
+              "label": "Agent",
+              "value": "reviewer-1"
+            },
+            {
+              "label": "Started",
+              "value": "22 Oct, 07:00"
+            },
+            {
+              "label": "Ended",
+              "value": "22 Oct, 08:05"
+            },
+            {
+              "label": "Attempt 2",
+              "value": "restarted · 22 Oct, 07:00"
+            },
+            {
+              "label": "Answered",
+              "value": "22 Oct, 07:30 by mk"
+            }
+          ]
+        },
+        {
+          "run": "build-run",
+          "node": "mr",
+          "name": "Mr, expected",
+          "status": "usually 2 min",
+          "facts": [
+            {
+              "label": "Role",
+              "value": "builder"
+            }
+          ]
+        },
+        {
+          "run": "release",
+          "node": "ci",
+          "name": "Ci, running, Pipeline running",
+          "status": "Pipeline running",
+          "facts": [
+            {
+              "label": "Role",
+              "value": "builder"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "several merge requests",
+      "flow": {
+        "lanes": [
+          {
+            "run": "build-run",
+            "workflow": "implement",
+            "title": "Implement",
+            "machine": "laptop",
+            "requestedBy": null,
+            "execution": "running",
+            "declared": true,
+            "nodes": [
+              {
+                "id": "build",
+                "title": "Build",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "running",
+                "said": "Longer than usual · Slice 4 of 6 · 12 min",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": "2026-10-23T09:00:00.000Z",
+                "ended": null,
+                "attempts": [],
+                "ranOn": "claude/opus",
+                "questions": [],
+                "runs": [
+                  {
+                    "id": "build@01",
+                    "title": "01",
+                    "kind": "agent",
+                    "description": "Work on the current Slice.",
+                    "role": "builder",
+                    "declared": true,
+                    "state": "done",
+                    "said": null,
+                    "wait": null,
+                    "produces": null,
+                    "offPath": false,
+                    "place": null,
+                    "started": null,
+                    "ended": null,
+                    "attempts": [],
+                    "ranOn": null,
+                    "questions": [],
+                    "runs": []
+                  },
+                  {
+                    "id": "build@02",
+                    "title": "02",
+                    "kind": "agent",
+                    "description": "Work on the current Slice.",
+                    "role": "builder",
+                    "declared": true,
+                    "state": "running",
+                    "said": null,
+                    "wait": null,
+                    "produces": null,
+                    "offPath": false,
+                    "place": null,
+                    "started": "2026-10-23T09:05:00.000Z",
+                    "ended": null,
+                    "attempts": [],
+                    "ranOn": null,
+                    "questions": [],
+                    "runs": []
+                  }
+                ],
+                "long": true,
+                "usual": 600000
+              },
+              {
+                "id": "review",
+                "title": "Review",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "done",
+                "said": "Approved · 1 h 5 min",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": "2026-10-22T07:00:00.000Z",
+                "ended": "2026-10-22T08:05:00.000Z",
+                "attempts": [
+                  {
+                    "at": "2026-10-22T06:50:00.000Z",
+                    "cause": null
+                  },
+                  {
+                    "at": "2026-10-22T07:00:00.000Z",
+                    "cause": "restarted"
+                  }
+                ],
+                "ranOn": null,
+                "questions": [
+                  {
+                    "name": "scope",
+                    "asked": "2026-10-22T07:10:00.000Z",
+                    "answered": "2026-10-22T07:30:00.000Z",
+                    "by": "mk"
+                  },
+                  {
+                    "name": "later",
+                    "asked": "2026-10-22T07:40:00.000Z",
+                    "answered": null,
+                    "by": null
+                  }
+                ],
+                "runs": [],
+                "agent": "reviewer-1"
+              },
+              {
+                "id": "mr",
+                "title": "Mr",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "expected",
+                "said": null,
+                "wait": null,
+                "produces": "merge-request",
+                "offPath": false,
+                "place": null,
+                "started": null,
+                "ended": null,
+                "attempts": [],
+                "ranOn": null,
+                "questions": [],
+                "runs": [],
+                "usual": 120000
+              }
+            ]
+          }
+        ],
+        "current": {
+          "run": "build-run",
+          "node": "build"
+        },
+        "release": [
+          {
+            "id": "ci-a",
+            "title": "Ci-a",
+            "kind": "release",
+            "description": "Work on the current Slice.",
+            "role": "builder",
+            "declared": true,
+            "state": "expected",
+            "said": null,
+            "wait": null,
+            "produces": null,
+            "offPath": false,
+            "place": null,
+            "started": null,
+            "ended": null,
+            "attempts": [],
+            "ranOn": null,
+            "questions": [],
+            "runs": []
+          }
+        ],
+        "releases": [
+          {
+            "mr": "gitlab.example.com/group/app!12",
+            "short": "app!12",
+            "nodes": [
+              {
+                "id": "ci-a",
+                "title": "Ci-a",
+                "kind": "release",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "done",
+                "said": null,
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": null,
+                "ended": null,
+                "attempts": [],
+                "ranOn": null,
+                "questions": [],
+                "runs": []
+              }
+            ]
+          },
+          {
+            "mr": "gitlab.example.com/group/api!7",
+            "short": "api!7",
+            "nodes": [
+              {
+                "id": "ci-b",
+                "title": "Ci-b",
+                "kind": "release",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "needs-you",
+                "said": "Approve the release",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": null,
+                "ended": null,
+                "attempts": [],
+                "ranOn": null,
+                "questions": [],
+                "runs": []
+              },
+              {
+                "id": "merged-b",
+                "title": "Merged-b",
+                "kind": "release",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "expected",
+                "said": null,
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": null,
+                "ended": null,
+                "attempts": [],
+                "ranOn": null,
+                "questions": [],
+                "runs": []
+              }
+            ]
+          }
+        ]
+      },
+      "rows": [
+        {
+          "run": "build-run",
+          "name": "Implement, build-run, on laptop, running",
+          "title": "Implement",
+          "nodes": ["build", "review", "mr"]
+        },
+        {
+          "run": "release:gitlab.example.com/group/app!12",
+          "name": "Release app!12",
+          "title": "Release app!12",
+          "nodes": ["ci-a"]
+        },
+        {
+          "run": "release:gitlab.example.com/group/api!7",
+          "name": "Release api!7",
+          "title": "Release api!7",
+          "nodes": ["ci-b", "merged-b"]
+        }
+      ],
+      "steps": [
+        {
+          "run": "release:gitlab.example.com/group/api!7",
+          "node": "ci-b",
+          "name": "Ci-b, needs you, Approve the release",
+          "status": "Approve the release",
+          "facts": [
+            {
+              "label": "Role",
+              "value": "builder"
+            }
+          ]
+        },
+        {
+          "run": "release:gitlab.example.com/group/app!12",
+          "node": "ci-a",
+          "name": "Ci-a, done",
+          "status": null,
+          "facts": [
+            {
+              "label": "Role",
+              "value": "builder"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one entry in releases keeps the plain release row",
+      "flow": {
+        "lanes": [
+          {
+            "run": "build-run",
+            "workflow": "implement",
+            "title": "Implement",
+            "machine": "laptop",
+            "requestedBy": null,
+            "execution": "running",
+            "declared": true,
+            "nodes": [
+              {
+                "id": "build",
+                "title": "Build",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "running",
+                "said": "Longer than usual · Slice 4 of 6 · 12 min",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": "2026-10-23T09:00:00.000Z",
+                "ended": null,
+                "attempts": [],
+                "ranOn": "claude/opus",
+                "questions": [],
+                "runs": [
+                  {
+                    "id": "build@01",
+                    "title": "01",
+                    "kind": "agent",
+                    "description": "Work on the current Slice.",
+                    "role": "builder",
+                    "declared": true,
+                    "state": "done",
+                    "said": null,
+                    "wait": null,
+                    "produces": null,
+                    "offPath": false,
+                    "place": null,
+                    "started": null,
+                    "ended": null,
+                    "attempts": [],
+                    "ranOn": null,
+                    "questions": [],
+                    "runs": []
+                  },
+                  {
+                    "id": "build@02",
+                    "title": "02",
+                    "kind": "agent",
+                    "description": "Work on the current Slice.",
+                    "role": "builder",
+                    "declared": true,
+                    "state": "running",
+                    "said": null,
+                    "wait": null,
+                    "produces": null,
+                    "offPath": false,
+                    "place": null,
+                    "started": "2026-10-23T09:05:00.000Z",
+                    "ended": null,
+                    "attempts": [],
+                    "ranOn": null,
+                    "questions": [],
+                    "runs": []
+                  }
+                ],
+                "long": true,
+                "usual": 600000
+              },
+              {
+                "id": "review",
+                "title": "Review",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "done",
+                "said": "Approved · 1 h 5 min",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": "2026-10-22T07:00:00.000Z",
+                "ended": "2026-10-22T08:05:00.000Z",
+                "attempts": [
+                  {
+                    "at": "2026-10-22T06:50:00.000Z",
+                    "cause": null
+                  },
+                  {
+                    "at": "2026-10-22T07:00:00.000Z",
+                    "cause": "restarted"
+                  }
+                ],
+                "ranOn": null,
+                "questions": [
+                  {
+                    "name": "scope",
+                    "asked": "2026-10-22T07:10:00.000Z",
+                    "answered": "2026-10-22T07:30:00.000Z",
+                    "by": "mk"
+                  },
+                  {
+                    "name": "later",
+                    "asked": "2026-10-22T07:40:00.000Z",
+                    "answered": null,
+                    "by": null
+                  }
+                ],
+                "runs": [],
+                "agent": "reviewer-1"
+              },
+              {
+                "id": "mr",
+                "title": "Mr",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "expected",
+                "said": null,
+                "wait": null,
+                "produces": "merge-request",
+                "offPath": false,
+                "place": null,
+                "started": null,
+                "ended": null,
+                "attempts": [],
+                "ranOn": null,
+                "questions": [],
+                "runs": [],
+                "usual": 120000
+              }
+            ]
+          }
+        ],
+        "current": {
+          "run": "build-run",
+          "node": "build"
+        },
+        "release": [
+          {
+            "id": "ci",
+            "title": "Ci",
+            "kind": "release",
+            "description": "Work on the current Slice.",
+            "role": "builder",
+            "declared": true,
+            "state": "expected",
+            "said": null,
+            "wait": null,
+            "produces": null,
+            "offPath": false,
+            "place": null,
+            "started": null,
+            "ended": null,
+            "attempts": [],
+            "ranOn": null,
+            "questions": [],
+            "runs": []
+          }
+        ],
+        "releases": [
+          {
+            "mr": "gitlab.example.com/group/app!12",
+            "short": "app!12",
+            "nodes": [
+              {
+                "id": "ci",
+                "title": "Ci",
+                "kind": "release",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "expected",
+                "said": null,
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": null,
+                "ended": null,
+                "attempts": [],
+                "ranOn": null,
+                "questions": [],
+                "runs": []
+              }
+            ]
+          }
+        ]
+      },
+      "rows": [
+        {
+          "run": "build-run",
+          "name": "Implement, build-run, on laptop, running",
+          "title": "Implement",
+          "nodes": ["build", "review", "mr"]
+        },
+        {
+          "run": "release",
+          "name": "Release",
+          "title": "Release",
+          "nodes": ["ci"]
+        }
+      ],
+      "steps": []
+    },
+    {
+      "name": "no release yet",
+      "flow": {
+        "lanes": [
+          {
+            "run": "build-run",
+            "workflow": "implement",
+            "title": "Implement",
+            "machine": "laptop",
+            "requestedBy": null,
+            "execution": "running",
+            "declared": true,
+            "nodes": [
+              {
+                "id": "build",
+                "title": "Build",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "running",
+                "said": "Longer than usual · Slice 4 of 6 · 12 min",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": "2026-10-23T09:00:00.000Z",
+                "ended": null,
+                "attempts": [],
+                "ranOn": "claude/opus",
+                "questions": [],
+                "runs": [
+                  {
+                    "id": "build@01",
+                    "title": "01",
+                    "kind": "agent",
+                    "description": "Work on the current Slice.",
+                    "role": "builder",
+                    "declared": true,
+                    "state": "done",
+                    "said": null,
+                    "wait": null,
+                    "produces": null,
+                    "offPath": false,
+                    "place": null,
+                    "started": null,
+                    "ended": null,
+                    "attempts": [],
+                    "ranOn": null,
+                    "questions": [],
+                    "runs": []
+                  },
+                  {
+                    "id": "build@02",
+                    "title": "02",
+                    "kind": "agent",
+                    "description": "Work on the current Slice.",
+                    "role": "builder",
+                    "declared": true,
+                    "state": "running",
+                    "said": null,
+                    "wait": null,
+                    "produces": null,
+                    "offPath": false,
+                    "place": null,
+                    "started": "2026-10-23T09:05:00.000Z",
+                    "ended": null,
+                    "attempts": [],
+                    "ranOn": null,
+                    "questions": [],
+                    "runs": []
+                  }
+                ],
+                "long": true,
+                "usual": 600000
+              },
+              {
+                "id": "review",
+                "title": "Review",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "done",
+                "said": "Approved · 1 h 5 min",
+                "wait": null,
+                "produces": null,
+                "offPath": false,
+                "place": null,
+                "started": "2026-10-22T07:00:00.000Z",
+                "ended": "2026-10-22T08:05:00.000Z",
+                "attempts": [
+                  {
+                    "at": "2026-10-22T06:50:00.000Z",
+                    "cause": null
+                  },
+                  {
+                    "at": "2026-10-22T07:00:00.000Z",
+                    "cause": "restarted"
+                  }
+                ],
+                "ranOn": null,
+                "questions": [
+                  {
+                    "name": "scope",
+                    "asked": "2026-10-22T07:10:00.000Z",
+                    "answered": "2026-10-22T07:30:00.000Z",
+                    "by": "mk"
+                  },
+                  {
+                    "name": "later",
+                    "asked": "2026-10-22T07:40:00.000Z",
+                    "answered": null,
+                    "by": null
+                  }
+                ],
+                "runs": [],
+                "agent": "reviewer-1"
+              },
+              {
+                "id": "mr",
+                "title": "Mr",
+                "kind": "agent",
+                "description": "Work on the current Slice.",
+                "role": "builder",
+                "declared": true,
+                "state": "expected",
+                "said": null,
+                "wait": null,
+                "produces": "merge-request",
+                "offPath": false,
+                "place": null,
+                "started": null,
+                "ended": null,
+                "attempts": [],
+                "ranOn": null,
+                "questions": [],
+                "runs": [],
+                "usual": 120000
+              }
+            ]
+          }
+        ],
+        "current": {
+          "run": "build-run",
+          "node": "build"
+        },
+        "release": null
+      },
+      "rows": [
+        {
+          "run": "build-run",
+          "name": "Implement, build-run, on laptop, running",
+          "title": "Implement",
+          "nodes": ["build", "review", "mr"]
+        }
+      ],
+      "steps": []
+    }
+  ]
+}

@@ -12,7 +12,7 @@ import { HARNESS_NAMES } from "../../../src/settings";
 import { harnessName } from "./chat-view";
 import { chatSelects } from "./chat-choices";
 import type { ChoiceSelect } from "./chat-choices";
-import { whenOf } from "./flow";
+import { whenOf } from "./when";
 import type { MachineRow } from "./flock";
 
 export const MachineCatalogue = Schema.Struct({

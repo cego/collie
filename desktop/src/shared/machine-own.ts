@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import { DateTime, Schema } from "effect";
 import { MachineOwn } from "../../../src/board-model";
 import type { MachineRow } from "./flock";
-import { whenOf } from "./flow";
+import { whenOf } from "./when";
 import type { Said } from "./flock-settings";
 
 export const OwnReading = Schema.Struct({

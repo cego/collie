@@ -1,5 +1,5 @@
 //! Instants and spans as a record says them: `11:22` today, `24 Oct, 11:22` another day, and
-//! `12 min` of work. A copy of `whenOf` in `desktop/src/shared/flow.ts` and `minutes` in
+//! `12 min` of work. A copy of `whenOf` in `desktop/src/shared/when.ts` and `minutes` in
 //! `src/time.ts`, with this computer's offset read from its C library.
 
 /// Milliseconds since the epoch of an ISO 8601 instant: `2026-11-10T09:21:33.120Z` or with an
