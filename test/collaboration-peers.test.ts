@@ -589,3 +589,101 @@ test("queued ask permanently refused on replay clears waiting_on_thread and noti
       ["attended.workflow.ts"],
     ),
   ));
+
+test("limit-truncated merged read bounds each host cursor below its lowest dropped lastSeq", () =>
+  runEffect(
+    twoMachines(
+      "collie-collab-limit-cursors-",
+      (first, second) =>
+        Effect.gen(function* () {
+          yield* pairSides(first, second);
+
+          const localFirst = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) =>
+                c.threadNotify({
+                  to: "human",
+                  message: "Local thread 1",
+                  request: "req-limit-local-1",
+                }),
+              ),
+            ),
+          );
+          yield* Effect.sleep("5 millis");
+          const localSecond = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) =>
+                c.threadNotify({
+                  to: "human",
+                  message: "Local thread 2",
+                  request: "req-limit-local-2",
+                }),
+              ),
+            ),
+          );
+          yield* Effect.sleep("5 millis");
+          const peerNewest = yield* Effect.scoped(
+            connect(second.world.state).pipe(
+              Effect.flatMap((c) =>
+                c.threadNotify({
+                  to: "human",
+                  message: "Peer thread newest",
+                  request: "req-limit-peer-1",
+                }),
+              ),
+            ),
+          );
+
+          expect(localSecond.seq).toBeGreaterThan(localFirst.seq);
+
+          const page1 = yield* Effect.scoped(
+            connect(first.world.state).pipe(Effect.flatMap((c) => c.threadList({ limit: 2 }))),
+          );
+          expect(page1.threads).toHaveLength(2);
+          const page1Ids = Arr.map(page1.threads, (entry) => entry.thread.id);
+          expect(page1Ids).toEqual([peerNewest.thread, localSecond.thread]);
+          expect(page1.cursors).toBeDefined();
+          expect(page1.lastSeq).toBeLessThan(localFirst.seq);
+
+          const deltaAfterPage1 = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ cursors: page1.cursors })),
+            ),
+          );
+          const delta1Ids = Arr.map(deltaAfterPage1.threads, (entry) => entry.thread.id);
+          expect(delta1Ids).toContain(localFirst.thread);
+          expect(delta1Ids).not.toContain(peerNewest.thread);
+
+          yield* Effect.sleep("5 millis");
+          const peerFollowUp = yield* Effect.scoped(
+            connect(second.world.state).pipe(
+              Effect.flatMap((c) =>
+                c.threadNotify({
+                  to: "human",
+                  message: "Peer follow-up thread",
+                  request: "req-limit-peer-2",
+                }),
+              ),
+            ),
+          );
+
+          const page2 = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ cursors: page1.cursors, limit: 1 })),
+            ),
+          );
+          expect(page2.threads).toHaveLength(1);
+          expect(page2.threads[0]?.thread.id).toBe(localFirst.thread);
+          expect(page2.lastSeq).toBe(localFirst.seq);
+
+          const deltaAfterPage2 = yield* Effect.scoped(
+            connect(first.world.state).pipe(
+              Effect.flatMap((c) => c.threadList({ cursors: page2.cursors })),
+            ),
+          );
+          const delta2Ids = Arr.map(deltaAfterPage2.threads, (entry) => entry.thread.id);
+          expect(delta2Ids).toEqual([localSecond.thread, peerFollowUp.thread]);
+        }),
+      [],
+    ),
+  ));

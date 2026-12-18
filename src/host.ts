@@ -8276,15 +8276,32 @@ export const frontDoorHandlers = (
                 ? Arr.take(merged, input.limit)
                 : merged;
             if (kept.length < merged.length) {
+              const dropped = Arr.drop(merged, kept.length);
+              const minDropped = new Map<string, number>();
+              for (const item of dropped) {
+                const current = minDropped.get(item.host);
+                if (current === undefined || item.entry.thread.lastSeq < current) {
+                  minDropped.set(item.host, item.entry.thread.lastSeq);
+                }
+              }
               const bounded = {
-                [installation]: localCursor,
+                [installation]: minDropped.has(installation)
+                  ? localCursor
+                  : (nextCursors[installation] ?? localCursor),
               };
               for (const peer of paired) {
-                bounded[peer.installation] = inputCursors?.[peer.installation] ?? 0;
+                const peerCursor = inputCursors?.[peer.installation] ?? 0;
+                bounded[peer.installation] = minDropped.has(peer.installation)
+                  ? peerCursor
+                  : (nextCursors[peer.installation] ?? peerCursor);
               }
               for (const item of kept) {
+                const floor = minDropped.get(item.host);
+                if (floor === undefined) {
+                  continue;
+                }
                 const prev = bounded[item.host] ?? 0;
-                if (item.entry.thread.lastSeq > prev) {
+                if (item.entry.thread.lastSeq < floor && item.entry.thread.lastSeq > prev) {
                   bounded[item.host] = item.entry.thread.lastSeq;
                 }
               }

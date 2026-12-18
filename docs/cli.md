@@ -4467,6 +4467,7 @@ collie reply thread-<id> "Amended spec." --spec-file SPEC.md --spec-expected 1 -
 collie escalate thread-<id> pm "Needs project-wide decision" --request-id esc-1
 collie notify pm "Heads up: slice 3 ready" --task <task> --request-id notify-1
 collie threads --task <task> --status open,waiting --last-seq 0 --limit 50
+collie threads --cursors '{"<installation-a>":12,"<installation-b>":7}' --limit 50
 ```
 
 `collie ask` opens a Thread (or appends a turn when `--thread` is given) and resolves logical
@@ -4504,5 +4505,23 @@ second time times out the turn and escalates one rung up (`task` → `pm` → `h
 `timed_out` for peers).
 
 `collie threads` lists Threads filtered by `--thread`, `--task`, `--project`, `--run`, or
-`--status`, with incremental `--last-seq` (`last_seq > lastSeq` and `seq > lastSeq`) delta
-reads that include both new messages and status transitions.
+`--status`. Scoped reads (`--thread`, `--task`, `--project`, or `--run`) and single-Machine
+reads support incremental `--last-seq` (`last_seq > lastSeq` and `seq > lastSeq`) deltas that
+include both new messages and status transitions. On a host with paired Machines, an unfiltered
+read merges Threads from the local host and each paired Machine and returns per-host `cursors`
+keyed by installation id; pass those cursors back with `--cursors '<json>'` (or MCP `cursors`)
+for incremental reads. Passing a bare `--last-seq > 0` without `--cursors` or a scope filter
+on a paired host is refused with `ThreadInvalidInput`, because each host maintains its own
+`seq` sequence. When `--limit` truncates a merged read, each host's returned cursor is bounded
+below its lowest dropped `lastSeq` so later delta reads do not skip dropped Threads.
+
+Across paired Machines, `collie ask`, `collie reply`, `collie escalate`, `collie notify`, and
+`collie threads` route over the peer-link channel to the Task's canonical owner host while
+preserving the originating agent and Machine identity. When an owner host is transiently
+unreachable, outbound Thread mutations (`ask`, `reply`, `escalate`, `notify`) are persisted in
+the local peer-link outbox under their idempotent `--request-id` (reusing a request id with a
+different payload is rejected) and replayed automatically with exponential backoff and on peer
+reconnect without creating duplicate Threads or messages. If a queued `ask` is permanently
+refused on replay, the host clears `waiting_on_thread` and notifies the waiting asker. Replies
+settled on the owner host (by an agent or a human Decision) propagate back to remote waiting
+askers to clear `waiting_on_thread` and wake them via Delivery.

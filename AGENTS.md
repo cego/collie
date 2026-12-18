@@ -61,9 +61,11 @@ here are in [`src/README.md`](src/README.md).
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,
   `src/reports.ts`, `requestedBy` in `src/engine.ts`, `src/agent-start.ts`, `workflows/investigate.workflow.ts`,
   `test/agent-origin.test.ts`, `test/mcp.test.ts`, `test/reports.test.ts`.
-- **Collaboration Threads** (`collie ask`, `collie reply`, `collie threads`) → [`docs/cli.md`](docs/cli.md#collaboration-threads),
+- **Collaboration Threads** (`collie ask`, `collie reply`, `collie escalate`, `collie notify`, `collie threads`) → [`docs/cli.md`](docs/cli.md#collaboration-threads),
   `src/collaboration-model.ts`, `src/collaboration.ts`, `src/commands/thread.ts`,
-  `test/collaboration.test.ts`, `test/collaboration-host.test.ts`, `test/query-plans.test.ts`.
+  `src/thread-outbox.ts`, `src/syncers/thread-outbox.ts`,
+  `test/collaboration.test.ts`, `test/collaboration-host.test.ts`,
+  `test/thread-outbox.test.ts`, `test/collaboration-peers.test.ts`, `test/query-plans.test.ts`.
 - **Machine to Machine** → [ADR-0057](docs/adr/0057-a-machine-reaches-another-over-a-paired-link.md),
   [`docs/internals.md`](docs/internals.md#reaching-another-machine), `src/peers.ts`, `src/peers-model.ts`,
   `src/channel.ts`, `connectPeer` in `src/host.ts`, `test/peers.test.ts`, `test/support/peers.ts`;
