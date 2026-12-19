@@ -1927,10 +1927,12 @@ Inspector beside the graph. Its commands and forms appear above the rollup. It s
 Change or its best micro-step; a **Progress matrix** grouped by Wave, where each Wave lists
 its Changes with state, active step, elapsed time, model, merge request, heartbeat and a
 segmented mini-pipeline, whose row opens the Change and whose segments open its micro-steps;
-and a **Live wave feed** of the parent Step's and Changes' timestamps, ordered oldest to
-newest, including started and finished events, heartbeats, checks run on the parent Step,
-merge request activity and queued-Wave notes. Queued micro-steps stay out of the feed, and the
-feed is read-only text. The rollup takes no space when nothing needs attention.
+and a **Live wave feed** ordered oldest to newest by each event's own timestamp: the parent
+Step's start and finish, each Change's start and finish, its micro-step transitions, its
+heartbeat and attention at their recorded times, its merge request activity at its read time,
+check completions from both the parent Step and each Change run, and queued-Wave notes. An
+event without a timestamp stays at the end without a time; queued micro-steps stay out of the
+feed, and the feed is read-only text. The rollup takes no space when nothing needs attention.
 
 Selecting any Change swimlane or micro-step, including a queued Change whose Run has not
 started, keeps the parent Execution Graph mounted on the left while the Inspector shows its
@@ -1978,8 +1980,11 @@ Decision or Proposal is answered inline only on the current, writable Run: pick 
 **Submit answer** to dispatch `Answer`, or **Confirm**/**Decline** to dispatch `Confirm` or
 `Decline` for the Proposal. Options show their subtitle and detail when present, and a
 Decision without options accepts words in a text field; **Submit answer** stays disabled until
-an option is picked or words are typed. Archived Tasks and earlier Runs opened read-only offer
-no inline answers. The rest of the Inspector is the Step's or Change's work. Drag the divider
+an option is picked or words are typed, and drafts belong to the Run and question that asked
+them, so a replacement question starts empty. Archived Tasks, earlier Runs opened read-only and
+saved Flows whose Machine is out of reach hide inline answers, note controls, actions and
+**Tell**, while **Discuss in Flock chat** stays. The rest of the Inspector is the Step's or
+Change's work. Drag the divider
 between the graph and the Inspector to resize them, or focus the line and use the arrow keys;
 the ratio and the bar's choices hold as tabs and Runs of the Task change. Selecting an earlier
 Run keeps the same Task's Flow in view; the header names that Run and the control bar returns
@@ -2031,12 +2036,13 @@ Agents tab, attached to that active agent: typing reaches the agent, and selecti
 another agent switches to that agent's pane. Switching away releases the pane. The pane is
 resized once a resize of the record settles, not at every step of a drag. A finished Step whose
 agent is still listed shows a calm notice instead and **Go to pane** opens that agent in the
-Agents tab; queued Steps and workflow orchestrators offer neither a live pane nor **Tell**. The
-inline **Tell** box submits words to the active agent of a working agent Step or child Change
-as `Deliver`; **Discuss in Flock chat** scopes the Flock chat to the Task and Run with the
-selected breadcrumb context, opening the chat only when the human asks while it is closed.
-While typing in Tell or with the terminal focused, Flow's navigation keys and `1`–`5` stay with
-that field or terminal.
+Agents tab; queued Steps, workflow orchestrators and agent Steps with no live agent on their
+Run offer neither a live pane nor **Tell**. The inline **Tell** box submits words to the active
+agent of a working agent Step or child Change as `Deliver`; **Discuss in Flock chat** scopes
+the Flock chat to the Task and Run with the selected breadcrumb context, stays available for
+any current Step or Change even without a live agent or while its Machine is out of reach, and
+opens the chat only when the human asks while it is closed. While typing in Tell or with the
+terminal focused, Flow's navigation keys and `1`–`5` stay with that field or terminal.
 
 **Checks** lists the selected Step's Verifications with status, exit code and duration;
 pressing a check reads its output inline from `runFile`, showing a failing check's output under
@@ -2044,8 +2050,10 @@ its row. **Slices** lists the items checks named, marking a checked slice with i
 leaving its unchecked siblings unknown; **Rounds** groups checks by round with their count,
 checks and duration; **Outputs** lists the Step's recorded artefacts and the Change's merge
 request; and **Log** is bounded by Step start markers and says where its beginning is older
-than the shown tail. By default an active working agent opens on Terminal, a failed Step on
-Why it failed, a check on Checks, and other recorded work on its available part such as Log.
+than the shown tail. By default an active working agent opens on Terminal, a failed Step with
+checks opens on Checks (the Evidence part is shown as Checks while checks exist), and other
+work opens on its first offered part in the order Checks, Slices, Rounds, Outputs, Log; Why it
+failed is shown only when no other part is offered.
 
 Desktop is released with Collie, under the same tag and version. Install it for your user,
 on Linux with a desktop entry and on a Mac into `~/Applications`:

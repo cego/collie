@@ -1596,3 +1596,484 @@ fn an_older_hosts_verification_without_seconds_decodes_and_renders() {
         "{row:#}"
     );
 }
+
+#[test]
+fn r3_feed_uses_explicit_heartbeat_attention_mr_times_and_child_checks() {
+    let harness = Harness::new();
+    let at = |iso: &str| collie_desktop_board::record::when::epoch_ms(iso).unwrap();
+    let mut flow = parallel_flow();
+    flow["lanes"][0]["nodes"][1]["started"] = json!("2026-12-18T09:15:00Z");
+    let changes = &mut flow["lanes"][0]["nodes"][1]["runs"];
+    let security = &mut changes[0]["link"];
+    security["started"] = json!(at("2026-12-18T09:16:00Z"));
+    security["ended"] = json!(at("2026-12-18T09:40:00Z"));
+    security["mr"] = json!({"id": "!999", "state": "open", "at": at("2026-12-18T09:35:00Z")});
+    security["checks"] = json!([
+        {"id": "c-pass", "name": "cargo test", "state": "done", "at": at("2026-12-18T09:17:00Z")},
+        {"id": "c-unstable", "name": "lint", "state": "needs-you", "at": at("2026-12-18T09:18:00Z")},
+        {"id": "c-fail", "name": "build", "state": "failed", "at": at("2026-12-18T09:19:00Z")}
+    ]);
+    let rust = &mut changes[1]["link"];
+    rust["started"] = json!(at("2026-12-18T09:16:05Z"));
+    rust["heartbeatAt"] = json!(at("2026-12-18T09:26:00Z"));
+    rust["attentionAt"] = json!(at("2026-12-18T09:27:00Z"));
+    rust["mr"]["at"] = json!(at("2026-12-18T09:28:00Z"));
+    rust["steps"][0]["started"] = json!(at("2026-12-18T09:16:05Z"));
+    rust["steps"][0]["ended"] = json!(at("2026-12-18T09:24:00Z"));
+    rust["steps"][1]["started"] = json!(at("2026-12-18T09:25:00Z"));
+    changes[2]["link"]["started"] = json!(at("2026-12-18T09:16:20Z"));
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        flow,
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, &format!("flow-{RUN}-changes"));
+    settle(&harness, &mut runtime);
+    let feed = said_in(&runtime, "orchestrator-feed");
+    let pos = |said: &str| {
+        feed.find(said)
+            .unwrap_or_else(|| panic!("feed misses {said}: {feed}"))
+    };
+    let order = [
+        "Change runs started",
+        "security started",
+        "desktop-rust started",
+        "consolidation started",
+        "security check cargo test · pass",
+        "security check lint · unstable",
+        "security check build · fail",
+        "desktop-rust › Build",
+        "desktop-rust › Review",
+        "desktop-rust · Review r2 · waiting on you",
+        "desktop-rust · Keep the zero-copy pointer or add a SafeHandle?",
+        "MR !781 open",
+        "MR !999 open",
+        "security finished",
+    ];
+    for pair in order.windows(2) {
+        assert!(
+            pos(pair[0]) < pos(pair[1]),
+            "{} comes after {} in the feed: {feed}",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
+#[test]
+fn r3_replacement_question_clears_previous_decision_drafts() {
+    let harness = Harness::new();
+    let flow_a = linear_nodes(json!({
+        "primary": "answer",
+        "questions": [{"id": "q-a", "name": "First?", "open": true,
+            "text": "First?", "asked": "2026-12-18T09:02:00Z",
+            "options": [{"id": "left", "title": "Left"}]}]
+    }));
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        flow_a,
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "decision-option-left");
+    runtime.frame(1.0);
+    let flow_b = linear_nodes(json!({
+        "primary": "answer",
+        "questions": [{"id": "q-b", "name": "Second?", "open": true,
+            "text": "Second?", "asked": "2026-12-18T09:03:00Z",
+            "options": [{"id": "alpha", "title": "Alpha"}]}]
+    }));
+    harness.fake.push("runDetail", Ok(detail("r-lin", flow_b)));
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "decision-option-alpha").is_some());
+    assert!(
+        has_state(&node_at(&runtime, "decision-submit").unwrap(), "disabled"),
+        "the old option is not submitted under the new question"
+    );
+    press(&mut runtime, "decision-option-alpha");
+    runtime.frame(1.0);
+    press(&mut runtime, "decision-submit");
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[0]["action"],
+        json!({"_tag": "Answer", "runId": "r-lin", "decision": "q-b", "value": "alpha"})
+    );
+
+    let harness = Harness::new();
+    let free_a = linear_nodes(json!({
+        "primary": "answer",
+        "questions": [{"id": "q-free-a", "name": "First?", "open": true,
+            "text": "First?", "asked": "2026-12-18T09:02:00Z", "options": []}]
+    }));
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        free_a,
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "decision-text");
+    key(&mut runtime, Key::Text("old words".into()));
+    let free_b = linear_nodes(json!({
+        "primary": "answer",
+        "questions": [{"id": "q-free-b", "name": "Second?", "open": true,
+            "text": "Second?", "asked": "2026-12-18T09:03:00Z", "options": []}]
+    }));
+    harness.fake.push("runDetail", Ok(detail("r-lin", free_b)));
+    settle(&harness, &mut runtime);
+    assert!(
+        has_state(&node_at(&runtime, "decision-submit").unwrap(), "disabled"),
+        "typed words for the old question do not carry over"
+    );
+    press(&mut runtime, "decision-text");
+    key(&mut runtime, Key::Text("new words".into()));
+    press(&mut runtime, "decision-submit");
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[0]["action"],
+        json!({"_tag": "Answer", "runId": "r-lin", "decision": "q-free-b",
+            "value": "new words"})
+    );
+}
+
+#[test]
+fn r3_discuss_in_flock_stays_without_a_live_agent() {
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        linear_flow(),
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-plan");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "discuss-in-flock").is_some());
+    assert!(node_at(&runtime, "tell-input").is_none());
+    assert!(node_at(&runtime, "inspector-tell").is_none());
+    press(&mut runtime, "flow-r-lin-review");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "discuss-in-flock").is_some());
+    assert!(node_at(&runtime, "tell-input").is_none());
+
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        parallel_flow(),
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, &format!("flow-{RUN}-changes"));
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "discuss-in-flock").is_some());
+    assert!(node_at(&runtime, "tell-input").is_none());
+    assert!(node_at(&runtime, "inspector-tell").is_none());
+}
+
+#[test]
+fn r3_withdraw_pending_note_button_dispatches_withdraw_note() {
+    let harness = Harness::new();
+    let flow = linear_nodes(json!({
+        "notes": [{"id": "n1", "by": "mk", "at": "2026-12-18T09:03:00Z",
+            "text": "Use fixtures", "read": null}]
+    }));
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        flow,
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    assert!(node_at(&runtime, "note-withdraw-n1").is_some());
+    press(&mut runtime, "note-withdraw-n1");
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[0]["action"],
+        json!({"_tag": "WithdrawNote", "runId": "r-lin", "note": "n1"})
+    );
+}
+
+#[test]
+fn r3_tell_targets_only_the_steps_named_live_agent() {
+    let agents = vec![
+        json!({"name": "agent-gone", "role": "implementer", "status": "ended",
+            "now": null, "run": "r-lin"}),
+        json!({"name": "agent-other", "role": "implementer", "status": "working",
+            "now": null, "run": "r-lin"}),
+    ];
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        linear_nodes(json!({"agent": "agent-gone"})),
+        linear_runs(),
+        (1600.0, 1000.0),
+        agents.clone(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.step_pane(), None);
+    assert!(node_at(&runtime, "part-terminal").is_none());
+    assert!(node_at(&runtime, "tell-input").is_none());
+    assert!(node_at(&runtime, "inspector-tell").is_none());
+
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        linear_nodes(json!({"agent": null})),
+        linear_runs(),
+        (1600.0, 1000.0),
+        agents,
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.step_pane(), Some("agent-other".into()));
+    assert!(node_at(&runtime, "tell-input").is_some());
+}
+
+#[test]
+fn r3_wave_pause_header_uses_parent_revision_while_child_is_selected() {
+    let harness = Harness::new();
+    let paused_wave = json!({"actions": ["pause"], "pauseTarget": "changes"});
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        parallel_flow_with(paused_wave, json!({"agent": "rust-agent"})),
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    harness
+        .fake
+        .push_to("runDetail", "r-rust", Ok(child_detail()));
+    runtime.update(|app, _| app.select(at_change("c-rust", Some("review"))));
+    runtime.invalidate();
+    runtime.frame(1.0);
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(at_change("c-rust", Some("review")))
+    );
+    press(&mut runtime, &format!("flow-wave-pause-{RUN}-changes-2"));
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[0]["action"],
+        json!({"_tag": "Control", "runId": RUN, "control": "hold", "set": true,
+            "before": "changes", "shown": {"epoch": "e1", "seq": 7.0}})
+    );
+    harness.fake.answer("act", Ok(json!("Pause armed.")));
+    settle(&harness, &mut runtime);
+    let armed = parallel_flow_with(
+        json!({"actions": ["pause"], "pauseTarget": "changes",
+            "pause": {"by": "mk", "at": "2026-12-18T09:05:00Z"}}),
+        json!({"agent": "rust-agent"}),
+    );
+    harness.fake.push("runDetail", Ok(detail(RUN, armed)));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(at_change("c-rust", Some("review")))
+    );
+    press(&mut runtime, &format!("flow-wave-pause-{RUN}-changes-2"));
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[1]["action"],
+        json!({"_tag": "Control", "runId": RUN, "control": "hold", "set": false,
+            "before": "changes", "shown": {"epoch": "e1", "seq": 7.0}})
+    );
+}
+
+#[test]
+fn r3_offline_flow_hides_writes_and_keeps_discuss() {
+    let harness = Harness::new();
+    let flow = linear_nodes(json!({
+        "primary": "answer",
+        "pauseTarget": "review",
+        "actions": ["pause", "note", "retry-noted"],
+        "questions": [{"id": "q-a", "name": "Which way?", "open": true,
+            "text": "Which way?", "asked": "2026-12-18T09:02:00Z",
+            "options": [{"id": "left", "title": "Left"}]}],
+        "proposal": {"kind": "proposal", "id": "p-a", "hash": "h-a",
+            "text": "Ship it?", "actions": [{"text": "Confirm", "allowed": true}]},
+        "notes": [{"id": "n1", "by": "mk", "at": "2026-12-18T09:03:00Z",
+            "text": "Use fixtures", "read": null}]
+    }));
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        flow,
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "decision-option-left").is_some());
+    press(&mut runtime, "decision-option-left");
+    runtime.frame(1.0);
+    assert!(node_at(&runtime, "inspector-note").is_some());
+    assert!(node_at(&runtime, "note-withdraw-n1").is_some());
+    assert!(node_at(&runtime, "action-pause-before-review").is_some());
+
+    runtime.update(|app, _| app.machines.iter_mut().for_each(|m| m.as_of = Some(1.0)));
+    runtime.invalidate();
+    runtime.frame(1.0);
+    assert!(!runtime.state.record_live());
+    assert!(node_at(&runtime, "decision-inline").is_none());
+    assert!(node_at(&runtime, "proposal-inline").is_none());
+    assert!(node_at(&runtime, "inspector-note").is_none());
+    assert!(node_at(&runtime, "note-edit-n1").is_none());
+    assert!(node_at(&runtime, "note-withdraw-n1").is_none());
+    assert!(node_at(&runtime, "action-pause-before-review").is_none());
+    assert!(node_at(&runtime, "inspector-tell").is_none());
+    assert!(node_at(&runtime, "discuss-in-flock").is_some());
+
+    runtime.update(|app, _| {
+        app.answer_inline("r-lin".into(), "q-a".into(), "left".into());
+        app.withdraw_note("r-lin".into(), "n1".into());
+        app.record.open.as_mut().unwrap().tell = rune::edit::TextEdit::new("keep me");
+        app.send_tell();
+    });
+    runtime.frame(1.0);
+    assert!(
+        harness.fake.asked_of("act").is_empty(),
+        "offline Flow writes neither dispatch nor clear drafts"
+    );
+    let record = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(record.decision.as_deref(), Some("left"));
+    assert_eq!(record.tell.text, "keep me");
+    press(&mut runtime, "discuss-in-flock");
+    settle(&harness, &mut runtime);
+    assert!(runtime.state.nav.chat.is_open());
+
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        parallel_flow(),
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    let child = detail_with(
+        "r-rust",
+        json!({"lanes": [{"run": "r-rust", "workflow": "implement", "title": "Implement",
+            "machine": "mk-pc", "requestedBy": null, "execution": "running", "declared": true,
+            "actions": [], "nodes": [
+                node("review", "Review", "agent", "needs-you", json!({
+                    "primary": "answer", "wait": "proposal", "agent": "rust-agent",
+                    "questions": [{"id": "q-child", "name": "Safe handle?", "open": true,
+                        "text": "Safe handle?", "options": [{"id": "safe", "title": "SafeHandle"}]}],
+                    "proposal": {"kind": "proposal", "id": "p-child", "hash": "h-child",
+                        "text": "Merge the child?", "actions": [{"text": "Confirm", "allowed": true}]},
+                    "notes": [{"id": "cn1", "by": "mk", "at": "2026-12-18T09:17:00Z",
+                        "text": "Check the boundary", "read": null}]
+                }), vec![])
+            ]}], "current": {"run": "r-rust", "node": "review"}}),
+        json!({"revision": {"epoch": "e1", "seq": 9.0}}),
+    );
+    harness.fake.push_to("runDetail", "r-rust", Ok(child));
+    runtime.update(|app, _| app.select(at_change("c-rust", Some("review"))));
+    runtime.invalidate();
+    runtime.frame(1.0);
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "decision-option-safe").is_some());
+    assert!(node_at(&runtime, "inspector-note").is_some());
+    runtime.update(|app, _| app.machines.iter_mut().for_each(|m| m.as_of = Some(1.0)));
+    runtime.invalidate();
+    runtime.frame(1.0);
+    assert!(node_at(&runtime, "decision-inline").is_none());
+    assert!(node_at(&runtime, "proposal-inline").is_none());
+    assert!(node_at(&runtime, "inspector-note").is_none());
+    assert!(node_at(&runtime, "note-edit-cn1").is_none());
+    assert!(node_at(&runtime, "note-withdraw-cn1").is_none());
+    assert!(node_at(&runtime, "inspector-tell").is_none());
+    assert!(node_at(&runtime, "discuss-in-flock").is_some());
+}
+
+#[test]
+fn r3_unchecked_slice_label_does_not_borrow_checked_name() {
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        parallel_flow(),
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    harness
+        .fake
+        .push_to("runDetail", "r-rust", Ok(child_detail()));
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "part-slices");
+    settle(&harness, &mut runtime);
+    let checked = said_in(&runtime, "slice-slice-a");
+    assert!(checked.contains("slice check"), "{checked}");
+    let unchecked = said_in(&runtime, "slice-slice-b");
+    assert!(
+        !unchecked.contains("slice check"),
+        "an unchecked slice does not inherit the checked slice's check name: {unchecked}"
+    );
+}
+
+#[test]
+fn r3_legacy_round_duration_is_omitted() {
+    let harness = Harness::new();
+    let flow = linear_nodes(json!({}));
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        flow.clone(),
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    harness.fake.push(
+        "runDetail",
+        Ok(detail_with(
+            "r-lin",
+            flow,
+            json!({"verifications": [
+                {"id": "v-round-a", "name": "round timed", "step": "build",
+                    "place": {"round": 1, "of": 2}, "result": "pass", "expect": "pass",
+                    "exit": 0, "seconds": 2.0, "at": "2026-12-18T09:20:00Z", "by": "agent"},
+                {"id": "v-round-b", "name": "round legacy", "step": "build",
+                    "place": {"round": 1, "of": 2}, "result": "pass", "expect": "pass",
+                    "exit": 0, "at": "2026-12-18T09:20:30Z", "by": "agent"}
+            ]}),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "part-rounds");
+    settle(&harness, &mut runtime);
+    let round = said_in(&runtime, "round-1");
+    assert!(round.contains("Round 1 of 2"), "{round}");
+    assert!(round.contains("2 checks"), "{round}");
+    assert!(
+        !round.contains("2s"),
+        "an incomplete round total is not shown as a measured duration: {round}"
+    );
+}

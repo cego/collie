@@ -2792,7 +2792,7 @@ fn run_marks(line: &RunLine, k: &Kit) -> Vec<El> {
         .collect()
 }
 
-/// The inline Tell box and the Flock chat handoff for the selected work.
+/// The inline Tell box for the selected work.
 fn tell_controls(record: &Record, k: &Kit) -> El {
     col()
         .key("inspector-tell")
@@ -2811,26 +2811,31 @@ fn tell_controls(record: &Record, k: &Kit) -> El {
                 .key("tell-input"),
         )
         .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .w_full()
-                .child(
-                    Button::new("Send")
-                        .variant(ButtonVariant::Submit)
-                        .control_size(ControlSize::Small)
-                        .on_press(App::send_tell)
-                        .build(k)
-                        .key("tell-send"),
-                )
-                .child(
-                    Button::new("Discuss in Flock chat")
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .on_press(App::discuss_in_flock)
-                        .build(k)
-                        .key("discuss-in-flock"),
-                ),
+            row().gap(6.0).center_y().w_full().child(
+                Button::new("Send")
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .on_press(App::send_tell)
+                    .build(k)
+                    .key("tell-send"),
+            ),
+        )
+}
+
+/// The Flock chat handoff for the selected work, independent of agent availability.
+fn discuss_control(k: &Kit) -> El {
+    row()
+        .key("inspector-discuss")
+        .gap(6.0)
+        .center_y()
+        .w_full()
+        .child(
+            Button::new("Discuss in Flock chat")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::discuss_in_flock)
+                .build(k)
+                .key("discuss-in-flock"),
         )
 }
 
@@ -2853,12 +2858,20 @@ fn decision_card(record: &Record, node: &NodeRun, run: &str, acting: bool, k: &K
             .clone()
             .flatten()
             .unwrap_or_else(|| asked.name.clone());
-        let selected = record.decision.clone();
+        let question = id.clone();
+        let target_run = run.to_string();
+        let bound = record
+            .decision_for
+            .as_ref()
+            .is_some_and(|(bound_run, bound_question)| bound_run == run && bound_question == &id);
+        let selected = bound.then(|| record.decision.clone()).flatten();
         let option_rows: Vec<El> = options
             .iter()
             .map(|option| {
                 let chosen = selected.as_deref() == Some(option.id.as_str());
                 let pick = option.id.clone();
+                let bind_run = target_run.clone();
+                let bind_question = question.clone();
                 let label = if option.recommended == Some(true) {
                     format!("{} · Recommended", option.title)
                 } else {
@@ -2875,6 +2888,8 @@ fn decision_card(record: &Record, node: &NodeRun, run: &str, acting: bool, k: &K
                         .on_press(move |app: &mut App| {
                             if let Some(record) = &mut app.record.open {
                                 record.decision = Some(pick.clone());
+                                record.decision_for =
+                                    Some((bind_run.clone(), bind_question.clone()));
                             }
                         })
                         .build(k)
@@ -2906,28 +2921,26 @@ fn decision_card(record: &Record, node: &NodeRun, run: &str, acting: bool, k: &K
             })
             .collect();
         let answer_field = (!has_options).then(|| {
+            let edit_run = target_run.clone();
+            let edit_question = question.clone();
             TextInput::new(&record.decision_text)
                 .width(None)
                 .placeholder("Your answer")
                 .label("Your answer")
-                .on_edit(|app: &mut App| {
-                    &mut app
-                        .record
-                        .open
-                        .as_mut()
-                        .expect("an open record")
-                        .decision_text
+                .on_edit(move |app: &mut App| {
+                    let record = app.record.open.as_mut().expect("an open record");
+                    record.decision_for = Some((edit_run.clone(), edit_question.clone()));
+                    &mut record.decision_text
                 })
                 .build(k)
                 .key("decision-text")
         });
-        let ready = if has_options {
-            record.decision.is_some()
-        } else {
-            !record.decision_text.text.trim().is_empty()
-        };
-        let question = id.clone();
-        let target_run = run.to_string();
+        let ready = bound
+            && if has_options {
+                record.decision.is_some()
+            } else {
+                !record.decision_text.text.trim().is_empty()
+            };
         let submit = Button::new("Submit answer")
             .variant(ButtonVariant::Submit)
             .disabled(!ready)
@@ -3135,7 +3148,8 @@ fn step_context(
 ) -> El {
     let live = app.record_live();
     let acting = app.record_archived().is_none() && app.flow_return.is_none();
-    let can_tell = acting && app.flow_agent(node, &spot.run).is_some();
+    let writable = acting && live;
+    let can_tell = writable && app.flow_agent(node, &spot.run).is_some();
     let now = now();
     let entries = if show_entries {
         inspector::entries_of(parent)
@@ -3147,7 +3161,7 @@ fn step_context(
     let found = inspector::facts_of(node, |iso| when_of(iso, now));
     let steering = inspector::step_steering(node);
     let actions = lane
-        .filter(|_| acting)
+        .filter(|_| writable)
         .map(|lane| step_actions(node, lane, live))
         .unwrap_or_default();
     let state = crate::flow::written(&node.state).replace('-', " ");
@@ -3204,7 +3218,7 @@ fn step_context(
             .w_full()
     });
     let pause = steering.pause.clone().map(|p| quiet(p, k));
-    let notes = notes_section(&steering.notes, &spot.run, &parent.id, acting, k);
+    let notes = notes_section(&steering.notes, &spot.run, &parent.id, writable, k);
     let entry_rows = (!entries.is_empty()).then(|| {
         section(
             "inspector-entries",
@@ -3279,8 +3293,9 @@ fn step_context(
         .w_full()
         .child(title)
         .children(purpose)
-        .children(decision_card(record, node, &spot.run, acting, k))
+        .children(decision_card(record, node, &spot.run, writable, k))
         .children(can_tell.then(|| tell_controls(record, k)))
+        .children(acting.then(|| discuss_control(k)))
         .children(action_row)
         .children(notes)
         .children(fact_rows.map(|f| col().gap(14.0).w_full().child(rule()).child(f)))
@@ -3305,6 +3320,19 @@ fn mr_state_word(mr: &collie_desktop_protocol::generated::FlowLinkMr) -> &'stati
         Some(collie_desktop_protocol::generated::FlowLinkMrState::Open) | None => "open",
         Some(collie_desktop_protocol::generated::FlowLinkMrState::Merged) => "merged",
         Some(collie_desktop_protocol::generated::FlowLinkMrState::Closed) => "closed",
+    }
+}
+
+fn check_state_word(state: &GlyphState) -> &'static str {
+    match state {
+        GlyphState::Done => "pass",
+        GlyphState::Failed => "fail",
+        GlyphState::NeedsYou => "unstable",
+        GlyphState::Running => "running",
+        GlyphState::Waiting => "waiting",
+        GlyphState::Stopped => "stopped",
+        GlyphState::NotRun => "not run",
+        GlyphState::Expected => "expected",
     }
 }
 
@@ -3585,10 +3613,27 @@ fn orchestrator_inspector_view(
                 add_event(Some(started), format!("{} started", change.name));
             }
             if let Some(heartbeat) = &change.heartbeat {
-                add_event(change.started, format!("{} · {heartbeat}", change.name));
+                add_event(
+                    change.heartbeat_at,
+                    format!("{} · {heartbeat}", change.name),
+                );
             }
             if let Some(attention) = &change.attention {
-                add_event(change.started, format!("{} · {attention}", change.name));
+                add_event(
+                    change.attention_at,
+                    format!("{} · {attention}", change.name),
+                );
+            }
+            for check in &change.checks {
+                add_event(
+                    check.at,
+                    format!(
+                        "{} check {} · {}",
+                        change.name,
+                        check.name,
+                        check_state_word(&check.state)
+                    ),
+                );
             }
             for step in &change.steps {
                 if step.shown == model::Shown::Queued {
@@ -3605,10 +3650,7 @@ fn orchestrator_inspector_view(
                 );
             }
             if let Some(mr) = &change.mr {
-                add_event(
-                    change.ended.or(change.started),
-                    format!("MR {} {}", mr.id, mr_state_word(mr)),
-                );
+                add_event(mr.at, format!("MR {} {}", mr.id, mr_state_word(mr)));
             }
             if let Some(ended) = change.ended {
                 add_event(Some(ended), format!("{} finished", change.name));
@@ -3738,10 +3780,14 @@ fn slices_work(rows: &[inspector::SliceRow], k: &Kit) -> El {
         return quiet("No slices recorded yet.", k);
     }
     col().gap(6.0).w_full().children(rows.iter().map(|slice| {
+        let label = match &slice.name {
+            Some(name) => format!("{}: {name}", slice.id),
+            None => slice.id.clone(),
+        };
         row()
             .key(format!("slice-{}", slug(&slice.id)))
             .role("group")
-            .label(format!("{}: {}", slice.id, slice.name))
+            .label(label)
             .gap(8.0)
             .center_y()
             .padding(8.0)
@@ -3758,12 +3804,12 @@ fn slices_work(rows: &[inspector::SliceRow], k: &Kit) -> El {
                     .grow(1.0)
                     .min_w(0.0),
             )
-            .child(
-                text(slice.name.clone())
+            .children(slice.name.as_ref().map(|name| {
+                text(name.clone())
                     .font(k.ty.text_xsmall)
                     .color(k.c.text_faint)
-                    .truncate(),
-            )
+                    .truncate()
+            }))
     }))
 }
 
@@ -3796,11 +3842,14 @@ fn rounds_work(rows: &[inspector::RoundRow], k: &Kit) -> El {
                     .min_w(0.0),
             )
             .child(
-                text(format!(
-                    "{} checks · {}",
-                    round.checks,
-                    model::duration(round.seconds * 1000.0)
-                ))
+                text(match round.seconds {
+                    Some(seconds) => format!(
+                        "{} checks · {}",
+                        round.checks,
+                        model::duration(seconds * 1000.0)
+                    ),
+                    None => format!("{} checks", round.checks),
+                })
                 .font(k.ty.text_xsmall)
                 .color(k.c.text_faint),
             )
@@ -4045,16 +4094,17 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
             }))
     });
     let acting = app.record_archived().is_none() && app.flow_return.is_none();
+    let writable = acting && app.record_live();
     let now = now();
     let live = run
         .as_deref()
         .is_some_and(|run| app.flow_agent(&node, run).is_some());
-    let can_tell = acting && live;
+    let can_tell = writable && live;
     let steering = inspector::step_steering(&node);
     let found = inspector::facts_of(&node, |iso| when_of(iso, now));
     let actions = child
         .lane
-        .filter(|_| acting)
+        .filter(|_| writable)
         .map(|lane| {
             let mut all = step_actions(&node, lane, app.record_live());
             all.extend(lane_actions(lane, app.record_live()));
@@ -4070,7 +4120,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
     });
     let notes = run
         .as_deref()
-        .and_then(|run| notes_section(&steering.notes, run, &node.id, acting, k));
+        .and_then(|run| notes_section(&steering.notes, run, &node.id, writable, k));
     let facts_el = (!found.is_empty()).then(|| {
         facts(found.iter().map(|f| fact(&f.label, f.value.clone(), k))).key("inspector-facts")
     });
@@ -4109,9 +4159,10 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
         .children(micros)
         .children(
             run.as_deref()
-                .and_then(|run| decision_card(record, &node, run, acting, k)),
+                .and_then(|run| decision_card(record, &node, run, writable, k)),
         )
         .children(can_tell.then(|| tell_controls(record, k)))
+        .children(acting.then(|| discuss_control(k)))
         .children(action_row)
         .children(notes)
         .children(facts_el.map(|f| col().gap(14.0).w_full().child(rule_line(k)).child(f)))

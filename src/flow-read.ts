@@ -8,6 +8,7 @@ import type {
   Flow,
   FlowLane,
   FlowLink,
+  FlowLinkCheck,
   FlowLinkMr,
   FlowLinkStep,
   FlowLinkWait,
@@ -189,6 +190,7 @@ export interface TaskFacts {
   readonly readiness: string | null;
   readonly mrOf: (run: RunFacts) => string | null;
   readonly mrIdOf: (run: RunFacts) => Effect.Effect<string | null>;
+  readonly mrAtOf?: (run: RunFacts) => Effect.Effect<string | null>;
 }
 
 export const flowInputsFor = Effect.fn("Flow.inputs")(function* (
@@ -368,6 +370,8 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
     const mr = task.mrOf(child);
     const mrId = yield* task.mrIdOf(child);
     const mrState = mrId === null ? null : (task.mrStates.get(mrId) ?? null);
+    const mrRead = task.mrAtOf === undefined ? null : yield* task.mrAtOf(child);
+    const proofs = yield* readProofsOf([child.evidence]);
     const mrRef = mr === null ? null : mrRefOf(mr);
     const mrUrl = mrRef === null ? undefined : (mrUrlOf(mrRef) ?? undefined);
     const model =
@@ -398,6 +402,40 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
             : (firstNonEmptyLine(child.summary) ??
               (mr !== null ? `${linkMrNumber(mr)} ${linkMrState(mrState)}` : "Done"));
     const steps = linkStepsOf(linked);
+    const failedNode = Option.getOrUndefined(
+      Arr.findLast(linked.nodes, (node) => node.state === "failed"),
+    );
+    const openAsked =
+      Option.getOrUndefined(
+        Arr.findFirst(child.engine?.questions ?? [], (one) => one.open && one.asked !== null),
+      )?.asked ??
+      Option.getOrUndefined(
+        Arr.findFirst(
+          Arr.flatMap(linked.nodes, (node) => node.questions),
+          (one) => one.open === true && one.asked !== null,
+        ),
+      )?.asked ??
+      null;
+    const heartbeatAtIso =
+      child.state === "running" || child.state === "waiting"
+        ? (activeNode?.started ?? child.created)
+        : child.state === "failed"
+          ? (failedNode?.ended ?? failedNode?.started ?? child.finished ?? child.created)
+          : (child.finished ?? child.created);
+    const attentionAtIso =
+      openAsked ?? (failedNode === undefined ? null : (failedNode.ended ?? failedNode.started));
+    const checks: Array<Types.Mutable<FlowLinkCheck>> = Arr.map(proofs, (proof, index) => {
+      const at = epochMs(proof.at);
+      const check: Types.Mutable<FlowLinkCheck> = {
+        id: `${proof.step ?? "check"}:${proof.name}:${index}`,
+        name: proof.name,
+        state: proof.result === "pass" ? "done" : proof.result === "fail" ? "failed" : "needs-you",
+      };
+      if (Number.isFinite(at)) {
+        check.at = at;
+      }
+      return check;
+    });
     const link: Types.Mutable<FlowLink> = {
       run: child.id,
       machine,
@@ -434,6 +472,10 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
     if (heartbeat !== undefined) {
       link.heartbeat = heartbeat;
     }
+    const heartbeatAt = heartbeatAtIso === null ? Number.NaN : epochMs(heartbeatAtIso);
+    if (Number.isFinite(heartbeatAt)) {
+      link.heartbeatAt = heartbeatAt;
+    }
     if (Number.isFinite(started)) {
       link.started = started;
     }
@@ -446,6 +488,10 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
     if (attention !== undefined) {
       link.attention = attention;
     }
+    const attentionAt = attentionAtIso === null ? Number.NaN : epochMs(attentionAtIso);
+    if (Number.isFinite(attentionAt)) {
+      link.attentionAt = attentionAt;
+    }
     if (mr !== null) {
       const linkMr: Types.Mutable<FlowLinkMr> = {
         id: linkMrNumber(mr),
@@ -454,7 +500,14 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
       if (mrUrl !== undefined) {
         linkMr.url = mrUrl;
       }
+      const mrAt = mrRead === null ? Number.NaN : epochMs(mrRead);
+      if (Number.isFinite(mrAt)) {
+        linkMr.at = mrAt;
+      }
       link.mr = linkMr;
+    }
+    if (checks.length > 0) {
+      link.checks = checks;
     }
     if (steps.length > 0) {
       link.steps = steps;

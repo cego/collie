@@ -1052,3 +1052,70 @@ fn a_bare_run_keeps_its_summary_and_leaves_optional_fields_empty() {
     assert!(run.notes.is_none());
     assert!(run.pause.is_none());
 }
+
+fn round_check(name: &str, result: &str, seconds: Option<f64>) -> Verification {
+    let mut one = json!({
+        "id": format!("v-{name}"), "name": name, "step": "review",
+        "place": {"round": 1, "of": 2},
+        "result": result, "expect": "pass", "exit": if result == "fail" { 1 } else { 0 },
+        "at": "2026-12-18T09:20:00Z", "by": "agent"
+    });
+    if let Some(seconds) = seconds {
+        one["seconds"] = json!(seconds);
+    }
+    serde_json::from_value(one).unwrap()
+}
+
+fn slice_check(name: &str, result: &str, item: &str, items: &[&str]) -> Verification {
+    serde_json::from_value(json!({
+        "id": format!("v-{name}"), "name": name, "step": "review",
+        "place": {"item": item, "items": items},
+        "result": result, "expect": "pass", "exit": if result == "fail" { 1 } else { 0 },
+        "seconds": 1.0, "at": "2026-12-18T09:20:00Z", "by": "agent"
+    }))
+    .unwrap()
+}
+
+#[test]
+fn r3_slice_verdicts_keep_failed_over_needs_you_over_done_in_any_order() {
+    let pass = slice_check("pass", "pass", "slice-a", &["slice-a"]);
+    let unstable = slice_check("unstable", "unstable", "slice-a", &["slice-a"]);
+    let fail = slice_check("fail", "fail", "slice-a", &["slice-a"]);
+    let state = |checks: &[&Verification]| inspector::slices_of(checks)[0].state.clone();
+
+    assert_eq!(state(&[&pass, &unstable]), GlyphState::NeedsYou);
+    assert_eq!(state(&[&unstable, &pass]), GlyphState::NeedsYou);
+    assert_eq!(state(&[&unstable, &fail]), GlyphState::Failed);
+    assert_eq!(state(&[&fail, &unstable]), GlyphState::Failed);
+}
+
+#[test]
+fn r3_unchecked_slices_have_no_check_name_and_own_checks_replace_it() {
+    let first = slice_check("check-a", "fail", "slice-a", &["slice-a", "slice-b"]);
+    let rows = inspector::slices_of(&[&first]);
+    assert_eq!(
+        serde_json::to_value(&rows[0].name).unwrap(),
+        json!("check-a")
+    );
+    assert_eq!(serde_json::to_value(&rows[1].name).unwrap(), json!(null));
+
+    let own = slice_check("check-b", "pass", "slice-b", &["slice-a", "slice-b"]);
+    let rows = inspector::slices_of(&[&first, &own]);
+    assert_eq!(
+        serde_json::to_value(&rows[1].name).unwrap(),
+        json!("check-b")
+    );
+    assert_eq!(rows[1].state, GlyphState::Done);
+}
+
+#[test]
+fn r3_incomplete_round_durations_stay_unknown() {
+    let timed = round_check("timed", "pass", Some(2.0));
+    let legacy = round_check("legacy", "pass", None);
+    let rows = inspector::rounds_of(&[&timed]);
+    assert_eq!(serde_json::to_value(&rows[0].seconds).unwrap(), json!(2.0));
+    let rows = inspector::rounds_of(&[&timed, &legacy]);
+    assert_eq!(serde_json::to_value(&rows[0].seconds).unwrap(), json!(null));
+    let rows = inspector::rounds_of(&[&legacy]);
+    assert_eq!(serde_json::to_value(&rows[0].seconds).unwrap(), json!(null));
+}

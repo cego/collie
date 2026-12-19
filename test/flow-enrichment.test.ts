@@ -13,6 +13,8 @@ import { appendStepLine, readStepLines } from "../src/steps";
 import { writeTask } from "../src/task";
 import { readTaskRuns } from "../src/task-record";
 import { epochMs } from "../src/time";
+import { appendVerification } from "../src/verify";
+import { checked } from "./board.test-utils";
 import { runEffect } from "./support/effect";
 import { until } from "./support/host";
 import { launchesAt, madeRun } from "./support/records";
@@ -778,4 +780,156 @@ test("host records waited leave stamps and excludes step_times for hold, park, a
         yield* collie(world, ["run", "stop", watchRun]);
       }),
     ["step-waits.workflow.ts"],
+  ));
+
+test("Flow links carry explicit heartbeat, attention, check and merge request event times", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-flow-times-" });
+      const project = `${dir}/project`;
+      yield* fs.makeDirectory(project, { recursive: true });
+      const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: project });
+      const parent = yield* madeRun(dir, {
+        id: "r-times-parent",
+        workflow: "implement",
+        task: "task-times",
+        cwd: project,
+        state: "running",
+        created: "2026-10-23T09:00:00.000Z",
+      });
+      const child = yield* madeRun(dir, {
+        id: "r-times-child",
+        workflow: "implement",
+        task: "task-times",
+        parent: parent.id,
+        cwd: project,
+        repo: ".",
+        change: "security",
+        branch: "feat/flow--security",
+        mr: "https://gitlab.example.com/team/api/-/merge_requests/412",
+        state: "waiting",
+        created: "2026-10-23T09:01:00.000Z",
+        asking: [
+          {
+            name: "q-review",
+            prompt: "Confirm token rotation policy?",
+            options: [{ id: "rotate", title: "Rotate" }],
+          },
+        ],
+        engine: {
+          execution: "suspended",
+          wakes: null,
+          questions: [
+            {
+              name: "q-review",
+              asked: "2026-10-23T09:06:00.000Z",
+              answered: null,
+              by: null,
+              open: true,
+              text: "Confirm token rotation policy?",
+            },
+          ],
+        },
+      });
+      const fanStep = stepMeta("repo-runs", "Change runs", "workflow");
+      const buildStep = stepMeta("build", "Build", "agent");
+      const reviewStep = stepMeta("review", "Review", "agent");
+      yield* appendStepLine(parent.dir, {
+        kind: "forecast",
+        steps: [fanStep],
+        at: "2026-10-23T09:00:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "enter",
+        key: "repo-runs@.--security",
+        step: fanStep,
+        place: { item: ".--security", items: [".--security"] },
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "child",
+        key: "repo-runs@.--security",
+        run: child.id,
+        at: "2026-10-23T09:01:01.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "forecast",
+        steps: [buildStep, reviewStep],
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "enter",
+        key: "build",
+        step: buildStep,
+        place: null,
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "leave",
+        key: "build",
+        at: "2026-10-23T09:05:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "enter",
+        key: "review",
+        step: reviewStep,
+        place: null,
+        at: "2026-10-23T09:05:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "question",
+        key: "review",
+        name: "q-review",
+        at: "2026-10-23T09:06:00.000Z",
+      });
+      yield* appendVerification(child.evidence, {
+        ...checked("build check", "head"),
+        run: child.id,
+        step: "build",
+        place: null,
+        at: "2026-10-23T09:06:30.000Z",
+      });
+      const flow = yield* taskFlowOf(
+        {
+          env,
+          runs: [parent, child],
+          tasks: [],
+          registered: [],
+          proposals: [],
+          mrStates: new Map([["gitlab.example.com/team/api!412", "open"]]),
+          forge: new Map([
+            [
+              "gitlab.example.com/team/api!412",
+              {
+                checks: { state: "unknown" as const },
+                head: null,
+                read: "2026-10-23T09:07:00.000Z",
+              },
+            ],
+          ]),
+        },
+        parent.id,
+      );
+      const fan = Option.getOrUndefined(
+        Arr.findFirst(
+          Option.getOrUndefined(Arr.findFirst(flow!.lanes, (one) => one.run === parent.id))!.nodes,
+          (one) => one.id === "repo-runs",
+        ),
+      );
+      const link = fan?.runs[0]?.link;
+      expect(link?.heartbeatAt).toBe(epochMs("2026-10-23T09:05:00.000Z"));
+      expect(link?.attentionAt).toBe(epochMs("2026-10-23T09:06:00.000Z"));
+      expect(link?.checks?.[0]).toMatchObject({
+        name: "build check",
+        state: "done",
+        at: epochMs("2026-10-23T09:06:30.000Z"),
+      });
+      expect(link?.checks?.[0]?.id).toBeTruthy();
+      expect(link?.mr).toMatchObject({
+        id: "!412",
+        state: "open",
+        at: epochMs("2026-10-23T09:07:00.000Z"),
+      });
+    }),
   ));

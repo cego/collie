@@ -2922,6 +2922,8 @@ pub struct NodeLink {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat: Option<String>,
+    #[serde(rename = "heartbeatAt", default, skip_serializing_if = "Option::is_none")]
+    pub heartbeat_at: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2930,8 +2932,12 @@ pub struct NodeLink {
     pub wait: Option<FlowLinkWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<String>,
+    #[serde(rename = "attentionAt", default, skip_serializing_if = "Option::is_none")]
+    pub attention_at: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mr: Option<FlowLinkMr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<FlowLinkCheck>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<FlowLinkStep>>,
 }
@@ -2953,6 +2959,8 @@ pub struct FlowLinkMr {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<FlowLinkMrState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2963,6 +2971,15 @@ pub enum FlowLinkMrState {
     Merged,
     #[serde(rename = "closed")]
     Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FlowLinkCheck {
+    pub id: String,
+    pub name: String,
+    pub state: GlyphState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

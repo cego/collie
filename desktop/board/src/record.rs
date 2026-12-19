@@ -178,6 +178,8 @@ pub struct Record {
     pub decision: Option<String>,
     /// The words typed for a free-text decision inline on Flow.
     pub decision_text: TextEdit,
+    /// The Run and question the inline decision's drafts belong to.
+    pub decision_for: Option<(String, String)>,
     /// The agent picked on Terminal.
     pub picked: Option<String>,
     /// The agent drawn beside it while Terminal is split.
@@ -291,6 +293,7 @@ impl Record {
             tell: TextEdit::default(),
             decision: None,
             decision_text: TextEdit::default(),
+            decision_for: None,
             picked: None,
             split: None,
             focus: Side::Shown,
@@ -954,6 +957,7 @@ impl App {
             }
             Err(why) => record.ended = Some(why),
         }
+        self.sync_decision_draft();
     }
 
     /// Evidence's presence depends on the catalogue, so it is read before its fold opens.
@@ -1018,6 +1022,27 @@ impl App {
             }
         }
         self.follow_child();
+        self.sync_decision_draft();
+    }
+
+    fn decision_key(&self) -> Option<(String, String)> {
+        if let Some(child) = self.child_work() {
+            let run = child.run.clone()?;
+            return open_question_of(&child.node).map(|question| (run, question));
+        }
+        let work = self.step_work()?;
+        open_question_of(&work.node).map(|question| (work.spot.run.clone(), question))
+    }
+
+    fn sync_decision_draft(&mut self) {
+        let key = self.decision_key();
+        if let Some(record) = &mut self.record.open
+            && record.decision_for != key
+        {
+            record.decision_for = key;
+            record.decision = None;
+            record.decision_text = TextEdit::default();
+        }
     }
 
     /// Whether `opened` is the open record's count, or its terminal's.
@@ -1418,8 +1443,7 @@ impl App {
         let drawn =
             work.part == inspector::Part::Terminal && work.live && inspector::at_work(&work.node);
         let live = self.flow_agent(&work.node, &work.spot.run);
-        let agent = work.node.agent.clone().flatten().or(live);
-        agent.filter(|_| drawn).map(|agent| (agent, work.spot.run))
+        live.filter(|_| drawn).map(|agent| (agent, work.spot.run))
     }
 
     /// The agent a Step or Change run is working as now, named by the Task card's agents.
@@ -1433,16 +1457,14 @@ impl App {
             .unwrap_or(&[]);
         let live: Vec<_> = agents
             .iter()
-            .filter(|a| a.status != agents::ENDED)
+            .filter(|a| a.status != agents::ENDED && a.run == run)
             .collect();
-        if let Some(name) = node.agent.clone().flatten()
-            && live.iter().any(|a| a.name == name)
-        {
-            return Some(name);
+        if let Some(name) = node.agent.clone().flatten() {
+            return live.iter().any(|a| a.name == name).then_some(name);
         }
         live.iter()
-            .find(|a| a.run == run && a.status == "working")
-            .or_else(|| live.iter().find(|a| a.run == run))
+            .find(|a| a.status == "working")
+            .or_else(|| live.iter().next())
             .map(|a| a.name.clone())
     }
 
@@ -2388,6 +2410,13 @@ fn runs_said(launches: &[DetailAgent], agent: Option<&str>) -> Option<String> {
     ))
 }
 
+fn open_question_of(node: &NodeRun) -> Option<String> {
+    node.questions
+        .iter()
+        .find(|q| q.id.is_some() && q.open.unwrap_or(q.answered.is_none()))
+        .and_then(|q| q.id.clone())
+}
+
 /// A Change run chosen on Flow: its embedded summary at once, and its own record once read.
 pub struct ChildDetail<'a> {
     pub change: flow::model::Change,
@@ -2560,8 +2589,10 @@ impl App {
             record.tell = TextEdit::default();
             record.decision = None;
             record.decision_text = TextEdit::default();
+            record.decision_for = None;
         }
         self.step_chosen();
+        self.sync_decision_draft();
     }
 
     fn chosen_change(&self) -> Option<flow::model::Change> {
@@ -2697,6 +2728,19 @@ impl App {
         record.detail().and_then(|d| d.revision.clone())
     }
 
+    /// The revision the Run `run` is shown at, whether it is the open record or the child read.
+    pub fn revision_of_run(&self, run: &str) -> Option<Revision> {
+        if let Some(record) = self.record.open.as_ref()
+            && record.run == run
+        {
+            return record.detail().and_then(|detail| detail.revision.clone());
+        }
+        self.child
+            .as_ref()
+            .filter(|child| child.run == run)
+            .and_then(|child| child.kept.as_ref()?.detail.as_ref()?.revision.clone())
+    }
+
     /// Reads the chosen Change run's record, and no other: a read of one no longer chosen stops.
     fn follow_child(&mut self) {
         let wanted = self
@@ -2745,6 +2789,7 @@ impl App {
         {
             child.kept = Some(kept);
         }
+        self.sync_decision_draft();
     }
 
     /// Drops a child read that failed or ended; the next read or selection opens it again.

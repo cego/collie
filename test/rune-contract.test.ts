@@ -562,6 +562,8 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
                         model: "claude/claude-opus-4",
                         agent: "reviewer-sec",
                         heartbeat: "Review · Asked 2 min ago",
+                        heartbeatAt: 1_792_746_360_000,
+                        attentionAt: 1_792_746_420_000,
                         started: 1_792_746_060_000,
                         ended: 1_792_746_660_000,
                         wait: "decision" as const,
@@ -570,7 +572,16 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
                           id: "!412",
                           url: "https://gitlab.example.com/team/api/-/merge_requests/412",
                           state: "open" as const,
+                          at: 1_792_746_480_000,
                         },
+                        checks: [
+                          {
+                            id: "check-1",
+                            name: "cargo test",
+                            state: "done" as const,
+                            at: 1_792_746_120_000,
+                          },
+                        ],
                         steps: [
                           {
                             id: "build",
@@ -702,6 +713,9 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
         });
         expect(ran.exitCode).toBe(0);
         expect(ran.stderr).toBe("");
+        for (const field of ["heartbeatAt", "attentionAt", "checks", "check-1"]) {
+          expect(ran.stdout).toContain(`"${field}"`);
+        }
         const back: ReadonlyArray<Frame> = yield* Effect.forEach(
           Str.split(Str.trimEnd(ran.stdout), "\n"),
           (line) => fromLine(line, { onExcessProperty: "error" }),

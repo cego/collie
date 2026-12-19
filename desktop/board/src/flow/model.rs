@@ -61,6 +61,15 @@ pub struct MicroStep {
     pub ended: Option<f64>,
 }
 
+/// A check a Change run's own records carry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkCheck {
+    pub id: String,
+    pub name: String,
+    pub state: GlyphState,
+    pub at: Option<f64>,
+}
+
 /// A Change run a workflow Step started, as its embedded link summary says it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
@@ -74,9 +83,12 @@ pub struct Change {
     pub model: Option<String>,
     pub agent: Option<String>,
     pub heartbeat: Option<String>,
+    pub heartbeat_at: Option<f64>,
     pub attention: Option<String>,
+    pub attention_at: Option<f64>,
     pub mr: Option<FlowLinkMr>,
     pub pause: Option<String>,
+    pub checks: Vec<LinkCheck>,
     pub steps: Vec<MicroStep>,
     pub started: Option<f64>,
     pub ended: Option<f64>,
@@ -230,11 +242,14 @@ pub fn change_of(entry: &NodeRun) -> Change {
         model: None,
         agent: None,
         heartbeat: None,
+        heartbeat_at: None,
         started: None,
         ended: None,
         wait: None,
         attention: None,
+        attention_at: None,
         mr: None,
+        checks: None,
         steps: None,
     });
     Change {
@@ -246,9 +261,22 @@ pub fn change_of(entry: &NodeRun) -> Change {
         model: link.model,
         agent: link.agent,
         heartbeat: link.heartbeat,
+        heartbeat_at: link.heartbeat_at,
         attention: link.attention,
+        attention_at: link.attention_at,
         mr,
         pause: entry.pause.clone().flatten().map(|pause| pause.by),
+        checks: link
+            .checks
+            .unwrap_or_default()
+            .into_iter()
+            .map(|check| LinkCheck {
+                id: check.id,
+                name: check.name,
+                state: check.state,
+                at: check.at,
+            })
+            .collect(),
         steps: link
             .steps
             .unwrap_or_default()

@@ -1369,8 +1369,17 @@ export const FlowLinkMr = Schema.Struct({
   id: Schema.String,
   url: Schema.optionalKey(Schema.String),
   state: Schema.optionalKey(Schema.Literals(["open", "merged", "closed"])),
+  at: Schema.optionalKey(Schema.Finite),
 }).annotate({ identifier: "FlowLinkMr" });
 export type FlowLinkMr = typeof FlowLinkMr.Type;
+
+export const FlowLinkCheck = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  state: FlowState,
+  at: Schema.optionalKey(Schema.Finite),
+}).annotate({ identifier: "FlowLinkCheck" });
+export type FlowLinkCheck = typeof FlowLinkCheck.Type;
 
 export const FlowLinkStep = Schema.Struct({
   id: Schema.String,
@@ -1396,11 +1405,14 @@ export const FlowLink = Schema.Struct({
   model: Schema.optionalKey(Schema.String),
   agent: Schema.optionalKey(Schema.String),
   heartbeat: Schema.optionalKey(Schema.String),
+  heartbeatAt: Schema.optionalKey(Schema.Finite),
   started: Schema.optionalKey(Schema.Finite),
   ended: Schema.optionalKey(Schema.Finite),
   wait: Schema.optionalKey(FlowLinkWait),
   attention: Schema.optionalKey(Schema.String),
+  attentionAt: Schema.optionalKey(Schema.Finite),
   mr: Schema.optionalKey(FlowLinkMr),
+  checks: Schema.optionalKey(Schema.Array(FlowLinkCheck)),
   steps: Schema.optionalKey(Schema.Array(FlowLinkStep)),
 });
 export type FlowLink = typeof FlowLink.Type;

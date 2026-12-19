@@ -59,11 +59,16 @@ pub struct PartTab {
     pub label: String,
 }
 
-/// Whether a Step's agent's terminal can be shown: its Machine is reached and the card lists its
-/// agent, as `live` in `StepWork.vue`.
+/// Whether a Step's agent's terminal can be shown: its Machine is reached and the card lists a
+/// live agent of that name, as `live` in `StepWork.vue`.
 pub fn step_live(node: &NodeRun, reached: bool, agents: &[Agent]) -> bool {
     let agent = node.agent.clone().flatten();
-    reached && agent.is_some_and(|agent| agents.iter().any(|one| one.name == agent))
+    reached
+        && agent.is_some_and(|agent| {
+            agents
+                .iter()
+                .any(|one| one.name == agent && one.status != "ended")
+        })
 }
 
 /// Whether a Step is still at its work, so its agent's pane is drawn in its Terminal part.
@@ -436,11 +441,24 @@ pub fn check_glyph(v: &Verification) -> GlyphState {
     }
 }
 
+fn glyph_rank(state: &GlyphState) -> u8 {
+    match state {
+        GlyphState::Failed => 3,
+        GlyphState::NeedsYou => 2,
+        GlyphState::Done => 1,
+        GlyphState::Running => 1,
+        GlyphState::Waiting => 1,
+        GlyphState::Stopped => 1,
+        GlyphState::NotRun => 0,
+        GlyphState::Expected => 0,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SliceRow {
     pub id: String,
     pub state: GlyphState,
-    pub name: String,
+    pub name: Option<String>,
 }
 
 /// The Slices a Step's checks name, in the order first seen.
@@ -454,8 +472,14 @@ pub fn slices_of(checks: &[&Verification]) -> Vec<SliceRow> {
         for item in place.items {
             let checked = item == place.item;
             if let Some(seen) = rows.iter_mut().find(|row| row.id == item) {
-                if checked && (state == GlyphState::Failed || seen.state == GlyphState::Expected) {
-                    seen.state = state.clone();
+                if checked {
+                    let replaced = glyph_rank(&state) > glyph_rank(&seen.state);
+                    if replaced {
+                        seen.state = state.clone();
+                    }
+                    if replaced || seen.name.is_none() {
+                        seen.name = Some(check.name.clone());
+                    }
                 }
             } else {
                 rows.push(SliceRow {
@@ -465,7 +489,7 @@ pub fn slices_of(checks: &[&Verification]) -> Vec<SliceRow> {
                     } else {
                         GlyphState::Expected
                     },
-                    name: check.name.clone(),
+                    name: checked.then(|| check.name.clone()),
                 });
             }
         }
@@ -479,7 +503,7 @@ pub struct RoundRow {
     pub of: Option<i64>,
     pub state: GlyphState,
     pub checks: usize,
-    pub seconds: f64,
+    pub seconds: Option<f64>,
 }
 
 /// The Rounds a Step's checks name, grouped by round.
@@ -493,11 +517,12 @@ pub fn rounds_of(checks: &[&Verification]) -> Vec<RoundRow> {
         match rows.iter_mut().find(|row| row.round == place.round) {
             Some(seen) => {
                 seen.checks += 1;
-                seen.seconds += check.seconds.unwrap_or(0.0);
+                seen.seconds = match (seen.seconds, check.seconds) {
+                    (Some(known), Some(one)) => Some(known + one),
+                    _ => None,
+                };
                 seen.of = seen.of.or(place.of);
-                if state == GlyphState::Failed
-                    || (state == GlyphState::NeedsYou && seen.state == GlyphState::Done)
-                {
+                if glyph_rank(&state) > glyph_rank(&seen.state) {
                     seen.state = state.clone();
                 }
             }
@@ -506,7 +531,7 @@ pub fn rounds_of(checks: &[&Verification]) -> Vec<RoundRow> {
                 of: place.of,
                 state,
                 checks: 1,
-                seconds: check.seconds.unwrap_or(0.0),
+                seconds: check.seconds,
             }),
         }
     }

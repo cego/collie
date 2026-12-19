@@ -2860,6 +2860,11 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                   readiness: readinessText,
                   mrOf,
                   mrIdOf: (run) => Effect.provideService(mrIdOf(run), SyncedBranches, synced),
+                  mrAtOf: (run) =>
+                    Effect.gen(function* () {
+                      const id = yield* Effect.provideService(mrIdOf(run), SyncedBranches, synced);
+                      return id === null ? null : (forge.get(id)?.read ?? null);
+                    }),
                 },
                 flowInputs,
               ).pipe(
