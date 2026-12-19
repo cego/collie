@@ -30,8 +30,9 @@ use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
     Activity, CardDetailSuccess, Detail, DetailAgent, DetailFlow, Encoding, KeptRecord, Lane, Node,
-    NodeRun, Review, Revision, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
-    TaskChatSuccessOpenedChat, TaskContextSuccess, TaskRunsSuccess, TerminalPayload, Verification,
+    NodeKind, NodeRun, Review, Revision, RunDetailPayload, RunFile, RunFilePayload, Task,
+    TaskChangesSuccess, TaskChatSuccessOpenedChat, TaskContextSuccess, TaskRunsSuccess,
+    TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
 use review::{Anchor, Draft};
@@ -175,6 +176,8 @@ pub struct Record {
     pub tell: TextEdit,
     /// The open decision's option picked inline on Flow.
     pub decision: Option<String>,
+    /// The words typed for a free-text decision inline on Flow.
+    pub decision_text: TextEdit,
     /// The agent picked on Terminal.
     pub picked: Option<String>,
     /// The agent drawn beside it while Terminal is split.
@@ -287,6 +290,7 @@ impl Record {
             source: None,
             tell: TextEdit::default(),
             decision: None,
+            decision_text: TextEdit::default(),
             picked: None,
             split: None,
             focus: Side::Shown,
@@ -1405,9 +1409,10 @@ impl App {
         if self.child_work().is_some() {
             let part = self.child_parts().map(|(_, part)| part)?;
             let child = self.child_work()?;
-            let live = self.flow_agent(&child.node, &child.run);
+            let run = child.run.clone()?;
+            let live = self.flow_agent(&child.node, &run);
             let drawn = part == inspector::Part::Terminal && inspector::at_work(&child.node);
-            return live.filter(|_| drawn).map(|agent| (agent, child.run));
+            return live.filter(|_| drawn).map(|agent| (agent, run));
         }
         let work = self.step_work()?;
         let drawn =
@@ -1419,7 +1424,7 @@ impl App {
 
     /// The agent a Step or Change run is working as now, named by the Task card's agents.
     pub fn flow_agent(&self, node: &NodeRun, run: &str) -> Option<String> {
-        if !self.record_live() {
+        if !self.record_live() || node.kind != NodeKind::Agent || !inspector::at_work(node) {
             return None;
         }
         let agents = self
@@ -2392,7 +2397,7 @@ pub struct ChildDetail<'a> {
 /// The selected Change run's node, with its own record's Flow lane where it has arrived.
 pub struct ChildWork<'a> {
     pub change: flow::model::Change,
-    pub run: String,
+    pub run: Option<String>,
     pub node: NodeRun,
     pub detail: Option<&'a Detail>,
     pub lane: Option<&'a Lane>,
@@ -2554,6 +2559,7 @@ impl App {
             record.micro = micro;
             record.tell = TextEdit::default();
             record.decision = None;
+            record.decision_text = TextEdit::default();
         }
         self.step_chosen();
     }
@@ -2585,15 +2591,14 @@ impl App {
         };
         let child = self.child_detail()?;
         let change = child.change;
-        let run = change.run.clone()?;
+        let run = change.run.clone();
         let detail = child.detail;
         let flow = detail
             .and_then(|d| d.flow.as_ref())
             .and_then(|f| f.as_ref());
         let lane = flow.and_then(|f| {
-            f.lanes
-                .iter()
-                .find(|l| l.run == run)
+            run.as_deref()
+                .and_then(|run| f.lanes.iter().find(|l| l.run == run))
                 .or_else(|| f.lanes.first())
         });
         let wanted = micro.or_else(|| flow::model::best_micro(&change));
@@ -2646,7 +2651,10 @@ impl App {
             .task_of_record()
             .map_or(&[][..], |t| t.agents.as_slice());
         let live = inspector::step_live(&child.node, self.record_live(), agents)
-            || self.flow_agent(&child.node, &child.run).is_some();
+            || child
+                .run
+                .as_deref()
+                .is_some_and(|run| self.flow_agent(&child.node, run).is_some());
         let checks = self.child_checks(&child);
         let slices = inspector::slices_of(&checks);
         let rounds = inspector::rounds_of(&checks);

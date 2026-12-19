@@ -1330,6 +1330,57 @@ fn change_lanes_show_elapsed_time_and_armed_checkpoint_badges() {
 }
 
 #[test]
+fn a_queued_wave_header_arms_and_disarms_its_checkpoint() {
+    let harness = Harness::new();
+    let mut flow = parallel_flow_with(false, false);
+    flow["lanes"][0]["nodes"][1]["actions"] = json!(["pause"]);
+    flow["lanes"][0]["nodes"][1]["pauseTarget"] = json!("changes");
+    let mut runtime = flow_scene(
+        &harness,
+        RUN,
+        flow.clone(),
+        parallel_runs(),
+        changes_empty(),
+        (1600.0, 1000.0),
+    );
+    let button = node_at(&runtime, "flow-wave-pause-r-impl-changes-2")
+        .expect("the queued Wave header offers its pause control");
+    assert_eq!(button["name"], "Pause before Wave 2", "{button:#}");
+    press(&mut runtime, "flow-wave-pause-r-impl-changes-2");
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[0]["action"],
+        json!({"_tag": "Control", "runId": RUN, "control": "hold", "set": true,
+            "before": "changes", "shown": {"epoch": "e1", "seq": 7.0}})
+    );
+    harness.fake.answer("act", Ok(json!("Pause armed.")));
+    settle(&harness, &mut runtime);
+    let mut paused = flow;
+    paused["lanes"][0]["nodes"][1]["pause"] = json!({"by": "mk", "at": "2026-12-18T09:05:00Z"});
+    harness.fake.push("runDetail", Ok(detail(RUN, paused)));
+    settle(&harness, &mut runtime);
+    assert!(
+        node_at(&runtime, "flow-pause-wave-r-impl-changes-2").is_some(),
+        "the armed checkpoint badge appears on the Wave header"
+    );
+    let armed = node_at(&runtime, "flow-wave-pause-r-impl-changes-2")
+        .expect("the queued Wave header offers its disarm control");
+    assert!(
+        armed["name"].as_str().unwrap().contains("Disarm"),
+        "{armed:#}"
+    );
+    press(&mut runtime, "flow-wave-pause-r-impl-changes-2");
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[1]["action"],
+        json!({"_tag": "Control", "runId": RUN, "control": "hold", "set": false,
+            "before": "changes", "shown": {"epoch": "e1", "seq": 7.0}})
+    );
+}
+
+#[test]
 fn keyboard_keys_move_across_steps_and_changes_and_micro_steps_but_not_in_a_text_field() {
     let harness = Harness::new();
     let mut runtime = flow_scene(

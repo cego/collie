@@ -22,6 +22,7 @@ import {
   readyToRelease,
   RunDetail,
   TaskView,
+  VerificationView,
 } from "../src/board-model";
 import { task } from "./support/task";
 import { flowNode, mainFlow } from "./support/flow";
@@ -483,6 +484,24 @@ test("a TaskView and a RunDetail survive a round trip through JSON", () => {
       Result.getOrThrow,
     )(parseJson(Schema.Unknown, stringifyJson(detail))),
   ).toEqual(detail);
+});
+
+test("a Verification from an older host may omit its seconds", () => {
+  const verification = {
+    id: "v-old",
+    name: "test",
+    result: "pass" as const,
+    expect: "pass" as const,
+    exit: 0,
+    at: "t",
+    by: "agent" as const,
+  };
+  const decoded = Schemaflow(
+    Schema.decodeUnknownResult(Schema.toCodecJson(VerificationView)),
+    Result.getOrThrow,
+  )(parseJson(Schema.Unknown, stringifyJson(verification)));
+  expect(decoded).toEqual(verification);
+  expect("seconds" in decoded).toBe(false);
 });
 
 const LAB = "gitlab.cego.dk/cego/app";

@@ -171,26 +171,41 @@ pub fn flow_default_part(node: &NodeRun, live: bool, checks: usize) -> Part {
 /// A child Run's node, or a stand-in with the summary's own words when its record has not
 /// sent a Flow yet.
 pub fn bare_run(id: &str, title: &str, state: GlyphState) -> NodeRun {
-    serde_json::from_value(serde_json::json!({
-        "id": id,
-        "title": title,
-        "kind": "agent",
-        "description": "",
-        "role": null,
-        "declared": true,
-        "state": state,
-        "said": null,
-        "wait": null,
-        "produces": null,
-        "offPath": false,
-        "place": null,
-        "started": null,
-        "ended": null,
-        "attempts": [],
-        "ranOn": null,
-        "questions": []
-    }))
-    .expect("a bare run is a run")
+    NodeRun {
+        id: id.into(),
+        title: title.into(),
+        kind: NodeKind::Agent,
+        description: String::new(),
+        role: None,
+        declared: true,
+        state,
+        said: None,
+        clock: None,
+        wait: None,
+        produces: None,
+        off_path: false,
+        place: None,
+        started: None,
+        ended: None,
+        attempts: Vec::new(),
+        ran_on: None,
+        questions: Vec::new(),
+        wave: None,
+        link: None,
+        agent: None,
+        primary: None,
+        actions: None,
+        url: None,
+        proposal: None,
+        log: None,
+        why: None,
+        evidence: None,
+        usual: None,
+        long: None,
+        pause_target: None,
+        notes: None,
+        pause: None,
+    }
 }
 
 pub fn quiet_work(node: &NodeRun) -> &'static str {
@@ -437,14 +452,19 @@ pub fn slices_of(checks: &[&Verification]) -> Vec<SliceRow> {
         };
         let state = check_glyph(check);
         for item in place.items {
+            let checked = item == place.item;
             if let Some(seen) = rows.iter_mut().find(|row| row.id == item) {
-                if state == GlyphState::Failed {
-                    seen.state = GlyphState::Failed;
+                if checked && (state == GlyphState::Failed || seen.state == GlyphState::Expected) {
+                    seen.state = state.clone();
                 }
             } else {
                 rows.push(SliceRow {
                     id: item,
-                    state: state.clone(),
+                    state: if checked {
+                        state.clone()
+                    } else {
+                        GlyphState::Expected
+                    },
                     name: check.name.clone(),
                 });
             }
@@ -473,7 +493,7 @@ pub fn rounds_of(checks: &[&Verification]) -> Vec<RoundRow> {
         match rows.iter_mut().find(|row| row.round == place.round) {
             Some(seen) => {
                 seen.checks += 1;
-                seen.seconds += check.seconds;
+                seen.seconds += check.seconds.unwrap_or(0.0);
                 seen.of = seen.of.or(place.of);
                 if state == GlyphState::Failed
                     || (state == GlyphState::NeedsYou && seen.state == GlyphState::Done)
@@ -486,7 +506,7 @@ pub fn rounds_of(checks: &[&Verification]) -> Vec<RoundRow> {
                 of: place.of,
                 state,
                 checks: 1,
-                seconds: check.seconds,
+                seconds: check.seconds.unwrap_or(0.0),
             }),
         }
     }

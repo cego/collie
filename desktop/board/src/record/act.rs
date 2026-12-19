@@ -667,12 +667,10 @@ impl App {
 
     /// Opens a fresh steering note for the selected Step or Change run.
     pub fn attach_note(&mut self) {
-        let child = self.child_work().map(|work| {
-            (
-                work.run.clone(),
-                work.node.id.clone(),
-                work.node.title.clone(),
-            )
+        let child = self.child_work().and_then(|work| {
+            work.run
+                .clone()
+                .map(|run| (run, work.node.id.clone(), work.node.title.clone()))
         });
         let parent = if child.is_none() {
             self.step_work().map(|work| {
@@ -713,21 +711,16 @@ impl App {
             return;
         }
         let installation = record.installation.clone();
-        let child = self.child_work().map(|work| {
-            let agent = self
-                .flow_agent(&work.node, &work.run)
-                .or(work.change.agent.clone());
-            (work.run.clone(), agent)
+        let child = self.child_work().and_then(|work| {
+            let run = work.run.clone()?;
+            Some((run.clone(), self.flow_agent(&work.node, &run)?))
         });
         let parent = if child.is_none() {
-            self.step_work().map(|work| {
-                let agent = work
-                    .node
-                    .agent
-                    .clone()
-                    .flatten()
-                    .or_else(|| self.flow_agent(&work.node, &work.spot.run));
-                (work.spot.run.clone(), agent)
+            self.step_work().and_then(|work| {
+                Some((
+                    work.spot.run.clone(),
+                    self.flow_agent(&work.node, &work.spot.run)?,
+                ))
             })
         } else {
             None
@@ -737,7 +730,7 @@ impl App {
         };
         let revision = self.flow_revision();
         let action = actions::shown_at(
-            actions::deliver(&run, None, agent, None, &text),
+            actions::deliver(&run, None, Some(agent), None, &text),
             revision.as_ref(),
         );
         if let Some(record) = &mut self.record.open {
@@ -753,6 +746,7 @@ impl App {
         };
         let installation = record.installation.clone();
         record.decision = None;
+        record.decision_text = rune::edit::TextEdit::default();
         self.act_in_record(
             installation,
             actions::answer(&run, &decision, &value),

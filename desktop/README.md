@@ -295,15 +295,16 @@ so the recording has arrived), b1's builder and reviewer with their launches, `S
 **A Step's or Change's terminal on Flow** (`step_work`, `step_pane_identity` and `sync_pane` in
 `record.rs`, `step_terminal` in `record/view.rs`): a working Step's or child Change's Terminal
 part draws its active agent's pane right there, under the bar shared with the Agents tab, and
-Go to pane switches to the Terminal tab keeping the same pane. The part is offered when the
-Machine is reached and the card lists the Step's or Change's active agent; a Step or Change that
-has finished says so calmly instead of drawing an empty grid. A pane is held exactly while it is
-drawn, on the Agents tab or in a Step's/Change's part, the Step's in a slot of its own
-(`App::step`) so it never takes the Agents tab's choice: choosing another part, Step, Change, tab
-or record gives it back. Choosing another Step or Change opens it on its own part. The inline
-pane takes keys once it is focused (a click on it); unfocused, Flow's keys stay Flow's, and the
-inline Tell field also keeps Flow's navigation and `1`–`5` shortcuts while focused. Files pasted
-or dropped while it is shown are given to it as on the Agents tab.
+Go to pane switches to the Agents tab keeping the same pane. The live part is offered when the
+Machine is reached and the card lists an active agent on that Step or Change; a finished Step
+whose agent is still listed says it is over calmly and still offers Go to pane, while queued
+Steps and workflow orchestrators offer neither a live pane nor inline Tell. A pane is held
+exactly while it is drawn, on the Agents tab or in a Step's/Change's part, the Step's in a slot
+of its own (`App::step`) so it never takes the Agents tab's choice: choosing another part, Step,
+Change, tab or record gives it back. Choosing another Step or Change opens it on its own part.
+The inline pane takes keys once it is focused (a click on it); unfocused, Flow's keys stay
+Flow's, and the inline Tell field also keeps Flow's navigation and `1`–`5` shortcuts while
+focused. Files pasted or dropped while it is shown are given to it as on the Agents tab.
 
 **Files given to the pane** (`board/src/shell/files.rs`): a paste carrying files or an image
 (Ctrl+Shift+V, or Ctrl+V while the clipboard holds them), or files dropped on the window
@@ -474,25 +475,33 @@ Inspector stacks under the graph. `board/src/flow/model.rs` owns rollup, filter,
 history and keyboard state, and `board/tests/integration/flow_shell.rs` drives the shell
 headless.
 
-A workflow fan-out Step selected in the graph gets the orchestrator Inspector: a Needs-attention
-rollup, a Wave Progress matrix of Change rows with segmented micro-step bars and MR/elapsed/
-model fields, and a chronological Live wave feed, all selectable to jump into a Change or
-micro-step. Selecting a Change or micro-step keeps the parent Execution Graph mounted and loads
-its summary and scoped child `runDetail` in the Inspector, with clickable breadcrumbs
-(`Change runs › Wave 1 › <change> › <step>`) that return to the orchestrator. Open Decisions and
-Proposals render inline with Answer, Confirm and Decline through host `act`; the Step and
-Change work parts offer Terminal, Checks (status, duration and inline failure output read from
-`runFile`), Slices, Rounds, Outputs (artefacts and merge request) and Log. The Terminal part
-attaches the live core terminal to the active agent of the parent Step or child Change, with
-inline Tell (`Deliver`), Go to pane, and Discuss in Flock chat scoping the chat to the selected
-Task, Run and breadcrumb context while leaving a closed chat closed until asked. Checks are the
-Flow's `flow_parts`/`flow_default_part` views in `board/src/flow/inspector.rs`; pause
-checkpoints dispatch `Control` hold/release with `before` (and graph badges), notes attach,
-edit by withdrawing then delivering, withdraw and show pending versus delivered, and host-offered
-Retry/Resume/Hold/Stop actions stay surfaced. `board/tests/integration/flow_inspector.rs` drives
-the orchestrator, child drill-in, inline decisions/proposals, terminal/Tell/chat handoff, checks,
-slices/rounds/outputs/log, notes and checkpoints headless against the fake core; `flow_child.rs`,
-`flow_terminal.rs` and `flow_shell.rs` cover child reads, panes and the shell the same way.
+A workflow fan-out Step selected in the graph gets the orchestrator Inspector: an open form or
+command row when present, a Needs-attention rollup, a per-Wave Progress matrix of Change rows
+showing each Change's active step with segmented micro-step bars and MR/elapsed/model fields,
+and a read-only Live wave feed sorted oldest to newest with parent/check events, heartbeats,
+transitions, MR activity and queued-Wave notes, omitting queued micro-steps; matrix rows and
+segments select their Change or micro-step. Selecting a Change or micro-step, including a
+queued Change with no Run yet, keeps the parent Execution Graph mounted and renders its
+breadcrumb and summary at once, hydrating the scoped child `runDetail` when one exists.
+Breadcrumbs (`Change runs › Wave 1 › <change> › <step>`) return to the orchestrator. Open
+Decisions and Proposals render inline only on a current writable Run: options show their
+subtitle and detail, free-text Decisions accept typed words, Submit stays disabled until a
+choice or words exist, and Confirm/Decline dispatch through host `act`; archived Tasks and
+read-only earlier Runs hide them. The Step and Change work parts offer Terminal, Checks (status,
+duration and inline failure output read from `runFile`), Slices (only the checked item takes the
+verdict), Rounds, Outputs (artefacts and merge request) and Log. The Terminal part attaches the
+live core terminal to the active agent of the parent Step or child Change, with inline Tell
+(`Deliver`) only on an active agent Step or Change, Go to pane, and Discuss in Flock chat
+scoping the chat to the selected Task, Run and breadcrumb context while leaving a closed chat
+closed until asked. Checks are the Flow's `flow_parts`/`flow_default_part` views in
+`board/src/flow/inspector.rs`; pause checkpoints dispatch `Control` hold/release with `before`
+(and graph badges, including the queued Wave header's Pause before Wave N / Disarm control),
+notes attach, edit by withdrawing then delivering, withdraw and show pending versus delivered
+with Edit/Withdraw only while pending, and host-offered Retry/Resume/Hold/Stop actions stay
+surfaced. `board/tests/integration/flow_inspector.rs` drives the orchestrator, child drill-in,
+inline decisions/proposals, terminal/Tell/chat handoff, checks, slices/rounds/outputs/log, notes
+and checkpoints headless against the fake core; `flow_child.rs`, `flow_terminal.rs` and
+`flow_shell.rs` cover child reads, panes and the shell the same way.
 
 A Step's open questions are answered one at a time,
 "Question k of n", each its own `Answer`. A question the board also has is answered through the

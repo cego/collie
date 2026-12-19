@@ -9,7 +9,9 @@ use collie_desktop_board::flow::model::{
 };
 use collie_desktop_board::record::runs::{history, later_runs};
 use collie_desktop_board::record::when::epoch_ms;
-use collie_desktop_protocol::generated::{DetailFlow, NodeRun, TaskRunsSuccess};
+use collie_desktop_protocol::generated::{
+    DetailFlow, GlyphState, NodeRun, TaskRunsSuccess, Verification,
+};
 use rune::Key;
 use serde_json::{Value, json};
 
@@ -981,4 +983,72 @@ fn no_key_is_taken_while_a_text_input_or_the_terminal_has_focus() {
         );
     }
     assert!(pressed(&g, Some(&at), &Key::Escape, false).is_some());
+}
+
+#[test]
+fn a_checked_slice_states_itself_and_leaves_its_siblings_unknown() {
+    let check: Verification = serde_json::from_value(json!({
+        "id": "v-slice", "name": "slice check", "step": "review",
+        "place": {"item": "slice-a", "items": ["slice-a", "slice-b"]},
+        "result": "fail", "expect": "pass", "exit": 1, "seconds": 2.0,
+        "at": "2026-12-18T09:20:00Z", "by": "agent"
+    }))
+    .unwrap();
+    let rows = inspector::slices_of(&[&check]);
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        ["slice-a", "slice-b"],
+        "every named item keeps its order"
+    );
+    assert_eq!(
+        rows[0].state,
+        GlyphState::Failed,
+        "the checked slice failed"
+    );
+    assert_eq!(
+        rows[1].state,
+        GlyphState::Expected,
+        "an unchecked sibling is not stamped with its neighbour's verdict"
+    );
+}
+
+#[test]
+fn a_bare_run_keeps_its_summary_and_leaves_optional_fields_empty() {
+    let run = inspector::bare_run("review", "Review", GlyphState::Waiting);
+    assert_eq!(run.id, "review");
+    assert_eq!(run.title, "Review");
+    assert_eq!(
+        run.kind,
+        collie_desktop_protocol::generated::NodeKind::Agent
+    );
+    assert_eq!(run.state, GlyphState::Waiting);
+    assert!(run.declared);
+    assert!(run.description.is_empty());
+    assert!(run.role.is_none());
+    assert!(run.said.is_none());
+    assert!(run.wait.is_none());
+    assert!(run.produces.is_none());
+    assert!(!run.off_path);
+    assert!(run.place.is_none());
+    assert!(run.started.is_none());
+    assert!(run.ended.is_none());
+    assert!(run.attempts.is_empty());
+    assert!(run.ran_on.is_none());
+    assert!(run.questions.is_empty());
+    assert!(run.clock.is_none());
+    assert!(run.wave.is_none());
+    assert!(run.link.is_none());
+    assert!(run.agent.is_none());
+    assert!(run.primary.is_none());
+    assert!(run.actions.is_none());
+    assert!(run.url.is_none());
+    assert!(run.proposal.is_none());
+    assert!(run.log.is_none());
+    assert!(run.why.is_none());
+    assert!(run.evidence.is_none());
+    assert!(run.usual.is_none());
+    assert!(run.long.is_none());
+    assert!(run.pause_target.is_none());
+    assert!(run.notes.is_none());
+    assert!(run.pause.is_none());
 }

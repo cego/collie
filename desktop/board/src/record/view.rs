@@ -9,7 +9,7 @@ use super::review::{
 };
 use super::runs::{RunLine, history, later_runs, run_lines, take_over};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
-use super::when::{now, when_of};
+use super::when::{epoch_ms, now, when_of};
 use super::{Form, Item, Record};
 use crate::board::cards::{self, CardAction};
 use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actions};
@@ -18,10 +18,10 @@ use crate::flow::model;
 use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeKind, NodeRun,
-    Note, Plan, PlanFileChange, PlanSent, Review, Ships, Side as FindingSide, Task,
-    TaskChangesSuccess, TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket,
-    TaskRunsSuccess, Verification, VerificationResult,
+    Agent, Category, ControlControl, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node,
+    NodeKind, NodeRun, Note, Plan, PlanFileChange, PlanSent, Primary, Review, Ships,
+    Side as FindingSide, Task, TaskChangesSuccess, TaskContextSuccessCurrent,
+    TaskContextSuccessCurrentTicket, TaskRunsSuccess, Verification, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, LiveRegion, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -1608,6 +1608,35 @@ fn flow_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El {
     let history_el = flow_history(app, record, map, k, layer);
     let now = app.board.now();
     let graph_el = flow_graph(app, map, &filtered, target.as_ref(), history_el, now, k);
+    let keys = move |app: &mut App, ev: &KeyEvent, _: &mut Tx| {
+        if ev.mods != rune::Mods::default() {
+            return false;
+        }
+        let press = {
+            let (Some(map), Some(record)) = (app.flow.as_ref(), app.record.open.as_ref()) else {
+                return false;
+            };
+            let graph = model::filtered(&model::graph(&map.flow, &record.run), record.flow_filter);
+            model::pressed(&graph, app.flow_target().as_ref(), &ev.key, false)
+        };
+        match press {
+            Some(model::Press::Go(target)) => {
+                app.select(target);
+                true
+            }
+            Some(model::Press::View(at)) => {
+                let part = app.target_parts().get(at).map(|part| part.value);
+                match part {
+                    Some(part) => {
+                        app.choose_part(part);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            None => false,
+        }
+    };
     let wide =
         app.nav.window.is_none_or(|w| w >= 900.0) && (record.width <= 0.0 || record.width >= 760.0);
     let content_width = (record.width - 40.0).max(0.0);
@@ -1653,6 +1682,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .w_full()
+        .on_key(keys)
         .on_layout(|app: &mut App, [_, _, _, height]| {
             if let Some(record) = &mut app.record.open
                 && (record.flow_height - height).abs() > 0.5
@@ -2427,6 +2457,8 @@ fn phase_block(
     target: Option<&model::Target>,
     density: model::Density,
     now: f64,
+    acting: bool,
+    live: bool,
     k: &Kit,
 ) -> El {
     let selected = matches!(target, Some(model::Target::Step(spot)) if spot == &phase.spot);
@@ -2549,6 +2581,21 @@ fn phase_block(
                     .all(|change| change.shown == model::Shown::Queued)
             })
             .map(|wave| wave.n);
+        let offers_pause = acting
+            && live
+            && flow::node_at(&map.flow, &phase.spot).is_some_and(|node| {
+                let target = node
+                    .pause_target
+                    .clone()
+                    .flatten()
+                    .unwrap_or_else(|| node.id.clone());
+                target == node.id
+                    && (node.primary.clone().flatten() == Some(Primary::Pause)
+                        || node
+                            .actions
+                            .as_ref()
+                            .is_some_and(|actions| actions.contains(&Primary::Pause)))
+            });
         let mut waves = col().gap(8.0).w_full().pl(24.0);
         for wave in &phase.waves {
             let all_queued = wave
@@ -2588,6 +2635,36 @@ fn phase_block(
                     by,
                     k,
                 ));
+            }
+            if offers_pause && Some(wave.n) == queued_boundary {
+                let paused = wave_pause.is_some();
+                let run = phase.spot.run.clone();
+                let before = phase.spot.node.clone();
+                let label = if paused {
+                    format!("Disarm pause before Wave {}", wave.n)
+                } else {
+                    format!("Pause before Wave {}", wave.n)
+                };
+                header = header.child(
+                    Button::new(label)
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |app: &mut App| {
+                            app.run_effect(crate::flow::actions::Effect::Write(
+                                crate::flow::actions::control(
+                                    &run,
+                                    ControlControl::Hold,
+                                    !paused,
+                                    Some(before.clone()),
+                                ),
+                            ));
+                        })
+                        .build(k)
+                        .key(format!(
+                            "flow-wave-pause-{}-{}-{}",
+                            phase.spot.run, phase.spot.node, wave.n
+                        )),
+                );
             }
             let mut wave_col = col()
                 .key(format!(
@@ -2631,35 +2708,8 @@ fn flow_graph(
     now: f64,
     k: &Kit,
 ) -> El {
-    let keys = move |app: &mut App, ev: &KeyEvent, _: &mut Tx| {
-        if ev.mods != rune::Mods::default() {
-            return false;
-        }
-        let press = {
-            let (Some(map), Some(record)) = (app.flow.as_ref(), app.record.open.as_ref()) else {
-                return false;
-            };
-            let graph = model::filtered(&model::graph(&map.flow, &record.run), record.flow_filter);
-            model::pressed(&graph, app.flow_target().as_ref(), &ev.key, false)
-        };
-        match press {
-            Some(model::Press::Go(target)) => {
-                app.select(target);
-                true
-            }
-            Some(model::Press::View(at)) => {
-                let part = app.target_parts().get(at).map(|part| part.value);
-                match part {
-                    Some(part) => {
-                        app.choose_part(part);
-                        true
-                    }
-                    None => false,
-                }
-            }
-            None => false,
-        }
-    };
+    let acting = app.record_archived().is_none() && app.flow_return.is_none();
+    let live = acting && app.record_live();
     let mut content = col().gap(12.0).w_full().padding(8.0);
     if let Some(history_el) = history_el {
         content = content.child(history_el);
@@ -2677,6 +2727,8 @@ fn flow_graph(
                 .as_ref()
                 .map_or(model::Density::Detailed, |r| r.flow_density),
             now,
+            acting,
+            live,
             k,
         ));
     }
@@ -2708,7 +2760,6 @@ fn flow_graph(
                 map.width = width;
             }
         })
-        .on_key(keys)
         .child(collie_desktop_chat::glide::smooth::<App>(
             rail,
             "flow-map-scroll",
@@ -2784,7 +2835,10 @@ fn tell_controls(record: &Record, k: &Kit) -> El {
 }
 
 /// The open decision and proposal of `node`, answered inline in its Run.
-fn decision_card(record: &Record, node: &NodeRun, run: &str, k: &Kit) -> Option<El> {
+fn decision_card(record: &Record, node: &NodeRun, run: &str, acting: bool, k: &Kit) -> Option<El> {
+    if !acting {
+        return None;
+    }
     let mut cards: Vec<El> = Vec::new();
     if let Some(asked) = node
         .questions
@@ -2793,23 +2847,24 @@ fn decision_card(record: &Record, node: &NodeRun, run: &str, k: &Kit) -> Option<
         && let Some(id) = asked.id.clone()
     {
         let options = asked.options.clone().flatten().unwrap_or_default();
-        if !options.is_empty() {
-            let title = asked
-                .text
-                .clone()
-                .flatten()
-                .unwrap_or_else(|| asked.name.clone());
-            let selected = record.decision.clone();
-            let option_buttons: Vec<El> = options
-                .iter()
-                .map(|option| {
-                    let chosen = selected.as_deref() == Some(option.id.as_str());
-                    let pick = option.id.clone();
-                    let label = if option.recommended == Some(true) {
-                        format!("{} · Recommended", option.title)
-                    } else {
-                        option.title.clone()
-                    };
+        let has_options = !options.is_empty();
+        let title = asked
+            .text
+            .clone()
+            .flatten()
+            .unwrap_or_else(|| asked.name.clone());
+        let selected = record.decision.clone();
+        let option_rows: Vec<El> = options
+            .iter()
+            .map(|option| {
+                let chosen = selected.as_deref() == Some(option.id.as_str());
+                let pick = option.id.clone();
+                let label = if option.recommended == Some(true) {
+                    format!("{} · Recommended", option.title)
+                } else {
+                    option.title.clone()
+                };
+                let mut option_el = col().gap(2.0).w_full().child(
                     Button::new(label)
                         .variant(if chosen {
                             ButtonVariant::Outline
@@ -2823,47 +2878,100 @@ fn decision_card(record: &Record, node: &NodeRun, run: &str, k: &Kit) -> Option<
                             }
                         })
                         .build(k)
-                        .key(format!("decision-option-{}", option.id))
-                })
-                .collect();
-            let question = id.clone();
-            let target_run = run.to_string();
-            let submit = Button::new("Submit answer")
-                .variant(ButtonVariant::Submit)
-                .on_press(move |app: &mut App| {
-                    if let Some(value) = app
+                        .key(format!("decision-option-{}", option.id)),
+                );
+                if let Some(subtitle) = option
+                    .subtitle
+                    .clone()
+                    .filter(|said| !said.trim().is_empty())
+                {
+                    option_el = option_el.child(
+                        text(subtitle)
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_base)
+                            .wrap()
+                            .w_full(),
+                    );
+                }
+                if let Some(detail) = option.detail.clone().filter(|said| !said.trim().is_empty()) {
+                    option_el = option_el.child(
+                        text(detail)
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .w_full(),
+                    );
+                }
+                option_el
+            })
+            .collect();
+        let answer_field = (!has_options).then(|| {
+            TextInput::new(&record.decision_text)
+                .width(None)
+                .placeholder("Your answer")
+                .label("Your answer")
+                .on_edit(|app: &mut App| {
+                    &mut app
                         .record
+                        .open
+                        .as_mut()
+                        .expect("an open record")
+                        .decision_text
+                })
+                .build(k)
+                .key("decision-text")
+        });
+        let ready = if has_options {
+            record.decision.is_some()
+        } else {
+            !record.decision_text.text.trim().is_empty()
+        };
+        let question = id.clone();
+        let target_run = run.to_string();
+        let submit = Button::new("Submit answer")
+            .variant(ButtonVariant::Submit)
+            .disabled(!ready)
+            .on_press(move |app: &mut App| {
+                let value = if has_options {
+                    app.record
                         .open
                         .as_ref()
                         .and_then(|record| record.decision.clone())
-                    {
-                        app.answer_inline(target_run.clone(), question.clone(), value);
-                    }
-                })
-                .build(k)
-                .key("decision-submit");
-            cards.push(
-                col()
-                    .key("decision-inline")
-                    .role("group")
-                    .label(format!("Decision needed: {title}"))
-                    .gap(8.0)
-                    .padding(10.0)
-                    .w_full()
-                    .radius(k.radius.md)
-                    .fill(k.c.warning.bg)
-                    .border(1.0, k.c.warning.border)
-                    .child(
-                        text(title)
-                            .font(k.ty.text_small_medium)
-                            .color(k.c.text_strong)
-                            .wrap()
-                            .w_full(),
-                    )
-                    .children(option_buttons)
-                    .child(submit),
-            );
-        }
+                } else {
+                    app.record
+                        .open
+                        .as_ref()
+                        .map(|record| record.decision_text.text.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                };
+                if let Some(value) = value {
+                    app.answer_inline(target_run.clone(), question.clone(), value);
+                }
+            })
+            .build(k)
+            .key("decision-submit");
+        cards.push(
+            col()
+                .key("decision-inline")
+                .role("group")
+                .label(format!("Decision needed: {title}"))
+                .gap(8.0)
+                .padding(10.0)
+                .w_full()
+                .radius(k.radius.md)
+                .fill(k.c.warning.bg)
+                .border(1.0, k.c.warning.border)
+                .child(
+                    text(title)
+                        .font(k.ty.text_small_medium)
+                        .color(k.c.text_strong)
+                        .wrap()
+                        .w_full(),
+                )
+                .children(option_rows)
+                .children(answer_field)
+                .child(submit),
+        );
     }
     if let Some(proposal) = node.proposal.clone().flatten() {
         let yes = proposal.clone();
@@ -2950,6 +3058,7 @@ fn notes_section(notes: &[Note], run: &str, step: &str, acting: bool, k: &Kit) -
             note.text.clone(),
         );
         let (gone_run, gone_id) = (run.to_string(), note.id.clone());
+        let editable = acting && note.read.is_none();
         section_el = section_el.child(
             col()
                 .key(format!("note-{}", note.id))
@@ -2982,7 +3091,7 @@ fn notes_section(notes: &[Note], run: &str, step: &str, acting: bool, k: &Kit) -
                             .min_w(0.0)
                             .truncate(),
                         )
-                        .children(acting.then(|| {
+                        .children(editable.then(|| {
                             Button::new("Edit")
                                 .variant(ButtonVariant::Ghost)
                                 .control_size(ControlSize::Small)
@@ -2997,7 +3106,7 @@ fn notes_section(notes: &[Note], run: &str, step: &str, acting: bool, k: &Kit) -
                                 .build(k)
                                 .key(format!("note-edit-{}", note.id))
                         }))
-                        .children(acting.then(|| {
+                        .children(editable.then(|| {
                             Button::new("Withdraw")
                                 .variant(ButtonVariant::Ghost)
                                 .control_size(ControlSize::Small)
@@ -3021,12 +3130,18 @@ fn step_context(
     parent: &Node,
     node: &NodeRun,
     lane: Option<&Lane>,
+    show_entries: bool,
     k: &Kit,
 ) -> El {
     let live = app.record_live();
     let acting = app.record_archived().is_none() && app.flow_return.is_none();
+    let can_tell = acting && app.flow_agent(node, &spot.run).is_some();
     let now = now();
-    let entries = inspector::entries_of(parent);
+    let entries = if show_entries {
+        inspector::entries_of(parent)
+    } else {
+        Vec::new()
+    };
     let timing = inspector::step_timing(node, &parent.runs, now);
     let status = inspector::status_of(node, timing.as_deref());
     let found = inspector::facts_of(node, |iso| when_of(iso, now));
@@ -3164,8 +3279,8 @@ fn step_context(
         .w_full()
         .child(title)
         .children(purpose)
-        .children(decision_card(record, node, &spot.run, k))
-        .children(acting.then(|| tell_controls(record, k)))
+        .children(decision_card(record, node, &spot.run, acting, k))
+        .children(can_tell.then(|| tell_controls(record, k)))
         .children(action_row)
         .children(notes)
         .children(fact_rows.map(|f| col().gap(14.0).w_full().child(rule()).child(f)))
@@ -3299,8 +3414,40 @@ fn orchestrator_inspector_view(
         .gap(8.0)
         .w_full()
         .child(heading("Progress matrix", k));
-    let mut feed_events: Vec<String> = Vec::new();
+    let mut feed_events: Vec<(Option<f64>, String)> = Vec::new();
+    let mut add_event = |at: Option<f64>, said: String| feed_events.push((at, said));
+    if let Some(at) = parent.started.as_deref().and_then(epoch_ms) {
+        add_event(Some(at), format!("{} started", phase.title));
+    }
+    if let Some(at) = parent.ended.as_deref().and_then(epoch_ms) {
+        add_event(Some(at), format!("{} finished", phase.title));
+    }
+    let parent_checks = record
+        .detail()
+        .map(|detail| detail.verifications.as_slice())
+        .unwrap_or(&[]);
+    for check in parent_checks {
+        if check
+            .step
+            .as_ref()
+            .and_then(|step| step.as_ref())
+            .is_some_and(|step| step == &parent.id)
+        {
+            let result = crate::flow::written(&check.result);
+            add_event(
+                epoch_ms(&check.at),
+                format!("{} check {} · {result}", phase.title, check.name),
+            );
+        }
+    }
     for wave in &phase.waves {
+        let mut wave_col = col()
+            .key(format!("orchestrator-wave-{}", wave.n))
+            .role("group")
+            .label(format!("Wave {}", wave.n))
+            .gap(6.0)
+            .w_full()
+            .child(heading(&format!("Wave {}", wave.n), k));
         for change in &wave.changes {
             let target = model::Target::Change {
                 step: phase.spot.clone(),
@@ -3343,6 +3490,16 @@ fn orchestrator_inspector_view(
                         .font(k.ty.text_xsmall_medium)
                         .color(colors.fg),
                 );
+            if let Some(step) = model::best_micro(change)
+                .and_then(|id| change.steps.iter().find(|step| step.id == id))
+            {
+                top = top.child(
+                    text(format!("{} · {}", step.label, shown_word(step.shown)))
+                        .key(format!("orchestrator-active-{}", change.entry))
+                        .font(k.ty.text_xsmall)
+                        .color(shown_colors(step.shown, k).fg),
+                );
+            }
             if let Some(mr) = &change.mr {
                 top = top.child(
                     text(format!("MR {}", mr.id))
@@ -3416,7 +3573,7 @@ fn orchestrator_inspector_view(
                     );
                 }
             }
-            matrix = matrix.child(
+            wave_col = wave_col.child(
                 col()
                     .gap(4.0)
                     .w_full()
@@ -3424,25 +3581,37 @@ fn orchestrator_inspector_view(
                     .child(foot)
                     .child(segments),
             );
+            if let Some(started) = change.started {
+                add_event(Some(started), format!("{} started", change.name));
+            }
             if let Some(heartbeat) = &change.heartbeat {
-                feed_events.push(format!("{} · {heartbeat}", change.name));
+                add_event(change.started, format!("{} · {heartbeat}", change.name));
             }
             if let Some(attention) = &change.attention {
-                feed_events.push(format!("{} · {attention}", change.name));
+                add_event(change.started, format!("{} · {attention}", change.name));
             }
             for step in &change.steps {
-                feed_events.push(format!(
-                    "{} › {} · {}",
-                    change.name,
-                    step.label,
-                    shown_word(step.shown)
-                ));
+                if step.shown == model::Shown::Queued {
+                    continue;
+                }
+                add_event(
+                    step.ended.or(step.started),
+                    format!(
+                        "{} › {} · {}",
+                        change.name,
+                        step.label,
+                        shown_word(step.shown)
+                    ),
+                );
             }
             if let Some(mr) = &change.mr {
-                feed_events.push(format!("MR {} {}", mr.id, mr_state_word(mr)));
+                add_event(
+                    change.ended.or(change.started),
+                    format!("MR {} {}", mr.id, mr_state_word(mr)),
+                );
             }
-            if change.ended.is_some() {
-                feed_events.push(format!("{} finished", change.name));
+            if let Some(ended) = change.ended {
+                add_event(Some(ended), format!("{} finished", change.name));
             }
         }
         let queued = wave
@@ -3459,9 +3628,15 @@ fn orchestrator_inspector_view(
             } else {
                 format!("Wave {} waits to start.", wave.n)
             };
-            feed_events.push(said);
+            add_event(None, said);
         }
+        matrix = matrix.child(wave_col);
     }
+    drop(add_event);
+    feed_events.sort_by(|a, b| {
+        a.0.unwrap_or(f64::INFINITY)
+            .total_cmp(&b.0.unwrap_or(f64::INFINITY))
+    });
     let feed = col()
         .key("orchestrator-feed")
         .role("group")
@@ -3469,15 +3644,23 @@ fn orchestrator_inspector_view(
         .gap(6.0)
         .w_full()
         .child(heading("Live wave feed", k))
-        .children(feed_events.into_iter().enumerate().map(|(at, said)| {
-            text(said)
-                .key(format!("orchestrator-feed-{at}"))
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_base)
-                .wrap()
-                .w_full()
-        }));
-    let context = step_context(app, record, &phase.spot, parent, node, lane, k);
+        .children(
+            feed_events
+                .into_iter()
+                .enumerate()
+                .map(|(at, (when, said))| {
+                    let line = when.map_or(said.clone(), |ms| {
+                        format!("{} · {said}", when_of(&iso_of(ms), now))
+                    });
+                    text(line)
+                        .key(format!("orchestrator-feed-{at}"))
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .w_full()
+                }),
+        );
+    let context = step_context(app, record, &phase.spot, parent, node, lane, false, k);
     let body = col()
         .key("inspector-work")
         .role("region")
@@ -3494,12 +3677,13 @@ fn orchestrator_inspector_view(
         .min_h(0.0)
         .role("group")
         .label(format!("Step {}", phase.title))
+        .children(form_view(app, record, k))
         .child(scrolled("inspector-content", body))
 }
 
 fn part_tabs(parts: &[inspector::PartTab], part: Part, k: &Kit) -> Option<El> {
     (parts.len() > 1).then(|| {
-        row()
+        segments(k)
             .key("inspector-parts")
             .role("tablist")
             .label("Step's work")
@@ -3509,17 +3693,12 @@ fn part_tabs(parts: &[inspector::PartTab], part: Part, k: &Kit) -> Option<El> {
             .w_full()
             .children(parts.iter().map(|p| {
                 let value = p.value;
-                Button::new(p.label.clone())
-                    .variant(if value == part {
-                        ButtonVariant::Outline
-                    } else {
-                        ButtonVariant::Ghost
-                    })
-                    .control_size(ControlSize::Small)
-                    .pressed(value == part)
+                let label = p.label.clone();
+                segment(label.clone(), value == part, k)
                     .on_press(move |app: &mut App| app.choose_part(value))
-                    .build(k)
                     .key(format!("part-{}", slug(&format!("{value:?}"))))
+                    .role("tab")
+                    .label(label)
             }))
     })
 }
@@ -3867,7 +4046,10 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
     });
     let acting = app.record_archived().is_none() && app.flow_return.is_none();
     let now = now();
-    let live = app.flow_agent(&node, &run).is_some();
+    let live = run
+        .as_deref()
+        .is_some_and(|run| app.flow_agent(&node, run).is_some());
+    let can_tell = acting && live;
     let steering = inspector::step_steering(&node);
     let found = inspector::facts_of(&node, |iso| when_of(iso, now));
     let actions = child
@@ -3886,7 +4068,9 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
                 .map(|a| action_button(a, format!("action-{}", slug(&a.label)), k)),
         )
     });
-    let notes = notes_section(&steering.notes, &run, &node.id, acting, k);
+    let notes = run
+        .as_deref()
+        .and_then(|run| notes_section(&steering.notes, run, &node.id, acting, k));
     let facts_el = (!found.is_empty()).then(|| {
         facts(found.iter().map(|f| fact(&f.label, f.value.clone(), k))).key("inspector-facts")
     });
@@ -3909,7 +4093,11 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
         .child(
             text(format!(
                 "Run {} · {}",
-                child.detail.map_or(run.as_str(), |d| d.id.as_str()),
+                child
+                    .detail
+                    .map(|d| d.id.as_str())
+                    .or(run.as_deref())
+                    .unwrap_or(change.name.as_str()),
                 inspector::status_of(&node, None)
                     .unwrap_or_else(|| { crate::flow::written(&node.state).replace('-', " ") })
             ))
@@ -3919,8 +4107,11 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
         )
         .children(meta)
         .children(micros)
-        .children(decision_card(record, &node, &run, k))
-        .children(acting.then(|| tell_controls(record, k)))
+        .children(
+            run.as_deref()
+                .and_then(|run| decision_card(record, &node, run, acting, k)),
+        )
+        .children(can_tell.then(|| tell_controls(record, k)))
         .children(action_row)
         .children(notes)
         .children(facts_el.map(|f| col().gap(14.0).w_full().child(rule_line(k)).child(f)))
@@ -3938,12 +4129,12 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
         Part::Terminal if live && inspector::at_work(&node) => step_terminal(app, record, k),
         Part::Terminal => step_finished(&node, k),
         Part::Log => log_work(&log, &node, k),
-        Part::Checks => checks_work(&checks, Some(&run), record, k),
+        Part::Checks => checks_work(&checks, run.as_deref(), record, k),
         Part::Slices => slices_work(&slices, k),
         Part::Rounds => rounds_work(&rounds, k),
         Part::Outputs => outputs_work(&outputs, k),
         Part::Why => why_work(&steering, k),
-        Part::Evidence if !checks.is_empty() => checks_work(&checks, Some(&run), record, k),
+        Part::Evidence if !checks.is_empty() => checks_work(&checks, run.as_deref(), record, k),
         Part::Decision if record.form.is_none() => {
             quiet("It waits for an answer: press Answer or Review.", k)
         }
@@ -4097,7 +4288,9 @@ fn inspector_view(app: &App, record: &Record, width: f32, k: &Kit) -> Option<El>
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(step_context(app, record, &spot, parent, &node, lane, k));
+        .child(step_context(
+            app, record, &spot, parent, &node, lane, true, k,
+        ));
     let beside = width >= SIDE_BY_SIDE;
     let context_w = (width * 0.38).clamp(220.0, CONTEXT_W);
     let body = if beside {
@@ -6361,9 +6554,12 @@ fn verification_row_run(
     .color(k.c.text_faint)
     .w(170.0)
     .align(rune::Align::End);
-    let duration = text(model::duration(v.seconds * 1000.0))
-        .font(k.ty.text_xsmall)
-        .color(k.c.text_faint);
+    let duration = text(
+        v.seconds
+            .map_or_else(String::new, |seconds| model::duration(seconds * 1000.0)),
+    )
+    .font(k.ty.text_xsmall)
+    .color(k.c.text_faint);
     let facts = row()
         .flex_wrap()
         .justify_end()
