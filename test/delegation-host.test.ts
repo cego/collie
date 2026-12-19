@@ -15,7 +15,7 @@ import { act, hostEnvOf, sendsTo } from "./manager.test-utils";
 import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import type { FakeHc } from "./support/fake-hc";
-import { root, until } from "./support/host";
+import { root, stopHost, until } from "./support/host";
 import { registeredAt } from "./support/records";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
@@ -152,6 +152,8 @@ test("end-to-end read-only delegation: short (5m) cache TTL, mid-flight Q&A on s
     "collie-delegate-ro-",
     (world, core) =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         yield* installShippedHelper(world);
         yield* seedGitRepo(world);
         yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
@@ -196,7 +198,19 @@ test("end-to-end read-only delegation: short (5m) cache TTL, mid-flight Q&A on s
           (found) => found.length >= 1,
         );
         expect(launches[0]?.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe("5m");
-        expect(launches[0]?.cwd).toBe(world.project);
+        const helperCwd = launches[0]?.cwd ?? "";
+        expect(helperCwd).not.toBe(world.project);
+        expect(helperCwd).not.toBe("");
+
+        const originalReadme = yield* fs.readFileString(path.join(world.project, "README.md"));
+        yield* fs.writeFileString(path.join(helperCwd, "README.md"), "# mutated by helper\n");
+        yield* fs.writeFileString(path.join(helperCwd, "stray-ro.txt"), "should not leak\n");
+        expect(yield* fs.readFileString(path.join(world.project, "README.md"))).toBe(
+          originalReadme,
+        );
+        expect(yield* fs.exists(path.join(world.project, "stray-ro.txt"))).toBe(false);
+        const statusAfter = yield* exec(["git", "status", "--porcelain"], { cwd: world.project });
+        expect(Str.trim(statusAfter.stdout)).toBe("");
 
         const askRes = yield* collie(
           world,
@@ -241,7 +255,12 @@ test("end-to-end read-only delegation: short (5m) cache TTL, mid-flight Q&A on s
         );
 
         yield* until(
-          () => Effect.sync(() => !Arr.some(core.held(), (one) => one.name === helperAgent)),
+          () =>
+            Effect.gen(function* () {
+              const paneGone = !Arr.some(core.held(), (one) => one.name === helperAgent);
+              const wtGone = !(yield* fs.exists(helperCwd));
+              return paneGone && wtGone;
+            }),
           (closed) => closed,
         );
       }),
@@ -466,6 +485,105 @@ test("end-to-end cap enforcement: maxConcurrent = 4 fails cleanly and maxDepth =
           expect(d3.limit).toBe(MAX_DELEGATION_DEPTH);
           expect(d3.decision).toBeDefined();
         }
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("end-to-end host restart recovers active helpers (preserving caps, collie_reply close, and parent teardown) and request_id retries are idempotent", () =>
+  proves(
+    "collie-delegate-rec-",
+    (world, core) =>
+      Effect.gen(function* () {
+        yield* installShippedHelper(world);
+        yield* seedGitRepo(world);
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Recover Proj" }, "del-rec-proj"))
+            ?.project ?? "";
+        const task =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Recover helper task", project },
+            "del-rec-task",
+          ))?.task ?? "";
+
+        const parent = yield* startLiveAgentInTask(world, core, "parent-rec", task);
+
+        const firstRes = yield* collie(
+          world,
+          ["delegate", "Survive restart 1", "--request-id", "req-rec-retry-1"],
+          { COLLIE_RUN: parent.runId, COLLIE_AGENT: parent.agent },
+        );
+        expect(firstRes.envelope.ok).toBe(true);
+        const first = yield* decodeDelegate(firstRes.envelope.data).pipe(Effect.orDie);
+        expect(first.status).toBe("delegated");
+        if (first.status !== "delegated") {
+          return;
+        }
+        const retryRes = yield* collie(
+          world,
+          ["delegate", "Survive restart 1", "--request-id", "req-rec-retry-1"],
+          { COLLIE_RUN: parent.runId, COLLIE_AGENT: parent.agent },
+        );
+        expect(retryRes.envelope.ok).toBe(true);
+        const retry = yield* decodeDelegate(retryRes.envelope.data).pipe(Effect.orDie);
+        expect(retry).toEqual(first);
+
+        const h1Agent = yield* waitForRunAgent(world, core, first.runId);
+        const spawnedIds: Array<string> = [first.runId];
+        for (let i = 2; i <= MAX_CONCURRENT_DELEGATIONS; i++) {
+          const res = yield* collie(world, ["delegate", `Survive restart ${i}`], {
+            COLLIE_RUN: parent.runId,
+            COLLIE_AGENT: parent.agent,
+          });
+          expect(res.envelope.ok).toBe(true);
+          const decoded = yield* decodeDelegate(res.envelope.data).pipe(Effect.orDie);
+          if (decoded.status === "delegated") {
+            spawnedIds.push(decoded.runId);
+            yield* waitForRunAgent(world, core, decoded.runId);
+          }
+        }
+        expect(spawnedIds).toHaveLength(MAX_CONCURRENT_DELEGATIONS);
+
+        yield* stopHost(world.state);
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+
+        const overflow = yield* collie(world, ["delegate", "Overflow after restart"], {
+          COLLIE_RUN: parent.runId,
+          COLLIE_AGENT: parent.agent,
+        });
+        expect(overflow.envelope.ok).toBe(false);
+        expect(overflow.envelope.error?.message ?? "").toContain("maxConcurrent");
+
+        const replyRes = yield* collie(
+          world,
+          ["reply", first.thread, "Final report after host restart."],
+          { COLLIE_RUN: first.runId, COLLIE_AGENT: h1Agent },
+        );
+        expect(replyRes.envelope.ok).toBe(true);
+        yield* until(
+          () => Effect.sync(() => !Arr.some(core.held(), (one) => one.name === h1Agent)),
+          (closed) => closed,
+        );
+
+        const stopped = yield* collie(world, ["run", "stop", parent.runId]);
+        expect(stopped.envelope.ok).toBe(true);
+
+        yield* until(
+          () =>
+            Effect.sync(() =>
+              Arr.every(
+                spawnedIds,
+                (id) =>
+                  !Arr.some(
+                    core.held(),
+                    (one) => one.name !== null && Str.startsWith(`${id}-`)(one.name),
+                  ),
+              ),
+            ),
+          (allGone) => allGone,
+        );
       }),
     ["attended.workflow.ts"],
   ));

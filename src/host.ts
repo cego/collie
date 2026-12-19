@@ -113,9 +113,20 @@ import {
 } from "./host-metrics";
 import { Host } from "./sdk";
 import * as Scheduler from "effect/Scheduler";
-import { Collaboration, collaborationLayer, threadWaits } from "./collaboration";
+import {
+  Collaboration,
+  collaborationLayer,
+  helperChainDepth,
+  stoppedRunIds,
+  threadWaits,
+} from "./collaboration";
 import { THREADS } from "./collaboration-model";
-import type { DelegationHooks, DeliveryOutcome, ThreadDeliverer } from "./collaboration";
+import type {
+  DelegationHooks,
+  DeliveryOutcome,
+  RecoveredDelegation,
+  ThreadDeliverer,
+} from "./collaboration";
 import {
   AskInput,
   CollaborationError,
@@ -5473,6 +5484,7 @@ export const frontDoorHandlers = (
         view.status.status === "ended";
 
       const helperAgents = yield* Agents;
+      const hostSql = yield* SqlClient.SqlClient;
       const stopHelperRun = (runId: string, why: string) =>
         Effect.gen(function* () {
           const view: RunView | null = yield* registry.view(runId);
@@ -5485,26 +5497,129 @@ export const frontDoorHandlers = (
           }
         }).pipe(Effect.provideContext(hosted));
 
+      const cleanupHelperWorktree = (wt: string | null, rootDir: string | null) =>
+        wt === null
+          ? Effect.void
+          : Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem.pipe(Effect.provideContext(bun));
+              const path = yield* Path.Path.pipe(Effect.provideContext(bun));
+              let gitRoot = rootDir;
+              if (gitRoot === null) {
+                const common = yield* shell("git", ["rev-parse", "--git-common-dir"], wt).pipe(
+                  Effect.provideContext(bun),
+                  Effect.result,
+                );
+                if (Result.isSuccess(common) && common.success.code === 0) {
+                  const raw = Str.trim(common.success.stdout);
+                  if (raw !== "") {
+                    const resolved = path.isAbsolute(raw) ? raw : path.resolve(wt, raw);
+                    gitRoot = path.dirname(resolved);
+                  }
+                }
+              }
+              if (gitRoot !== null) {
+                yield* shell("git", ["worktree", "remove", "--force", wt], gitRoot).pipe(
+                  Effect.provideContext(bun),
+                  Effect.ignore,
+                );
+              }
+              yield* fs
+                .remove(wt, { recursive: true, force: true })
+                .pipe(Effect.provideContext(bun), Effect.ignore);
+            });
+
       const delegationHooks: DelegationHooks = {
         parentChainDepth: (runId) =>
-          Effect.gen(function* () {
+          helperChainDepth(runId).pipe(Effect.provideService(SqlClient.SqlClient, hostSql)),
+        closeHelper: (runId, why) => stopHelperRun(runId, why),
+        recoverActive: Effect.gen(function* () {
+          const path = yield* Path.Path.pipe(Effect.provideContext(bun));
+          const live = yield* registry.scoped({ _tag: "live" });
+          const helpers = Arr.filter(
+            live,
+            (view) => view.workflow === "helper" && !isRunSettledView(view),
+          );
+          if (helpers.length === 0) {
+            return [];
+          }
+          const stopped = yield* stoppedRunIds(Arr.map(helpers, (one) => one.runId)).pipe(
+            Effect.provideService(SqlClient.SqlClient, hostSql),
+          );
+          const wtBase = yield* worktreesDirectory(env).pipe(Effect.provideContext(bun));
+          const helpersDir = `${path.join(wtBase, "helpers")}${path.sep}`;
+          const liveById = new Map(Arr.map(live, (view) => [view.runId, view] as const));
+          const recovered: Array<RecoveredDelegation> = [];
+          for (const view of helpers) {
+            if (stopped.has(view.runId)) {
+              continue;
+            }
+            const inputObj = isJsonObject(view.input) ? view.input : null;
+            const thread =
+              inputObj !== null && isString(inputObj.thread) && inputObj.thread !== ""
+                ? inputObj.thread
+                : null;
+            if (thread === null) {
+              continue;
+            }
+            const mode =
+              inputObj !== null && inputObj.mode === "isolated-worktree"
+                ? ("isolated-worktree" as const)
+                : ("read-only" as const);
             let depth = 0;
-            let cursor: string | null = runId;
+            let cursor: string | null = view.runId;
             const seen = new Set<string>();
             while (cursor !== null && !seen.has(cursor)) {
               seen.add(cursor);
-              const view: RunView | null = yield* registry.view(cursor);
-              if (view === null) {
+              const node = liveById.get(cursor);
+              if (node === undefined) {
                 break;
               }
-              if (view.workflow === "helper") {
+              if (node.workflow === "helper") {
                 depth += 1;
               }
-              cursor = view.parent ?? null;
+              cursor = node.parent ?? null;
             }
-            return depth;
-          }).pipe(Effect.provideContext(hosted)),
-        closeHelper: (runId, why) => stopHelperRun(runId, why),
+            if (depth === 0) {
+              depth = 1;
+            }
+            const worktreePath = Str.startsWith(helpersDir)(view.cwd) ? view.cwd : null;
+            const req = view.requestedBy;
+            const requester =
+              req !== undefined
+                ? {
+                    origin: "agent",
+                    name: req.agent ?? req.run,
+                    run: req.run,
+                    agent: req.agent ?? null,
+                  }
+                : {
+                    origin: "agent",
+                    name: view.parent ?? "host",
+                    run: view.parent ?? null,
+                    agent: null,
+                  };
+            const runId = view.runId;
+            recovered.push({
+              runId,
+              parentRunId: view.parent ?? null,
+              task: view.task ?? "",
+              project: view.project,
+              thread,
+              mode,
+              depth,
+              requester,
+              worktreePath,
+              teardown: Effect.forkIn(
+                Effect.yieldNow.pipe(
+                  Effect.andThen(stopHelperRun(runId, "helper closed")),
+                  Effect.andThen(cleanupHelperWorktree(worktreePath, null)),
+                ),
+                controls,
+              ).pipe(Effect.asVoid),
+            });
+          }
+          return recovered;
+        }).pipe(Effect.provideContext(hosted)),
         spawnHelper: (spawnInput) =>
           Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem.pipe(Effect.provideContext(bun));
@@ -5531,41 +5646,32 @@ export const frontDoorHandlers = (
             let helperCwd = baseCwd;
             let worktreePath: string | null = null;
             let gitRoot: string | null = null;
-            const cleanupWorktree = (wt: string | null, rootDir: string | null) =>
-              wt === null || rootDir === null
-                ? Effect.void
-                : shell("git", ["worktree", "remove", "--force", wt], rootDir).pipe(
-                    Effect.provideContext(bun),
-                    Effect.ignore,
-                    Effect.andThen(
-                      fs
-                        .remove(wt, { recursive: true, force: true })
-                        .pipe(Effect.provideContext(bun), Effect.ignore),
-                    ),
-                  );
+            const topResult = yield* shell("git", ["rev-parse", "--show-toplevel"], baseCwd).pipe(
+              Effect.provideContext(bun),
+              Effect.result,
+            );
+            const detectedRoot =
+              Result.isSuccess(topResult) &&
+              topResult.success.code === 0 &&
+              Str.trim(topResult.success.stdout) !== ""
+                ? Str.trim(topResult.success.stdout)
+                : null;
 
-            if (spawnInput.mode === "isolated-worktree") {
-              const top = yield* shell("git", ["rev-parse", "--show-toplevel"], baseCwd).pipe(
-                Effect.provideContext(bun),
-                Effect.mapError(
-                  (cause) =>
-                    new ThreadInvalidInput({
-                      reason: `isolated-worktree mode could not inspect git repository at ${baseCwd}: ${String(cause)}`,
-                    }),
-                ),
-              );
-              if (top.code !== 0 || Str.trim(top.stdout) === "") {
-                return yield* new ThreadInvalidInput({
-                  reason: `isolated-worktree mode requires a git repository (not found at ${baseCwd}).`,
-                });
-              }
-              gitRoot = Str.trim(top.stdout);
+            if (spawnInput.mode === "isolated-worktree" && detectedRoot === null) {
+              return yield* new ThreadInvalidInput({
+                reason: `isolated-worktree mode requires a git repository (not found at ${baseCwd}).`,
+              });
+            }
+
+            if (detectedRoot !== null) {
+              gitRoot = detectedRoot;
               const wtBase = yield* worktreesDirectory(env).pipe(Effect.provideContext(bun));
               const nowMs = yield* Clock.currentTimeMillis;
               const token = Bun.hash(
                 `${spawnInput.request}:${spawnInput.thread}:${nowMs}`,
               ).toString(16);
-              worktreePath = path.join(wtBase, "helpers", `helper-${token}`);
+              const prefix = spawnInput.mode === "read-only" ? "helper-ro" : "helper";
+              worktreePath = path.join(wtBase, "helpers", `${prefix}-${token}`);
               yield* fs
                 .makeDirectory(path.dirname(worktreePath), { recursive: true })
                 .pipe(Effect.provideContext(bun), Effect.orDie);
@@ -5591,7 +5697,7 @@ export const frontDoorHandlers = (
             }
 
             const generation = yield* registry.resolve({ project: helperCwd, id: "helper" }).pipe(
-              Effect.tapError(() => cleanupWorktree(worktreePath, gitRoot)),
+              Effect.tapError(() => cleanupHelperWorktree(worktreePath, gitRoot)),
               Effect.mapError(
                 (cause) =>
                   new ThreadTargetUnavailable({
@@ -5631,7 +5737,7 @@ export const frontDoorHandlers = (
                 parent: spawnInput.parentRunId ?? undefined,
               })
               .pipe(
-                Effect.tapError(() => cleanupWorktree(worktreePath, gitRoot)),
+                Effect.tapError(() => cleanupHelperWorktree(worktreePath, gitRoot)),
                 Effect.mapError(
                   (cause) =>
                     new ThreadTargetUnavailable({
@@ -5648,7 +5754,7 @@ export const frontDoorHandlers = (
               teardown: Effect.forkIn(
                 Effect.yieldNow.pipe(
                   Effect.andThen(stopHelperRun(runId, "helper closed")),
-                  Effect.andThen(cleanupWorktree(worktreePath, gitRoot)),
+                  Effect.andThen(cleanupHelperWorktree(worktreePath, gitRoot)),
                 ),
                 controls,
               ).pipe(Effect.asVoid),
@@ -5669,22 +5775,33 @@ export const frontDoorHandlers = (
         if (active.length === 0) {
           return;
         }
-        const checkedParents = new Set<string>();
-        for (const entry of active) {
-          if (entry.parentRunId !== null && !checkedParents.has(entry.parentRunId)) {
-            checkedParents.add(entry.parentRunId);
-            const parentView = yield* registry.view(entry.parentRunId);
-            const parentStopped = yield* controlSet(entry.parentRunId, STOP).pipe(
-              Effect.provideContext(hosted),
-            );
-            if (parentStopped || (parentView !== null && isRunSettledView(parentView))) {
-              yield* collaboration.onRunSettled(entry.parentRunId);
-            }
+        const parentIds = Arr.dedupe(
+          Arr.filterMap(active, (entry) =>
+            entry.parentRunId !== null ? Result.succeed(entry.parentRunId) : Result.failVoid,
+          ),
+        );
+        const helperIds = Arr.map(active, (entry) => entry.runId);
+        const allRunIds = Arr.dedupe([...parentIds, ...helperIds]);
+        const views = yield* registry.scoped({ _tag: "runs", runs: allRunIds });
+        const viewById = new Map(Arr.map(views, (view) => [view.runId, view] as const));
+        const stoppedParents = yield* stoppedRunIds(parentIds).pipe(
+          Effect.provideService(SqlClient.SqlClient, hostSql),
+        );
+        const settledParents = new Set<string>();
+        for (const parentId of parentIds) {
+          const parentView = viewById.get(parentId) ?? null;
+          if (
+            stoppedParents.has(parentId) ||
+            (parentView !== null && isRunSettledView(parentView))
+          ) {
+            settledParents.add(parentId);
+            yield* collaboration.onRunSettled(parentId);
           }
         }
-        const remaining = yield* collaboration.activeDelegationRuns;
+        const remaining =
+          settledParents.size === 0 ? active : yield* collaboration.activeDelegationRuns;
         for (const entry of remaining) {
-          const view = yield* registry.view(entry.runId);
+          const view = viewById.get(entry.runId) ?? null;
           if (view !== null && isRunSettledView(view)) {
             const summary =
               view.status.status === "complete" &&
@@ -5696,6 +5813,14 @@ export const frontDoorHandlers = (
           }
         }
       });
+
+      yield* Effect.forkScoped(
+        reconcileDelegations.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("startup delegation reconciliation failed", cause),
+          ),
+        ),
+      );
 
       yield* Effect.forkScoped(
         Stream.runForEach(writes, () =>

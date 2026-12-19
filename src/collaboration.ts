@@ -81,6 +81,7 @@ import type {
   ThreadsResult,
 } from "./collaboration-model";
 import { sha256Hex } from "./attachments";
+import { STOP } from "./controls";
 import { isLocked } from "./project";
 import { RunRecords } from "./run-records";
 import { TaskWrites } from "./store-writes";
@@ -387,12 +388,26 @@ export interface SpawnedHelper {
   readonly teardown: Effect.Effect<void>;
 }
 
+export interface RecoveredDelegation {
+  readonly runId: string;
+  readonly parentRunId: string | null;
+  readonly task: string;
+  readonly project: string;
+  readonly thread: string;
+  readonly mode: DelegationMode;
+  readonly depth: number;
+  readonly requester: ThreadActor;
+  readonly worktreePath: string | null;
+  readonly teardown: Effect.Effect<void>;
+}
+
 export interface DelegationHooks {
   readonly spawnHelper: (
     input: SpawnHelperInput,
   ) => Effect.Effect<SpawnedHelper, CollaborationError>;
   readonly closeHelper: (runId: string, reason: string) => Effect.Effect<void>;
   readonly parentChainDepth?: (runId: string) => Effect.Effect<number>;
+  readonly recoverActive?: Effect.Effect<ReadonlyArray<RecoveredDelegation>>;
 }
 
 export interface CollaborationApi {
@@ -432,6 +447,42 @@ export interface CollaborationApi {
 export class Collaboration extends Context.Service<Collaboration, CollaborationApi>()(
   "collie/Collaboration",
 ) {}
+
+export const helperChainDepth = (runId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly helper_depth: number }>`
+      WITH RECURSIVE chain(run, workflow, parent, depth) AS (
+        SELECT run, workflow, parent, 0
+        FROM collie_runs
+        WHERE run = ${runId}
+        UNION ALL
+        SELECT r.run, r.workflow, r.parent, c.depth + 1
+        FROM collie_runs r
+        JOIN chain c ON r.run = c.parent
+        WHERE c.depth < 16
+      )
+      SELECT COUNT(*) AS helper_depth
+      FROM chain
+      WHERE workflow = ${"helper"}
+    `.pipe(Effect.orDie);
+    return rows[0]?.helper_depth ?? 0;
+  });
+
+export const stoppedRunIds = (runIds: ReadonlyArray<string>) =>
+  runIds.length === 0
+    ? Effect.succeed(new Set<string>())
+    : Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ readonly run: string }>`
+          SELECT run
+          FROM collie_controls
+          WHERE control = ${STOP}
+            AND ${sql.in("run", runIds)}
+            AND key = ${""}
+        `.pipe(Effect.orDie);
+        return new Set(Arr.map(rows, (row) => row.run));
+      });
 
 export const threadWaits = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -504,6 +555,7 @@ interface ActiveDelegation {
   readonly task: string;
   readonly project: string;
   readonly thread: string;
+  readonly delegationTurn: number;
   readonly mode: DelegationMode;
   readonly depth: number;
   readonly requester: ThreadActor;
@@ -571,32 +623,101 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
       const closeDelegation = (runId: string) =>
         Effect.gen(function* () {
           const removed = yield* SynchronizedRef.modify(activeDelegations, (map) => {
-            const existing = map.get(runId);
-            if (existing === undefined) {
-              return [null, map] as const;
+            const toRemove = new Set<string>();
+            if (map.has(runId)) {
+              toRemove.add(runId);
+            }
+            const frontier = [runId];
+            while (frontier.length > 0) {
+              const parentId = frontier.pop()!;
+              for (const entry of map.values()) {
+                if (entry.parentRunId === parentId && !toRemove.has(entry.runId)) {
+                  toRemove.add(entry.runId);
+                  frontier.push(entry.runId);
+                }
+              }
+            }
+            if (toRemove.size === 0) {
+              const empty: ReadonlyArray<ActiveDelegation> = [];
+              return [empty, map] as const;
             }
             const next = new Map(map);
-            next.delete(runId);
-            return [existing, next] as const;
+            const entries: Array<ActiveDelegation> = [];
+            for (const id of toRemove) {
+              const found = next.get(id);
+              if (found !== undefined) {
+                entries.push(found);
+                next.delete(id);
+              }
+            }
+            return [entries, next] as const;
           });
-          if (removed !== null) {
-            yield* Scope.close(removed.scope, Exit.void).pipe(Effect.ignore);
-          }
-        });
-
-      yield* Effect.addFinalizer(() =>
-        Effect.gen(function* () {
-          const remaining = yield* SynchronizedRef.modify(
-            activeDelegations,
-            (map) => [[...map.values()], new Map<string, ActiveDelegation>()] as const,
-          );
           yield* Effect.forEach(
-            remaining,
+            removed,
             (entry) => Scope.close(entry.scope, Exit.void).pipe(Effect.ignore),
             { discard: true },
           );
-        }),
-      );
+        });
+
+      if (hooks?.delegation?.recoverActive !== undefined) {
+        const recovered = yield* hooks.delegation.recoverActive;
+        if (recovered.length > 0) {
+          const targets = Arr.map(recovered, (entry) => `run:${entry.runId}`);
+          const turnRows = yield* sql<{
+            readonly to_target: string;
+            readonly turn: number;
+            readonly from_origin: string;
+            readonly from_name: string;
+            readonly from_run: string | null;
+            readonly from_agent: string | null;
+          }>`
+            SELECT to_target, turn, from_origin, from_name, from_run, from_agent
+            FROM collie_thread_messages
+            WHERE kind = ${"ask"} AND ${sql.in("to_target", targets)}
+            ORDER BY seq ASC
+          `.pipe(Effect.orDie);
+          const turnByTarget = new Map<
+            string,
+            {
+              readonly turn: number;
+              readonly requester: ThreadActor;
+            }
+          >();
+          for (const row of turnRows) {
+            if (!turnByTarget.has(row.to_target)) {
+              turnByTarget.set(row.to_target, {
+                turn: row.turn,
+                requester: {
+                  origin: row.from_origin,
+                  name: row.from_name,
+                  run: row.from_run,
+                  agent: row.from_agent,
+                },
+              });
+            }
+          }
+          const initial = new Map<string, ActiveDelegation>();
+          for (const entry of recovered) {
+            const scope = yield* Scope.make();
+            yield* Scope.addFinalizer(scope, entry.teardown);
+            const meta = turnByTarget.get(`run:${entry.runId}`);
+            initial.set(entry.runId, {
+              runId: entry.runId,
+              parentRunId: entry.parentRunId,
+              task: entry.task,
+              project: entry.project,
+              thread: entry.thread,
+              delegationTurn: meta?.turn ?? 1,
+              mode: entry.mode,
+              depth: entry.depth,
+              requester: meta?.requester ?? entry.requester,
+              worktreePath: entry.worktreePath,
+              scope,
+            });
+          }
+          yield* SynchronizedRef.set(activeDelegations, initial);
+        }
+      }
 
       interface QueuedNotification {
         readonly target: string;
@@ -1539,6 +1660,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     return {
                       _tag: "ok" as const,
                       duplicate: true,
+                      isHelperFinalReport: false,
                       previousOwner: existing.owner,
                       previousOwnerRung: existing.ownerRung,
                       previousOwnerAgent: existing.ownerAgent,
@@ -1554,8 +1676,20 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                       message: toThreadMessage(prior[0]),
                     };
                   }
+                  const isAnsweringOpenQuestionToHelper =
+                    helperDelegation !== undefined &&
+                    (existing.status === "open" ||
+                      existing.status === "waiting" ||
+                      existing.status === "escalated") &&
+                    (existing.owner === `run:${helperDelegation.runId}` ||
+                      Str.startsWith(`run:${helperDelegation.runId}:`)(existing.owner)) &&
+                    (existing.waitingRun !== null ||
+                      existing.status === "open" ||
+                      existing.turnCount !== helperDelegation.delegationTurn);
+                  const isHelperFinalReport =
+                    helperDelegation !== undefined && !isAnsweringOpenQuestionToHelper;
                   if (
-                    helperDelegation === undefined &&
+                    !isHelperFinalReport &&
                     existing.status !== "open" &&
                     existing.status !== "waiting" &&
                     existing.status !== "escalated"
@@ -1709,7 +1843,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     recordedDecision = candidateDecisionId;
                   }
                   const target =
-                    helperDelegation !== undefined
+                    isHelperFinalReport && helperDelegation !== undefined
                       ? helperDelegation.parentRunId !== null
                         ? `run:${helperDelegation.parentRunId}`
                         : helperDelegation.requester.name
@@ -1759,6 +1893,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   return {
                     _tag: "ok" as const,
                     duplicate: false,
+                    isHelperFinalReport,
                     previousOwner: existing.owner,
                     previousOwnerRung: existing.ownerRung,
                     previousOwnerAgent: existing.ownerAgent,
@@ -1843,15 +1978,15 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               });
             } else if (!settled.duplicate) {
               const wakeRun =
-                helperDelegation !== undefined
+                settled.isHelperFinalReport && helperDelegation !== undefined
                   ? helperDelegation.parentRunId
                   : (settled.previousWaitingRun ?? settled.thread.requester.run);
               const wakeAgent =
-                helperDelegation !== undefined
+                settled.isHelperFinalReport && helperDelegation !== undefined
                   ? helperDelegation.requester.agent
                   : (settled.previousWaitingAgent ?? settled.thread.requester.agent);
               const wakeMachine =
-                helperDelegation !== undefined
+                settled.isHelperFinalReport && helperDelegation !== undefined
                   ? (helperDelegation.requester.machine ?? null)
                   : (settled.previousWaitingMachine ?? settled.thread.requester.machine ?? null);
               if (wakeRun !== null) {
@@ -1872,7 +2007,11 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                 woke = Result.isSuccess(sent) && sent.success.delivered;
               }
             }
-            if (!settled.duplicate && helperDelegation !== undefined) {
+            if (
+              !settled.duplicate &&
+              settled.isHelperFinalReport &&
+              helperDelegation !== undefined
+            ) {
               yield* closeDelegation(helperDelegation.runId);
             }
             if (
@@ -3089,6 +3228,75 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
             }
             const nextDepth = callerDepth + 1;
 
+            const priorRows = yield* sql<RawMessageRow>`
+              SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                     to_target, body, request, decision, spec_revision, at
+              FROM collie_thread_messages
+              WHERE request = ${ctx.request} AND request IS NOT NULL
+              LIMIT 1
+            `.pipe(Effect.orDie);
+            const prior = priorRows[0];
+            if (prior !== undefined) {
+              if (prior.kind === "ask" && Str.startsWith("run:")(prior.to_target)) {
+                const same =
+                  sameActor(prior, ctx.actor) &&
+                  prior.body === goal &&
+                  (input.thread === undefined || prior.thread === input.thread);
+                if (!same) {
+                  return yield* new ThreadConflict({
+                    thread: prior.thread,
+                    reason: `Request ${ctx.request} was already used for a different delegation.`,
+                  });
+                }
+                const runId = Str.slice(4)(prior.to_target);
+                const existingEntry = current.get(runId);
+                const resolvedMode = existingEntry?.mode ?? mode;
+                const duplicateResult: DelegateResult = {
+                  status: "delegated",
+                  runId,
+                  thread: prior.thread,
+                  seq: prior.seq,
+                  mode: resolvedMode,
+                  depth: existingEntry?.depth ?? nextDepth,
+                  ...(model !== undefined && { model }),
+                  ...(resolvedMode === "isolated-worktree" &&
+                    existingEntry !== undefined &&
+                    existingEntry.worktreePath !== null && {
+                      worktree: existingEntry.worktreePath,
+                    }),
+                };
+                return duplicateResult;
+              }
+              if (prior.kind === "escalate" && prior.to_target === "human") {
+                const suffix = ` Goal: ${goal}`;
+                const same =
+                  sameActor(prior, ctx.actor) &&
+                  (input.thread === undefined || prior.thread === input.thread) &&
+                  Str.endsWith(suffix)(prior.body);
+                if (!same) {
+                  return yield* new ThreadConflict({
+                    thread: prior.thread,
+                    reason: `Request ${ctx.request} was already used for a different delegation.`,
+                  });
+                }
+                const duplicateEscalated: DelegateResult = {
+                  status: "escalated",
+                  thread: prior.thread,
+                  seq: prior.seq,
+                  waitingOn: "human",
+                  depth: nextDepth,
+                  limit: MAX_DELEGATION_DEPTH,
+                  reason: Str.slice(0, prior.body.length - suffix.length)(prior.body),
+                  ...(prior.decision !== null && { decision: prior.decision }),
+                };
+                return duplicateEscalated;
+              }
+              return yield* new ThreadConflict({
+                thread: prior.thread,
+                reason: `Request ${ctx.request} was already used on thread ${prior.thread}.`,
+              });
+            }
+
             if (nextDepth > MAX_DELEGATION_DEPTH) {
               const reason = `Delegation depth ${nextDepth} exceeds maxDepth (${MAX_DELEGATION_DEPTH}); escalating to human.`;
               const existing = input.thread === undefined ? null : yield* readThread(input.thread);
@@ -3317,6 +3525,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               task,
               project: project || existingThread?.project || "",
               thread: threadId,
+              delegationTurn: recorded.message.turn,
               mode,
               depth: nextDepth,
               requester: ctx.actor,
@@ -3343,7 +3552,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               mode,
               depth: nextDepth,
               ...(model !== undefined && { model }),
-              ...(spawned.worktreePath !== null && { worktree: spawned.worktreePath }),
+              ...(mode === "isolated-worktree" &&
+                spawned.worktreePath !== null && { worktree: spawned.worktreePath }),
             };
             return result;
           }),

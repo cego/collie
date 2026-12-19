@@ -423,3 +423,191 @@ test("concurrent delegate calls on the same Task are serialized so maxConcurrent
       }).pipe(Effect.provide(layer));
     }),
   ));
+
+test("helper replying to an open question addressed to it (from child helper or parent) answers that question without closing itself", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const spawned: Array<SpawnHelperInput & { readonly runId: string }> = [];
+      const tornDown: Array<string> = [];
+      const layer = makeDelegationTestLayer(deliveries, spawned, tornDown);
+
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const rootActor = {
+          origin: "agent",
+          name: "run-root-build-r1",
+          run: "run-root",
+          agent: "run-root-build-r1",
+        };
+        const h1 = yield* collab.delegate(
+          { goal: "Coordinate audit", task: "task-mid-reply", project: "proj-1" },
+          { request: "req-mr-h1", actor: rootActor },
+        );
+        expect(h1.status).toBe("delegated");
+        if (h1.status !== "delegated") {
+          return;
+        }
+        const h1Actor = {
+          origin: "agent",
+          name: `${h1.runId}-helper-r1`,
+          run: h1.runId,
+          agent: `${h1.runId}-helper-r1`,
+        };
+        const h2 = yield* collab.delegate(
+          {
+            goal: "Check sub-module",
+            task: "task-mid-reply",
+            project: "proj-1",
+            thread: h1.thread,
+          },
+          { request: "req-mr-h2", actor: h1Actor },
+        );
+        expect(h2.status).toBe("delegated");
+        if (h2.status !== "delegated") {
+          return;
+        }
+        const h2Actor = {
+          origin: "agent",
+          name: `${h2.runId}-helper-r1`,
+          run: h2.runId,
+          agent: `${h2.runId}-helper-r1`,
+        };
+
+        const h2Ask = yield* collab.ask(
+          {
+            to: `run:${h1.runId}`,
+            question: "Which sub-module should I check?",
+            thread: h1.thread,
+            waitSeconds: 0,
+          },
+          { request: "req-mr-h2-ask", actor: h2Actor },
+        );
+        expect(h2Ask.status).toBe("waiting");
+
+        yield* collab.reply(
+          { thread: h1.thread, answer: "Check src/collaboration.ts." },
+          { request: "req-mr-h1-answer-h2", actor: h1Actor },
+        );
+        expect(tornDown).toEqual([]);
+        expect(
+          Arr.some(
+            deliveries,
+            (d) =>
+              d.target === `run:${h2.runId}:${h2Actor.agent}` &&
+              Str.includes("Check src/collaboration.ts.")(d.text),
+          ),
+        ).toBe(true);
+        expect(
+          Arr.some(
+            deliveries,
+            (d) =>
+              d.target === `run:${rootActor.run}:${rootActor.agent}` &&
+              Str.includes("Check src/collaboration.ts.")(d.text),
+          ),
+        ).toBe(false);
+
+        yield* collab.reply(
+          { thread: h1.thread, answer: "Sub-module looks clean." },
+          { request: "req-mr-h2-report", actor: h2Actor },
+        );
+        expect(tornDown).toEqual([h2.runId]);
+
+        const statusAsk = yield* collab.ask(
+          {
+            to: `run:${h1.runId}`,
+            question: "Any blockers?",
+            thread: h1.thread,
+            waitSeconds: 0,
+          },
+          { request: "req-mr-parent-ask", actor: rootActor },
+        );
+        expect(statusAsk.status).toBe("waiting");
+
+        yield* collab.reply(
+          { thread: h1.thread, answer: "No blockers, finishing summary." },
+          { request: "req-mr-h1-status", actor: h1Actor },
+        );
+        expect(tornDown).toEqual([h2.runId]);
+
+        yield* collab.reply(
+          { thread: h1.thread, answer: "Final audit report: all clear." },
+          { request: "req-mr-h1-final", actor: h1Actor },
+        );
+        expect(tornDown).toEqual([h2.runId, h1.runId]);
+        expect(
+          Arr.some(
+            deliveries,
+            (d) =>
+              d.target === `run:${rootActor.run}:${rootActor.agent}` &&
+              Str.includes("Final audit report: all clear.")(d.text),
+          ),
+        ).toBe(true);
+      }).pipe(Effect.provide(layer));
+    }),
+  ));
+
+test("delegate retries with the same request_id return the recorded delegation without spawning a duplicate", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const spawned: Array<SpawnHelperInput & { readonly runId: string }> = [];
+      const tornDown: Array<string> = [];
+      const layer = makeDelegationTestLayer(deliveries, spawned, tornDown);
+
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const parentActor = {
+          origin: "agent",
+          name: "run-parent-build-r1",
+          run: "run-parent",
+          agent: "run-parent-build-r1",
+        };
+        const first = yield* collab.delegate(
+          { goal: "Inspect auth module", task: "task-idem", project: "proj-1" },
+          { request: "req-idem-1", actor: parentActor },
+        );
+        const retry = yield* collab.delegate(
+          { goal: "Inspect auth module", task: "task-idem", project: "proj-1" },
+          { request: "req-idem-1", actor: parentActor },
+        );
+        expect(retry).toEqual(first);
+        expect(spawned).toHaveLength(1);
+
+        const conflict = yield* collab
+          .delegate(
+            { goal: "Different goal", task: "task-idem", project: "proj-1" },
+            { request: "req-idem-1", actor: parentActor },
+          )
+          .pipe(Effect.result);
+        expect(Result.isFailure(conflict)).toBe(true);
+        if (Result.isFailure(conflict)) {
+          expect(conflict.failure._tag).toBe("ThreadConflict");
+        }
+
+        if (first.status !== "delegated") {
+          return;
+        }
+        const withThread1 = yield* collab.delegate(
+          {
+            goal: "Follow-up helper",
+            task: "task-idem",
+            project: "proj-1",
+            thread: first.thread,
+          },
+          { request: "req-idem-2", actor: parentActor },
+        );
+        const withThread2 = yield* collab.delegate(
+          {
+            goal: "Follow-up helper",
+            task: "task-idem",
+            project: "proj-1",
+            thread: first.thread,
+          },
+          { request: "req-idem-2", actor: parentActor },
+        );
+        expect(withThread2).toEqual(withThread1);
+        expect(spawned).toHaveLength(2);
+      }).pipe(Effect.provide(layer));
+    }),
+  ));

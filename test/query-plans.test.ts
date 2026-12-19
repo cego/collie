@@ -22,7 +22,13 @@ import { ManagerLog, managerLogLayer } from "../src/manager-log";
 import { Tasks, tasksLayer, writeTask } from "../src/task";
 import { projectsLayer, writeProject } from "../src/project";
 import { applyInverse, claimActs, logManagerAct } from "../src/run-actions";
-import { Collaboration, collaborationLayer, threadWaits } from "../src/collaboration";
+import {
+  Collaboration,
+  collaborationLayer,
+  helperChainDepth,
+  stoppedRunIds,
+  threadWaits,
+} from "../src/collaboration";
 import { appendEvent, editSpec, taskContextLayer } from "../src/task-context";
 import { readEnv } from "../src/env";
 
@@ -1453,6 +1459,85 @@ test("collie_thread_outbox and collie_thread_routes hot queries use indexed plan
             ["task", "task-1"],
           ),
         );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("delegation reconciliation and depth queries use indexed plans with O(1) statement counts", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const layer = storeLayer().pipe(Layer.provideMerge(sqlite), Layer.provide(Reactivity.layer));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assertIndexed(
+          "Delegation.stoppedRunIds",
+          yield* explain(
+            sql,
+            `SELECT run
+             FROM collie_controls
+             WHERE control = 'stop'
+               AND run IN (?, ?, ?, ?)
+               AND key = ''`,
+            ["run-p1", "run-p2", "run-p3", "run-p4"],
+          ),
+          { requireSubstrings: ["collie_controls"] },
+        );
+        assertIndexed(
+          "Delegation.helperChainDepth",
+          yield* explain(
+            sql,
+            `WITH RECURSIVE chain(run, workflow, parent, depth) AS (
+               SELECT run, workflow, parent, 0
+               FROM collie_runs
+               WHERE run = ?
+               UNION ALL
+               SELECT r.run, r.workflow, r.parent, c.depth + 1
+               FROM collie_runs r
+               JOIN chain c ON r.run = c.parent
+               WHERE c.depth < 16
+             )
+             SELECT COUNT(*) AS helper_depth
+             FROM chain
+             WHERE workflow = 'helper'`,
+            ["run-h2"],
+          ),
+          { allowScanTables: ["chain", "c"], requireSubstrings: ["collie_runs"] },
+        );
+        assertIndexed(
+          "Delegation.requestLookup",
+          yield* explain(
+            sql,
+            `SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                    to_target, body, request, decision, spec_revision, at
+             FROM collie_thread_messages
+             WHERE request = ? AND request IS NOT NULL
+             LIMIT 1`,
+            ["req-del-1"],
+          ),
+          { requireSubstrings: ["collie_thread_messages_request"] },
+        );
+
+        const now = "2026-12-19T00:00:00.000Z";
+        yield* sql`
+          INSERT INTO collie_runs (run, request, workflow, project, input, generation, execution, admitted, task, parent)
+          VALUES
+            (${"run-root"}, ${"req-root"}, ${"implement"}, ${"/p"}, ${"{}"}, ${"g"}, ${"e"}, ${now}, ${"task-1"}, ${null}),
+            (${"run-h1"}, ${"req-h1"}, ${"helper"}, ${"/p"}, ${"{}"}, ${"g"}, ${"e"}, ${now}, ${"task-1"}, ${"run-root"}),
+            (${"run-h2"}, ${"req-h2"}, ${"helper"}, ${"/p"}, ${"{}"}, ${"g"}, ${"e"}, ${now}, ${"task-1"}, ${"run-h1"})
+        `;
+        yield* sql`
+          INSERT INTO collie_controls (control, run, key, data)
+          VALUES (${"stop"}, ${"run-p2"}, ${""}, ${"{}"})
+        `;
+
+        const stopped = yield* issued(stoppedRunIds(["run-p1", "run-p2", "run-p3", "run-p4"]));
+        expect(stopped.statements).toBe(1);
+        expect([...stopped.value]).toEqual(["run-p2"]);
+
+        const depth = yield* issued(helperChainDepth("run-h2"));
+        expect(depth.statements).toBe(1);
+        expect(depth.value).toBe(2);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));
