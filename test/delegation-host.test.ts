@@ -634,3 +634,41 @@ test("snapshotReadOnlyWorktree fails with ThreadInvalidInput and cleans up patch
       }),
     ),
   ));
+
+test("snapshotReadOnlyWorktree preserves untracked symlinks including dangling and directory links", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const base = yield* fs.makeTempDirectoryScoped({ prefix: "collie-ro-symlink-" });
+        const repo = path.join(base, "repo");
+        const worktree = path.join(base, "wt");
+        const targetDir = path.join(base, "shared-target");
+        const patchPath = path.join(base, ".patch-symlink");
+        yield* fs.makeDirectory(repo, { recursive: true });
+        yield* fs.makeDirectory(targetDir, { recursive: true });
+        yield* fs.writeFileString(path.join(targetDir, "data.txt"), "from shared\n");
+        yield* exec(["git", "init", "-q"], { cwd: repo });
+        yield* exec(["git", "config", "user.email", "test@example.com"], { cwd: repo });
+        yield* exec(["git", "config", "user.name", "Test User"], { cwd: repo });
+        yield* fs.writeFileString(path.join(repo, "README.md"), "hello\n");
+        yield* exec(["git", "add", "README.md"], { cwd: repo });
+        yield* exec(["git", "commit", "-q", "-m", "initial"], { cwd: repo });
+        yield* exec(["git", "worktree", "add", "--detach", worktree, "HEAD"], { cwd: repo });
+
+        yield* fs.symlink(path.join(base, "missing-file"), path.join(repo, ".env"));
+        yield* fs.symlink(targetDir, path.join(repo, "shared"));
+
+        yield* snapshotReadOnlyWorktree(repo, worktree, patchPath);
+
+        expect(yield* fs.readLink(path.join(worktree, ".env"))).toBe(
+          path.join(base, "missing-file"),
+        );
+        expect(yield* fs.readLink(path.join(worktree, "shared"))).toBe(targetDir);
+        expect(yield* fs.readFileString(path.join(worktree, "shared", "data.txt"))).toBe(
+          "from shared\n",
+        );
+      }),
+    ),
+  ));

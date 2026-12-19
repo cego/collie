@@ -771,6 +771,23 @@ export const snapshotReadOnlyWorktree = Effect.fn("Host.snapshotReadOnlyWorktree
     for (const rel of relPaths) {
       const src = path.join(gitRoot, rel);
       const dest = path.join(worktreePath, rel);
+      const linkTarget = yield* fs.readLink(src).pipe(Effect.option);
+      if (Option.isSome(linkTarget)) {
+        yield* fs.makeDirectory(path.dirname(dest), { recursive: true }).pipe(
+          Effect.andThen(fs.symlink(linkTarget.value, dest)),
+          Effect.mapError(
+            (cause) =>
+              new ThreadInvalidInput({
+                reason: `could not copy untracked symlink ${rel} into ${worktreePath}: ${String(cause)}`,
+              }),
+          ),
+        );
+        continue;
+      }
+      const info = yield* fs.stat(src).pipe(Effect.option);
+      if (Option.isNone(info) || info.value.type !== "File") {
+        continue;
+      }
       yield* fs.makeDirectory(path.dirname(dest), { recursive: true }).pipe(
         Effect.andThen(fs.copyFile(src, dest)),
         Effect.mapError(
