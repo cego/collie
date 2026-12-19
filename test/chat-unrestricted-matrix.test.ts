@@ -101,7 +101,7 @@ test("every harness gets unrestricted permissions, Collie MCP/tools, and system 
   }
 });
 
-test("taskChatLaunch respects every harness, wires all Collie tools for Pi, and installs heard + task-turn hooks", () =>
+test("taskChatLaunch respects every harness, wires all Collie tools for Pi, and installs task-turn without heard", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
