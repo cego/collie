@@ -347,7 +347,7 @@ export function laneOf(facts: LaneFacts) {
       offPath,
       place: placeSaid(one.place),
       started: one.entered,
-      ended: one.left,
+      ended: one.left ?? (state === "failed" ? (one.failed?.at ?? null) : null),
       attempts: one.attempts,
       ranOn: ranOnFor(one.key),
       agent: agentFor(one.key),
@@ -469,7 +469,12 @@ export function laneOf(facts: LaneFacts) {
       offPath,
       place: null,
       started: first.entered,
-      ended: state === "done" ? (calls.at(-1)!.left ?? null) : null,
+      ended:
+        state === "done"
+          ? (calls.at(-1)!.left ?? null)
+          : state === "failed"
+            ? (current.failed?.at ?? null)
+            : null,
       attempts,
       ranOn: ranOnFor(current.key),
       agent: agentFor(current.key),

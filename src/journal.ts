@@ -234,6 +234,24 @@ export const readBriefsOf = Effect.fn("Journal.readBriefsOf")(function* <A>(
   return out;
 });
 
+export const readBriefsByRun = Effect.fn("Journal.readBriefsByRun")(function* <A>(
+  runs: ReadonlyArray<string>,
+  name: string,
+  json: Schema.Codec<A, string, never, never>,
+) {
+  const decode = decoderOf(json);
+  const briefs = yield* RunRecords.use((records) => records.briefsOf(runs, name));
+  const out = new Map<string, ReadonlyArray<A>>();
+  for (const run of runs) {
+    const raw = briefs.get(run);
+    if (raw !== undefined) {
+      const { lines } = decodeSync(raw, decode);
+      out.set(run, lines);
+    }
+  }
+  return out;
+});
+
 export const findLastRunJournal = Effect.fn("Journal.findLastRun")(function* <A>(
   at: RunJournal,
   json: Schema.Codec<A, string, never, never>,

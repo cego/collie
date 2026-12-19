@@ -1929,10 +1929,11 @@ its Changes with state, active step, elapsed time, model, merge request, heartbe
 segmented mini-pipeline, whose row opens the Change and whose segments open its micro-steps;
 and a **Live wave feed** ordered oldest to newest by each event's own timestamp: the parent
 Step's start and finish, each Change's start and finish, its micro-step transitions, its
-heartbeat and attention at their recorded times, its merge request activity at its read time,
-check completions from both the parent Step and each Change run, and queued-Wave notes. An
-event without a timestamp stays at the end without a time; queued micro-steps stay out of the
-feed, and the feed is read-only text. The rollup takes no space when nothing needs attention.
+heartbeat and attention at their recorded event times, its merge request activity at its read
+time, check completions from both the parent Step and each Change run, and queued-Wave notes.
+An event without a timestamp, including a heartbeat or attention whose event is not dated,
+stays at the end without a time; queued micro-steps stay out of the feed, and the feed is
+read-only text. The rollup takes no space when nothing needs attention.
 
 Selecting any Change swimlane or micro-step, including a queued Change whose Run has not
 started, keeps the parent Execution Graph mounted on the left while the Inspector shows its
@@ -1981,10 +1982,10 @@ Decision or Proposal is answered inline only on the current, writable Run: pick 
 `Decline` for the Proposal. Options show their subtitle and detail when present, and a
 Decision without options accepts words in a text field; **Submit answer** stays disabled until
 an option is picked or words are typed, and drafts belong to the Run and question that asked
-them, so a replacement question starts empty. Archived Tasks, earlier Runs opened read-only and
-saved Flows whose Machine is out of reach hide inline answers, note controls, actions and
-**Tell**, while **Discuss in Flock chat** stays. The rest of the Inspector is the Step's or
-Change's work. Drag the divider
+them, so a replacement question starts empty. Archived Tasks and earlier Runs opened read-only
+hide inline answers, note controls, actions, **Tell** and **Discuss in Flock chat**; a current
+Run whose Machine is out of reach hides inline answers, note controls, actions and **Tell**
+while **Discuss in Flock chat** stays. The rest of the Inspector is the Step's or Change's work. Drag the divider
 between the graph and the Inspector to resize them, or focus the line and use the arrow keys;
 the ratio and the bar's choices hold as tabs and Runs of the Task change. Selecting an earlier
 Run keeps the same Task's Flow in view; the header names that Run and the control bar returns
@@ -2050,9 +2051,10 @@ its row. **Slices** lists the items checks named, marking a checked slice with i
 leaving its unchecked siblings unknown; **Rounds** groups checks by round with their count,
 checks and duration; **Outputs** lists the Step's recorded artefacts and the Change's merge
 request; and **Log** is bounded by Step start markers and says where its beginning is older
-than the shown tail. By default an active working agent opens on Terminal, a failed Step with
-checks opens on Checks (the Evidence part is shown as Checks while checks exist), and other
-work opens on its first offered part in the order Checks, Slices, Rounds, Outputs, Log; Why it
+than the shown tail. By default a live active agent opens on Terminal; a failed Step with a
+listed live agent offers Terminal first and otherwise opens on its first offered part, and an
+ordinary Step with a log opens on Log. Checks, Slices, Rounds, Outputs and Log are offered in
+that order when present, the Evidence part is shown as Checks while checks exist, and Why it
 failed is shown only when no other part is offered.
 
 Desktop is released with Collie, under the same tag and version. Install it for your user,

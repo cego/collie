@@ -4377,7 +4377,7 @@ pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let form = record
         .form
         .as_ref()
-        .filter(|_| app.record_archived().is_none())?;
+        .filter(|_| app.record_archived().is_none() && app.record_live())?;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(|app: &mut App| {

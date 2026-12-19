@@ -888,16 +888,9 @@ impl App {
 
     /// Sends the open form; `retry` sends the note and then resumes the Run.
     pub fn send_form(&mut self, value: Option<String>) {
-        let write_revision = self
-            .record
-            .open
-            .as_ref()
-            .and_then(|record| record.form.as_ref())
-            .and_then(|form| match form {
-                Form::Text { write, .. } => self.revision_for_action(write),
-                _ => None,
-            });
-        let revision = self.flow_revision();
+        if !self.record_live() {
+            return;
+        }
         let Some(record) = &mut self.record.open else {
             return;
         };
@@ -922,16 +915,12 @@ impl App {
                         write,
                         retry,
                         withdraw,
-                        revision,
+                        revision: given,
                         edit,
                     });
                     return;
                 }
-                let shown = write_revision
-                    .as_ref()
-                    .or(given.as_ref())
-                    .or(revision.as_ref());
-                let write = actions::shown_at(actions::with_text(&write, &said), shown);
+                let write = actions::shown_at(actions::with_text(&write, &said), given.as_ref());
                 let after = match retry {
                     Some(run) => After::Then(Box::new((actions::resume(&run), After::Nothing))),
                     None => After::Nothing,

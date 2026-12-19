@@ -480,9 +480,10 @@ command row when present, a Needs-attention rollup, a per-Wave Progress matrix o
 showing each Change's active step with segmented micro-step bars and MR/elapsed/model fields,
 and a read-only Live wave feed sorted oldest to newest by each event's own timestamp: parent
 and Change start/finish, micro-step transitions, Change heartbeat and attention at their
-recorded times, MR activity at its read time, check completions from the parent Step and each
-Change run, and queued-Wave notes, with undated events last without a time and queued
-micro-steps omitted; matrix rows and segments select their Change or micro-step. Selecting a
+recorded event times, MR activity at its read time, check completions from the parent Step and
+each Change run, and queued-Wave notes, with undated events (including an untimed heartbeat or
+attention) last without a time and queued micro-steps omitted; matrix rows and segments select
+their Change or micro-step. Selecting a
 Change or micro-step, including a queued Change with no Run yet, keeps the parent Execution
 Graph mounted and renders its breadcrumb and summary at once, hydrating the scoped child
 `runDetail` when one exists.
@@ -490,13 +491,15 @@ Breadcrumbs (`Change runs › Wave 1 › <change> › <step>`) return to the orc
 Decisions and Proposals render inline only on a current writable Run: options show their
 subtitle and detail, free-text Decisions accept typed words, drafts bind to the Run and
 question so a replacement question clears them, Submit stays disabled until a choice or words
-exist, and Confirm/Decline dispatch through host `act`; archived Tasks, read-only earlier Runs
-and offline snapshots hide inline writes, note controls, actions and Tell while keeping Discuss
-in Flock chat. The Step and Change work parts offer Terminal, Checks (status,
+exist, and Confirm/Decline dispatch through host `act`; archived Tasks and read-only earlier
+Runs hide inline writes, note controls, actions, Tell and Discuss, while an offline snapshot of
+a current Run hides writes, note controls, actions and Tell but keeps Discuss in Flock chat.
+The Step and Change work parts offer Terminal, Checks (status,
 duration and inline failure output read from `runFile`), Slices (only the checked item takes the
 verdict and its check name), Rounds (duration only when every check is timed), Outputs
 (artefacts and merge request) and Log; `flow_parts` never offers Why, so a failed Step with
-checks opens Checks and Why appears only when no other part is offered. The Terminal part
+checks opens Checks (or Terminal when it has a listed live agent), an ordinary Step with a log
+opens Log, and Why appears only when no other part is offered. The Terminal part
 attaches the live core terminal to the active agent of the parent Step or child Change, with
 inline Tell (`Deliver`) only on an active agent Step or Change whose Run lists a live agent
 (and only the Step's named agent when it names one), Go to pane, and Discuss in Flock chat

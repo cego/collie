@@ -31,7 +31,8 @@ import { stepTimesByWorkflow, usualStepTimes } from "./step-durations";
 import { readRunLinks } from "./run-links";
 import { settledSaid, settleFlow } from "./flow-timing";
 import { epochMs } from "./time";
-import { readProofsOf } from "./verify";
+import { readProofsByRunOf, readProofsOf } from "./verify";
+import type { Proof } from "./verify-model";
 import { changeDisplayName } from "./plan";
 
 const executionOfState = (state: RunState) => {
@@ -103,6 +104,7 @@ export const laneFor = Effect.fn("Flow.lane")(function* (
   run: RunFacts,
   context: LaneContext = ALONE,
   usual?: ReadonlyMap<string, number>,
+  proofs?: ReadonlyArray<Proof>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const launches = yield* Effect.forEach(yield* readLaunches(run.id), (launch) =>
@@ -133,7 +135,7 @@ export const laneFor = Effect.fn("Flow.lane")(function* (
     usual: usual ?? (yield* usualStepTimes(run.workflow)),
     launches,
     questions: run.engine?.questions ?? [],
-    verifications: yield* readProofsOf([run.evidence]),
+    verifications: proofs ?? (yield* readProofsOf([run.evidence])),
     ...context,
     wakes: run.engine?.wakes ?? null,
     stoppedBy: run.state === "stopped" && stop !== undefined ? whoActed(stop.actor) : null,
@@ -242,8 +244,37 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
   const byId = new Map(Arr.map(rows, (run) => [run.id, run]));
   const inTask = new Set(Arr.map(rows, (run) => run.id));
   const machine = machineOf(env);
+  const selected = task.leaderOnly === true ? [task.leader] : rows;
+  const proofRuns: Array<RunFacts> = [];
+  const collected = new Set<string>();
+  const collect = (run: RunFacts) => {
+    if (collected.has(run.id)) {
+      return;
+    }
+    collected.add(run.id);
+    proofRuns.push(run);
+  };
+  for (const run of selected) {
+    collect(run);
+    const repos = task.repoRunsOf.get(run.id) ?? [];
+    for (const child of inputs.children.get(run.id) ?? []) {
+      if (!inTask.has(child.id) && !repos.includes(child)) {
+        collect(child);
+      }
+    }
+    for (const repo of repos) {
+      collect(repo);
+    }
+    for (const child of inputs.requested.get(run.id) ?? []) {
+      if (!inTask.has(child.id)) {
+        collect(child);
+      }
+    }
+  }
+  const proofsByRun = yield* readProofsByRunOf(Arr.map(proofRuns, (run) => run.evidence));
+  const proofsOf = (run: RunFacts) => proofsByRun.get(run.id) ?? [];
   const lane = (run: RunFacts, context: LaneContext = ALONE) =>
-    laneFor(env, run, context, inputs.usual.get(run.workflow) ?? new Map());
+    laneFor(env, run, context, inputs.usual.get(run.workflow) ?? new Map(), proofsOf(run));
 
   const firstNonEmptyLine = (text: string | null | undefined) => {
     if (text == null) {
@@ -371,7 +402,7 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
     const mrId = yield* task.mrIdOf(child);
     const mrState = mrId === null ? null : (task.mrStates.get(mrId) ?? null);
     const mrRead = task.mrAtOf === undefined ? null : yield* task.mrAtOf(child);
-    const proofs = yield* readProofsOf([child.evidence]);
+    const proofs = proofsOf(child);
     const mrRef = mr === null ? null : mrRefOf(mr);
     const mrUrl = mrRef === null ? undefined : (mrUrlOf(mrRef) ?? undefined);
     const model =
@@ -387,7 +418,8 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
     const ended = child.finished === null ? undefined : epochMs(child.finished);
     const wait = linkWaitOf(child, childWait, linked);
     const attention = linkAttentionOf(child, childWait, linked);
-    const activeSaid = activeNode?.said == null ? null : settledSaid(activeNode.said, now).said;
+    const activeClock = activeNode?.said == null ? undefined : settledSaid(activeNode.said, now);
+    const activeSaid = activeClock?.said ?? null;
     const heartbeat =
       child.state === "running" || child.state === "waiting"
         ? activeNode !== undefined
@@ -416,14 +448,22 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
         ),
       )?.asked ??
       null;
-    const heartbeatAtIso =
+    const timeOf = (iso: string | null | undefined) => {
+      if (iso == null) {
+        return undefined;
+      }
+      const at = epochMs(iso);
+      return Number.isFinite(at) ? at : undefined;
+    };
+    const failedAt = timeOf(failedNode?.ended);
+    const finishedAt = timeOf(child.finished);
+    const heartbeatAt =
       child.state === "running" || child.state === "waiting"
-        ? (activeNode?.started ?? child.created)
+        ? activeClock?.clock?.from
         : child.state === "failed"
-          ? (failedNode?.ended ?? failedNode?.started ?? child.finished ?? child.created)
-          : (child.finished ?? child.created);
-    const attentionAtIso =
-      openAsked ?? (failedNode === undefined ? null : (failedNode.ended ?? failedNode.started));
+          ? (failedAt ?? finishedAt)
+          : finishedAt;
+    const attentionAt = timeOf(openAsked) ?? failedAt;
     const checks: Array<Types.Mutable<FlowLinkCheck>> = Arr.map(proofs, (proof, index) => {
       const at = epochMs(proof.at);
       const check: Types.Mutable<FlowLinkCheck> = {
@@ -472,8 +512,7 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
     if (heartbeat !== undefined) {
       link.heartbeat = heartbeat;
     }
-    const heartbeatAt = heartbeatAtIso === null ? Number.NaN : epochMs(heartbeatAtIso);
-    if (Number.isFinite(heartbeatAt)) {
+    if (heartbeatAt !== undefined) {
       link.heartbeatAt = heartbeatAt;
     }
     if (Number.isFinite(started)) {
@@ -488,8 +527,7 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
     if (attention !== undefined) {
       link.attention = attention;
     }
-    const attentionAt = attentionAtIso === null ? Number.NaN : epochMs(attentionAtIso);
-    if (Number.isFinite(attentionAt)) {
+    if (attentionAt !== undefined) {
       link.attentionAt = attentionAt;
     }
     if (mr !== null) {
@@ -516,7 +554,7 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
   });
 
   const lanes: Array<FlowLane> = [];
-  for (const run of task.leaderOnly === true ? [task.leader] : rows) {
+  for (const run of selected) {
     const repos = task.repoRunsOf.get(run.id) ?? [];
     const own = Arr.filter(
       inputs.children.get(run.id) ?? [],

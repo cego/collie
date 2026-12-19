@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Str from "effect/String";
 import { Effect, FileSystem, Result, Schema, Stream, flow as fnFlow } from "effect";
+import * as Statement from "effect/sql/Statement";
 import { recordIn } from "../src/board-model";
 import { taskFlowOf } from "../src/board";
+import { flowInputsFor, taskFlowFor } from "../src/flow-read";
 import { readEnv } from "../src/env";
 import { frontDoor, socketOf } from "../src/host";
 import { recordLaunch } from "../src/launches";
@@ -918,7 +921,7 @@ test("Flow links carry explicit heartbeat, attention, check and merge request ev
         ),
       );
       const link = fan?.runs[0]?.link;
-      expect(link?.heartbeatAt).toBe(epochMs("2026-10-23T09:05:00.000Z"));
+      expect(link?.heartbeatAt).toBe(epochMs("2026-10-23T09:06:00.000Z"));
       expect(link?.attentionAt).toBe(epochMs("2026-10-23T09:06:00.000Z"));
       expect(link?.checks?.[0]).toMatchObject({
         name: "build check",
@@ -931,5 +934,334 @@ test("Flow links carry explicit heartbeat, attention, check and merge request ev
         state: "open",
         at: epochMs("2026-10-23T09:07:00.000Z"),
       });
+    }),
+  ));
+
+test("Flow links date failed Steps by their fail event and leave undated failure messages without one", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-flow-failed-" });
+      const project = `${dir}/project`;
+      yield* fs.makeDirectory(project, { recursive: true });
+      const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: project });
+      const parent = yield* madeRun(dir, {
+        id: "r-failed-parent",
+        workflow: "implement",
+        task: "task-failed",
+        cwd: project,
+        state: "running",
+        created: "2026-10-23T09:00:00.000Z",
+      });
+      const child = yield* madeRun(dir, {
+        id: "r-failed-child",
+        workflow: "implement",
+        task: "task-failed",
+        parent: parent.id,
+        cwd: project,
+        repo: ".",
+        change: "broken",
+        branch: "feat/flow--broken",
+        state: "failed",
+        created: "2026-10-23T09:01:00.000Z",
+        finished: null,
+      });
+      const fanStep = stepMeta("repo-runs", "Change runs", "workflow");
+      const buildStep = stepMeta("build", "Build", "agent");
+      yield* appendStepLine(parent.dir, {
+        kind: "forecast",
+        steps: [fanStep],
+        at: "2026-10-23T09:00:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "enter",
+        key: "repo-runs@.--broken",
+        step: fanStep,
+        place: { item: ".--broken", items: [".--broken"] },
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "child",
+        key: "repo-runs@.--broken",
+        run: child.id,
+        at: "2026-10-23T09:01:01.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "forecast",
+        steps: [buildStep],
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "enter",
+        key: "build",
+        step: buildStep,
+        place: null,
+        at: "2026-10-23T09:01:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "fail",
+        key: "build",
+        why: "Tests failed",
+        at: "2026-10-23T09:08:30.000Z",
+      });
+      const flow = yield* taskFlowOf(
+        {
+          env,
+          runs: [parent, child],
+          tasks: [],
+          registered: [],
+          proposals: [],
+          mrStates: new Map(),
+        },
+        parent.id,
+      );
+      const fan = Option.getOrUndefined(
+        Arr.findFirst(
+          Option.getOrUndefined(Arr.findFirst(flow!.lanes, (one) => one.run === parent.id))!.nodes,
+          (one) => one.id === "repo-runs",
+        ),
+      );
+      const link = fan?.runs[0]?.link;
+      expect(link?.steps?.[0]).toMatchObject({
+        id: "build",
+        state: "failed",
+        started: epochMs("2026-10-23T09:01:00.000Z"),
+        ended: epochMs("2026-10-23T09:08:30.000Z"),
+      });
+      expect(link?.heartbeatAt).toBe(epochMs("2026-10-23T09:08:30.000Z"));
+      expect(link?.attentionAt).toBe(epochMs("2026-10-23T09:08:30.000Z"));
+
+      const silentParent = yield* madeRun(dir, {
+        id: "r-failed-silent-parent",
+        workflow: "implement",
+        task: "task-silent",
+        cwd: project,
+        state: "running",
+        created: "2026-10-23T09:02:00.000Z",
+      });
+      const noFail = yield* madeRun(dir, {
+        id: "r-no-fail-child",
+        workflow: "implement",
+        task: "task-silent",
+        parent: silentParent.id,
+        cwd: project,
+        repo: ".",
+        change: "silent",
+        branch: "feat/flow--silent",
+        state: "failed",
+        created: "2026-10-23T09:02:00.000Z",
+        finished: null,
+      });
+      yield* appendStepLine(silentParent.dir, {
+        kind: "forecast",
+        steps: [fanStep],
+        at: "2026-10-23T09:02:00.000Z",
+      });
+      yield* appendStepLine(silentParent.dir, {
+        kind: "enter",
+        key: "repo-runs@.--silent",
+        step: fanStep,
+        place: { item: ".--silent", items: [".--silent"] },
+        at: "2026-10-23T09:02:00.000Z",
+      });
+      yield* appendStepLine(silentParent.dir, {
+        kind: "child",
+        key: "repo-runs@.--silent",
+        run: noFail.id,
+        at: "2026-10-23T09:02:01.000Z",
+      });
+      yield* appendStepLine(noFail.dir, {
+        kind: "forecast",
+        steps: [buildStep],
+        at: "2026-10-23T09:02:00.000Z",
+      });
+      yield* appendStepLine(noFail.dir, {
+        kind: "enter",
+        key: "build",
+        step: buildStep,
+        place: null,
+        at: "2026-10-23T09:02:00.000Z",
+      });
+      const undated = yield* taskFlowOf(
+        {
+          env,
+          runs: [silentParent, noFail],
+          tasks: [],
+          registered: [],
+          proposals: [],
+          mrStates: new Map(),
+        },
+        silentParent.id,
+      );
+      const undatedFan = Option.getOrUndefined(
+        Arr.findFirst(
+          Option.getOrUndefined(
+            Arr.findFirst(undated!.lanes, (one) => one.run === silentParent.id),
+          )!.nodes,
+          (one) => one.id === "repo-runs",
+        ),
+      );
+      const undatedLink = undatedFan?.runs[0]?.link;
+      expect(undatedLink?.steps?.[0]).toMatchObject({
+        id: "build",
+        state: "failed",
+        started: epochMs("2026-10-23T09:02:00.000Z"),
+      });
+      expect(undatedLink?.steps?.[0]?.ended).toBeUndefined();
+      expect(undatedLink?.heartbeatAt).toBeUndefined();
+      expect(undatedLink?.attentionAt).toBeUndefined();
+    }),
+  ));
+
+test("Flow links read all linked Runs' verifications in one batched projection", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-flow-proofs-" });
+      const project = `${dir}/project`;
+      yield* fs.makeDirectory(project, { recursive: true });
+      const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: project });
+      const parent = yield* madeRun(dir, {
+        id: "r-proof-parent",
+        workflow: "implement",
+        task: "task-proof",
+        cwd: project,
+        state: "running",
+        created: "2026-10-23T09:00:00.000Z",
+      });
+      const first = yield* madeRun(dir, {
+        id: "r-proof-first",
+        workflow: "implement",
+        task: "task-proof",
+        parent: parent.id,
+        cwd: project,
+        repo: ".",
+        change: "first",
+        branch: "feat/flow--first",
+        state: "succeeded",
+        created: "2026-10-23T09:01:00.000Z",
+        finished: "2026-10-23T09:05:00.000Z",
+      });
+      const second = yield* madeRun(dir, {
+        id: "r-proof-second",
+        workflow: "implement",
+        task: "task-proof",
+        parent: parent.id,
+        cwd: `${project}/api`,
+        repo: "api",
+        change: "second",
+        branch: "feat/flow--second",
+        state: "succeeded",
+        created: "2026-10-23T09:01:05.000Z",
+        finished: "2026-10-23T09:06:00.000Z",
+      });
+      const fanStep = stepMeta("fan", "Fan", "workflow");
+      const buildStep = stepMeta("build", "Build", "agent");
+      yield* appendStepLine(parent.dir, {
+        kind: "forecast",
+        steps: [fanStep],
+        at: "2026-10-23T09:00:00.000Z",
+      });
+      for (const [index, run] of [first, second].entries()) {
+        const item = index === 0 ? ".--first" : "api--second";
+        const at = index === 0 ? "2026-10-23T09:01:00.000Z" : "2026-10-23T09:01:02.000Z";
+        yield* appendStepLine(parent.dir, {
+          kind: "enter",
+          key: `fan@${item}`,
+          step: fanStep,
+          place: { item, items: [".--first", "api--second"] },
+          at,
+        });
+        yield* appendStepLine(parent.dir, {
+          kind: "child",
+          key: `fan@${item}`,
+          run: run.id,
+          at,
+        });
+        yield* appendStepLine(run.dir, {
+          kind: "forecast",
+          steps: [buildStep],
+          at: "2026-10-23T09:01:00.000Z",
+        });
+        yield* appendStepLine(run.dir, {
+          kind: "enter",
+          key: "build",
+          step: buildStep,
+          place: null,
+          at: "2026-10-23T09:01:00.000Z",
+        });
+        yield* appendStepLine(run.dir, {
+          kind: "leave",
+          key: "build",
+          at: "2026-10-23T09:04:00.000Z",
+        });
+      }
+      yield* appendVerification(parent.evidence, {
+        ...checked("parent check", "head"),
+        run: parent.id,
+        step: "fan",
+        place: null,
+        at: "2026-10-23T09:04:10.000Z",
+      });
+      yield* appendVerification(first.evidence, {
+        ...checked("first check", "head"),
+        run: first.id,
+        step: "build",
+        place: null,
+        at: "2026-10-23T09:04:20.000Z",
+      });
+      yield* appendVerification(second.evidence, {
+        ...checked("second check", "head"),
+        run: second.id,
+        step: "build",
+        place: null,
+        at: "2026-10-23T09:04:30.000Z",
+      });
+      const proofTask = {
+        rows: [parent],
+        all: [parent, first, second],
+        repoRunsOf: new Map([[parent.id, [first, second]]]),
+        waves: [],
+        leader: parent,
+        settled: false,
+        waitOf: () => null,
+        offer: null,
+        mr: null,
+        merging: "",
+        mrState: null,
+        mrStates: new Map(),
+        ci: null,
+        readiness: null,
+        mrOf: () => null,
+        mrIdOf: () => Effect.succeed(null),
+      };
+      const inputs = yield* flowInputsFor(env, proofTask.all);
+      let verificationQueries = 0;
+      const flow = yield* taskFlowFor(env, proofTask, inputs).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          Effect.sync(() => {
+            const sql = statement.compile()[0] ?? "";
+            if (Str.includes("CASE WHEN l.kind = 'fail' THEN b.body END AS tail")(sql)) {
+              verificationQueries += 1;
+            }
+            return statement;
+          }),
+        ),
+      );
+      expect(verificationQueries).toBe(1);
+      const parentLane = Option.getOrUndefined(
+        Arr.findFirst(flow.lanes, (one) => one.run === parent.id),
+      );
+      const fan = Option.getOrUndefined(
+        Arr.findFirst(parentLane!.nodes, (one) => one.id === "fan"),
+      );
+      expect(fan?.evidence).toBe(1);
+      const links = Arr.map(fan?.runs ?? [], (one) => one.link);
+      const firstLink = Option.getOrUndefined(Arr.findFirst(links, (one) => one?.run === first.id));
+      const secondLink = Option.getOrUndefined(
+        Arr.findFirst(links, (one) => one?.run === second.id),
+      );
+      expect(Arr.map(firstLink?.checks ?? [], (one) => one.name)).toEqual(["first check"]);
+      expect(Arr.map(secondLink?.checks ?? [], (one) => one.name)).toEqual(["second check"]);
     }),
   ));

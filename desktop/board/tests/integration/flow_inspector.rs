@@ -360,6 +360,33 @@ fn key(runtime: &mut Runtime<App>, pressed: Key) {
     runtime.frame(1.0);
 }
 
+fn set_form_text(runtime: &mut Runtime<App>, said: &str) {
+    runtime.update(|app, _| {
+        if let Some(collie_desktop_board::record::Form::Text { edit, .. }) =
+            app.record.open.as_mut().unwrap().form.as_mut()
+        {
+            *edit = rune::edit::TextEdit::new(said);
+        }
+    });
+}
+
+fn form_draft(runtime: &Runtime<App>) -> Option<String> {
+    match runtime.state.record.open.as_ref()?.form.as_ref()? {
+        collie_desktop_board::record::Form::Text { edit, .. } => Some(edit.text.clone()),
+        _ => None,
+    }
+}
+
+fn set_offline(runtime: &mut Runtime<App>, offline: bool) {
+    runtime.update(|app, _| {
+        app.machines
+            .iter_mut()
+            .for_each(|m| m.as_of = offline.then_some(1.0));
+    });
+    runtime.invalidate();
+    runtime.frame(1.0);
+}
+
 fn scene(
     harness: &Harness<App>,
     open: &str,
@@ -2076,4 +2103,247 @@ fn r3_legacy_round_duration_is_omitted() {
         !round.contains("2s"),
         "an incomplete round total is not shown as a measured duration: {round}"
     );
+}
+
+#[test]
+fn r3_open_note_forms_preserve_captured_revision_across_refresh() {
+    let harness = Harness::new();
+    let flow = linear_nodes(json!({
+        "primary": "tell",
+        "actions": ["pause", "note", "retry-noted"],
+        "notes": [{"id": "n1", "by": "mk", "at": "2026-12-18T09:03:00Z",
+            "text": "Use fixtures", "read": null}]
+    }));
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        flow.clone(),
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "inspector-note");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "form-text").is_some());
+    let mut finished = flow.clone();
+    finished["lanes"][0]["nodes"][1]["state"] = json!("done");
+    finished["lanes"][0]["nodes"][1]["ended"] = json!("2026-12-18T09:04:00Z");
+    harness.fake.push(
+        "runDetail",
+        Ok(detail_with(
+            "r-lin",
+            finished.clone(),
+            json!({"revision": {"epoch": "e1", "seq": 8.0}}),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "form-send");
+    settle(&harness, &mut runtime);
+    assert!(
+        harness.fake.asked_of("act").is_empty(),
+        "empty submit sends nothing"
+    );
+    assert!(
+        node_at(&runtime, "form-text").is_some(),
+        "empty submit keeps the form open"
+    );
+    set_form_text(&mut runtime, "Note after finish");
+    press(&mut runtime, "form-send");
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[0]["action"],
+        json!({"_tag": "Deliver", "runId": "r-lin", "step": "build",
+            "text": "Note after finish", "shown": {"epoch": "e1", "seq": 7.0}})
+    );
+    harness.fake.answer("act", Ok(json!("Noted.")));
+    settle(&harness, &mut runtime);
+
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        flow.clone(),
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "note-edit-n1");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "form-text").is_some());
+    harness.fake.push(
+        "runDetail",
+        Ok(detail_with(
+            "r-lin",
+            finished,
+            json!({"revision": {"epoch": "e1", "seq": 8.0}}),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    set_form_text(&mut runtime, "Edited after finish");
+    press(&mut runtime, "form-send");
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[0]["action"],
+        json!({"_tag": "WithdrawNote", "runId": "r-lin", "note": "n1"})
+    );
+    harness.fake.answer("act", Ok(json!("Withdrawn.")));
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[1]["action"],
+        json!({"_tag": "Deliver", "runId": "r-lin", "step": "build",
+            "text": "Edited after finish", "shown": {"epoch": "e1", "seq": 7.0}})
+    );
+    harness.fake.answer("act", Ok(json!("Noted.")));
+    settle(&harness, &mut runtime);
+
+    let harness = Harness::new();
+    let failed = linear_nodes(json!({
+        "state": "failed",
+        "primary": "retry-noted",
+        "why": "Tests failed"
+    }));
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        failed.clone(),
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "action-retry-with-a-note");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "form-text").is_some());
+    harness.fake.push(
+        "runDetail",
+        Ok(detail_with(
+            "r-lin",
+            failed,
+            json!({"revision": {"epoch": "e1", "seq": 8.0}}),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    set_form_text(&mut runtime, "Try once more");
+    press(&mut runtime, "form-send");
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[0]["action"],
+        json!({"_tag": "Deliver", "runId": "r-lin", "step": "build",
+            "text": "Try once more", "shown": {"epoch": "e1", "seq": 7.0}})
+    );
+    harness.fake.answer("act", Ok(json!("Noted.")));
+    settle(&harness, &mut runtime);
+    let acts = harness.fake.asked_of("act");
+    assert_eq!(
+        acts[1]["action"],
+        json!({"_tag": "Resume", "runId": "r-lin"})
+    );
+}
+
+#[test]
+fn r3_offline_open_forms_hide_send_and_keep_drafts() {
+    let harness = Harness::new();
+    let failed = linear_nodes(json!({
+        "state": "failed",
+        "primary": "retry-noted",
+        "why": "Tests failed"
+    }));
+    let mut runtime = scene(
+        &harness,
+        "r-lin",
+        failed,
+        linear_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, "flow-r-lin-build");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "action-retry-with-a-note");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "form-send").is_some());
+    set_form_text(&mut runtime, "Step draft stays");
+    set_offline(&mut runtime, true);
+    assert!(!runtime.state.record_live());
+    assert!(node_at(&runtime, "form-send").is_none());
+    assert!(node_at(&runtime, "form-text").is_none());
+    runtime.update(|app, _| app.send_form(None));
+    runtime.frame(1.0);
+    assert!(harness.fake.asked_of("act").is_empty());
+    assert_eq!(form_draft(&runtime).as_deref(), Some("Step draft stays"));
+    set_offline(&mut runtime, false);
+    assert!(node_at(&runtime, "form-send").is_some());
+    assert_eq!(form_draft(&runtime).as_deref(), Some("Step draft stays"));
+
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        parallel_flow(),
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, &format!("flow-{RUN}-changes"));
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "inspector-note");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "form-send").is_some());
+    set_form_text(&mut runtime, "Orchestrator draft stays");
+    set_offline(&mut runtime, true);
+    assert!(node_at(&runtime, "form-send").is_none());
+    assert!(node_at(&runtime, "form-text").is_none());
+    runtime.update(|app, _| app.send_form(None));
+    runtime.frame(1.0);
+    assert!(harness.fake.asked_of("act").is_empty());
+    assert_eq!(
+        form_draft(&runtime).as_deref(),
+        Some("Orchestrator draft stays")
+    );
+    set_offline(&mut runtime, false);
+    assert!(node_at(&runtime, "form-send").is_some());
+    assert_eq!(
+        form_draft(&runtime).as_deref(),
+        Some("Orchestrator draft stays")
+    );
+
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        parallel_flow(),
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    harness
+        .fake
+        .push_to("runDetail", "r-rust", Ok(child_detail()));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(at_change("c-rust", Some("review")))
+    );
+    press(&mut runtime, "note-edit-cn1");
+    settle(&harness, &mut runtime);
+    assert!(node_at(&runtime, "form-send").is_some());
+    set_form_text(&mut runtime, "Child draft stays");
+    set_offline(&mut runtime, true);
+    assert!(node_at(&runtime, "form-send").is_none());
+    assert!(node_at(&runtime, "form-text").is_none());
+    runtime.update(|app, _| app.send_form(None));
+    runtime.frame(1.0);
+    assert!(harness.fake.asked_of("act").is_empty());
+    assert_eq!(form_draft(&runtime).as_deref(), Some("Child draft stays"));
+    set_offline(&mut runtime, false);
+    assert!(node_at(&runtime, "form-send").is_some());
+    assert_eq!(form_draft(&runtime).as_deref(), Some("Child draft stays"));
 }
