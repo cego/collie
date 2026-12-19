@@ -1,7 +1,7 @@
 use super::model::Shown;
 use crate::status::{self, Status, arc, circle};
 use collie_desktop_protocol::generated::GlyphState;
-use rune::{Color, El, LineCap, Path, Shape, canvas};
+use rune::{Color, El, LineCap, LoopSpec, Path, Shape, canvas, el};
 use rune_kit::{Kit, StateColors};
 
 pub fn tone(state: &GlyphState, k: &Kit) -> Color {
@@ -14,10 +14,35 @@ pub fn glyph(state: &GlyphState, size: f32, k: &Kit) -> El {
 }
 
 /// The mark for a Step, Change or micro-step as Flow shows it; hidden, as its name says the state.
+/// Running's arc turns, and rests at twelve o'clock under reduced motion.
 pub fn mark(shown: Shown, size: f32, k: &Kit) -> El {
-    canvas(shape(shown, &colors(shown, k)).view_box(24.0, 24.0))
-        .size(size, size)
+    let c = colors(shown, k);
+    let drawn = |shape: Shape| canvas(shape.view_box(24.0, 24.0)).size(size, size);
+    if shown != Shown::Running {
+        return drawn(shape(shown, &c)).a11y_hidden();
+    }
+    el().size(size, size)
         .a11y_hidden()
+        .child(drawn(running_still(&c)).absolute(0.0, 0.0))
+        .child(
+            drawn(sweep(Shape::new(), c.icon))
+                .absolute(0.0, 0.0)
+                .looping(LoopSpec::rotation(1.35)),
+        )
+}
+
+fn running_still(c: &StateColors) -> Shape {
+    Shape::new()
+        .stroke_path(&circle([12.0, 12.0], 9.0), 2.0, LineCap::Round, c.border)
+        .fill_path(&circle([12.0, 12.0], 2.6), c.icon)
+}
+
+fn sweep(shape: Shape, hue: Color) -> Shape {
+    shape.stroke(
+        arc([12.0, 12.0], 9.0, -std::f32::consts::FRAC_PI_2, -0.4),
+        2.2,
+        hue,
+    )
 }
 
 pub fn word(shown: Shown) -> &'static str {
@@ -76,14 +101,7 @@ pub fn shape(shown: Shown, c: &StateColors) -> Shape {
         Shown::Ready => disc()
             .line([8.5, 12.0], [15.5, 12.0], 2.0, round, hue)
             .stroke(vec![[12.5, 8.8], [15.7, 12.0], [12.5, 15.2]], 2.0, hue),
-        Shown::Running => Shape::new()
-            .stroke_path(&circle([12.0, 12.0], 9.0), 2.0, round, c.border)
-            .stroke(
-                arc([12.0, 12.0], 9.0, -std::f32::consts::FRAC_PI_2, -0.4),
-                2.2,
-                hue,
-            )
-            .fill_path(&circle([12.0, 12.0], 2.6), hue),
+        Shown::Running => sweep(running_still(c), hue),
         Shown::NeedsYou => bang(badge(&polygon(&[
             [12.0, 2.8],
             [21.2, 12.0],

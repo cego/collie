@@ -49,8 +49,8 @@ fn record(app: &mut App) {
     record_with(app, "before");
 }
 
-/// One of the design's three Flow scenarios, open on its Task's Flow tab.
-fn flow_scenario(app: &mut App, which: &str) {
+/// One of the design's three Flow scenarios, open on its Task's Flow tab, its agents at work.
+fn flow_scenario(app: &mut App, which: &str) -> Harness<App> {
     let (_, run, answer, runs) = flow_scenes::scenarios()
         .into_iter()
         .find(|(name, ..)| *name == which)
@@ -59,7 +59,7 @@ fn flow_scenario(app: &mut App, which: &str) {
     app.core = Some(harness.core.clone());
     app.board.clock = Some(flow_scenes::NOW);
     app.board.utc_offset = Some(0);
-    let task = flow_scenes::task(run, vec![run.into()]);
+    let task = flow_scenes::task_with(run, vec![run.into()], flow_scenes::scenario_agents());
     app.apply(serde_json::from_value(flow_scenes::snapshot(task)).unwrap());
     app.open_card_at_flow("inst-pc:t11");
     harness
@@ -73,6 +73,7 @@ fn flow_scenario(app: &mut App, which: &str) {
     for _ in 0..3 {
         harness.settle(app);
     }
+    harness
 }
 
 fn flow_parallel_waves(app: &mut App) {
@@ -85,6 +86,51 @@ fn flow_superseded_decision(app: &mut App) {
 
 fn flow_simple_linear(app: &mut App) {
     flow_scenario(app, "simple-linear");
+}
+
+/// Parallel Waves with its workflow Step chosen: what needs attention, the matrix and the feed.
+fn flow_wave_inspector(app: &mut App) {
+    flow_scenario(app, "parallel-waves");
+    app.select(collie_desktop_board::flow::model::Target::Step(
+        flow_scenes::spot(flow_scenes::RUN, "changes"),
+    ));
+}
+
+/// Parallel Waves on desktop-rust's Review, its own Run asking the human inline.
+fn flow_child_decision(app: &mut App) {
+    let harness = flow_scenario(app, "parallel-waves");
+    harness
+        .fake
+        .push_to("runDetail", "r-rust", Ok(flow_scenes::rust_child_detail()));
+    for _ in 0..3 {
+        harness.settle(app);
+    }
+}
+
+/// Simple Linear's running Build with its agent's pane Live beside Tell.
+fn flow_linear_live(app: &mut App) {
+    use base64::Engine;
+    use collie_desktop_terminal::view::Tab;
+    app.go_to = Some(Box::new(|_, machine, _| {
+        let mut tab = Tab::new(None, machine, 100, 30);
+        tab.shown(
+            serde_json::from_value(json!({"_tag": "Opened", "at": {
+            "session": null, "workspace": "Stabilize the flow", "tab": null, "pane": "agent-1"}}))
+            .unwrap(),
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .encode("\x1b[?2004h$ cargo build -p collie-desktop-board\r\n   Compiling collie-desktop-board\r\n$ ");
+        tab.shown(serde_json::from_value(json!({"_tag": "Frame", "bytes": bytes})).unwrap());
+        tab
+    }));
+    flow_scenario(app, "simple-linear");
+}
+
+/// Simple Linear's Build on its Checks, the failed typecheck expanded.
+fn flow_linear_checks(app: &mut App) {
+    flow_scenario(app, "simple-linear");
+    app.choose_part(collie_desktop_board::flow::inspector::Part::Checks);
+    app.toggle_evidence("verification:v-types");
 }
 
 fn asking(app: &mut App) {
@@ -1314,6 +1360,10 @@ const SCENES: &[Scene] = &[
     ("flow-parallel-waves", flow_parallel_waves),
     ("flow-superseded-decision", flow_superseded_decision),
     ("flow-simple-linear", flow_simple_linear),
+    ("flow-wave-inspector", flow_wave_inspector),
+    ("flow-child-decision", flow_child_decision),
+    ("flow-linear-live", flow_linear_live),
+    ("flow-linear-checks", flow_linear_checks),
     ("asking", asking),
     ("step", step),
     ("cards", cards),

@@ -141,6 +141,8 @@ pub struct Attention {
     pub target: Target,
     pub title: String,
     pub said: Option<String>,
+    /// What the item it opens shows: needs you or failed.
+    pub shown: Shown,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -192,6 +194,14 @@ fn shown_of(state: &GlyphState, wait: Option<&FlowLinkWait>) -> Shown {
         ) => Shown::NeedsYou,
         _ => shown,
     }
+}
+
+/// What a Step's own run shows, held when it waits on a hold.
+pub fn step_shown(state: &GlyphState, wait: Option<&Wait>) -> Shown {
+    shown_of(
+        state,
+        (wait == Some(&Wait::Hold)).then_some(&FlowLinkWait::Hold),
+    )
 }
 
 fn phase_wait(node: &Node) -> Option<FlowLinkWait> {
@@ -494,14 +504,27 @@ pub fn attention(graph: &Graph) -> Vec<Attention> {
                 target: Target::Step(phase.spot.clone()),
                 title: phase.title.clone(),
                 said: phase.said.clone(),
+                shown: phase.shown,
             });
         }
         for change in phase.waves.iter().flat_map(|w| &w.changes) {
             if change_asks(change) {
+                let target = change_ask_target(phase, change);
+                let shown = match &target {
+                    Target::Change {
+                        micro: Some(micro), ..
+                    } => change
+                        .steps
+                        .iter()
+                        .find(|step| &step.id == micro)
+                        .map_or(change.shown, |step| step.shown),
+                    _ => change.shown,
+                };
                 items.push(Attention {
-                    target: change_ask_target(phase, change),
+                    target,
                     title: change.name.clone(),
                     said: change.attention.clone(),
+                    shown,
                 });
             }
         }

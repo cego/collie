@@ -115,7 +115,7 @@ cargo run -p collie-desktop-board --example scenes -- --scene plan-not-ready --s
 cargo run -p collie-desktop-board --example scenes -- --scene plan-sent --snap plan-sent.png --size 1720x1000   # its plan after comments were sent, one ticket revised
 cargo run -p collie-desktop-board --example scenes -- --scene review-test --snap review-test.png --size 1180x1000 --at 0.6   # Review & test: the gate, criteria, an unproved Check and the diff; `review-test-release` opens Release's warning, `review-test-tray` and `review-test-send-back` the tray and Send back (below 1400 points the form sits below the fold until `--script` taps `review-send-back`, which scrolls to it)
 cargo run -p collie-desktop-board --example scenes -- --scene usage --snap usage.png --size 1180x1100   # the Usage page with one agent on a fallback
-cargo run -p collie-desktop-board --example scenes -- --scene flow-parallel-waves --size 1600x1000 --snap flow.png   # the Flow design's scenarios, drawn from `tests/integration/support/flow_scenes.rs`; also flow-superseded-decision and flow-simple-linear
+cargo run -p collie-desktop-board --example scenes -- --scene flow-parallel-waves --size 1600x1000 --snap flow.png   # the Flow design's scenarios, drawn from `tests/integration/support/flow_scenes.rs`; also flow-superseded-decision, flow-simple-linear, and the Inspector on each: flow-wave-inspector, flow-child-decision, flow-linear-live and flow-linear-checks
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --say 'hello'   # record a turn
 cargo run -p collie-desktop-chat --bin corpus -- <dir of .md> [--png <dir>]  # the corpus table
 cargo run --release -p collie-desktop-chat --example highlight-cost -- <dir of .md>

@@ -10,6 +10,7 @@ mod clock;
 mod comments;
 mod evidence;
 mod finished;
+mod flow_audit;
 mod flow_child;
 mod flow_glyph;
 mod flow_inspector;

@@ -13,10 +13,15 @@ pub const NOW: f64 = 1_797_589_800_000.0;
 pub const RUN: &str = "r-impl";
 
 pub fn task(run: &str, runs: Vec<String>) -> Value {
+    task_with(run, runs, vec![])
+}
+
+/// `task` with `agents` at work on it.
+pub fn task_with(run: &str, runs: Vec<String>, agents: Vec<Value>) -> Value {
     json!({
         "id": "t11", "name": "Stabilize the flow", "project": "content", "state": "active",
         "steps": [], "sentence": "Stabilize the flow is under way.", "age": "5m",
-        "drift": null, "held": null, "heldBy": null, "decision": null, "agents": [],
+        "drift": null, "held": null, "heldBy": null, "decision": null, "agents": agents,
         "children": [], "mr": null, "branch": null, "disposition": null, "landed": false,
         "ended": null, "mrState": null, "planReady": false, "offer": null,
         "run": run, "runs": runs, "at": NOW - 60_000.0,
@@ -57,6 +62,11 @@ pub fn node(
 
 pub fn micro(id: &str, label: &str, state: &str) -> Value {
     json!({"id": id, "label": label, "state": state})
+}
+
+/// A micro-step that ran from `started` to `ended`, in milliseconds since the epoch.
+pub fn micro_timed(id: &str, label: &str, state: &str, started: f64, ended: f64) -> Value {
+    json!({"id": id, "label": label, "state": state, "started": started, "ended": ended})
 }
 
 pub fn change_entry(entry: &str, wave: u32, title: &str, link: Value) -> Value {
@@ -173,8 +183,11 @@ pub fn parallel_flow_with(rust_done: bool, held_released: bool) -> Value {
                         "model": "claude/opus", "heartbeat": "MR !781 open · ready for approval",
                         "started": started, "ended": ended,
                         "mr": {"id": "!781", "state": "open"},
-                        "steps": [micro("build", "Build", "done"),
-                            micro("review", "Review", "done"), micro("checks", "Checks", "done")]
+                        "steps": [
+                            micro_timed("build", "Build", "done", started, started + 738_000.0),
+                            micro_timed("review", "Review", "done", started + 738_000.0,
+                                started + 1_500_000.0),
+                            micro_timed("checks", "Checks", "done", started + 1_500_000.0, ended)]
                     }),
                 ),
             ),
@@ -496,17 +509,34 @@ pub fn flow_scene_of(
     changes: Value,
     size: (f32, f32),
 ) -> Runtime<App> {
+    flow_scene_in(harness, open, answer, runs, changes, size, vec![], true)
+}
+
+/// As `flow_scene_of`, with `agents` at work on the Task, in Ink when `dark` and Paper otherwise.
+#[allow(clippy::too_many_arguments)]
+pub fn flow_scene_in(
+    harness: &Harness<App>,
+    open: &str,
+    answer: Value,
+    runs: Value,
+    changes: Value,
+    size: (f32, f32),
+    agents: Vec<Value>,
+    dark: bool,
+) -> Runtime<App> {
     let mut app = App::default();
     app.core = Some(harness.core.clone());
     app.board.clock = Some(NOW);
     app.board.utc_offset = Some(0);
-    app.apply(serde_json::from_value(snapshot(task(open, vec![open.into()]))).unwrap());
+    app.apply(
+        serde_json::from_value(snapshot(task_with(open, vec![open.into()], agents))).unwrap(),
+    );
     let mut runtime = Runtime::new(
         app,
         view,
         size,
         Env {
-            system_dark: true,
+            system_dark: dark,
             scale: 1.0,
         },
     );
@@ -596,13 +626,91 @@ pub fn linear_detail() -> Value {
     )
 }
 
+/// Parallel Waves as the design draws it: one Change failed its checks and one skipped its review.
+pub fn parallel_scenario_flow() -> Value {
+    let mut flow = parallel_flow();
+    let started = NOW - 3_000_000.0;
+    let changes = &mut flow["lanes"][0]["nodes"][1]["runs"];
+    changes[3]["link"]["steps"] = json!([
+        micro_timed("build", "Build", "done", started, started + 540_000.0),
+        micro("review", "Review", "not-run")
+    ]);
+    changes.as_array_mut().unwrap().insert(
+        4,
+        change_entry(
+            "c-lint",
+            1,
+            "lint-rules",
+            link(
+                Some("r-lint"),
+                "failed",
+                json!({
+                    "name": "lint-rules", "branch": "collie/lint-rules",
+                    "model": "claude/opus", "heartbeat": "Checks · cargo clippy failed",
+                    "started": started, "ended": started + 900_000.0,
+                    "steps": [
+                        micro_timed("build", "Build", "done", started, started + 600_000.0),
+                        micro_timed("checks", "Checks", "failed", started + 600_000.0,
+                            started + 900_000.0)]
+                }),
+            ),
+        ),
+    );
+    flow
+}
+
+/// The agents at work on the scenarios' Runs, so their Steps offer Live and Tell.
+pub fn scenario_agents() -> Vec<Value> {
+    vec![
+        json!({"name": "agent-1", "role": "implementer", "status": "working", "now": null, "run": "r-lin"}),
+        json!({"name": "rust-agent", "role": "reviewer", "status": "working", "now": null, "run": "r-rust"}),
+    ]
+}
+
+/// desktop-rust's own Run, its Review asking the human and its checks recorded.
+pub fn rust_child_detail() -> Value {
+    let flow = json!({"lanes": [{"run": "r-rust", "workflow": "implement", "title": "Implement",
+        "machine": "mk-pc", "requestedBy": null, "execution": "running", "declared": true,
+        "actions": [], "nodes": [
+            node("build", "Build", "agent", "done", json!({"log": 1,
+                "started": "2026-12-18T09:16:00Z", "ended": "2026-12-18T09:31:00Z"}), vec![]),
+            node("review", "Review", "agent", "needs-you", json!({
+                "role": "reviewer", "agent": "rust-agent", "log": 2, "primary": "answer",
+                "started": "2026-12-18T09:31:00Z",
+                "questions": [{"id": "q-ptr", "name": "Keep the raw pointer?", "open": true,
+                    "text": "Keep the zero-copy pointer or wrap it in a SafeHandle?",
+                    "asked": "2026-12-18T09:52:00Z",
+                    "options": [{"id": "keep", "title": "Keep the pointer",
+                            "subtitle": "Fastest; documented invariant"},
+                        {"id": "wrap", "title": "Wrap in SafeHandle", "recommended": true}]}]
+            }), vec![]),
+            node("checks", "Checks", "check", "expected", json!({}), vec![])
+        ]}], "current": {"run": "r-rust", "node": "review"}});
+    let check = |id: &str, name: &str, result: &str, exit: i64, seconds: f64| {
+        json!({"id": id, "name": name, "step": "review", "place": null, "result": result,
+            "expect": "pass", "exit": exit, "seconds": seconds,
+            "at": "2026-12-18T09:40:00Z", "by": "agent"})
+    };
+    detail_with(
+        "r-rust",
+        flow,
+        json!({
+            "revision": {"epoch": "e1", "seq": 9.0},
+            "tail": {"_tag": "Text", "text": "building\nreviewing the handle\n", "truncated": false},
+            "logStart": 1,
+            "verifications": [check("v-test", "cargo test", "pass", 0, 41.0),
+                check("v-clippy", "cargo clippy", "fail", 1, 12.5)]
+        }),
+    )
+}
+
 /// The design's three scenarios: name, the Run shown, its `runDetail` answer and its Task's Runs.
 pub fn scenarios() -> [(&'static str, &'static str, Value, Value); 3] {
     [
         (
             "parallel-waves",
             RUN,
-            detail(RUN, parallel_flow()),
+            detail(RUN, parallel_scenario_flow()),
             parallel_runs(),
         ),
         (
