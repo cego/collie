@@ -4452,10 +4452,10 @@ See [Inspecting a Run's material](artefacts.md) for native presentation and trac
 
 ## Collaboration Threads
 
-`collie ask`, `collie reply`, `collie escalate`, `collie notify`, and `collie threads` run
-agent-to-agent and human-to-agent questions through host-owned Collaboration Threads in `host.db`.
-The same operations are exposed over MCP as `collie_ask`, `collie_reply`, `collie_escalate`,
-`collie_notify`, and `collie_threads`.
+`collie ask`, `collie reply`, `collie escalate`, `collie notify`, `collie threads`, and
+`collie delegate` run agent-to-agent and human-to-agent collaboration through host-owned
+Collaboration Threads in `host.db`. The same operations are exposed over MCP as `collie_ask`,
+`collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, and `collie_delegate`.
 
 ```sh
 collie ask task "Which migration owns this table?" --wait-seconds 60 --request-id ask-1
@@ -4466,6 +4466,7 @@ collie reply thread-<id> "Migration 68 on main." --decision "Keep thread tables 
 collie reply thread-<id> "Amended spec." --spec-file SPEC.md --spec-expected 1 --spec-rationale "Drop XML" --request-id reply-2
 collie escalate thread-<id> pm "Needs project-wide decision" --request-id esc-1
 collie notify pm "Heads up: slice 3 ready" --task <task> --request-id notify-1
+collie delegate "Inspect callers of foo" --mode read-only --model <model> --thread thread-<id> --request-id del-1
 collie threads --task <task> --status open,waiting --last-seq 0 --limit 50
 collie threads --cursors '{"<installation-a>":12,"<installation-b>":7}' --limit 50
 ```
@@ -4505,6 +4506,22 @@ a recipient agent goes `idle` while owning an unanswered `delivered` Thread with
 escalating, the host sends one automatic reply reminder naming the Thread id; going `idle` a
 second time times out the turn and escalates one rung up (`task` → `pm` → `human`, or
 `timed_out` for peers).
+
+`collie delegate` spawns a built-in lightweight [`helper`](workflows.md#helper) child Run inside
+the caller's Task, linked to a new Thread or an existing `--thread`. It defaults to `--mode
+read-only`, which runs in an isolated detached worktree seeded with the caller's working-tree
+diff and untracked files so the helper sees uncommitted edits without being able to modify the
+caller's checkout. Passing `--mode isolated-worktree` creates a detached git worktree from `HEAD`
+for isolated edits and returns its path. Helper Runs inherit the `short` (`5m`) prompt-cache TTL
+policy. A running helper can ask follow-up questions on the shared Thread with `collie ask` and
+delivers its final report with `collie reply` (or its Run Output), after which the host closes its
+pane and removes its worktree (`closes: "reported"`). Replying to an open question addressed to
+the helper answers that question without closing the helper. When a parent Run finishes, stops, or
+fails, the host tears down all active child helpers recursively, and active helpers are recovered
+across host restarts. Guardrails cap each Task at 4 concurrent helpers (returning
+`DelegationConcurrencyLimit` on overflow) and cap nesting at depth 2 (escalating depth-3 requests
+to `human` with a Collie Decision). Reusing `--request-id` returns the recorded delegation
+idempotently and rejects changed arguments with `ThreadConflict`.
 
 `collie threads` lists Threads filtered by `--thread`, `--task`, `--project`, `--run`, or
 `--status`. Scoped reads (`--thread`, `--task`, `--project`, or `--run`) and single-Machine

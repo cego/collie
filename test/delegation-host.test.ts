@@ -170,6 +170,14 @@ test("end-to-end read-only delegation: short (5m) cache TTL, mid-flight Q&A on s
 
         const parent = yield* startLiveAgentInTask(world, core, "parent-ro", task);
 
+        const uncommittedReadme = "# Delegation Repo\nuncommitted caller edit\n";
+        const untrackedContent = "untracked caller note\n";
+        yield* fs.writeFileString(path.join(world.project, "README.md"), uncommittedReadme);
+        yield* fs.writeFileString(
+          path.join(world.project, "caller-untracked.txt"),
+          untrackedContent,
+        );
+
         const delegatedTool = yield* collie(
           world,
           [
@@ -202,15 +210,17 @@ test("end-to-end read-only delegation: short (5m) cache TTL, mid-flight Q&A on s
         expect(helperCwd).not.toBe(world.project);
         expect(helperCwd).not.toBe("");
 
-        const originalReadme = yield* fs.readFileString(path.join(world.project, "README.md"));
+        expect(yield* fs.readFileString(path.join(helperCwd, "README.md"))).toBe(uncommittedReadme);
+        expect(yield* fs.readFileString(path.join(helperCwd, "caller-untracked.txt"))).toBe(
+          untrackedContent,
+        );
+
         yield* fs.writeFileString(path.join(helperCwd, "README.md"), "# mutated by helper\n");
         yield* fs.writeFileString(path.join(helperCwd, "stray-ro.txt"), "should not leak\n");
         expect(yield* fs.readFileString(path.join(world.project, "README.md"))).toBe(
-          originalReadme,
+          uncommittedReadme,
         );
         expect(yield* fs.exists(path.join(world.project, "stray-ro.txt"))).toBe(false);
-        const statusAfter = yield* exec(["git", "status", "--porcelain"], { cwd: world.project });
-        expect(Str.trim(statusAfter.stdout)).toBe("");
 
         const askRes = yield* collie(
           world,

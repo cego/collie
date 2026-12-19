@@ -61,7 +61,7 @@ here are in [`src/README.md`](src/README.md).
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,
   `src/reports.ts`, `requestedBy` in `src/engine.ts`, `src/agent-start.ts`, `workflows/investigate.workflow.ts`,
   `test/agent-origin.test.ts`, `test/mcp.test.ts`, `test/reports.test.ts`.
-- **Collaboration Threads** (`collie ask`, `collie reply`, `collie escalate`, `collie notify`, `collie threads`) → [`docs/cli.md`](docs/cli.md#collaboration-threads),
+- **Collaboration Threads** (`collie ask`, `collie reply`, `collie escalate`, `collie notify`, `collie threads`, `collie delegate`) → [`docs/cli.md`](docs/cli.md#collaboration-threads),
   `src/collaboration-model.ts`, `src/collaboration.ts`, `src/commands/thread.ts`,
   `src/thread-outbox.ts`, `src/syncers/thread-outbox.ts`,
   the Task Room and held Task chat questions: `src/task-chat-inbox.ts`, `desktop/src/shared/task-room.ts`,

@@ -5693,6 +5693,61 @@ export const frontDoorHandlers = (
                   reason: `could not create isolated worktree at ${worktreePath}: ${Str.trim(added.stderr || added.stdout)}`,
                 });
               }
+              if (spawnInput.mode === "read-only") {
+                const diffRes = yield* shell("git", ["diff", "--binary", "HEAD"], gitRoot).pipe(
+                  Effect.provideContext(bun),
+                  Effect.result,
+                );
+                if (
+                  Result.isSuccess(diffRes) &&
+                  diffRes.success.code === 0 &&
+                  diffRes.success.stdout !== ""
+                ) {
+                  const patchPath = path.join(path.dirname(worktreePath), `.patch-${token}`);
+                  yield* Effect.ensuring(
+                    fs
+                      .writeFileString(patchPath, diffRes.success.stdout)
+                      .pipe(
+                        Effect.provideContext(bun),
+                        Effect.andThen(
+                          shell("git", ["apply", "--binary", patchPath], worktreePath).pipe(
+                            Effect.provideContext(bun),
+                          ),
+                        ),
+                        Effect.ignore,
+                      ),
+                    fs
+                      .remove(patchPath, { force: true })
+                      .pipe(Effect.provideContext(bun), Effect.ignore),
+                  );
+                }
+                const untrackedRes = yield* shell(
+                  "git",
+                  ["ls-files", "--others", "--exclude-standard", "-z"],
+                  gitRoot,
+                ).pipe(Effect.provideContext(bun), Effect.result);
+                if (
+                  Result.isSuccess(untrackedRes) &&
+                  untrackedRes.success.code === 0 &&
+                  untrackedRes.success.stdout !== ""
+                ) {
+                  const relPaths = Arr.filter(
+                    Str.split("\0")(untrackedRes.success.stdout),
+                    (rel) => rel !== "",
+                  );
+                  for (const rel of relPaths) {
+                    const src = path.join(gitRoot, rel);
+                    const dest = path.join(worktreePath, rel);
+                    yield* fs
+                      .makeDirectory(path.dirname(dest), { recursive: true })
+                      .pipe(
+                        Effect.provideContext(bun),
+                        Effect.andThen(fs.copyFile(src, dest).pipe(Effect.provideContext(bun))),
+                        Effect.ignore,
+                      );
+                  }
+                }
+              }
               helperCwd = worktreePath;
             }
 
