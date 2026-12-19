@@ -2949,4 +2949,21 @@ fn a_popped_out_task_chat_holds_agent_questions_while_its_window_has_focus() {
     runtime.update(|app, _| app.popped_focus = Some(0));
     runtime.frame(1.2);
     assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+
+    let mut window = Runtime::new(
+        App::default(),
+        collie_desktop_board::shell::panes::popped,
+        (900.0, 600.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    window.set_window_key(Some("pane-0"));
+    std::mem::swap(&mut window.state, &mut runtime.state);
+    window.frame(1.3);
+    assert_eq!(name(&window, "task-chat-held"), "1 agent question waiting");
+    press(&mut window, "task-chat-held");
+    std::mem::swap(&mut window.state, &mut runtime.state);
+    assert_eq!(harness.fake.asked_of("taskChatFlush"), [held_t1()]);
 }

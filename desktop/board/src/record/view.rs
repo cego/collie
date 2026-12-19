@@ -5329,7 +5329,7 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
                     })
             }))
     });
-    let strip = match (strip, super::room::held_badge(app, k)) {
+    let strip = match (strip, super::room::record_held_badge(app, k)) {
         (Some(strip), Some(badge)) => Some(
             row()
                 .gap(8.0)
@@ -5450,7 +5450,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .children(said)
         .child(rune::spacer())
         .children(state)
-        .children(super::room::held_badge(app, k))
+        .children(super::room::record_held_badge(app, k))
         .child(open);
     col()
         .key("step-terminal")
@@ -5857,11 +5857,18 @@ pub fn popped(app: &App, cx: &mut rune::Cx<App>) -> El {
     let body = match (app.pane(Side::Popped(n)), app.pop_outs.get(n)) {
         (Some(held), Some(Some(out))) => {
             held.set_scale(cx.env().scale);
+            let held = out
+                .chat_task
+                .as_deref()
+                .and_then(|task| super::room::held_badge(app, &out.installation, task, k));
             pane_frame(
                 app,
                 Side::Popped(n),
                 framed_out(app, n, out),
-                pane_title(out.label.clone(), k),
+                row()
+                    .items_center()
+                    .child(pane_title(out.label.clone(), k))
+                    .children(held),
                 k,
                 &mut layer,
             )

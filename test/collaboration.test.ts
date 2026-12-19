@@ -2654,6 +2654,99 @@ test("a question held for a focused Task chat stays queued without idle reminder
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));
 
+test("a reminder held for a focused Task chat does not count toward escalation, and escalating drops it unseen", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const inbox = yield* Effect.provide(Effect.service(TaskChatInbox), taskChatInboxLayer);
+      const deliveries: Array<RecordedDelivery> = [];
+      const typed: Array<string> = [];
+      const layer = makeTestLayer(deliveries, {
+        inbox,
+        deliver: (opts) =>
+          opts.target === "task" || opts.target === "task:task-r"
+            ? Effect.map(
+                inbox.deliver(
+                  "task-r",
+                  { text: opts.text, from: "a1", at: 0, thread: opts.thread },
+                  Effect.sync(() => typed.push(opts.text)),
+                ),
+                (sent) => ({
+                  delivered: true,
+                  held: sent === "held",
+                  resolvedTarget: "task:task-r",
+                  ownerRung: "task" as const,
+                  ownerAgent: "chat-r",
+                }),
+              )
+            : Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const asked = yield* collab.ask(
+          { to: "task", question: "Which tenant key?", task: "task-r", waitSeconds: 0 },
+          {
+            request: "rem-ask",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        expect(typed).toHaveLength(1);
+        const focused = yield* Deferred.make<void>();
+        const focus = yield* Effect.forkChild(
+          collab.taskChatFocus("task-r").pipe(
+            Stream.tap(() => Deferred.succeed(focused, undefined)),
+            Stream.runDrain,
+          ),
+        );
+        yield* Deferred.await(focused);
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+        const threadOf = Effect.map(
+          collab.threads({ thread: asked.thread }),
+          (read) => read.threads[0]!.thread,
+        );
+
+        yield* collab.onAgentIdle("chat-r");
+        yield* collab.onAgentIdle("chat-r");
+        expect(deliveries).toHaveLength(2);
+        expect((yield* threadOf).ownerRung).toBe("task");
+        expect((yield* threadOf).deliveryState).toBe("queued");
+
+        yield* collab.escalate(
+          { thread: asked.thread, to: "pm", reason: "Needs policy" },
+          {
+            request: "rem-esc",
+            actor: { origin: "agent", name: "chat-r", run: null, agent: "chat-r" },
+          },
+        );
+        expect([...(yield* inbox.held)]).toEqual([]);
+        yield* Fiber.interrupt(focus);
+        expect(typed).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("taskRoomFeed reads a whole Room whatever limit it is given", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const layer = makeTestLayer([]);
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        yield* collab.ask(
+          { to: "run:run-b", question: "Which queue?", task: "task-lim", waitSeconds: 0 },
+          {
+            request: "lim-ask",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        for (const limit of [0, -3]) {
+          const first = yield* Stream.runHead(
+            collab.taskRoomFeed({ task: "task-lim", limit }),
+          ).pipe(Effect.timeoutOption("2 seconds"));
+          expect(Option.isSome(first)).toBe(true);
+        }
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
 test("a human reply tells a run-owned Thread's displaced agent itself, only while it is warm", () =>
   runEffect(
     Effect.gen(function* () {

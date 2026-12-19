@@ -104,17 +104,14 @@ impl App {
         );
     }
 
-    /// Types the agent questions held for the open Task's chat into it now.
-    pub fn let_in_task_chat(&mut self) {
-        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_ref()) else {
-            return;
-        };
-        let Some(task) = record.task.clone() else {
+    /// Types the agent questions held for a Task's chat into it now.
+    pub fn let_in_task_chat(&mut self, installation: &str, task: &str) {
+        let Some(core) = self.core.clone() else {
             return;
         };
         core.request(
             "taskChatFlush",
-            json!({"installation": record.installation, "task": task}),
+            json!({"installation": installation, "task": task}),
             |app: &mut App, done: Result<Vec<TaskChatFlushSuccessItem>, CallError>| {
                 if let Err(why) = done {
                     app.warn(format!("The held agent questions were not let in: {why}"));
@@ -173,20 +170,31 @@ impl App {
     }
 }
 
-/// The badge that lets the held agent questions into the Task chat, while any are held.
-pub(super) fn held_badge(app: &App, k: &Kit) -> Option<El> {
+/// The badge that lets the held agent questions into the open record's Task chat.
+pub(super) fn record_held_badge(app: &App, k: &Kit) -> Option<El> {
+    let record = app.record.open.as_ref()?;
+    held_badge(app, &record.installation, record.task.as_deref()?, k)
+}
+
+/// The badge that lets the held agent questions into a Task's chat, while any are held.
+pub(super) fn held_badge(app: &App, installation: &str, task: &str, k: &Kit) -> Option<El> {
     let held = app
-        .task_of_record()?
+        .machines
+        .iter()
+        .filter(|m| m.machine.installation == installation)
+        .flat_map(|m| &m.cards)
+        .find(|card| card.id == task)?
         .chat
         .as_ref()?
         .held
         .filter(|held| *held > 0)?;
+    let (installation, task) = (installation.to_string(), task.to_string());
     Some(
         Button::new(held_said(held))
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
             .help("Type them into the Task chat now")
-            .on_press(App::let_in_task_chat)
+            .on_press(move |app: &mut App| app.let_in_task_chat(&installation, &task))
             .build(k)
             .key("task-chat-held"),
     )

@@ -1870,6 +1870,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
             reason: sent.why ?? `Escalation target ${effectiveTo} is not available.`,
           });
         }
+        if (inbox !== undefined) {
+          yield* inbox.drop(threadId);
+        }
         const sentRung = sent.ownerRung ?? inferRung(sent.resolvedTarget);
         const now = yield* nowIso;
         const nextDecision =
@@ -2017,6 +2020,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   })
                   .pipe(Effect.result);
                 if (Result.isSuccess(sent) && sent.success.delivered) {
+                  const reminderHeld = sent.success.held === true;
                   yield* sql
                     .withTransaction(
                       Effect.gen(function* () {
@@ -2024,6 +2028,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                         yield* sql`
                           UPDATE collie_threads
                           SET reminded_turn = ${current.turnCount},
+                              delivery_state = ${reminderHeld ? "queued" : current.deliveryState},
                               last_seq = ${remSeq},
                               updated_at = ${remindedAt}
                           WHERE id = ${current.id}
@@ -2700,7 +2705,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
       const taskRoomFeed = (input: TaskRoomInput) =>
         Stream.unwrap(
           Effect.gen(function* () {
-            const limit = input.limit ?? DEFAULT_TASK_ROOM_LIMIT;
+            const limit = Math.min(Math.max(1, input.limit ?? DEFAULT_TASK_ROOM_LIMIT), 500);
             const cursor = yield* Ref.make(input.lastSeq ?? 0);
             const read = Effect.gen(function* () {
               const entries: Array<TaskRoomEntry> = [];
