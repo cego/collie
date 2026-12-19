@@ -835,7 +835,7 @@ test("an agent's task_chat with text is refused and pointed at collie_ask, and n
     ["attended.workflow.ts"],
   ));
 
-test("only the human and the Project Manager steer a Run, and neither the Manager, a Run's agent nor a chat without the human's words types into a Task chat", () =>
+test("a chat and the Project Manager steer a Run, and neither the Manager nor a Run's agent types into a Task chat", () =>
   proves(
     "collie-steer-who-",
     (world, core) =>
@@ -905,21 +905,23 @@ test("only the human and the Project Manager steer a Run, and neither the Manage
         );
         expect(typed).toStartWith("task_chat: failed");
         expect(typed).toContain('collie_ask {"to":"task"');
-        expect(yield* done({}, steer, "chat-steers")).toContain(
-          "a chat steers a Run only with what the human said",
+        expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([]);
+        const fromChat = { ...steer, text: "The chat says: keep going." };
+        expect(yield* done({}, fromChat, "chat-steers")).toContain("deliver: applied");
+        const sent = Effect.map(coreCalls(core), (calls) =>
+          Arr.filterMap(calls, (call) =>
+            call.cmd === "terminal.send"
+              ? Result.succeed(call.params?.text ?? "")
+              : Result.failVoid,
+          ),
         );
+        expect(Arr.some(yield* sent, Str.includes("The chat says: keep going."))).toBe(true);
         expect(
           yield* done({}, { kind: "task_chat", task, text: "Split ticket 02." }, "chat-types"),
-        ).toStartWith("task_chat: failed");
-        const inTaskChat = { ...hostEnv, COLLIE_CHAT: `task:${task}` };
-        for (const typedInShell of [
-          ["run", "steer", runId, "Keep going.", "--operation", agent],
-          ["task", "chat", task, "--text", "Split ticket 02."],
-        ]) {
-          const shell = yield* collie(world, typedInShell, inTaskChat);
-          expect([typedInShell, shell.envelope.ok]).toEqual([typedInShell, false]);
-        }
-        expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([]);
+        ).not.toStartWith("task_chat: failed");
+        expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([
+          "Split ticket 02.",
+        ]);
       }),
     ["attended.workflow.ts"],
   ));

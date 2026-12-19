@@ -19,7 +19,6 @@ import type { RunScope } from "../run-read";
 import { FrontDoor } from "../board-model";
 import { connect } from "../host";
 import { managerDoor } from "../manager";
-import { chatDoor } from "../chat";
 import { actorName } from "../proposals";
 import { attempt, mutation } from "../envelope";
 import type { Call, CollieError, Result } from "../envelope";
@@ -368,9 +367,6 @@ export const cliDoor = Effect.fn("Shared.cliDoor")(function* (env: PluginEnv) {
     if (run !== null) {
       return { origin: "agent" as const, from: { run, agent: named } };
     }
-  }
-  if ((env.raw.COLLIE_CHAT ?? "") !== "") {
-    return yield* chatDoor(env);
   }
   return cliOrigin({ terminal, agent: named !== "" });
 });

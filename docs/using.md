@@ -5045,12 +5045,13 @@ The shared **Collie tools per role** setting, `role_tools`, is `all` until you c
 every agent Collie launches is offered all of Collie's tools. Under `role`, an agent is
 offered only the tools its role uses:
 
-| Role                             | Collie tools                                                   |
-| -------------------------------- | -------------------------------------------------------------- |
-| `implementer` (builds and fixes) | `collie_run`, `collie_artefacts`, `collie_report`, `collie_do` |
-| `reviewer`                       | `collie_run`, `collie_artefacts`, `collie_report`              |
-| `healer`                         | `collie_do`, `collie_artefacts`, `collie_report`, `collie_run` |
-| any other role                   | every tool, as under `all`                                     |
+| Role                             | Collie tools                                                                                                                                                          |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `implementer` (builds and fixes) | `collie_run`, `collie_artefacts`, `collie_report`, `collie_do`, `collie_ask`, `collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, `collie_delegate` |
+| `reviewer`                       | `collie_run`, `collie_artefacts`, `collie_report`, `collie_ask`, `collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, `collie_delegate`              |
+| `healer`                         | `collie_do`, `collie_artefacts`, `collie_report`, `collie_run`, `collie_ask`, `collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, `collie_delegate` |
+| `helper`                         | `collie_run`, `collie_artefacts`, `collie_report`, `collie_ask`, `collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, `collie_delegate`              |
+| any other role                   | every tool, as under `all`                                                                                                                                            |
 
 `collie_do` is offered whole: none of its actions is taken from a role that has it. The Home
 chat keeps every tool under both values. On Claude Code, Codex and OpenCode the role

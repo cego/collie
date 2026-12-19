@@ -121,7 +121,7 @@ test("taskChatLaunch respects every harness, wires all Collie tools for Pi, and 
         "task-1",
       );
       expect(settings).toContain("task-turn");
-      expect(settings).toContain("heard");
+      expect(settings).not.toContain("heard");
 
       for (const harness of ALL_HARNESSES) {
         yield* writeConfigValue(env.userDir, CHAT_HARNESS_KEY, harness);

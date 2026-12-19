@@ -227,14 +227,17 @@ test("two paired hosts carry an agent conversation and resolve Native chat reads
             yield* deliverWords({ COLLIE_RUN: here.runId, COLLIE_AGENT: here.agent }),
           ).toContain('collie_ask {"to":"run:<run>"');
           expect(yield* deliverWords({ COLLIE_AGENT: "not-an-agent" })).toContain(
-            "a chat steers a Run only with what the human said",
+            "deliver: applied",
           );
           expect(
-            Arr.filter(
-              yield* trailOf(second.world.state, there.runId),
-              (one) => one.operation === "deliver",
+            Arr.map(
+              Arr.filter(
+                yield* trailOf(second.world.state, there.runId),
+                (one) => one.operation === "deliver",
+              ),
+              (one) => one.actor.origin,
             ),
-          ).toEqual([]);
+          ).toEqual(["chat"]);
           const replied = yield* second.cli(
             ["run", "steer", here.runId, "Here is the answer.", "--operation", here.agent],
             { COLLIE_AGENT: "not-an-agent" },

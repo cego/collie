@@ -1,15 +1,13 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
-import type { Schema } from "effect";
-import { chatDoor, piExtension, writeLaunchFiles, writeTaskChatSession } from "../src/chat";
-import { readEnv } from "../src/env";
+import { piExtension, writeLaunchFiles } from "../src/chat";
 import { controlDir } from "../src/compaction";
 import { piQuestionTool, questionsSince } from "../src/compactors";
 import { hostLockOf } from "../src/lock";
 import { TOOLS } from "../src/tools";
 import { runEffect } from "./support/effect";
-import { askWith, piHandlers, piTools } from "./support/pi";
+import { askWith, piTools } from "./support/pi";
 
 const SELF = [process.execPath, `${import.meta.dir}/../src/main.ts`];
 
@@ -104,42 +102,5 @@ test("chat's pi is given Collie's tools but no question tool: the human is alrea
 
       expect(names).toEqual(Arr.map(TOOLS, (tool) => tool.name));
       expect(names).not.toContain("ask_user_question");
-    }),
-  ));
-
-test("chat's pi keeps the turn its human typed for its actions, and no other turn's", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const state = yield* fs.makeTempDirectoryScoped({ prefix: "collie-pi-heard-" });
-      yield* writeTaskChatSession(state, "task-1", {
-        session: "pi-1",
-        harness: "pi",
-        model: "m",
-        cwd: state,
-        lastActiveAt: "2026-10-02T09:00:00Z",
-      });
-      const chatEnv = {
-        COLLIE_STATE_DIR: state,
-        COLLIE_USER_DIR: state,
-        COLLIE_CHAT: "task:task-1",
-      };
-      const file = `${state}/chat.tools.ts`;
-      yield* fs.writeFileString(file, piExtension(SELF, [], chatEnv, state, "news.jsonl"));
-      const on = yield* piHandlers(file);
-      const ctx = { sessionManager: { getSessionId: () => "pi-1" } };
-      const fire = (event: string, payload: Schema.Json) =>
-        Effect.promise(() => on.get(event)?.(payload, ctx) ?? Promise.resolve());
-      const said = Effect.map(chatDoor(readEnv({ ...process.env, ...chatEnv })), (door) =>
-        "said" in door ? door.said : undefined,
-      );
-
-      yield* fire("input", { text: "Tell the builder: keep going", source: "interactive" });
-      expect(yield* said).toBe("Tell the builder: keep going");
-      yield* fire("agent_settled", {});
-      expect(yield* said).toBeUndefined();
-      yield* fire("input", { text: "Tell the builder: keep going", source: "interactive" });
-      yield* fire("input", { text: "Tell the builder: stop", source: "extension" });
-      expect(yield* said).toBeUndefined();
     }),
   ));

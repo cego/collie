@@ -85,15 +85,10 @@ Manager included, that sends `task_chat` with `text` is refused and pointed at
 human or the Project Manager steers a live Run. A Run's agent, a Heal's included, is refused
 them and pointed at `collie_ask` and `collie_notify`; a Heal tells the Run it heals with
 `collie_notify` on a Thread it opens, and may ask or notify no other Run, continue no other
-Thread and name no other Task, Project or grant. A chat that has no human's words for the
-turn is refused `deliver` and `task_chat` text too, since only the human's words may be
-typed into a working agent's pane. A chat's words are its own turn's: each chat, Home or
-Task, keeps the prompt its human typed for that session until the turn stops, and a turn
-Collie or the harness injected carries none, so a Task chat relays its own human's steering
-and never borrows the Home chat's. Claude's hooks and Collie's Pi extension report the
-turn; a Codex, OpenCode or Antigravity chat reports none, so it is refused steering and the
-human steers from Desktop or the CLI. A shell a chat started speaks as that chat, not as a
-person at the CLI. Collie's own Thread and notify prompts in a Task chat are
+Thread and name no other Task, Project or grant. A chat, Home or Task, is the human's own
+surface and steers as before: `deliver`, `run steer` and `task_chat` text are its to use,
+and the human's words a chat records with an action (`said`) are audit only. A Task
+chat's prompts are not kept as the Home chat's words. Collie's own Thread and notify prompts in a Task chat are
 never kept as the human's notes. A Thread's turn still reaches its recipient under
 ADR-0058's sender line, which names the sender and no longer tells the recipient to answer
 with a `deliver`.

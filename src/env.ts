@@ -123,7 +123,6 @@ const environmentKeys = [
   "PATH",
   "COLLIE_BIN_DIR",
   "COLLIE_CWD",
-  "COLLIE_CHAT",
   "COLLIE_RUN",
   "COLLIE_AGENT",
   "COLLIE_MANAGER",

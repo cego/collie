@@ -1471,11 +1471,7 @@ export const steeringRefused = (door: Door) =>
       ? steeringFailure(
           'a Run\'s agent asks another with collie_ask {"to":"run:<run>","question":"..."} or tells it with collie_notify; deliver and run steer are the human\'s and the Project Manager\'s',
         )
-      : door.origin === "chat" && door.said === undefined
-        ? steeringFailure(
-            "a chat steers a Run only with what the human said in this turn; otherwise it asks with collie_ask or tells with collie_notify",
-          )
-        : null;
+      : null;
 
 export const steerRun: (
   env: PluginEnv,

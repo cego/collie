@@ -102,7 +102,7 @@ import { donePasses, markersOf, runningCheck } from "./checks";
 import { memoryWaitOf, waitLine } from "./memory-wait";
 import { machineHerd } from "./steering";
 import { loadDefinitions, layers } from "./definitions";
-import { chatDoor, chatHarnessOf, chatPath, pushable, readChat, whyUnavailable } from "./chat";
+import { chatHarnessOf, chatPath, heardVoice, pushable, readChat, whyUnavailable } from "./chat";
 import { harnessBinary } from "./harness";
 import { doctor } from "./doctor";
 import { compareRuns } from "./trial-compare";
@@ -232,7 +232,9 @@ const toolDoor = Effect.fn("Tools.door")(function* (env: PluginEnv) {
   }
   const run = env.raw.COLLIE_RUN;
   const agent = env.raw.COLLIE_AGENT;
-  return run && agent ? { origin: "agent" as const, from: { run, agent } } : yield* chatDoor(env);
+  return run && agent
+    ? { origin: "agent" as const, from: { run, agent } }
+    : { origin: "chat" as const, ...(yield* heardVoice(env)) };
 });
 
 const handlersFor = Effect.fn("Tools.handlers")(function* (

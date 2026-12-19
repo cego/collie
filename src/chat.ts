@@ -27,7 +27,6 @@ import { redact } from "./redact";
 import { NATIVE, newsPath } from "./news";
 import { selfCommand } from "./env";
 import type { PluginEnv } from "./env";
-import type { Asker } from "./proposals";
 import {
   autoCompactWindowFor,
   HARNESSES,
@@ -46,7 +45,6 @@ import type { YamlMap } from "./yaml";
 import { herdDir, machineHerd } from "./steering";
 import { nowIso } from "./time";
 import { TOOLS } from "./tools";
-import { DELIVERY_TOKEN, typedByCollie } from "./dispatcher";
 import { parseJson, stringifyJson } from "./json";
 
 const isJsonArray = Schema.is(Schema.Array(Schema.Json));
@@ -384,29 +382,6 @@ export default function (pi) {
     // No directory yet, or no watch on this platform. The tool read still works.
   }
 
-  // The turn the human typed, so chat's actions carry their words; every other turn carries none.
-  const heard = (input) =>
-    new Promise((resolve) => {
-      const child = execFile(
-        COMMAND[0],
-        [...COMMAND.slice(1), "chat", "heard"],
-        { env: { ...process.env, ...ENV } },
-        () => resolve(),
-      );
-      child.stdin?.end(JSON.stringify(input));
-    });
-  const sessionOf = (ctx) => ctx?.sessionManager?.getSessionId?.();
-  pi.on("input", async (event, ctx) => {
-    await heard(
-      event?.source === "interactive"
-        ? { session_id: sessionOf(ctx), prompt: String(event.text ?? "") }
-        : { session_id: sessionOf(ctx) },
-    );
-  });
-  pi.on("agent_settled", async (_event, ctx) => {
-    await heard({ session_id: sessionOf(ctx) });
-  });
-
   for (const spec of TOOLS) {
     pi.registerTool({
       name: spec.name,
@@ -485,13 +460,11 @@ export function taskChatSettings(
 ) {
   const run = chatHook(command, env);
   const turn = { type: "command", command: run("task-turn", "--task", task) };
-  const heard = { type: "command", command: run("heard") };
   return `${stringifyJson(
     {
       ...extra,
       hooks: {
-        UserPromptSubmit: [{ hooks: [turn, heard] }],
-        Stop: [{ hooks: [heard] }],
+        UserPromptSubmit: [{ hooks: [turn] }],
       },
     },
     2,
@@ -527,84 +500,56 @@ const heardOf = (prompt: string) => {
   return said.length <= HEARD_MAX ? said : `${pipe(said, Str.slice(0, HEARD_MAX - 1))}…`;
 };
 
-const taskOfChat = (env: PluginEnv) => {
-  const chat = env.raw.COLLIE_CHAT ?? "";
-  return pipe(chat, Str.startsWith("task")) ? pipe(chat, Str.replace(/^task:?/, "")) : null;
-};
-
-// WARNING: each chat keeps its own turn, checked against its own live session.
-const turnOf = Effect.fn("Chat.turnOf")(function* (env: PluginEnv) {
+const heardPath = Effect.fn("Chat.heardPath")(function* (stateDir: string, key: string) {
   const path = yield* Path.Path;
-  const task = taskOfChat(env);
-  if (task !== null) {
-    return task === ""
-      ? null
-      : {
-          file: path.join(env.stateDir, "task-chats", task, "heard.json"),
-          session: Effect.map(readTaskChatSession(env.stateDir, task), (one) => one?.session),
-        };
-  }
-  const key = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
-  return key === null
-    ? null
-    : {
-        file: path.join(yield* chatDir(env.stateDir, key), "heard.json"),
-        session: Effect.map(readChat(yield* chatPath(env.stateDir, key)), (running) =>
-          running === null ? undefined : running.sessions[running.harness],
-        ),
-      };
+  return path.join(yield* chatDir(stateDir, key), "heard.json");
 });
 
-const notTyped = (prompt: string) =>
-  typedByCollie(prompt) ||
-  pipe(prompt, Str.includes(DELIVERY_TOKEN)) ||
-  /^<(?:task-notification|agent-message)[\s>]/.test(prompt);
-
 export const hear = Effect.fn("Chat.hear")(function* (env: PluginEnv, input: string) {
-  const turn = yield* turnOf(env);
+  const key = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   const given = Schema.decodeOption(HookInput)(input);
-  if (turn === null || given._tag === "None") {
+  if (key === null || given._tag === "None") {
     return;
   }
   const fs = yield* FileSystem.FileSystem;
-  const prompt = given.value.prompt;
-  if (prompt === undefined || notTyped(prompt)) {
+  const file = yield* heardPath(env.stateDir, key);
+  if (given.value.prompt === undefined) {
     const kept = Schema.decodeOption(HeardJson)(
-      yield* fs.readFileString(turn.file).pipe(Effect.orElseSucceed(() => "")),
+      yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")),
     );
     if (kept._tag === "Some" && kept.value.session === given.value.session_id) {
-      yield* fs.remove(turn.file, { force: true });
+      yield* fs.remove(file, { force: true });
     }
     return;
   }
   const path = yield* Path.Path;
-  yield* fs.makeDirectory(path.dirname(turn.file), { recursive: true });
-  const tmp = `${turn.file}.${process.pid}.tmp`;
+  yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
   yield* fs.writeFileString(
     tmp,
     yield* Schema.encodeEffect(HeardJson)({
       session: given.value.session_id,
-      said: heardOf(prompt),
+      said: heardOf(given.value.prompt),
     }).pipe(Effect.orDie),
   );
-  yield* fs.rename(tmp, turn.file);
+  yield* fs.rename(tmp, file);
 });
 
-export const chatDoor = Effect.fn("Chat.door")(function* (env: PluginEnv) {
-  const turn = yield* turnOf(env);
-  if (turn === null) {
-    const returned: Asker = { origin: "chat" };
-    return returned;
+export const heardVoice = Effect.fn("Chat.heardVoice")(function* (env: PluginEnv) {
+  const key = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
+  if (key === null) {
+    return {};
   }
   const fs = yield* FileSystem.FileSystem;
-  const heard = Schema.decodeOption(HeardJson)(
-    yield* fs.readFileString(turn.file).pipe(Effect.orElseSucceed(() => "")),
-  );
-  const returned: Asker =
-    heard._tag === "Some" && heard.value.session === (yield* turn.session)
-      ? { origin: "chat", conversation: NATIVE, said: heard.value.said }
-      : { origin: "chat", conversation: NATIVE };
-  return returned;
+  const raw = yield* fs
+    .readFileString(yield* heardPath(env.stateDir, key))
+    .pipe(Effect.orElseSucceed(() => ""));
+  const heard = Schema.decodeOption(HeardJson)(raw);
+  const running = yield* readChat(yield* chatPath(env.stateDir, key));
+  const current = running === null ? undefined : running.sessions[running.harness];
+  return heard._tag === "Some" && heard.value.session === current
+    ? { conversation: NATIVE, said: heard.value.said }
+    : { conversation: NATIVE };
 });
 
 export interface PiTool {
@@ -840,7 +785,6 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
   const serverEnv = {
     COLLIE_STATE_DIR: env.stateDir,
     COLLIE_USER_DIR: env.userDir,
-    COLLIE_CHAT: `task:${task}`,
   };
   const standing =
     harness === "claude"
@@ -983,7 +927,6 @@ export const startChat = Effect.fn("Chat.start")(function* (
     COLLIE_STATE_DIR: env.stateDir,
     COLLIE_USER_DIR: env.userDir,
     COLLIE_CWD: cwd,
-    COLLIE_CHAT: "home",
   };
 
   const files = yield* writeLaunchFiles({
