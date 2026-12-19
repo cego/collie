@@ -558,8 +558,9 @@ test("the Task chat's prompt has it keep the plan with task_edit_spec in the tic
         expect(prompt).toContain("## Tickets");
         expect(prompt).toContain("**Repo:**");
         expect(prompt).toContain("**Domain:**");
-        expect(prompt).toContain("A message that starts with a sender line");
-        expect(prompt).toContain("collie_do deliver");
+        expect(prompt).toContain("[Collie Thread");
+        expect(prompt).toContain("collie_reply");
+        expect(prompt).not.toContain("collie_do deliver");
 
         const spec = [
           "# Refunds",
@@ -752,7 +753,7 @@ const agentOf = (world: World, runId: string) =>
       Option.getOrThrow(Arr.findFirst(registered, (entry) => entry.runId === runId)).agent,
   );
 
-test("a Run in a Task whose Task chat is live is told to ask it with task_chat; a Run in a Task without one is told as before", () =>
+test("a Run in a Task whose Task chat is live is told to ask it with collie_ask; a Run in a Task without one is told as before", () =>
   proves(
     "collie-task-chat-handoff-",
     (world, core) =>
@@ -780,8 +781,8 @@ test("a Run in a Task whose Task chat is live is told to ask it with task_chat; 
             return yield* fs.readFileString(path);
           });
         const told = yield* promptOf(chatting, "start-chatting");
-        expect(told).toContain(`collie_do task_chat`);
-        expect(told).toContain(`"task":"${chatting}"`);
+        expect(told).toContain(`collie_ask {"to":"task"`);
+        expect(told).not.toContain(`"kind":"task_chat"`);
         expect(told).toContain(opened?.terminal ?? "no terminal");
         const asIs = yield* promptOf(quiet, "start-quiet");
         expect(asIs).not.toContain("task_chat");
@@ -790,7 +791,7 @@ test("a Run in a Task whose Task chat is live is told to ask it with task_chat; 
     ["attended.workflow.ts"],
   ));
 
-test("an agent's task_chat with text sends the Task chat one prompt: its sender line, then the text", () =>
+test("an agent's task_chat with text is refused and pointed at collie_ask, and nothing is typed into the Task chat", () =>
   proves(
     "collie-task-chat-agent-text-",
     (world, core) =>
@@ -809,7 +810,7 @@ test("an agent's task_chat with text sends the Task chat one prompt: its sender 
         )(start.envelope.data);
         const agent = yield* agentOf(world, runId);
         const question = "Should a replayed refund be refused or ignored?";
-        yield* collie(
+        const asked = yield* collie(
           world,
           [
             "tools",
@@ -823,11 +824,10 @@ test("an agent's task_chat with text sends the Task chat one prompt: its sender 
           ],
           { ...hostEnv, COLLIE_RUN: runId, COLLIE_AGENT: agent },
         );
-        const sent = yield* sentTo(core, opened?.terminal ?? "no terminal");
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toStartWith(`From ${agent} of ${runId} on `);
-        expect(sent[0]).toContain(`collie_do deliver to ${runId}`);
-        expect(sent[0]).toEndWith(`\n${question}`);
+        const { text } = yield* Schema.decodeUnknownEffect(Said)(asked.envelope.data);
+        expect(text).toStartWith("task_chat: failed");
+        expect(text).toContain('collie_ask {"to":"task"');
+        expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([]);
         expect(yield* launchesFor(core, task)).toHaveLength(1);
       }),
     ["attended.workflow.ts"],

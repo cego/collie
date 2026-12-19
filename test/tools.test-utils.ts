@@ -133,11 +133,14 @@ export const register = (share: number) => {
       ),
     ).toEqual([
       "collie_artefacts",
+      "collie_ask",
       "collie_backlog",
       "collie_change_diff",
       "collie_connections",
       "collie_definitions",
+      "collie_delegate",
       "collie_do",
+      "collie_escalate",
       "collie_guidance",
       "collie_handover",
       "collie_herd",
@@ -146,12 +149,15 @@ export const register = (share: number) => {
       "collie_linear",
       "collie_models",
       "collie_news",
+      "collie_notify",
       "collie_project",
       "collie_propose",
       "collie_receipts",
+      "collie_reply",
       "collie_report",
       "collie_run",
       "collie_task_changes",
+      "collie_threads",
       "collie_workspaces",
     ]);
     for (const tool of TOOLS) {
@@ -178,11 +184,14 @@ export const register = (share: number) => {
       ),
     ).toEqual([
       "collie_artefacts",
+      "collie_ask",
       "collie_backlog",
       "collie_change_diff",
       "collie_connections",
       "collie_definitions",
+      "collie_delegate",
       "collie_do",
+      "collie_escalate",
       "collie_guidance",
       "collie_handover",
       "collie_herd",
@@ -191,12 +200,15 @@ export const register = (share: number) => {
       "collie_linear",
       "collie_models",
       "collie_news",
+      "collie_notify",
       "collie_project",
       "collie_propose",
       "collie_receipts",
+      "collie_reply",
       "collie_report",
       "collie_run",
       "collie_task_changes",
+      "collie_threads",
       "collie_workspaces",
     ]);
     for (const tool of Rec.values(CollieTools.tools)) {
@@ -212,11 +224,16 @@ export const register = (share: number) => {
       (tool) => tool.name,
     );
     expect(Arr.sort(writes, Order.String)).toEqual([
+      "collie_ask",
+      "collie_delegate",
       "collie_do",
+      "collie_escalate",
       "collie_hold",
       "collie_installation",
       "collie_news",
+      "collie_notify",
       "collie_propose",
+      "collie_reply",
     ]);
   });
 

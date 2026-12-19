@@ -641,7 +641,7 @@ const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this
 - [ ] <an acceptance criterion>`;
 
 const BUILD_QUESTIONS =
-  "A message that starts with a sender line (`From <agent> of <run> on <machine>.`) is that agent's question from building this Task's work, not the human's words. Answer it with collie_do deliver to that Run and agent, as its sender line says.";
+  "A message that starts `[Collie Thread <thread>` is an agent's question from building this Task's work, not the human's words. Answer it with collie_reply on that thread, with its decision or spec_revision where your answer settles one, or hand it up with collie_escalate.";
 
 const piTools = () =>
   Arr.map(TOOLS, (tool) => ({

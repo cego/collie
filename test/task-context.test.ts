@@ -361,6 +361,9 @@ test("a Run in a described Project is briefed with the human's text as it stood,
       const first = yield* pinRun({ task, run: "r1", at: "2026-09-02T00:00:00.000Z", here });
       expect(first.briefing).toContain("Refunds settle once, through the ledger.");
       expect(first.briefing).toContain("written by human on 2026-09-01");
+      expect(first.briefing).toContain('collie_ask {"to":"pm"');
+      expect(first.briefing).toContain('collie_notify {"to":"pm"');
+      expect(first.briefing).not.toContain("task_post");
 
       const kept = yield* readProject(project.id);
       yield* writeProject({

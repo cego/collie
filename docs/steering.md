@@ -43,8 +43,10 @@ agent's words.
 
 A Task chat belongs to no Run, so words sent to it with `task_chat`'s `text` are not a
 Delivery: they go through core's agent prompt with no `collie-delivery:` token and no
-ledger. An agent's (the `agent` or `host` door) start with the agent's line above, so the
-chat answers with `collie_do deliver` to that Run; anyone else's go as typed.
+ledger, as typed. Only a human's words go that way: a Run's agent asks the Task chat with
+`collie_ask` to `task` on a Collaboration Thread
+([ADR-draft-agents-collaborate-on-threads](adr/draft-agents-collaborate-on-threads.md)), and
+its `task_chat` with `text` is refused.
 
 ### The paste budget
 

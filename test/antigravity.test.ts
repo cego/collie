@@ -582,6 +582,8 @@ describe("Antigravity catalogue, compaction, own-words, ledger, usage, and probe
               input: 5000,
               cacheRead: 15_000,
               cacheCreation: null,
+              cacheCreation1h: null,
+              cacheCreation5m: null,
               output: 300,
               reasoning: null,
             },

@@ -1036,7 +1036,8 @@ scenario("an implementer asks its live planner through a recorded Delivery", () 
       const route = yield* session(
         Agents.pipe(Effect.flatMap((agents) => agents.askRoute("planner", ["r-impl", "r-plan"]))),
       );
-      expect(route).toContain(`collie_do deliver to r-plan, agent ${planner.agent}`);
+      expect(route).toContain(`\`${planner.agent}\``);
+      expect(route).toContain('collie_ask {"to":"task"');
       const sent = yield* session(
         Agents.pipe(
           Effect.flatMap((agents) =>

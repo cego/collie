@@ -8137,8 +8137,8 @@ export const register = (share: number) => {
         const route = yield* session(asked(["r-plan.implement", "r-plan"]));
         expect(route).toContain("`plan-grill`");
         expect(route).not.toContain("other-grill");
-        expect(route).toContain("collie_do deliver to r-plan, agent plan-grill");
-        expect(route).toContain("collie run steer r-plan --operation plan-grill");
+        expect(route).toContain('collie_ask {"to":"task"');
+        expect(route).not.toContain("collie_do deliver");
         expect(route).not.toContain("herdr agent prompt");
         expect(route).not.toContain("herdr agent read");
         expect(yield* session(asked(["r-lonely"]))).toContain("There is no planner live");
@@ -10593,7 +10593,7 @@ export const register = (share: number) => {
         expect(env.COLLIE_TOOLS_ROLE).toBe("reviewer");
         expect(env.COLLIE_RUN).toBe("r1");
         expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
-          "Collie tools: the reviewer's 3",
+          "Collie tools: the reviewer's 9",
         );
       }),
     ));

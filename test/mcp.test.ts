@@ -194,7 +194,17 @@ test("the Collie server started for a reviewer under role_tools: role lists and 
           Arr.map(names.tools, (tool) => tool.name),
           Order.String,
         ),
-      ).toEqual(["collie_artefacts", "collie_report", "collie_run"]);
+      ).toEqual([
+        "collie_artefacts",
+        "collie_ask",
+        "collie_delegate",
+        "collie_escalate",
+        "collie_notify",
+        "collie_reply",
+        "collie_report",
+        "collie_run",
+        "collie_threads",
+      ]);
       const offered = yield* server.request("tools/call", {
         name: "collie_run",
         arguments: { run: "missing-run" },

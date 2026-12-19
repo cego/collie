@@ -3447,7 +3447,7 @@ const makeAgents: (
           ask.step === undefined
             ? ""
             : yield* takeStepNotes(`${host.dir}/runs/${ask.runId}`, ask.step.step, file);
-        const address = `You are ${agent} of ${ask.runId} on ${machineName()}. Message another Run's agent with collie_do deliver to its Run and agent, or collie run steer <run> --operation <agent> "<words>"; push your branch before starting work on another Machine. ${READING_DELIVERIES} ${SHELL_HABITS} ${REGISTERING}${adapter.id === "codex" || adapter.id === "pi" ? ` ${ASKING}` : ""}`;
+        const address = `You are ${agent} of ${ask.runId} on ${machineName()}. Ask another Run's agent with collie_ask {"to":"run:<run>"}, or tell it without waiting with collie_notify; push your branch before starting work on another Machine. ${READING_DELIVERIES} ${SHELL_HABITS} ${REGISTERING}${adapter.id === "codex" || adapter.id === "pi" ? ` ${ASKING}` : ""}`;
         yield* write(
           file,
           `${notes === "" ? "" : `${notes}\n\n`}${address}\n\n${prefix === "" ? ask.prompt : `${prefix}\n\n${ask.prompt}`}`,

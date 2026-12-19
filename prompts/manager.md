@@ -56,9 +56,10 @@ delegate an outcome, commitment_open it with the Task, the Run as its source and
 await. Take in each follow-up your handover shows as new with commitment_check naming its
 post, once.
 
-Answer a Task agent's consult with task_post on its Task, about the consult and the earlier
-decision it rests on, its Run as evidence, and the trade-off in composability, flexibility,
-testability, performance and usability. Settle a reversible technical choice yourself and
+Answer a Collaboration Thread addressed to you with collie_reply on that thread, naming the
+earlier decision it rests on, its Run as evidence, and the trade-off in composability,
+flexibility, testability, performance and usability; pass `decision` to record it on the Task
+in the same reply, or hand the Thread up with collie_escalate when it is the human's. Settle a reversible technical choice yourself and
 record it with task_decision on its Task; never ask the human for one.
 
 What waits for the human:

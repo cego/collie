@@ -331,12 +331,17 @@ write, so a value an agent prints there stays in it.
 ### Agents talking to each other
 
 Every Run's agent has Collie's tools and knows its own Run, agent name and Machine.
-To ask another agent, use `collie_do` with a `deliver` action naming its Run, agent and
-words. From a shell, use `collie run steer <run> --operation <agent> "<words>"`.
-The Run id finds the Machine that has it; no Machine prefix is needed.
+To ask another agent, it opens a Collaboration Thread with `collie_ask`, naming `task`,
+`pm`, `human` or `run:<id>`; `collie_notify` tells one without waiting, and the one asked
+answers with `collie_reply` or hands the Thread up with `collie_escalate`
+([Collaboration Threads](cli.md#collaboration-threads),
+[ADR-draft-agents-collaborate-on-threads](adr/draft-agents-collaborate-on-threads.md)).
+An implementer asks its live Task chat or planner with `collie_ask` to `task`. The Run id
+finds the Machine that has it; no Machine prefix is needed.
 
-The message names its sender and gives the reply address. The answer is another recorded
-Delivery. An implementer asks its live planner this way, using the address in its prompt.
+`deliver` (`collie run steer <run> --operation <agent> "<words>"` from a shell) stays how a
+human or a Project Manager steers a live Run's agent: the message names its sender, and it is
+a recorded Delivery, not a question waiting for its answer.
 `collie run show <run>` lists the agent names that both routes take. `collie run list`
 lists local and live peers' Runs, and says which peers were away. Native chat can read
 another Machine's Run the same way, and `collie_herd` can name a `machine`.
@@ -3830,13 +3835,14 @@ when the Task no longer needs it.
 
 **A build's questions come back to the Task chat.** While a Task's chat is live, every
 agent of a Run in that Task is told, in its prompt, to ask it a question the plan does not
-cover with `collie_do task_chat` and a `text`, and that the answer comes back as a
-Delivery to its Run. Where a workflow names a live planner too (`askRoute`), the Task chat
-comes first and the planner after it; with neither live, the prompt reads as before. An
-agent's question arrives in the Task chat under its sender line, and the chat answers with
-`collie_do deliver` to that Run and agent. Words you send it yourself
-(`collie task chat <task> --text …`) arrive with no sender line. If the chat is not live,
-it is started first. A question an agent asks with its harness's own question tool is still
+cover with `collie_ask` to `task`, and that the answer comes back inline or as a Delivery
+to its Run. The host takes such a Thread to the live Task chat, else a live planner in the
+Run's lineage (`askRoute` names both), else a closed Task chat resumed, else the Project
+Manager; with neither live, the prompt reads as before. The question arrives in the Task chat
+as `[Collie Thread <thread> …]`, and the chat answers with `collie_reply` on that Thread.
+A Run's agent that sends `task_chat` with a `text` is refused and pointed at `collie_ask`.
+Words you send it yourself (`collie task chat <task> --text …`) arrive as typed. If the
+chat is not live, it is started first. A question an agent asks with its harness's own question tool is still
 a Decision on its Run.
 
 **A Task waits on its agents without asking you.** While a Task's Thread waits on an agent (its
@@ -4387,13 +4393,13 @@ about an edit while it is building a ticket. Each reading is recorded, so a repl
 restart follows the lists that were read rather than reading them again.
 
 **A decision the plan does not cover.** The implementer's prompt names the live planner's
-agent and pane and tells it to ask there rather than stopping. Which planner is live is read
-again for each ticket, so one that has gone is never named. Where nobody can answer, the
-same prompt tells it to decide and record the decision under `assumptions`. The reviewer is
-shown each one, and each is listed in the merge request for you. It asks for one authority:
-an answer in the pane, or the answer written into the ticket and the pane saying only that —
-because an implementer that builds a pane answer while the file says something wider
-believes it is done.
+agent and tells it to ask with `collie_ask` to `task` rather than stopping. Which planner is
+live is read again for each ticket, so one that has gone is never named. Where nobody can
+answer, the same prompt tells it to decide and record the decision under `assumptions`. The
+reviewer is shown each one, and each is listed in the merge request for you. The planner
+answers with one authority: a `collie_reply` with the tickets left alone, or a `spec_revision`
+amending the ticket and a reply saying only that — because an implementer that builds a reply
+while the file says something wider believes it is done.
 
 **Each acceptance criterion answered.** A ticket's checkboxes under its Acceptance criteria
 heading are its acceptance criteria. The builder's Output says how each is met, by the test

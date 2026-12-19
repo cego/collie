@@ -2305,6 +2305,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   registerExecutor("task_chat", (action, by, env) =>
     Effect.gen(function* () {
+      if (action.text !== undefined && isRunAgent(by)) {
+        return failed(
+          'a Run\'s agent asks its Task chat with collie_ask {"to":"task","question":"..."}, which waits for the answer; task_chat\'s text is for the human\'s words',
+        );
+      }
       if ((yield* readTask(action.task)) === null) {
         return failed(taskMissing(action.task));
       }

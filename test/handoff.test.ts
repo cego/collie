@@ -1,21 +1,23 @@
-import * as Option from "effect/Option";
-import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { askRouteTo } from "../src/handoff";
 
 const chat = { task: "task-1", terminal: "task-1-chat" };
 const planner = { agent: "plan-grill", runId: "r-plan" };
 
-test("the Hand-off names a live Task chat before a live planner", () => {
-  const route = askRouteTo(planner, chat);
-  const at = (needle: string) => Option.getOrThrow(Str.indexOf(needle)(route));
-  expect(at("task_chat")).toBeLessThan(at("collie_do deliver to r-plan"));
+test("with a Task chat or a planner live, the Hand-off asks the Task with collie_ask, never a raw deliver or task_chat", () => {
+  for (const route of [askRouteTo(planner, chat), askRouteTo(null, chat), askRouteTo(planner)]) {
+    expect(route).toContain('collie_ask {"to":"task"');
+    expect(route).not.toContain("deliver");
+    expect(route).not.toContain("task_chat");
+    expect(route).not.toContain("collie run steer");
+  }
 });
 
-test("with only the Task chat live, the Hand-off asks there and decides when it cannot answer", () => {
-  const route = askRouteTo(null, chat);
-  expect(route).toContain('"task":"task-1"');
-  expect(route).not.toContain("no planner live");
+test("the Hand-off names the live Task chat's terminal and the live planner it may reach", () => {
+  const route = askRouteTo(planner, chat);
+  expect(route).toContain("task-1-chat");
+  expect(route).toContain("plan-grill");
+  expect(askRouteTo(null, chat)).not.toContain("no planner live");
 });
 
 test("with neither live, the Hand-off reads as before", () => {

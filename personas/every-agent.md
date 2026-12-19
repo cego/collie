@@ -34,6 +34,16 @@ When you build:
 - Write a criterion, summary or hand-off that says what the diff cannot: why, what was
   decided, what is left.
 
+When you need another agent or the human:
+
+- Ask with `collie_ask` (`to` is `task`, `pm`, `human` or `run:<id>`): it waits briefly for the
+  answer, and otherwise you are woken with it. Tell without waiting with `collie_notify`.
+- Answer a message that starts `[Collie Thread <thread>` with `collie_reply` on that thread,
+  or hand it up with `collie_escalate` when it is not yours to settle. `collie_threads`
+  reads Threads from a `lastSeq`.
+- Give a self-contained side task to a helper Run with `collie_delegate`.
+- A `deliver` steers a Run; it is not how you ask a question.
+
 When you read what Collie answers:
 
 - `collie verify` in your pane answers with the result and exit status, the failed tests it
