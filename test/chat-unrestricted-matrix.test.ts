@@ -133,6 +133,7 @@ test("taskChatLaunch respects every harness, wires all Collie tools for Pi, and 
         });
         expect(launch.harness).toBe(harness);
         expect(launch.binary).toBe(harnessBinary(harness));
+        expect(launch.serverEnv.COLLIE_TASK_CHAT).toBe(`task-${harness}`);
         const ext = yield* fs.readFileString(
           `${env.stateDir}/task-chats/task-${harness}/collie.ts`,
         );

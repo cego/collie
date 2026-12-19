@@ -536,6 +536,9 @@ export const hear = Effect.fn("Chat.hear")(function* (env: PluginEnv, input: str
 });
 
 export const heardVoice = Effect.fn("Chat.heardVoice")(function* (env: PluginEnv) {
+  if (env.raw.COLLIE_TASK_CHAT !== undefined) {
+    return { conversation: NATIVE };
+  }
   const key = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   if (key === null) {
     return {};
@@ -785,6 +788,7 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
   const serverEnv = {
     COLLIE_STATE_DIR: env.stateDir,
     COLLIE_USER_DIR: env.userDir,
+    COLLIE_TASK_CHAT: task,
   };
   const standing =
     harness === "claude"

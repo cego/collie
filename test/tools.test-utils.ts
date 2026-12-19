@@ -1678,6 +1678,35 @@ export const register = (share: number) => {
       }),
     ));
 
+  test("a Task chat's action is never recorded with the Home chat's words, while the Home chat's still is", () =>
+    inWorld(
+      Effect.gen(function* () {
+        yield* chatting();
+        const fromTask = yield* aRun("add a picker");
+        const fromHome = yield* aRun("add a filter");
+        yield* hear(env, hookInput("s-1", "Show me the OTHER project"));
+        const taskChat = { ...env, raw: { ...env.raw, COLLIE_TASK_CHAT: "task-1" } };
+        yield* Effect.all(
+          [
+            call("collie_hold", { run: fromTask.id }, taskChat),
+            call("collie_hold", { run: fromHome.id }),
+          ],
+          { concurrency: 2 },
+        );
+        const holderOf = (dir: string) =>
+          Effect.map(
+            readAudit(dir),
+            (trail) =>
+              Option.getOrUndefined(Arr.findFirst(trail, (line) => line.operation === "hold"))
+                ?.actor,
+          );
+        const held = yield* holderOf(fromTask.dir);
+        expect(held).toMatchObject({ origin: "chat", conversation: NATIVE });
+        expect(held?.said).toBeUndefined();
+        expect(yield* holderOf(fromHome.dir)).toMatchObject({ said: "Show me the OTHER project" });
+      }),
+    ));
+
   test("a chat's hold of a Task holds every unfinished Run of it and none of another's", () =>
     inWorld(
       Effect.gen(function* () {

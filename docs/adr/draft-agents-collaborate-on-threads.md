@@ -88,7 +88,7 @@ them and pointed at `collie_ask` and `collie_notify`; a Heal tells the Run it he
 Thread and name no other Task, Project or grant. A chat, Home or Task, is the human's own
 surface and steers as before: `deliver`, `run steer` and `task_chat` text are its to use,
 and the human's words a chat records with an action (`said`) are audit only. A Task
-chat's prompts are not kept as the Home chat's words. Collie's own Thread and notify prompts in a Task chat are
+chat's prompts are not kept as the Home chat's words, and its actions never carry them. Collie's own Thread and notify prompts in a Task chat are
 never kept as the human's notes. A Thread's turn still reaches its recipient under
 ADR-0058's sender line, which names the sender and no longer tells the recipient to answer
 with a `deliver`.
