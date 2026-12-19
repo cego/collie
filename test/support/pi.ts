@@ -16,7 +16,7 @@ export interface PiTool {
 interface Pi {
   readonly registerTool: (tool: PiTool) => void;
   readonly sendMessage: () => void;
-  readonly on: () => void;
+  readonly on: (event: string, handler: PiHandler) => void;
   readonly events: { readonly on: () => void };
 }
 interface Extension {
@@ -39,6 +39,30 @@ export const piTools = (file: string) =>
         events: { on: () => undefined },
       });
       return tools;
+    }),
+  );
+
+export type PiHandler = (
+  event: Schema.Json,
+  ctx: { readonly sessionManager: { readonly getSessionId: () => string } },
+) => Promise<void>;
+
+export const piHandlers = (file: string) =>
+  Effect.promise(() => {
+    const returned: Promise<Extension> = import(file);
+    return returned;
+  }).pipe(
+    Effect.map((loaded) => {
+      const handlers = new Map<string, PiHandler>();
+      loaded.default({
+        registerTool: () => undefined,
+        sendMessage: () => undefined,
+        on: (event, handler) => {
+          handlers.set(event, handler);
+        },
+        events: { on: () => undefined },
+      });
+      return handlers;
     }),
   );
 

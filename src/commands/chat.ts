@@ -222,7 +222,7 @@ const heard = Command.make("heard", {}, () =>
       return { ok: true as const, data: {}, human: "" };
     }),
   ),
-).pipe(Command.withDescription("Keep this turn's prompt for chat's actions (Claude's hook)"));
+).pipe(Command.withDescription("Keep this turn's prompt for chat's actions (the chat's hook)"));
 
 const list = Command.make("list", {}, () =>
   answering(() =>

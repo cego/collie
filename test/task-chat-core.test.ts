@@ -911,7 +911,7 @@ test("only the human and the Project Manager steer a Run, and neither the Manage
         expect(
           yield* done({}, { kind: "task_chat", task, text: "Split ticket 02." }, "chat-types"),
         ).toStartWith("task_chat: failed");
-        const inTaskChat = { ...hostEnv, COLLIE_CHAT: "task" };
+        const inTaskChat = { ...hostEnv, COLLIE_CHAT: `task:${task}` };
         for (const typedInShell of [
           ["run", "steer", runId, "Keep going.", "--operation", agent],
           ["task", "chat", task, "--text", "Split ticket 02."],
