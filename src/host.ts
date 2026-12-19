@@ -115,7 +115,7 @@ import { Host } from "./sdk";
 import * as Scheduler from "effect/Scheduler";
 import { Collaboration, collaborationLayer, threadWaits } from "./collaboration";
 import { THREADS } from "./collaboration-model";
-import type { DeliveryOutcome, ThreadDeliverer } from "./collaboration";
+import type { DelegationHooks, DeliveryOutcome, ThreadDeliverer } from "./collaboration";
 import {
   AskInput,
   CollaborationError,
@@ -470,7 +470,7 @@ import {
   PROJECTS,
 } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
-import { isString } from "./schema";
+import { isJsonObject, isString } from "./schema";
 import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
@@ -487,6 +487,7 @@ import {
   SETTINGS_MOVED,
   sharedSettings,
   takeShared,
+  worktreesDirectory,
 } from "./config";
 import { coreSocket } from "./hc";
 import { decodeAnswer, machineName, peersOf, relayOf, runShell, startPeers } from "./peers";
@@ -5466,12 +5467,244 @@ export const frontDoorHandlers = (
             ).pipe(Effect.ignore);
           }
         }).pipe(Effect.provideContext(hosted), Effect.provideContext(platform));
+      const isRunSettledView = (view: RunView) =>
+        view.status.status === "complete" ||
+        view.status.status === "failed" ||
+        view.status.status === "ended";
+
+      const helperAgents = yield* Agents;
+      const stopHelperRun = (runId: string, why: string) =>
+        Effect.gen(function* () {
+          const view: RunView | null = yield* registry.view(runId);
+          if (view !== null && !isRunSettledView(view)) {
+            yield* registry
+              .control({ runId, control: STOP, set: true, reason: why })
+              .pipe(Effect.ignore);
+          } else {
+            yield* helperAgents.halt(runId).pipe(Effect.provideContext(hosted), Effect.ignore);
+          }
+        }).pipe(Effect.provideContext(hosted));
+
+      const delegationHooks: DelegationHooks = {
+        parentChainDepth: (runId) =>
+          Effect.gen(function* () {
+            let depth = 0;
+            let cursor: string | null = runId;
+            const seen = new Set<string>();
+            while (cursor !== null && !seen.has(cursor)) {
+              seen.add(cursor);
+              const view: RunView | null = yield* registry.view(cursor);
+              if (view === null) {
+                break;
+              }
+              if (view.workflow === "helper") {
+                depth += 1;
+              }
+              cursor = view.parent ?? null;
+            }
+            return depth;
+          }).pipe(Effect.provideContext(hosted)),
+        closeHelper: (runId, why) => stopHelperRun(runId, why),
+        spawnHelper: (spawnInput) =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem.pipe(Effect.provideContext(bun));
+            const path = yield* Path.Path.pipe(Effect.provideContext(bun));
+            let baseCwd = env.cwd;
+            if (spawnInput.parentRunId !== null) {
+              const parentView: RunView | null = yield* registry.view(spawnInput.parentRunId);
+              if (parentView !== null && parentView.cwd !== "") {
+                baseCwd = parentView.cwd;
+              } else if (parentView !== null && parentView.project !== "") {
+                baseCwd = parentView.project;
+              }
+            } else if (spawnInput.task !== "") {
+              const taskRunList = yield* registry.scoped({
+                _tag: "tasks",
+                tasks: [spawnInput.task],
+              });
+              const latestWithCwd = Arr.findLast(taskRunList, (one) => one.cwd !== "");
+              if (Option.isSome(latestWithCwd)) {
+                baseCwd = latestWithCwd.value.cwd;
+              }
+            }
+
+            let helperCwd = baseCwd;
+            let worktreePath: string | null = null;
+            let gitRoot: string | null = null;
+            const cleanupWorktree = (wt: string | null, rootDir: string | null) =>
+              wt === null || rootDir === null
+                ? Effect.void
+                : shell("git", ["worktree", "remove", "--force", wt], rootDir).pipe(
+                    Effect.provideContext(bun),
+                    Effect.ignore,
+                    Effect.andThen(
+                      fs
+                        .remove(wt, { recursive: true, force: true })
+                        .pipe(Effect.provideContext(bun), Effect.ignore),
+                    ),
+                  );
+
+            if (spawnInput.mode === "isolated-worktree") {
+              const top = yield* shell("git", ["rev-parse", "--show-toplevel"], baseCwd).pipe(
+                Effect.provideContext(bun),
+                Effect.mapError(
+                  (cause) =>
+                    new ThreadInvalidInput({
+                      reason: `isolated-worktree mode could not inspect git repository at ${baseCwd}: ${String(cause)}`,
+                    }),
+                ),
+              );
+              if (top.code !== 0 || Str.trim(top.stdout) === "") {
+                return yield* new ThreadInvalidInput({
+                  reason: `isolated-worktree mode requires a git repository (not found at ${baseCwd}).`,
+                });
+              }
+              gitRoot = Str.trim(top.stdout);
+              const wtBase = yield* worktreesDirectory(env).pipe(Effect.provideContext(bun));
+              const nowMs = yield* Clock.currentTimeMillis;
+              const token = Bun.hash(
+                `${spawnInput.request}:${spawnInput.thread}:${nowMs}`,
+              ).toString(16);
+              worktreePath = path.join(wtBase, "helpers", `helper-${token}`);
+              yield* fs
+                .makeDirectory(path.dirname(worktreePath), { recursive: true })
+                .pipe(Effect.provideContext(bun), Effect.orDie);
+              const added = yield* shell(
+                "git",
+                ["worktree", "add", "--detach", worktreePath, "HEAD"],
+                gitRoot,
+              ).pipe(
+                Effect.provideContext(bun),
+                Effect.mapError(
+                  (cause) =>
+                    new ThreadInvalidInput({
+                      reason: `could not create isolated worktree at ${worktreePath}: ${String(cause)}`,
+                    }),
+                ),
+              );
+              if (added.code !== 0) {
+                return yield* new ThreadInvalidInput({
+                  reason: `could not create isolated worktree at ${worktreePath}: ${Str.trim(added.stderr || added.stdout)}`,
+                });
+              }
+              helperCwd = worktreePath;
+            }
+
+            const generation = yield* registry.resolve({ project: helperCwd, id: "helper" }).pipe(
+              Effect.tapError(() => cleanupWorktree(worktreePath, gitRoot)),
+              Effect.mapError(
+                (cause) =>
+                  new ThreadTargetUnavailable({
+                    target: "helper",
+                    reason: `could not resolve built-in helper workflow: ${reason(cause)}`,
+                  }),
+              ),
+            );
+
+            const requestedBy =
+              spawnInput.actor.run !== null
+                ? {
+                    run: spawnInput.actor.run,
+                    agent: spawnInput.actor.agent ?? spawnInput.actor.name,
+                    machine: { installation, name: machineName() },
+                  }
+                : undefined;
+
+            const started = yield* registry
+              .start({
+                generation,
+                by: spawnInput.actor.name,
+                caller: spawnInput.actor.origin,
+                requestedBy,
+                project: helperCwd,
+                request: `${spawnInput.request}:helper`,
+                input: {
+                  goal: spawnInput.goal,
+                  mode: spawnInput.mode,
+                  thread: spawnInput.thread,
+                  ...(spawnInput.parentRunId !== null && { parent: spawnInput.parentRunId }),
+                },
+                options: {
+                  ...(spawnInput.model !== undefined && { model: spawnInput.model }),
+                },
+                task: spawnInput.task,
+                parent: spawnInput.parentRunId ?? undefined,
+              })
+              .pipe(
+                Effect.tapError(() => cleanupWorktree(worktreePath, gitRoot)),
+                Effect.mapError(
+                  (cause) =>
+                    new ThreadTargetUnavailable({
+                      target: "helper",
+                      reason: `could not start helper child Run: ${reason(cause)}`,
+                    }),
+                ),
+              );
+
+            const runId = started.runId;
+            return {
+              runId,
+              worktreePath,
+              teardown: Effect.forkIn(
+                Effect.yieldNow.pipe(
+                  Effect.andThen(stopHelperRun(runId, "helper closed")),
+                  Effect.andThen(cleanupWorktree(worktreePath, gitRoot)),
+                ),
+                controls,
+              ).pipe(Effect.asVoid),
+            };
+          }).pipe(Effect.provideContext(hosted)),
+      };
+
       const collaboration = Context.get(
         yield* Layer.buildWithScope(
-          collaborationLayer(threadDeliverer, { syncTaskSpec, inbox }),
+          collaborationLayer(threadDeliverer, { syncTaskSpec, inbox, delegation: delegationHooks }),
           layerScope,
         ).pipe(Effect.provideContext(hosted)),
         Collaboration,
+      );
+
+      const reconcileDelegations = Effect.gen(function* () {
+        const active = yield* collaboration.activeDelegationRuns;
+        if (active.length === 0) {
+          return;
+        }
+        const checkedParents = new Set<string>();
+        for (const entry of active) {
+          if (entry.parentRunId !== null && !checkedParents.has(entry.parentRunId)) {
+            checkedParents.add(entry.parentRunId);
+            const parentView = yield* registry.view(entry.parentRunId);
+            const parentStopped = yield* controlSet(entry.parentRunId, STOP).pipe(
+              Effect.provideContext(hosted),
+            );
+            if (parentStopped || (parentView !== null && isRunSettledView(parentView))) {
+              yield* collaboration.onRunSettled(entry.parentRunId);
+            }
+          }
+        }
+        const remaining = yield* collaboration.activeDelegationRuns;
+        for (const entry of remaining) {
+          const view = yield* registry.view(entry.runId);
+          if (view !== null && isRunSettledView(view)) {
+            const summary =
+              view.status.status === "complete" &&
+              isJsonObject(view.status.value) &&
+              isString(view.status.value.summary)
+                ? view.status.value.summary
+                : null;
+            yield* collaboration.onRunSettled(entry.runId, summary);
+          }
+        }
+      });
+
+      yield* Effect.forkScoped(
+        Stream.runForEach(writes, () =>
+          reconcileDelegations.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("delegation reconciliation failed", cause),
+            ),
+          ),
+        ),
       );
       const parseRunTargetId = (target: string | undefined) => {
         if (target === undefined) {
@@ -8191,6 +8424,69 @@ export const frontDoorHandlers = (
                 actor,
                 ...(preferredThread !== undefined && { preferredThread }),
               },
+            );
+          }),
+        threadDelegate: ({ request, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            let task = input.task;
+            let project = input.project;
+            if (actor.run !== null) {
+              const view = yield* registry.view(actor.run);
+              if (view !== null) {
+                const callerTask = view.task;
+                const callerTaskRecord =
+                  callerTask === null
+                    ? null
+                    : yield* readTask(callerTask).pipe(Effect.provideContext(hosted));
+                if (callerTaskRecord !== null || callerTask === null) {
+                  const callerProject = callerTaskRecord?.project?.id ?? "";
+                  if (project !== undefined && project !== "" && project !== callerProject) {
+                    return yield* new ThreadCrossProject({
+                      fromProject: callerProject || "unsorted",
+                      targetProject: project,
+                      target: "helper",
+                      reason: `Cross-Project delegation refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                    });
+                  }
+                  if (task !== undefined && task !== "") {
+                    const suppliedTaskRecord = yield* readTask(task).pipe(
+                      Effect.provideContext(hosted),
+                    );
+                    if (suppliedTaskRecord !== null) {
+                      const suppliedTaskProject = suppliedTaskRecord.project?.id ?? "";
+                      if (suppliedTaskProject !== callerProject) {
+                        return yield* new ThreadCrossProject({
+                          fromProject: callerProject || "unsorted",
+                          targetProject: suppliedTaskProject || "unsorted",
+                          target: "helper",
+                          reason: `Cross-Project delegation refused: Project "${callerProject || "unsorted"}" cannot delegate under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                        });
+                      }
+                    }
+                  } else if (callerTask !== null) {
+                    task = callerTask;
+                  }
+                  if (project === undefined && (task === undefined || task === callerTask)) {
+                    project = callerProject;
+                  }
+                } else if (task === undefined || task === "") {
+                  task = callerTask;
+                }
+              }
+            } else if (project === undefined && task !== undefined) {
+              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
+              if (taskProject !== "") {
+                project = taskProject;
+              }
+            }
+            return yield* collaboration.delegate(
+              {
+                ...input,
+                ...(task !== undefined && { task }),
+                ...(project !== undefined && { project }),
+              },
+              { request, actor },
             );
           }),
         threadList: (input, { client }) =>

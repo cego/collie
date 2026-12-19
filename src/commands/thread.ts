@@ -4,13 +4,21 @@ import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import {
   AskInput,
+  DelegateInput,
   EscalateInput,
   NotifyInput,
   ReplyInput,
   ThreadsInput,
   formatThreadsHuman,
 } from "../collaboration-model";
-import { askThread, escalateThread, listThreads, notifyThread, replyThread } from "../lifecycle";
+import {
+  askThread,
+  delegateThread,
+  escalateThread,
+  listThreads,
+  notifyThread,
+  replyThread,
+} from "../lifecycle";
 import { err, newRequestId } from "../operations";
 import { answering, cliDoor, requestIdFlag } from "./shared";
 
@@ -18,6 +26,7 @@ const decodeAsk = Schema.decodeUnknownResult(AskInput);
 const decodeReply = Schema.decodeUnknownResult(ReplyInput);
 const decodeEscalate = Schema.decodeUnknownResult(EscalateInput);
 const decodeNotify = Schema.decodeUnknownResult(NotifyInput);
+const decodeDelegate = Schema.decodeUnknownResult(DelegateInput);
 const decodeThreads = Schema.decodeUnknownResult(ThreadsInput);
 const decodeCursorsJson = Schema.decodeUnknownResult(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Int)),
@@ -352,3 +361,65 @@ export const threads = Command.make(
       }),
     ),
 ).pipe(Command.withDescription("List or read Collaboration Threads with incremental deltas"));
+
+export const delegate = Command.make(
+  "delegate",
+  {
+    goal: Argument.String("goal").pipe(
+      Argument.withDescription("Focused goal for the delegated lightweight helper child Run"),
+    ),
+    mode: Flag.String("mode").pipe(
+      Flag.withDescription('Execution mode: "read-only" (default) or "isolated-worktree"'),
+      Flag.optional,
+    ),
+    model: Flag.String("model").pipe(
+      Flag.withDescription("Optional model override for the helper agent"),
+      Flag.optional,
+    ),
+    thread: Flag.String("thread").pipe(
+      Flag.withDescription("Existing Thread id to link this helper delegation to"),
+      Flag.optional,
+    ),
+    task: Flag.String("task").pipe(
+      Flag.withDescription("Task id this helper belongs to"),
+      Flag.optional,
+    ),
+    project: Flag.String("project").pipe(
+      Flag.withDescription("Project id this helper belongs to"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ goal, mode, model, thread, task, project, requestId }) =>
+    answering((env) =>
+      Effect.gen(function* () {
+        const candidate = {
+          goal,
+          ...(Option.isSome(mode) && { mode: mode.value }),
+          ...(Option.isSome(model) && { model: model.value }),
+          ...(Option.isSome(thread) && { thread: thread.value }),
+          ...(Option.isSome(task) && { task: task.value }),
+          ...(Option.isSome(project) && { project: project.value }),
+        };
+        const decoded = decodeDelegate(candidate);
+        if (Result.isFailure(decoded)) {
+          return err("invalid_input", decoded.failure.message);
+        }
+        const request = Option.isSome(requestId) ? requestId.value : yield* newRequestId();
+        const res = yield* delegateThread(env, {
+          ...decoded.success,
+          door: yield* cliDoor(env),
+          request,
+        });
+        if (!res.ok) {
+          return res;
+        }
+        const data = res.value;
+        const human =
+          data.status === "delegated"
+            ? `${data.runId} delegated (${data.mode}, depth ${data.depth}) on ${data.thread} (seq ${data.seq})${data.worktree === undefined ? "" : `; worktree ${data.worktree}`}.`
+            : `${data.thread} escalated to ${data.waitingOn} (depth ${data.depth} > ${data.limit}, seq ${data.seq})${data.decision === undefined ? "" : `; decision ${data.decision}`}.`;
+        return { ok: true as const, data, human };
+      }),
+    ),
+).pipe(Command.withDescription("Delegate work to a lightweight helper child Run on a Thread"));

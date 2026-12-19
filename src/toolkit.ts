@@ -12,6 +12,7 @@ import { DEFAULT_LINES } from "./text-lines";
 import { RegisterArtefact } from "./artefact-model";
 import {
   AskInput,
+  DelegateInput,
   EscalateInput,
   NotifyInput,
   ReplyInput,
@@ -851,6 +852,16 @@ export const CollieTools = Toolkit.make(
       "with incremental `lastSeq` (`seq > lastSeq`) delta reads so you never replay full transcripts.",
     parameters: ThreadsInput,
   }),
+  collieTool("collie_delegate", {
+    readOnly: false,
+    title: "Delegate work to a lightweight helper child Run",
+    description:
+      "Spawn a built-in lightweight `helper` child Run inside the caller's Task linked to a new " +
+      'or existing Thread. Defaults to `"read-only"` mode (no working-tree edits) or ' +
+      '`"isolated-worktree"` for isolated edits, uses the `short` (5m) prompt-cache TTL policy, ' +
+      'auto-closes on report (`closes: "reported"`), and enforces depth/concurrency caps.',
+    parameters: DelegateInput,
+  }),
 );
 
 export type ToolName = keyof typeof CollieTools.tools;
@@ -880,6 +891,7 @@ export const ROLE_TOOLS = new Map<string, ReadonlyArray<ToolName>>([
       "collie_escalate",
       "collie_notify",
       "collie_threads",
+      "collie_delegate",
     ],
   ],
   [
@@ -893,6 +905,7 @@ export const ROLE_TOOLS = new Map<string, ReadonlyArray<ToolName>>([
       "collie_escalate",
       "collie_notify",
       "collie_threads",
+      "collie_delegate",
     ],
   ],
   [
@@ -907,6 +920,21 @@ export const ROLE_TOOLS = new Map<string, ReadonlyArray<ToolName>>([
       "collie_escalate",
       "collie_notify",
       "collie_threads",
+      "collie_delegate",
+    ],
+  ],
+  [
+    "helper",
+    [
+      "collie_run",
+      "collie_artefacts",
+      "collie_report",
+      "collie_ask",
+      "collie_reply",
+      "collie_escalate",
+      "collie_notify",
+      "collie_threads",
+      "collie_delegate",
     ],
   ],
 ]);
@@ -948,6 +976,8 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"to": "task|pm|human|run:<id>|agent:<name>", "message": "..."}, with optional "thread", "subject", "task", "project", and "request_id".',
   collie_threads:
     'It takes optional "thread", "task", "project", "run", "status" (array), "lastSeq", and "limit".',
+  collie_delegate:
+    'It takes {"goal": "..."}, with optional "mode" ("read-only" | "isolated-worktree"), "model", "thread", "task", "project", and "request_id".',
 };
 
 const HERD_CARDS = 40;

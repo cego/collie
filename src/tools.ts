@@ -62,6 +62,7 @@ import {
   flockRunPage,
   asksArtefactOwner,
   askThread,
+  delegateThread,
   escalateThread,
   notifyThread,
   replyThread,
@@ -69,6 +70,7 @@ import {
 } from "./lifecycle";
 import {
   encodeAskResult,
+  encodeDelegateResult,
   encodeEscalateResult,
   encodeNotifyResult,
   encodeReplyResult,
@@ -659,6 +661,18 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             door: yield* toolDoor(env),
           });
           return result.ok ? encodeThreadsResult(result.value) : result.error.message;
+        }),
+      ),
+    collie_delegate: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const request = input.request_id ?? (yield* newRequestId());
+          const result = yield* delegateThread(env, {
+            ...input,
+            door: yield* toolDoor(env),
+            request,
+          });
+          return result.ok ? encodeDelegateResult(result.value) : result.error.message;
         }),
       ),
   });

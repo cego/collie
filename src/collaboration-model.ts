@@ -10,6 +10,11 @@ export const DEFAULT_INLINE_WAIT_SECONDS = 60;
 export const DEFAULT_THREADS_LIMIT = 50;
 export const MAX_THREAD_TURNS = 6;
 export const MAX_THREAD_HOPS = 2;
+export const MAX_DELEGATION_DEPTH = 2;
+export const MAX_CONCURRENT_DELEGATIONS = 4;
+
+export const DelegationMode = Schema.Literals(["read-only", "isolated-worktree"]);
+export type DelegationMode = typeof DelegationMode.Type;
 
 export const AuthorityRung = Schema.Literals(["peer", "task", "pm", "human"]);
 export type AuthorityRung = typeof AuthorityRung.Type;
@@ -212,6 +217,16 @@ export class ThreadGrantLocked extends Schema.TaggedError<
   reason: Schema.String,
 }) {}
 
+export class DelegationConcurrencyLimit extends Schema.TaggedError<
+  DelegationConcurrencyLimit,
+  { readonly brand: unique symbol }
+>()("DelegationConcurrencyLimit", {
+  task: Schema.String,
+  active: Schema.Int,
+  limit: Schema.Int,
+  reason: Schema.String,
+}) {}
+
 export const CollaborationError = Schema.Union([
   ThreadNotFound,
   ThreadInvalidInput,
@@ -220,6 +235,7 @@ export const CollaborationError = Schema.Union([
   ThreadCrossProject,
   ThreadTargetSettled,
   ThreadGrantLocked,
+  DelegationConcurrencyLimit,
 ]);
 export type CollaborationError = typeof CollaborationError.Type;
 
@@ -620,10 +636,68 @@ const ThreadWaitJson = Schema.fromJsonString(ThreadWaitControl);
 export const decodeThreadWait = Schema.decodeOption(ThreadWaitJson);
 export const encodeThreadWait = flow(Schema.encodeResult(ThreadWaitJson), Result.getOrThrow);
 
+export const DelegateInput = Schema.Struct({
+  goal: Schema.String.annotate({
+    description: "Focused goal for the delegated lightweight helper child Run",
+  }),
+  mode: Schema.optionalKey(
+    DelegationMode.annotate({
+      description: 'Execution mode: "read-only" (default) or "isolated-worktree" for edits',
+    }),
+  ),
+  model: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Optional model override for the helper agent",
+    }),
+  ),
+  thread: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "Existing Thread id to link this helper delegation to; opens a new Thread when omitted",
+    }),
+  ),
+  task: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Task id this helper belongs to; inferred from the calling Run when omitted",
+    }),
+  ),
+  project: Schema.optionalKey(
+    Schema.String.annotate({
+      description: "Project id this helper belongs to; inferred from the calling Run when omitted",
+    }),
+  ),
+  request_id: Schema.optionalKey(Schema.String),
+});
+export type DelegateInput = typeof DelegateInput.Type;
+
+export const DelegateSpawned = Schema.Struct({
+  status: Schema.Literal("delegated"),
+  runId: Schema.String,
+  thread: Schema.String,
+  seq: Schema.Int,
+  mode: DelegationMode,
+  depth: Schema.Int,
+  model: Schema.optionalKey(Schema.String),
+  worktree: Schema.optionalKey(Schema.String),
+});
+export const DelegateEscalated = Schema.Struct({
+  status: Schema.Literal("escalated"),
+  thread: Schema.String,
+  seq: Schema.Int,
+  waitingOn: Schema.Literal("human"),
+  depth: Schema.Int,
+  limit: Schema.Int,
+  reason: Schema.String,
+  decision: Schema.optionalKey(Schema.String),
+});
+export const DelegateResult = Schema.Union([DelegateSpawned, DelegateEscalated]);
+export type DelegateResult = typeof DelegateResult.Type;
+
 const AskResultJson = Schema.fromJsonString(AskResult);
 const ReplyResultJson = Schema.fromJsonString(ReplyResult);
 const EscalateResultJson = Schema.fromJsonString(EscalateResult);
 const NotifyResultJson = Schema.fromJsonString(NotifyResult);
+const DelegateResultJson = Schema.fromJsonString(DelegateResult);
 const ThreadsResultJson = Schema.fromJsonString(ThreadsResult);
 
 export const encodeAskResult = flow(Schema.encodeResult(AskResultJson), Result.getOrThrow);
@@ -633,6 +707,10 @@ export const encodeEscalateResult = flow(
   Result.getOrThrow,
 );
 export const encodeNotifyResult = flow(Schema.encodeResult(NotifyResultJson), Result.getOrThrow);
+export const encodeDelegateResult = flow(
+  Schema.encodeResult(DelegateResultJson),
+  Result.getOrThrow,
+);
 export const encodeThreadsResult = flow(Schema.encodeResult(ThreadsResultJson), Result.getOrThrow);
 
 export const formatThreadsHuman = (result: ThreadsResult) => {

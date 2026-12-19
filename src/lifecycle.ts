@@ -87,6 +87,8 @@ import type {
   AskInput,
   AskResult,
   CollaborationError,
+  DelegateInput,
+  DelegateResult,
   EscalateInput,
   EscalateResult,
   NotifyInput,
@@ -238,6 +240,12 @@ const refused: (cause: HostFailure) => Failure = (cause) => {
       return err("invalid_state", cause.reason, { target: cause.target, status: cause.status });
     case "ThreadGrantLocked":
       return err("invalid_input", cause.reason, { grant: cause.grant, target: cause.target });
+    case "DelegationConcurrencyLimit":
+      return err("invalid_state", cause.reason, {
+        task: cause.task,
+        active: cause.active,
+        limit: cause.limit,
+      });
     case "HostVersionMismatch":
       return err("operation_failed", cause.restart, { host: cause.host, pid: cause.pid });
     case "HostUnavailable":
@@ -1915,6 +1923,15 @@ export const notifyThread: (
   env,
   { door, ...payload },
 ) => asks(env, (client) => client.threadNotify(payload), door);
+
+export const delegateThread: (
+  env: PluginEnv,
+  options: DelegateInput & { readonly door: Door; readonly request: string },
+) => Effect.Effect<
+  { readonly ok: true; readonly value: DelegateResult } | Failure,
+  never,
+  Client
+> = (env, { door, ...payload }) => asks(env, (client) => client.threadDelegate(payload), door);
 
 export const listThreads: (
   env: PluginEnv,

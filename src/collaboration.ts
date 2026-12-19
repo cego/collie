@@ -6,6 +6,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Layer,
   Option,
   Predicate,
@@ -14,6 +15,7 @@ import {
   Ref,
   Result,
   Schema,
+  Scope,
   Semaphore,
   Stream,
   SynchronizedRef,
@@ -26,7 +28,10 @@ import {
   DEFAULT_INLINE_WAIT_SECONDS,
   DEFAULT_TASK_ROOM_LIMIT,
   DEFAULT_THREADS_LIMIT,
+  DelegationConcurrencyLimit,
   DeliveryState,
+  MAX_CONCURRENT_DELEGATIONS,
+  MAX_DELEGATION_DEPTH,
   MAX_INLINE_WAIT_SECONDS,
   MAX_THREAD_HOPS,
   MAX_THREAD_TURNS,
@@ -52,6 +57,9 @@ import type {
   AskInput,
   AskResult,
   CollaborationError,
+  DelegateInput,
+  DelegateResult,
+  DelegationMode,
   EscalateInput,
   EscalateResult,
   EscalateTarget,
@@ -355,6 +363,38 @@ export interface NotifyContext {
   readonly preferredThread?: string;
 }
 
+export interface DelegateContext {
+  readonly request: string;
+  readonly actor: ThreadActor;
+}
+
+export interface SpawnHelperInput {
+  readonly request: string;
+  readonly goal: string;
+  readonly mode: DelegationMode;
+  readonly model?: string;
+  readonly thread: string;
+  readonly task: string;
+  readonly project: string;
+  readonly parentRunId: string | null;
+  readonly actor: ThreadActor;
+  readonly depth: number;
+}
+
+export interface SpawnedHelper {
+  readonly runId: string;
+  readonly worktreePath: string | null;
+  readonly teardown: Effect.Effect<void>;
+}
+
+export interface DelegationHooks {
+  readonly spawnHelper: (
+    input: SpawnHelperInput,
+  ) => Effect.Effect<SpawnedHelper, CollaborationError>;
+  readonly closeHelper: (runId: string, reason: string) => Effect.Effect<void>;
+  readonly parentChainDepth?: (runId: string) => Effect.Effect<number>;
+}
+
 export interface CollaborationApi {
   readonly ask: (input: AskInput, ctx: AskContext) => Effect.Effect<AskResult, CollaborationError>;
   readonly reply: (
@@ -369,6 +409,14 @@ export interface CollaborationApi {
     input: NotifyInput,
     ctx: NotifyContext,
   ) => Effect.Effect<NotifyResult, CollaborationError>;
+  readonly delegate: (
+    input: DelegateInput,
+    ctx: DelegateContext,
+  ) => Effect.Effect<DelegateResult, CollaborationError>;
+  readonly onRunSettled: (runId: string, summary?: string | null) => Effect.Effect<void>;
+  readonly activeDelegationRuns: Effect.Effect<
+    ReadonlyArray<{ readonly runId: string; readonly parentRunId: string | null }>
+  >;
   readonly flushNotifications: Effect.Effect<void>;
   readonly threads: (input: ThreadsInput) => Effect.Effect<ThreadsResult, CollaborationError>;
   readonly taskRoom: (input: TaskRoomInput) => Effect.Effect<TaskRoomResult, CollaborationError>;
@@ -442,11 +490,25 @@ const clampWait = (configured: Duration.Duration, requested?: number) => {
 
 export interface CollaborationHooks {
   readonly inbox?: TaskChatInboxApi;
+  readonly delegation?: DelegationHooks;
   readonly syncTaskSpec?: (
     task: string,
     spec: TaskSpec,
     comparison: SpecComparison,
   ) => Effect.Effect<void>;
+}
+
+interface ActiveDelegation {
+  readonly runId: string;
+  readonly parentRunId: string | null;
+  readonly task: string;
+  readonly project: string;
+  readonly thread: string;
+  readonly mode: DelegationMode;
+  readonly depth: number;
+  readonly requester: ThreadActor;
+  readonly worktreePath: string | null;
+  readonly scope: Scope.Closeable;
 }
 
 export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: CollaborationHooks) =>
@@ -485,6 +547,56 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
         );
       const waiters = yield* Ref.make(new Map<string, Deferred.Deferred<InlineResolution>>());
       const threadLocks = yield* SynchronizedRef.make(new Map<string, Semaphore.Semaphore>());
+      const activeDelegations = yield* SynchronizedRef.make<ReadonlyMap<string, ActiveDelegation>>(
+        new Map(),
+      );
+      const taskLocks = yield* SynchronizedRef.make(new Map<string, Semaphore.Semaphore>());
+
+      const withTaskLock = <A, E, R>(taskKey: string, effect: Effect.Effect<A, E, R>) =>
+        Effect.flatMap(
+          SynchronizedRef.modifyEffect(taskLocks, (map) => {
+            const existing = map.get(taskKey);
+            if (existing !== undefined) {
+              return Effect.succeed([existing, map] as const);
+            }
+            return Effect.map(Semaphore.make(1), (sem) => {
+              const next = new Map(map);
+              next.set(taskKey, sem);
+              return [sem, next] as const;
+            });
+          }),
+          (sem) => sem.withPermits(1)(effect),
+        );
+
+      const closeDelegation = (runId: string) =>
+        Effect.gen(function* () {
+          const removed = yield* SynchronizedRef.modify(activeDelegations, (map) => {
+            const existing = map.get(runId);
+            if (existing === undefined) {
+              return [null, map] as const;
+            }
+            const next = new Map(map);
+            next.delete(runId);
+            return [existing, next] as const;
+          });
+          if (removed !== null) {
+            yield* Scope.close(removed.scope, Exit.void).pipe(Effect.ignore);
+          }
+        });
+
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          const remaining = yield* SynchronizedRef.modify(
+            activeDelegations,
+            (map) => [[...map.values()], new Map<string, ActiveDelegation>()] as const,
+          );
+          yield* Effect.forEach(
+            remaining,
+            (entry) => Scope.close(entry.scope, Exit.void).pipe(Effect.ignore),
+            { discard: true },
+          );
+        }),
+      );
 
       interface QueuedNotification {
         readonly target: string;
@@ -1311,6 +1423,14 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
         return yield* withThreadLock(
           threadId,
           Effect.gen(function* () {
+            const activeHelper =
+              ctx.actor.run === null
+                ? undefined
+                : (yield* SynchronizedRef.get(activeDelegations)).get(ctx.actor.run);
+            const helperDelegation =
+              activeHelper !== undefined && activeHelper.thread === threadId
+                ? activeHelper
+                : undefined;
             const now = yield* nowIso;
             const candidateDecisionId = decisionDraft === null ? null : yield* newDecisionPostId;
             const settled = yield* sql
@@ -1435,6 +1555,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     };
                   }
                   if (
+                    helperDelegation === undefined &&
                     existing.status !== "open" &&
                     existing.status !== "waiting" &&
                     existing.status !== "escalated"
@@ -1588,11 +1709,15 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     recordedDecision = candidateDecisionId;
                   }
                   const target =
-                    existing.waitingRun !== null
-                      ? `run:${existing.waitingRun}`
-                      : existing.requester.run !== null
-                        ? `run:${existing.requester.run}`
-                        : existing.requester.name;
+                    helperDelegation !== undefined
+                      ? helperDelegation.parentRunId !== null
+                        ? `run:${helperDelegation.parentRunId}`
+                        : helperDelegation.requester.name
+                      : existing.waitingRun !== null
+                        ? `run:${existing.waitingRun}`
+                        : existing.requester.run !== null
+                          ? `run:${existing.requester.run}`
+                          : existing.requester.name;
                   const seq = yield* nextSeq;
                   const messageDecision = recordedDecision ?? existing.decision;
                   const messageSpecRevision = recordedSpec?.revision ?? null;
@@ -1717,10 +1842,18 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                 message: settled.message,
               });
             } else if (!settled.duplicate) {
-              const wakeRun = settled.previousWaitingRun ?? settled.thread.requester.run;
-              const wakeAgent = settled.previousWaitingAgent ?? settled.thread.requester.agent;
+              const wakeRun =
+                helperDelegation !== undefined
+                  ? helperDelegation.parentRunId
+                  : (settled.previousWaitingRun ?? settled.thread.requester.run);
+              const wakeAgent =
+                helperDelegation !== undefined
+                  ? helperDelegation.requester.agent
+                  : (settled.previousWaitingAgent ?? settled.thread.requester.agent);
               const wakeMachine =
-                settled.previousWaitingMachine ?? settled.thread.requester.machine ?? null;
+                helperDelegation !== undefined
+                  ? (helperDelegation.requester.machine ?? null)
+                  : (settled.previousWaitingMachine ?? settled.thread.requester.machine ?? null);
               if (wakeRun !== null) {
                 const target =
                   wakeAgent !== null ? `run:${wakeRun}:${wakeAgent}` : `run:${wakeRun}`;
@@ -1738,6 +1871,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                   .pipe(Effect.result);
                 woke = Result.isSuccess(sent) && sent.success.delivered;
               }
+            }
+            if (!settled.duplicate && helperDelegation !== undefined) {
+              yield* closeDelegation(helperDelegation.runId);
             }
             if (
               !settled.duplicate &&
@@ -2782,11 +2918,446 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
       const taskChatFlush = (task: string) =>
         inbox === undefined ? Effect.succeed([]) : Effect.flatMap(inbox.flush(task), letIn);
 
+      const activeDelegationRuns = Effect.map(SynchronizedRef.get(activeDelegations), (map) =>
+        Arr.map([...map.values()], (one) => ({
+          runId: one.runId,
+          parentRunId: one.parentRunId,
+        })),
+      );
+
+      const onRunSettled = Effect.fn("Collaboration.onRunSettled")(function* (
+        runId: string,
+        summary?: string | null,
+      ) {
+        const extracted = yield* SynchronizedRef.modify(activeDelegations, (map) => {
+          const self = map.get(runId) ?? null;
+          const descendants: Array<ActiveDelegation> = [];
+          const frontier = new Set<string>([runId]);
+          let grew = true;
+          while (grew) {
+            grew = false;
+            for (const entry of map.values()) {
+              if (
+                entry.parentRunId !== null &&
+                frontier.has(entry.parentRunId) &&
+                !frontier.has(entry.runId)
+              ) {
+                frontier.add(entry.runId);
+                descendants.push(entry);
+                grew = true;
+              }
+            }
+          }
+          if (self === null && descendants.length === 0) {
+            return [{ self, descendants }, map] as const;
+          }
+          const next = new Map(map);
+          if (self !== null) {
+            next.delete(self.runId);
+          }
+          for (const child of descendants) {
+            next.delete(child.runId);
+          }
+          return [{ self, descendants }, next] as const;
+        });
+
+        if (
+          extracted.self !== null &&
+          summary !== undefined &&
+          summary !== null &&
+          Str.trim(summary) !== ""
+        ) {
+          const self = extracted.self;
+          const now = yield* nowIso;
+          const target =
+            self.parentRunId !== null ? `run:${self.parentRunId}` : self.requester.name;
+          const recorded = yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const existing = yield* readThread(self.thread);
+                if (existing === null) {
+                  return null;
+                }
+                const seq = yield* nextSeq;
+                const inserted = yield* sql<RawMessageRow>`
+                  INSERT INTO collie_thread_messages (
+                    seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                    to_target, body, request, decision, spec_revision, at
+                  ) VALUES (
+                    ${seq}, ${self.thread}, ${existing.turnCount}, ${"reply"},
+                    ${"agent"}, ${self.runId}, ${self.runId}, ${null},
+                    ${target}, ${Str.trim(summary)}, ${`helper-output:${self.runId}`}, ${null}, ${null}, ${now}
+                  )
+                  RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                            to_target, body, request, decision, spec_revision, at
+                `;
+                const msg = toThreadMessage(inserted[0]!);
+                yield* recordTaskRoomEvent(
+                  existing.task,
+                  "thread_message",
+                  self.thread,
+                  msg.seq,
+                  now,
+                );
+                yield* sql`
+                  UPDATE collie_threads
+                  SET status = ${"answered"},
+                      delivery_state = ${"answered"},
+                      owner_agent = ${null},
+                      waiting_run = ${null},
+                      waiting_agent = ${null},
+                      waiting_machine = ${null},
+                      last_seq = ${msg.seq},
+                      updated_at = ${now}
+                  WHERE id = ${self.thread}
+                `;
+                const updated = (yield* readThread(self.thread))!;
+                return { thread: updated, message: msg };
+              }),
+            )
+            .pipe(Effect.orDie);
+          if (recorded !== null) {
+            yield* published({
+              _tag: "Settled",
+              thread: recorded.thread,
+              message: recorded.message,
+            });
+            if (self.parentRunId !== null) {
+              const wakeTarget =
+                self.requester.agent !== null
+                  ? `run:${self.parentRunId}:${self.requester.agent}`
+                  : `run:${self.parentRunId}`;
+              yield* deliverer
+                .deliver({
+                  target: wakeTarget,
+                  text: replyPrompt(recorded.thread, recorded.message),
+                  request: `helper-output:${self.runId}:wake`,
+                  actor: { origin: "agent", name: self.runId, run: self.runId, agent: null },
+                  thread: self.thread,
+                  task: self.task,
+                  project: self.project,
+                })
+                .pipe(Effect.ignore);
+            }
+          }
+        }
+
+        if (extracted.self !== null) {
+          yield* Scope.close(extracted.self.scope, Exit.void).pipe(Effect.ignore);
+        }
+        yield* Effect.forEach(
+          extracted.descendants,
+          (child) => Scope.close(child.scope, Exit.void).pipe(Effect.ignore),
+          { discard: true },
+        );
+      });
+
+      const delegate = Effect.fn("Collaboration.delegate")(function* (
+        input: DelegateInput,
+        ctx: DelegateContext,
+      ) {
+        const goal = Str.trim(input.goal);
+        if (goal === "") {
+          return yield* new ThreadInvalidInput({ reason: "goal must not be empty" });
+        }
+        const task = input.task === undefined ? "" : Str.trim(input.task);
+        if (task === "") {
+          return yield* new ThreadInvalidInput({
+            reason:
+              "collie_delegate requires a Task id (inferred from a Task Run or passed via task)",
+          });
+        }
+        const mode: DelegationMode = input.mode ?? "read-only";
+        const project = input.project === undefined ? "" : Str.trim(input.project);
+        const model =
+          input.model === undefined || Str.trim(input.model) === ""
+            ? undefined
+            : Str.trim(input.model);
+
+        return yield* withTaskLock(
+          task,
+          Effect.gen(function* () {
+            const current = yield* SynchronizedRef.get(activeDelegations);
+            let callerDepth = 0;
+            if (ctx.actor.run !== null) {
+              const activeParent = current.get(ctx.actor.run);
+              if (activeParent !== undefined) {
+                callerDepth = activeParent.depth;
+              } else if (hooks?.delegation?.parentChainDepth !== undefined) {
+                callerDepth = yield* hooks.delegation.parentChainDepth(ctx.actor.run);
+              }
+            }
+            const nextDepth = callerDepth + 1;
+
+            if (nextDepth > MAX_DELEGATION_DEPTH) {
+              const reason = `Delegation depth ${nextDepth} exceeds maxDepth (${MAX_DELEGATION_DEPTH}); escalating to human.`;
+              const existing = input.thread === undefined ? null : yield* readThread(input.thread);
+              if (input.thread !== undefined && existing === null) {
+                return yield* new ThreadNotFound({ thread: input.thread });
+              }
+              const threadId = existing?.id ?? (yield* newThreadId);
+              const history = existing === null ? [] : yield* readMessages(existing.id);
+              const prompt =
+                existing !== null
+                  ? threadContextPrompt(existing, history, reason, goal)
+                  : `[Collie Thread ${threadId}] Escalated: ${reason}\nDelegation goal: ${goal}`;
+              const sent = yield* deliverer.deliver({
+                target: "human",
+                text: prompt,
+                request: `${ctx.request}:depth-cap`,
+                actor: ctx.actor,
+                thread: threadId,
+                turn: existing?.turnCount ?? 1,
+                hopCount: Math.min((existing?.hopCount ?? 0) + 1, MAX_THREAD_HOPS),
+                task,
+                project: project || existing?.project || null,
+                requesterRun: ctx.actor.run,
+                requesterAgent: ctx.actor.agent,
+              });
+              const now = yield* nowIso;
+              const nextDecision = sent.decision ?? null;
+              const recorded = yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    const seq = yield* nextSeq;
+                    const nextTurn = existing === null ? 1 : existing.turnCount;
+                    const nextHop = Math.min((existing?.hopCount ?? 0) + 1, MAX_THREAD_HOPS);
+                    if (existing === null) {
+                      yield* sql`
+                        INSERT INTO collie_threads (
+                          id, task, project, subject, status, delivery_state, owner, owner_rung, owner_agent,
+                          reminded_turn, decision, grant_kind,
+                          requester_origin, requester_name, requester_run, requester_agent, requester_machine,
+                          waiting_run, waiting_agent, waiting_machine,
+                          turn_count, hop_count, last_seq, created_at, updated_at
+                        ) VALUES (
+                          ${threadId}, ${task}, ${project || null}, ${"Delegation depth limit"},
+                          ${"waiting"}, ${"escalated"}, ${"human"}, ${"human"}, ${null},
+                          ${0}, ${nextDecision}, ${null},
+                          ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent}, ${ctx.actor.machine ?? null},
+                          ${ctx.actor.run}, ${ctx.actor.agent}, ${ctx.actor.machine ?? null},
+                          ${nextTurn}, ${nextHop}, ${seq}, ${now}, ${now}
+                        )
+                      `;
+                    } else {
+                      yield* sql`
+                        UPDATE collie_threads
+                        SET status = ${"waiting"},
+                            delivery_state = ${"escalated"},
+                            owner = ${"human"},
+                            owner_rung = ${"human"},
+                            owner_agent = ${null},
+                            decision = ${nextDecision ?? existing.decision},
+                            hop_count = ${nextHop},
+                            last_seq = ${seq},
+                            updated_at = ${now}
+                        WHERE id = ${threadId}
+                      `;
+                    }
+                    const inserted = yield* sql<RawMessageRow>`
+                      INSERT INTO collie_thread_messages (
+                        seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                        to_target, body, request, decision, spec_revision, at
+                      ) VALUES (
+                        ${seq}, ${threadId}, ${nextTurn}, ${"escalate"},
+                        ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
+                        ${"human"}, ${`${reason} Goal: ${goal}`}, ${ctx.request},
+                        ${nextDecision}, ${null}, ${now}
+                      )
+                      RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                                to_target, body, request, decision, spec_revision, at
+                    `;
+                    const msg = toThreadMessage(inserted[0]!);
+                    yield* recordTaskRoomEvent(task, "thread_message", threadId, msg.seq, now);
+                    const updated = (yield* readThread(threadId))!;
+                    return { thread: updated, message: msg };
+                  }),
+                )
+                .pipe(Effect.orDie);
+              yield* published({
+                _tag: existing === null ? "Opened" : "Message",
+                thread: recorded.thread,
+                message: recorded.message,
+              });
+              const escalated: DelegateResult = {
+                status: "escalated",
+                thread: threadId,
+                seq: recorded.message.seq,
+                waitingOn: "human",
+                depth: nextDepth,
+                limit: MAX_DELEGATION_DEPTH,
+                reason,
+                ...(nextDecision !== null && { decision: nextDecision }),
+              };
+              return escalated;
+            }
+
+            let activeInTask = 0;
+            for (const entry of current.values()) {
+              if (entry.task === task) {
+                activeInTask += 1;
+              }
+            }
+            if (activeInTask >= MAX_CONCURRENT_DELEGATIONS) {
+              return yield* new DelegationConcurrencyLimit({
+                task,
+                active: activeInTask,
+                limit: MAX_CONCURRENT_DELEGATIONS,
+                reason: `Task "${task}" already has ${activeInTask} active helper delegations (maxConcurrent = ${MAX_CONCURRENT_DELEGATIONS}).`,
+              });
+            }
+
+            const delegationHooks = hooks?.delegation;
+            if (delegationHooks === undefined) {
+              return yield* new ThreadTargetUnavailable({
+                target: "helper",
+                reason: "Delegation is not configured on this host.",
+              });
+            }
+
+            const existingThread =
+              input.thread === undefined ? null : yield* readThread(input.thread);
+            if (input.thread !== undefined && existingThread === null) {
+              return yield* new ThreadNotFound({ thread: input.thread });
+            }
+            if (
+              existingThread !== null &&
+              existingThread.project !== null &&
+              project !== "" &&
+              existingThread.project !== project
+            ) {
+              return yield* new ThreadCrossProject({
+                fromProject: project,
+                targetProject: existingThread.project,
+                target: input.thread ?? "helper",
+                reason: `Cross-Project delegation refused: Thread ${existingThread.id} belongs to Project "${existingThread.project}".`,
+              });
+            }
+            const threadId = existingThread?.id ?? (yield* newThreadId);
+
+            const helperScope = yield* Scope.make();
+            const spawned = yield* delegationHooks
+              .spawnHelper({
+                request: ctx.request,
+                goal,
+                mode,
+                ...(model !== undefined && { model }),
+                thread: threadId,
+                task,
+                project: project || existingThread?.project || "",
+                parentRunId: ctx.actor.run,
+                actor: ctx.actor,
+                depth: nextDepth,
+              })
+              .pipe(Effect.onError(() => Scope.close(helperScope, Exit.void).pipe(Effect.ignore)));
+
+            yield* Scope.addFinalizer(helperScope, spawned.teardown);
+
+            const now = yield* nowIso;
+            const ownerTarget = `run:${spawned.runId}`;
+            const recorded = yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  const seq = yield* nextSeq;
+                  const nextTurn = existingThread === null ? 1 : existingThread.turnCount + 1;
+                  if (existingThread === null) {
+                    yield* sql`
+                      INSERT INTO collie_threads (
+                        id, task, project, subject, status, delivery_state, owner, owner_rung, owner_agent,
+                        reminded_turn, decision, grant_kind,
+                        requester_origin, requester_name, requester_run, requester_agent, requester_machine,
+                        waiting_run, waiting_agent, waiting_machine,
+                        turn_count, hop_count, last_seq, created_at, updated_at
+                      ) VALUES (
+                        ${threadId}, ${task}, ${project || null}, ${`Helper (${mode})`},
+                        ${"waiting"}, ${"delivered"}, ${ownerTarget}, ${"peer"}, ${null},
+                        ${0}, ${null}, ${null},
+                        ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent}, ${ctx.actor.machine ?? null},
+                        ${null}, ${null}, ${null},
+                        ${nextTurn}, ${0}, ${seq}, ${now}, ${now}
+                      )
+                    `;
+                  } else {
+                    yield* sql`
+                      UPDATE collie_threads
+                      SET status = ${"waiting"},
+                          delivery_state = ${"delivered"},
+                          owner = ${ownerTarget},
+                          owner_rung = ${"peer"},
+                          owner_agent = ${null},
+                          turn_count = ${nextTurn},
+                          last_seq = ${seq},
+                          updated_at = ${now}
+                      WHERE id = ${threadId}
+                    `;
+                  }
+                  const inserted = yield* sql<RawMessageRow>`
+                    INSERT INTO collie_thread_messages (
+                      seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                      to_target, body, request, decision, spec_revision, at
+                    ) VALUES (
+                      ${seq}, ${threadId}, ${nextTurn}, ${"ask"},
+                      ${ctx.actor.origin}, ${ctx.actor.name}, ${ctx.actor.run}, ${ctx.actor.agent},
+                      ${ownerTarget}, ${goal}, ${ctx.request}, ${null}, ${null}, ${now}
+                    )
+                    RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                              to_target, body, request, decision, spec_revision, at
+                  `;
+                  const msg = toThreadMessage(inserted[0]!);
+                  yield* recordTaskRoomEvent(task, "thread_message", threadId, msg.seq, now);
+                  const updated = (yield* readThread(threadId))!;
+                  return { thread: updated, message: msg };
+                }),
+              )
+              .pipe(Effect.orDie);
+
+            const activeEntry: ActiveDelegation = {
+              runId: spawned.runId,
+              parentRunId: ctx.actor.run,
+              task,
+              project: project || existingThread?.project || "",
+              thread: threadId,
+              mode,
+              depth: nextDepth,
+              requester: ctx.actor,
+              worktreePath: spawned.worktreePath,
+              scope: helperScope,
+            };
+            yield* SynchronizedRef.update(activeDelegations, (map) => {
+              const next = new Map(map);
+              next.set(spawned.runId, activeEntry);
+              return next;
+            });
+
+            yield* published({
+              _tag: existingThread === null ? "Opened" : "Message",
+              thread: recorded.thread,
+              message: recorded.message,
+            });
+
+            const result: DelegateResult = {
+              status: "delegated",
+              runId: spawned.runId,
+              thread: threadId,
+              seq: recorded.message.seq,
+              mode,
+              depth: nextDepth,
+              ...(model !== undefined && { model }),
+              ...(spawned.worktreePath !== null && { worktree: spawned.worktreePath }),
+            };
+            return result;
+          }),
+        );
+      });
+
       return Collaboration.of({
         ask,
         reply,
         escalate,
         notify,
+        delegate,
+        onRunSettled,
+        activeDelegationRuns,
         flushNotifications,
         threads,
         taskRoom,
