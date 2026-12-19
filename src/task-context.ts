@@ -579,7 +579,7 @@ export const renderBriefing = (input: {
         ...(input.project === null || input.project === undefined
           ? []
           : [
-              `This Task is in Project ${input.project}. Its Manager follows the Task: ask it with collie_ask {"to":"pm"}, which waits for its answer, and tell it your follow-ups and findings with collie_notify {"to":"pm"}.`,
+              `This Task is in Project ${input.project}. Its Manager follows the Task: ask it with collie_ask {"to":"pm","question":"<your question>"}, which waits for its answer, and tell it your follow-ups and findings with collie_notify {"to":"pm","message":"<what you found>"}.`,
               ...describedLines(input.project, input.described),
             ]),
         ...listed("Requirements:", requirementsOf(input.spec)),

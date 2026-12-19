@@ -27,11 +27,11 @@ the human's own message that chat turn, attached by the tool host and never by t
 with credential-shaped values removed. An agent's Delivery starts with:
 
 ```text
-From <agent> of <run> on <machine>. Answer with collie_do deliver to <run> (or collie run steer <run> --operation <agent> "…").
+From <agent> of <run> on <machine>.
 ```
 
 The text follows word for word. The receiving Run's operations record the sender's Run,
-agent and authenticated Machine. The answer follows the same route, found by Run id. The
+agent and authenticated Machine. The answer comes back with `collie_reply` on the same Thread. The
 answers to an agent's question ([ADR-0062](adr/0062-an-agents-question-is-asked-on-its-run.md))
 carry the line of whoever answered: one line, `Your question <header> is answered: <answer>`,
 or each question's answer joined with `; `. Answers given by different senders go as

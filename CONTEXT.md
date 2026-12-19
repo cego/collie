@@ -532,7 +532,7 @@ and the CLI would otherwise read its terminal as a person. Attribution is audit,
 gate, except for an **Escalation** or **Guidance**, which no agent can approve for the operator. No action
 kind confirms anything, so a Proposal can never contain its own.
 
-**Collaboration Thread** — One question between agents, or between an agent and the human, that the Task's owner host keeps in `host.db` (`collie_threads`, `collie_thread_messages`) until it is answered. Opened with `collie_ask` to a logical target — `task`, `pm`, `human` — or a same-Project peer `run:<id>`; answered with `collie_reply`, which may record a **Decision** or a **Task spec** revision in the same write; handed up the **Authority ladder** with `collie_escalate`; told without waiting with `collie_notify`; read from a `lastSeq` with `collie_threads`. The asker waits inline for up to two minutes, then its step is `waiting_on_thread`, which pauses its Output reminder and idle clock until the reply wakes it with a **Delivery**. A Thread holds at most 6 turns and 2 hops. It is how an agent asks: a `deliver` steers a Run, and a Run's agent may not type into a Task chat ([ADR-draft-agents-collaborate-on-threads](docs/adr/draft-agents-collaborate-on-threads.md)).
+**Collaboration Thread** — One question between agents, or between an agent and the human, that the Task's owner host keeps in `host.db` (`collie_threads`, `collie_thread_messages`) until it is answered. Opened with `collie_ask` to a logical target — `task`, `pm`, `human` — or a same-Project peer `run:<id>`; answered with `collie_reply`, which may record a **Decision** or a **Task spec** revision in the same write; handed up the **Authority ladder** with `collie_escalate`; told without waiting with `collie_notify`; read from a `lastSeq` with `collie_threads`. The asker waits inline for up to two minutes, then its step is `waiting_on_thread`, which pauses its Output reminder and idle clock until the reply wakes it with a **Delivery**. A Thread holds at most 6 turns and 2 hops. It is how an agent asks: a `deliver` steers a Run and is the human's and the Project Manager's, and no agent types into a Task chat ([ADR-draft-agents-collaborate-on-threads](docs/adr/draft-agents-collaborate-on-threads.md)).
 
 **Authority ladder** — Who answers a **Collaboration Thread** when its owner cannot: `task` (the Task chat, else a live planner in the asker's lineage, else a closed Task chat resumed), then `pm` (the **Project Manager**, woken at once unless `paused`), then `human` (a **Decision** linked to the Thread). A Task in no Project skips `pm`. A recipient that goes idle owning an unanswered Thread is reminded once; idle again, the Thread climbs one rung, and a peer's times out back to its asker. Locked grants (`merge_default`, `release`, `stage`) are only ever the human's.
 
@@ -936,12 +936,14 @@ workspace or a choice of terminal backend. Every live Incarnation is core's.
 parent, or the Run whose `runs/<id>/plan` an `implement` builds, however it was started. The only Runs whose agents
 a Run's agents are pointed at.
 
-**Hand-off** — What one Run's agent is told about where to ask: its Task's live **Task chat**,
-which belongs to no Run, or a live agent of a Run in its **Lineage**. The implementer's prompt names its Task's **Task chat** while one is live, then the pane of the
-planner of the plan it was started from, and tells it to ask there rather than stop; with
-neither live, it decides and records the decision under `assumptions` in its Output. The
-Task chat is reached with `task_chat` and a `text`, and answers with `collie_do deliver`
-(ADR-draft-a-task-is-planned-in-its-own-chat). Another Run's agent in the same
+**Hand-off** — What one Run's agent in a Task is told about where to ask: `collie_ask` to
+`task`, which opens a **Collaboration Thread** the host takes up the **Authority ladder**. The
+prompt names its Task's live **Task chat** and the live planner of the plan in its
+**Lineage**, each only while it is live, and tells it to ask rather than stop; the answer comes
+back as a `collie_reply` on the Thread, and the builder builds from it, since an amendment the
+reply carries never rewrites the ticket being built. What the answer leaves open it decides
+and records under `assumptions` in its Output
+([ADR-draft-agents-collaborate-on-threads](docs/adr/draft-agents-collaborate-on-threads.md)). Another Run's agent in the same
 role is never named, however recently it was started from the same place. Nothing is typed
 into another Run's pane on its behalf.
 

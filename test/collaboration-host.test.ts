@@ -16,6 +16,7 @@ import {
   ThreadsResult,
 } from "../src/collaboration-model";
 import { Collaboration, collaborationLayer, waitingOnThreadOf } from "../src/collaboration";
+import { addressedIn } from "./collaboration-calls.test-utils";
 import { foundationLayer } from "../src/engine";
 import type { PluginEnv } from "../src/env";
 import { Herdr } from "../src/herdr";
@@ -68,11 +69,12 @@ const startLiveAgentInTask = Effect.fn("CollabHostTest.startLiveAgentInTask")(fu
   core: FakeHc,
   label: string,
   task?: string,
+  workflow = "attended",
 ) {
   const args = [
     "run",
     "start",
-    "attended",
+    workflow,
     ...(task === undefined ? [] : ["--task", task]),
     "--input",
     `work=${label}`,
@@ -640,6 +642,58 @@ test("logical routing resolves pm (urgent wake in quiet hours, respects paused, 
         }
       }),
     ["attended.workflow.ts"],
+  ));
+
+test("a builder is told to ask its Task with whole tool calls, and its collie_ask to task reaches the live planner of its plan as a Thread with no reply address", () =>
+  proves(
+    "collie-collab-planner-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* connect(world.state, { hostEnv: hostEnvOf(world, core) });
+        const project =
+          (yield* act(world, { kind: "project_create", name: "Core" }, "proj-1"))?.project ?? "";
+        const task =
+          (yield* act(
+            world,
+            { kind: "create_task", instruction: "Planned work", project },
+            "task-planned",
+          ))?.task ?? "";
+        const planner = yield* startLiveAgentInTask(world, core, "refunds", task, "planning");
+        const builder = yield* startLiveAgentInTask(
+          world,
+          core,
+          `${world.state}/runs/${planner.runId}/plan`,
+          task,
+        );
+        const prompt = yield* fs.readFileString(
+          `${world.state}/agents/${builder.runId}/build.prompt.md`,
+        );
+        expect(prompt).toContain(`\`${planner.agent}\` of Run \`${planner.runId}\``);
+        expect(new Set(addressedIn(prompt, "collie_ask"))).toEqual(
+          new Set(["run:<run>", "task", "pm"]),
+        );
+        expect(new Set(addressedIn(prompt, "collie_notify"))).toEqual(new Set(["run:<run>", "pm"]));
+
+        const asked = yield* collie(
+          world,
+          ["ask", "task", "Which index first?", "--wait-seconds", "0"],
+          { COLLIE_RUN: builder.runId, COLLIE_AGENT: builder.agent },
+        );
+        expect(asked.envelope.ok).toBe(true);
+        const sent = yield* until(
+          () => sendsTo(core, planner.agent),
+          (texts) => Arr.some(texts, (text) => Str.includes("Which index first?")(text)),
+        );
+        const question = Option.getOrThrow(
+          Arr.findFirst(sent, (text) => Str.includes("Which index first?")(text)),
+        );
+        expect(question).toContain(`From ${builder.agent} of ${builder.runId} on `);
+        expect(question).toContain("[Collie Thread ");
+        expect(question).not.toContain("collie_do deliver");
+        expect(question).not.toContain("collie run steer");
+      }),
+    ["attended.workflow.ts", "planning.workflow.ts"],
   ));
 
 test("peer targets enforce same-Project boundaries and reject settled target Runs cleanly", () =>

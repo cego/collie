@@ -38,9 +38,10 @@ When you need another agent or the human:
 
 - Ask with `collie_ask` (`to` is `task`, `pm`, `human` or `run:<id>`): it waits briefly for the
   answer, and otherwise you are woken with it. Tell without waiting with `collie_notify`.
-- Answer a message that starts `[Collie Thread <thread>` with `collie_reply` on that thread,
-  or hand it up with `collie_escalate` when it is not yours to settle. `collie_threads`
-  reads Threads from a `lastSeq`.
+- Answer a `[Collie Thread <thread> · turn <n>]` question, or its `· reminder`, with
+  `collie_reply` on that thread, or hand it up with `collie_escalate` when it is not yours to
+  settle. A `reply`, `answered`, `timed_out` or `refused` message only says how a Thread
+  went: act on it, and do not reply to it. `collie_threads` reads Threads from a `lastSeq`.
 - Give a self-contained side task to a helper Run with `collie_delegate`.
 - A `deliver` steers a Run; it is not how you ask a question.
 

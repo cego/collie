@@ -1459,6 +1459,29 @@ export const endAgentRun: (
     ),
   );
 
+// WARNING: a Heal's agent is the one Run agent that steers; the host bounds it to the Run it heals.
+export const steeringRefused = (env: PluginEnv, door: Door, runId: string) =>
+  Effect.gen(function* () {
+    if (isFrontDoor(door) || door.origin !== "agent" || door.from?.run === undefined) {
+      return null;
+    }
+    const asking = door.from.run;
+    const read = yield* asksRun(env, asking, (client) => client.run({ runId: asking }), door);
+    if (read.ok && read.value?.heals !== undefined) {
+      return null;
+    }
+    const refused: Failure = {
+      ok: false,
+      error: {
+        code: "invalid_state",
+        message:
+          'a Run\'s agent asks another with collie_ask {"to":"run:<run>","question":"..."} or tells it with collie_notify; deliver and run steer are the human\'s and the Project Manager\'s',
+        details: {},
+      },
+    };
+    return refused;
+  });
+
 export const steerRun: (
   env: PluginEnv,
   options: {

@@ -2202,11 +2202,16 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       names: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyMap<string, string>>;
     /**
-     * What an agent is told about asking for a decision its work does not cover: its
-     * Task's live Task chat, then the pane of whoever is live in that role in this lineage, and otherwise to decide and
-     * record it under \`assumptions\` in its Output, which that Output's schema has to have.
+     * What an agent is told about asking for a decision its work does not cover: to ask its Task
+     * with collie_ask, naming its live Task chat and whoever is live in that role in this lineage,
+     * and to record what the answer leaves open under \`assumptions\` in its Output, which that
+     * Output's schema has to have.
      */
-    readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
+    readonly askRoute: (
+      role: string,
+      lineage: ReadonlyArray<string>,
+      task?: string,
+    ) => Effect.Effect<string>;
     readonly lastLaunch: (runId: string, agent: string) => Effect.Effect<Launched | null>;
     readonly launch: (ask: AgentAsk) => Effect.Effect<Launched, AgentUncertain | AgentParked>;
     /** This work's agent started again with its prompt, where it is gone and wrote nothing. */

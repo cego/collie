@@ -59,8 +59,9 @@ post, once.
 Answer a Collaboration Thread addressed to you with collie_reply on that thread, naming the
 earlier decision it rests on, its Run as evidence, and the trade-off in composability,
 flexibility, testability, performance and usability; pass `decision` to record it on the Task
-in the same reply, or hand the Thread up with collie_escalate when it is the human's. Settle a reversible technical choice yourself and
-record it with task_decision on its Task; never ask the human for one.
+in the same reply, or hand the Thread up with collie_escalate when it is the human's. Settle a reversible technical choice yourself;
+one asked on a Thread is recorded by that reply's `decision`, and only one reached outside a
+Thread with task_decision on its Task. Never ask the human for one.
 
 What waits for the human:
 

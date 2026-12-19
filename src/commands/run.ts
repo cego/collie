@@ -49,6 +49,7 @@ import {
   invokeOffer,
   showOffers,
   steerRun,
+  steeringRefused,
   moduleFor,
   runViews,
   usageFor,
@@ -1659,6 +1660,10 @@ const runSteer = Command.make(
             return resolved.result;
           }
           const door = yield* cliDoor(resolved.env);
+          const refused = yield* steeringRefused(resolved.env, door, runId);
+          if (refused !== null) {
+            return refused;
+          }
           const attachments = yield* absolute(resolved.env, attach);
           return yield* mutation(
             resolved.env,

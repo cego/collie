@@ -199,7 +199,7 @@ import type { Verifying } from "./verify";
 import { agentName, launchedAs, legacyAgentName, reason, unsafePathComponent } from "./naming";
 import { machineName } from "./peers";
 import type { MachineCatalogue } from "./harness-choice";
-import { askRouteTo, taskChatRoute } from "./handoff";
+import { askRouteTo } from "./handoff";
 import { TaskContext, taskNotes } from "./task-context";
 import { epochMs, nowIso } from "./time";
 import { noteContext, noteReminder } from "./metrics";
@@ -465,8 +465,11 @@ export interface AgentsApi {
     runId: string,
     seen: Omit<AtDispatch, "dirty"> & { readonly cwd: string; readonly dir: string | null },
   ) => Effect.Effect<void>;
-  readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
-  readonly taskChatRoute: (task: string) => Effect.Effect<string>;
+  readonly askRoute: (
+    role: string,
+    lineage: ReadonlyArray<string>,
+    task?: string,
+  ) => Effect.Effect<string>;
   readonly pollMs: number;
   readonly untilStopped: (runId: string) => Effect.Effect<void>;
   readonly wakes: (
@@ -774,7 +777,10 @@ export const agentWork: <
       input: work.input,
       skills,
       cwd: work.cwd,
-      asking: place.task === null ? undefined : yield* agents.taskChatRoute(place.task),
+      asking:
+        place.task === null
+          ? undefined
+          : yield* agents.askRoute("planner", place.lineage, place.task),
       handover: admitted === null ? undefined : admitted.briefing,
       output,
       contract: plain ? null : jsonSchemaFor(work.output),
@@ -3447,7 +3453,7 @@ const makeAgents: (
           ask.step === undefined
             ? ""
             : yield* takeStepNotes(`${host.dir}/runs/${ask.runId}`, ask.step.step, file);
-        const address = `You are ${agent} of ${ask.runId} on ${machineName()}. Ask another Run's agent with collie_ask {"to":"run:<run>"}, or tell it without waiting with collie_notify; push your branch before starting work on another Machine. ${READING_DELIVERIES} ${SHELL_HABITS} ${REGISTERING}${adapter.id === "codex" || adapter.id === "pi" ? ` ${ASKING}` : ""}`;
+        const address = `You are ${agent} of ${ask.runId} on ${machineName()}. Ask another Run's agent with collie_ask {"to":"run:<run>","question":"<your question>"}, or tell it without waiting with collie_notify {"to":"run:<run>","message":"<what it should know>"}; push your branch before starting work on another Machine. ${READING_DELIVERIES} ${SHELL_HABITS} ${REGISTERING}${adapter.id === "codex" || adapter.id === "pi" ? ` ${ASKING}` : ""}`;
         yield* write(
           file,
           `${notes === "" ? "" : `${notes}\n\n`}${address}\n\n${prefix === "" ? ask.prompt : `${prefix}\n\n${ask.prompt}`}`,
@@ -5469,23 +5475,21 @@ const makeAgents: (
       under(listAttachments(attachmentsDir(`${host.dir}/runs/${runId}`))).pipe(
         Effect.orElseSucceed(() => []),
       ),
-    askRoute: (role, lineage) =>
+    askRoute: (role, lineage, task) =>
       under(
         Effect.gen(function* () {
           const alive = yield* host.herdr.agentList();
           const entry = yield* lineageAgent(alive, role, lineage);
-          const pin = yield* TaskContext.use((context) => context.pinned(lineage[0] ?? "")).pipe(
-            Effect.orElseSucceed(() => null),
-          );
+          const taskOf =
+            task ??
+            (yield* TaskContext.use((context) => context.pinned(lineage[0] ?? "")).pipe(
+              Effect.orElseSucceed(() => null),
+            ))?.task;
           return askRouteTo(
             entry !== null && verifyIncarnation(entry, alive).ok ? entry : null,
-            pin === null ? null : ((yield* liveTaskChat(pin.task)) ?? null),
+            taskOf === undefined ? null : ((yield* liveTaskChat(taskOf)) ?? null),
           );
         }).pipe(Effect.orElseSucceed(() => askRouteTo(null))),
-      ),
-    taskChatRoute: (task) =>
-      under(liveTaskChat(task)).pipe(
-        Effect.map((chat) => (chat === undefined ? "" : taskChatRoute(chat))),
       ),
     pollMs: host.pollMs ?? DEFAULT_POLL_MS,
     collectMs: host.collectMs ?? DEFAULT_COLLECT_MS,

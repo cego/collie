@@ -74,6 +74,7 @@ import {
   offersOf,
   startRun,
   steerRun,
+  steeringRefused,
   withdrawNoteRun,
   setFindingRun,
   resumeRun,
@@ -536,20 +537,24 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   registerExecutor("deliver", (action, by, env) => {
     const delivered = carry(
-      Effect.suspend(() =>
-        steerRun(env, {
-          runId: action.run,
-          agent: action.agent,
-          to: action.to,
-          text: action.text,
-          request: by.requestId,
-          mode: action.mode,
-          step: action.step,
-          attachments: action.attachments,
-          plan: action.plan,
-          door: by,
-        }),
-      ),
+      Effect.gen(function* () {
+        const refused = yield* steeringRefused(env, by, action.run ?? "");
+        return (
+          refused ??
+          (yield* steerRun(env, {
+            runId: action.run,
+            agent: action.agent,
+            to: action.to,
+            text: action.text,
+            request: by.requestId,
+            mode: action.mode,
+            step: action.step,
+            attachments: action.attachments,
+            plan: action.plan,
+            door: by,
+          }))
+        );
+      }),
     );
     return delivered;
   });
@@ -2305,9 +2310,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   registerExecutor("task_chat", (action, by, env) =>
     Effect.gen(function* () {
-      if (action.text !== undefined && isRunAgent(by)) {
+      if (action.text !== undefined && by.origin === "agent") {
         return failed(
-          'a Run\'s agent asks its Task chat with collie_ask {"to":"task","question":"..."}, which waits for the answer; task_chat\'s text is for the human\'s words',
+          'an agent asks a Task chat with collie_ask {"to":"task","question":"..."}, which waits for the answer; task_chat\'s text is for the human\'s words',
         );
       }
       if ((yield* readTask(action.task)) === null) {

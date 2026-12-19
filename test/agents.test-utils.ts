@@ -8141,7 +8141,9 @@ export const register = (share: number) => {
         expect(route).not.toContain("collie_do deliver");
         expect(route).not.toContain("herdr agent prompt");
         expect(route).not.toContain("herdr agent read");
-        expect(yield* session(asked(["r-lonely"]))).toContain("There is no planner live");
+        expect(yield* session(asked(["r-lonely"]))).toContain(
+          'collie_ask {"to":"task","question":',
+        );
 
         const handed = (lineage: ReadonlyArray<string>) =>
           Agents.pipe(

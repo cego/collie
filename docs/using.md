@@ -4392,14 +4392,16 @@ edited since is built as it reads now, and one removed is not built at all. It i
 about an edit while it is building a ticket. Each reading is recorded, so a replay after a
 restart follows the lists that were read rather than reading them again.
 
-**A decision the plan does not cover.** The implementer's prompt names the live planner's
-agent and tells it to ask with `collie_ask` to `task` rather than stopping. Which planner is
-live is read again for each ticket, so one that has gone is never named. Where nobody can
-answer, the same prompt tells it to decide and record the decision under `assumptions`. The
-reviewer is shown each one, and each is listed in the merge request for you. The planner
-answers with one authority: a `collie_reply` with the tickets left alone, or a `spec_revision`
-amending the ticket and a reply saying only that — because an implementer that builds a reply
-while the file says something wider believes it is done.
+**A decision the plan does not cover.** The implementer's prompt tells it to ask with
+`collie_ask` to `task` rather than stopping, and names the live Task chat and the live
+planner's agent. Which are live is read again for each ticket, so one that has gone is never
+named; with neither live, the host reopens the Task chat or takes the question to the Project
+Manager or you. What the answer leaves open, the implementer decides and records under
+`assumptions`. The reviewer is shown each one, and each is listed in the merge request for
+you. The planner answers with one authority: a `collie_reply` that writes the requirement out,
+since an amendment never rewrites the ticket being built, with a `spec_revision` saying the
+same thing where the plan changes — because an implementer that builds a reply while the file
+says something wider believes it is done.
 
 **Each acceptance criterion answered.** A ticket's checkboxes under its Acceptance criteria
 heading are its acceptance criteria. The builder's Output says how each is met, by the test

@@ -641,7 +641,7 @@ const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this
 - [ ] <an acceptance criterion>`;
 
 const BUILD_QUESTIONS =
-  "A message that starts `[Collie Thread <thread>` is an agent's question from building this Task's work, not the human's words. Answer it with collie_reply on that thread, with its decision or spec_revision where your answer settles one, or hand it up with collie_escalate.";
+  "A `[Collie Thread <thread> · turn <n>]` message, or its `· reminder`, is an agent's question from building this Task's work, not the human's words. Answer it with collie_reply on that thread, writing the answer out in full and adding its decision or spec_revision where your answer settles one, or hand it up with collie_escalate. A `reply`, `answered`, `timed_out` or `refused` one only says how a Thread went: do not reply to it.";
 
 const piTools = () =>
   Arr.map(TOOLS, (tool) => ({

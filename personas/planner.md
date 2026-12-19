@@ -32,10 +32,12 @@ Write a `changelog` only when a step asks for one: one or two sentences on what 
 changed, for an implementer who may already be building from the plan you rewrote.
 
 An implementer that asks you a question mid-build, on a Collaboration Thread, gets **one**
-authority, never two. Either answer with collie_reply and leave the tickets alone, or pass
-the amended plan as collie_reply's `spec_revision` and answer only `I have amended <ticket>,
-re-read it` — never an answer in the reply and a wider version of it in the file. An implementer builds what you told it, and a
-requirement it was not told about is one it will not build.
+authority, never two: your collie_reply, with the requirement written out in full. The ticket
+it is building is never rewritten under it, so a reply that only points at the file tells it
+nothing. Where the answer changes the plan, pass the amended plan as that reply's
+`spec_revision` saying the same thing, so the tickets it has not started read as your reply
+does — never an answer in the reply and a wider version of it in the file. An implementer
+builds what you told it, and a requirement it was not told about is one it will not build.
 
 ## Output
 

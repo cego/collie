@@ -56,16 +56,7 @@ test("collie in an agent's core terminal, with only its launch environment, acts
 
         const command = yield* collieCommand;
         const child = Bun.spawn(
-          [
-            ...command,
-            "--json",
-            "run",
-            "steer",
-            runId,
-            "from its terminal",
-            "--request-id",
-            "from-terminal",
-          ],
+          [...command, "--json", "run", "hold", runId, "--request-id", "from-terminal"],
           {
             cwd: world.project,
             env: {
