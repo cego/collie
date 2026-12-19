@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import { Context, Effect, Layer, Option, Queue, Result, Schema, Stream, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ConnectionId, ConnectionReading } from "./connection-model";
@@ -19,6 +19,7 @@ export interface ConnectionRowsApi {
   // WARNING: a null reading asks the syncer for one.
   readonly of: (at: ConnectionAt) => Effect.Effect<ConnectionReading | null>;
   readonly wanted: Effect.Effect<ReadonlyArray<ConnectionAt & { readonly read: number }>>;
+  readonly wants: Stream.Stream<void>;
   readonly put: (at: ConnectionAt, reading: ConnectionReading, read: number) => Effect.Effect<void>;
   // WARNING: a checkout's text keys its Runs' offers, so it must move only when one of its readings does.
   readonly readings: Effect.Effect<ReadonlyMap<string, string>>;
@@ -35,6 +36,7 @@ export const connectionRowsLayer = Layer.effect(ConnectionRows)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const toldFacts = Option.getOrUndefined(yield* Effect.serviceOption(FactWrites));
+    const wants = yield* Queue.sliding<void>(1);
     return {
       of: ({ id, cwd }) =>
         Effect.gen(function* () {
@@ -47,9 +49,11 @@ export const connectionRowsLayer = Layer.effect(ConnectionRows)(
               INSERT OR IGNORE INTO collie_connections (id, cwd, reading, read)
               VALUES (${id}, ${cwd}, NULL, 0)
             `;
+            Queue.offerUnsafe(wants, undefined);
           }
           return row?.reading == null ? null : Option.getOrNull(decodeReading(row.reading));
         }).pipe(Effect.orDie),
+      wants: Stream.fromQueue(wants),
       wanted: sql<{ readonly id: string; readonly cwd: string; readonly read: number }>`
         SELECT id, cwd, read FROM collie_connections ORDER BY read
       `.pipe(

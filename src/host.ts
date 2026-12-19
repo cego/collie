@@ -2577,6 +2577,16 @@ const hostBoard = (dir: string) =>
     const hosted = yield* Effect.context<HostServices>();
     const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
     const inbox = Option.getOrUndefined(yield* Effect.serviceOption(TaskChatInbox));
+    const boardReactivity = Option.getOrUndefined(
+      yield* Effect.serviceOption(Reactivity.Reactivity),
+    );
+    let waitsCached: ReadonlyMap<string, string> | undefined;
+    if (boardReactivity !== undefined) {
+      const unwatchThreads = boardReactivity.registerUnsafe([THREADS], () => {
+        waitsCached = undefined;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unwatchThreads));
+    }
     const env = yield* servingEnv(dir);
     const herdr = new Herdr(env);
     let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
@@ -2643,7 +2653,18 @@ const hostBoard = (dir: string) =>
         const waits =
           sql === undefined
             ? new Map<string, string>()
-            : yield* threadWaits.pipe(Effect.provideService(SqlClient.SqlClient, sql));
+            : waitsCached !== undefined
+              ? waitsCached
+              : yield* threadWaits.pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                  Effect.tap((read) =>
+                    Effect.sync(() => {
+                      if (boardReactivity !== undefined) {
+                        waitsCached = read;
+                      }
+                    }),
+                  ),
+                );
         const held = inbox === undefined ? new Map<string, number>() : yield* inbox.held;
         return heldOver(waitingOver(views, waits), held);
       });
