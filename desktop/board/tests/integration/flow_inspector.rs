@@ -1465,6 +1465,51 @@ fn the_live_wave_feed_is_chronological_includes_checks_and_hides_unstarted_work(
 }
 
 #[test]
+fn running_micro_steps_use_started_time_and_undated_failures_sort_last() {
+    let harness = Harness::new();
+    let at = |iso: &str| collie_desktop_board::record::when::epoch_ms(iso).unwrap();
+    let mut flow = parallel_flow();
+    flow["lanes"][0]["nodes"][1]["runs"][0]["link"]["checks"] = json!([
+        {"id": "c-gate", "name": "gate", "state": "done",
+         "at": at("2026-12-18T09:19:00Z")}
+    ]);
+    let consolidation = &mut flow["lanes"][0]["nodes"][1]["runs"][2]["link"];
+    consolidation["steps"][0]["started"] = json!(at("2026-12-18T09:18:00Z"));
+    consolidation["steps"].as_array_mut().unwrap().push(json!({
+        "id": "deploy",
+        "label": "Deploy",
+        "state": "failed",
+        "started": at("2026-12-18T09:17:00Z")
+    }));
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        flow,
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, &format!("flow-{RUN}-changes"));
+    settle(&harness, &mut runtime);
+    let feed = said_in(&runtime, "orchestrator-feed");
+    let pos = |said: &str| {
+        feed.find(said)
+            .unwrap_or_else(|| panic!("feed misses {said}: {feed}"))
+    };
+    let running = pos("consolidation › Build · running");
+    let check = pos("security check gate · pass");
+    let failed = pos("consolidation › Deploy · failed");
+    assert!(
+        running < check,
+        "a running micro-step sorts by its start before a later check: {feed}"
+    );
+    assert!(
+        check < failed,
+        "a failed micro-step without a current failure time stays undated after dated events: {feed}"
+    );
+}
+
+#[test]
 fn tell_appears_only_on_an_active_agent_step() {
     let harness = Harness::new();
     let mut runtime = scene(

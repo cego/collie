@@ -3660,8 +3660,13 @@ fn orchestrator_inspector_view(
                 if step.shown == model::Shown::Queued {
                     continue;
                 }
+                let at = if step.shown == model::Shown::Running {
+                    step.started
+                } else {
+                    step.ended
+                };
                 add_event(
-                    step.ended,
+                    at,
                     format!(
                         "{} › {} · {}",
                         change.name,

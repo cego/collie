@@ -616,6 +616,11 @@ export const markWorked = (run: string) =>
 // WARNING: maps an incrementally extended journal array to the prior prefix array so Journal can decode only newly appended lines.
 export const linePrefixOf = new WeakMap<ReadonlyArray<string>, ReadonlyArray<string>>();
 
+const keepLinePrefix = (nextLines: ReadonlyArray<string>, prevLines: ReadonlyArray<string>) => {
+  linePrefixOf.delete(prevLines);
+  linePrefixOf.set(nextLines, prevLines);
+};
+
 interface KeptJournalLines {
   readonly lastSeq: number;
   readonly lines: ReadonlyArray<string>;
@@ -804,8 +809,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       `.pipe(Effect.orDie);
     };
     const readBriefRows = (
-      runs: ReadonlyArray<string>,
-      deltas: ReadonlyArray<{ readonly run: string; readonly after: number }>,
+      asked: ReadonlyArray<{ readonly run: string; readonly after: number }>,
     ) =>
       Effect.gen(function* () {
         type BriefRow = {
@@ -815,7 +819,22 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           readonly tail: BlobValue | null;
         };
         const found = new Map<string, Array<{ readonly seq: number; readonly line: string }>>();
-        const collect = (rows: ReadonlyArray<BriefRow>) => {
+        if (asked.length > 0) {
+          const query = `WITH asked(run, after) AS (VALUES ${Arr.join(
+            Arr.map(asked, () => "(?, ?)"),
+            ", ",
+          )})
+            SELECT l.run, l.seq, l.line, CASE WHEN l.kind = 'fail' THEN b.body END AS tail
+            FROM asked
+            JOIN collie_run_lines l
+              ON l.run = asked.run AND l.journal = ? AND l.seq > asked.after
+            LEFT JOIN collie_run_blobs b
+              ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq`;
+          const params = [
+            ...Arr.flatMap(asked, (one) => [one.run, one.after]),
+            VERIFICATIONS_JOURNAL,
+          ];
+          const rows = yield* sql.unsafe<BriefRow>(query, params);
           for (const row of rows) {
             const line = reattachTail(row.line, decodeOptionalBlob(row.tail));
             const list = found.get(row.run);
@@ -825,32 +844,6 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               list.push({ seq: row.seq, line });
             }
           }
-        };
-        if (runs.length > 0) {
-          const rows = yield* sql<BriefRow>`
-            SELECT l.run, l.seq, l.line, CASE WHEN l.kind = 'fail' THEN b.body END AS tail
-            FROM collie_run_lines l
-            LEFT JOIN collie_run_blobs b
-              ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
-            WHERE l.journal = ${VERIFICATIONS_JOURNAL} AND l.run IN ${sql.in(runs)}
-            ORDER BY l.run, l.seq
-          `;
-          collect(rows);
-        }
-        if (deltas.length > 0) {
-          const branch = `SELECT l.run, l.seq, l.line, CASE WHEN l.kind = 'fail' THEN b.body END AS tail
-            FROM collie_run_lines l
-            LEFT JOIN collie_run_blobs b
-              ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
-            WHERE l.run = ? AND l.journal = ? AND l.seq > ?`;
-          const ordered = [...deltas].sort((one, other) => Str.localeCompare(other.run)(one.run));
-          const query = Arr.join(
-            Arr.map(ordered, () => branch),
-            "\nUNION ALL\n",
-          );
-          const params = Arr.flatMap(ordered, (one) => [one.run, VERIFICATIONS_JOURNAL, one.after]);
-          const rows = yield* sql.unsafe<BriefRow>(query, params);
-          collect(rows);
         }
         for (const list of found.values()) {
           list.sort((one, other) => one.seq - other.seq);
@@ -858,7 +851,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         return found;
       }).pipe(Effect.orDie);
     const plainBriefs = (runs: ReadonlyArray<string>) =>
-      readBriefRows(runs, []).pipe(
+      readBriefRows(Arr.map(runs, (run) => ({ run, after: -1 }))).pipe(
         Effect.map((byRun) => {
           const out = new Map<string, ReadonlyArray<string>>();
           for (const [run, rows] of byRun) {
@@ -898,7 +891,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                         return prev;
                       }
                       const nextLines = [...prev.lines, ...Arr.map(delta, (row) => row.line)];
-                      linePrefixOf.set(nextLines, prev.lines);
+                      keepLinePrefix(nextLines, prev.lines);
                       return { lastSeq: delta.at(-1)!.seq, lines: nextLines };
                     }),
                   );
@@ -988,19 +981,18 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         }
         return Effect.map(
           extend(ids, journal, (previous, changed) => {
-            const cold: Array<string> = [];
-            const deltas: Array<{ readonly run: string; readonly after: number }> = [];
+            const asked: Array<{ readonly run: string; readonly after: number }> = [];
             const before = new Map<string, KeptJournalLines>();
             for (const run of changed) {
               const prev = previous.get(run);
               if (prev !== undefined && Option.isSome(prev)) {
                 before.set(run, prev.value);
-                deltas.push({ run, after: prev.value.lastSeq });
+                asked.push({ run, after: prev.value.lastSeq });
               } else {
-                cold.push(run);
+                asked.push({ run, after: -1 });
               }
             }
-            return readBriefRows(cold, deltas).pipe(
+            return readBriefRows(asked).pipe(
               Effect.map((byRun) => {
                 const out = new Map<string, KeptJournalLines>();
                 for (const run of changed) {
@@ -1012,7 +1004,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                       continue;
                     }
                     const nextLines = [...prev.lines, ...Arr.map(rows, (row) => row.line)];
-                    linePrefixOf.set(nextLines, prev.lines);
+                    keepLinePrefix(nextLines, prev.lines);
                     out.set(run, { lastSeq: rows.at(-1)!.seq, lines: nextLines });
                   } else {
                     out.set(run, {
