@@ -141,7 +141,6 @@ pub struct Attention {
     pub target: Target,
     pub title: String,
     pub said: Option<String>,
-    /// What the item it opens shows: needs you or failed.
     pub shown: Shown,
 }
 

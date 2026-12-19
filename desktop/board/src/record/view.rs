@@ -6732,7 +6732,7 @@ fn verification_row_run(
         .center_y()
         .gap(4.0)
         .shrink()
-        .min_w(0.0)
+        .min_w(170.0)
         .child(duration)
         .child(verdict)
         .child(ran);
@@ -6789,6 +6789,7 @@ fn evidence_text(row_of: EvidenceRow, record: &Record, k: &Kit) -> El {
         .focusable(true)
         .focus_ring(2.0, 0.0, k.c.border_focus)
         .gap(10.0)
+        .flex_wrap()
         .center_y()
         .min_h(32.0)
         .py(4.0)

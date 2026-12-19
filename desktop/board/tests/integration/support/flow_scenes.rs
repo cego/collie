@@ -16,7 +16,6 @@ pub fn task(run: &str, runs: Vec<String>) -> Value {
     task_with(run, runs, vec![])
 }
 
-/// `task` with `agents` at work on it.
 pub fn task_with(run: &str, runs: Vec<String>, agents: Vec<Value>) -> Value {
     json!({
         "id": "t11", "name": "Stabilize the flow", "project": "content", "state": "active",

@@ -402,3 +402,52 @@ fn a_timed_micro_step_shows_how_long_it_took() {
         "the duration is drawn"
     );
 }
+
+fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
+}
+
+#[test]
+fn an_expanded_check_keeps_its_name_clear_of_its_verdict_at_narrow_widths() {
+    for width in [1600.0, 1520.0, 1500.0] {
+        for dark in [true, false] {
+            let harness = Harness::new();
+            let mut runtime = flow_scene_in(
+                &harness,
+                "r-lin",
+                linear_detail(),
+                linear_runs(),
+                changes_empty(),
+                (width, 1000.0),
+                scenario_agents(),
+                dark,
+            );
+            runtime.update(|app, _| {
+                app.choose_part(collie_desktop_board::flow::inspector::Part::Checks);
+                app.toggle_evidence("verification:v-types");
+            });
+            runtime.invalidate();
+            runtime.frame(1.0);
+            let elements = runtime.elements();
+            let shown = |said: &dyn Fn(&str) -> bool| {
+                elements
+                    .iter()
+                    .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| said(t)))
+                    .map(|e| e.rect)
+            };
+            let name = shown(&|t| t == "bun run typecheck").expect("the check's name");
+            for fact in [
+                shown(&|t| t.starts_with("fail, expected")).expect("its verdict"),
+                shown(&|t| t.starts_with("exit 2")).expect("its run"),
+            ] {
+                assert_eq!(
+                    overlap(name, fact),
+                    0.0,
+                    "at {width} wide, dark {dark}: name {name:?} against {fact:?}"
+                );
+            }
+        }
+    }
+}
