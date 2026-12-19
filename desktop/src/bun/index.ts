@@ -1502,10 +1502,8 @@ const main = Effect.gen(function* () {
       Stream.unwrap(Effect.map(doorTo(doors, installation), (door) => taskRoomOn(door, task))),
     threadReply: ({ installation, ...reply }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => threadReplyOn(door, reply))),
-    taskChatFocus: ({ installation, task, focused }) =>
-      doorTo(doors, installation).pipe(
-        Effect.flatMap((door) => taskChatFocusOn(door, task, focused)),
-      ),
+    taskChatFocus: ({ installation, task }) =>
+      Stream.unwrap(Effect.map(doorTo(doors, installation), (door) => taskChatFocusOn(door, task))),
     taskChatFlush: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChatFlushOn(door, task))),
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),

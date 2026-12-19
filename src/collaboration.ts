@@ -48,6 +48,7 @@ import {
   waitingLabel,
 } from "./collaboration-model";
 import type {
+  QueuedInquiry,
   AskInput,
   AskResult,
   CollaborationError,
@@ -78,6 +79,7 @@ import { TaskWrites } from "./store-writes";
 import { TASKS } from "./task";
 import { TASK_CONTEXT, TaskPostSchema, TaskSpecSchema } from "./task-context";
 import type { TaskPost, TaskSpec } from "./task-context";
+import type { TaskChatInboxApi } from "./task-chat-inbox";
 import { compareSpecs, ticketsInSpec } from "./task-spec";
 import type { SpecComparison, SpecRevision, SpecTicket } from "./task-spec";
 import { nowIso } from "./time";
@@ -287,6 +289,11 @@ type InlineResolution =
     }
   | { readonly _tag: "timed_out" };
 
+const agentTarget = (owner: string, agent: string | null) =>
+  Str.startsWith("run:")(owner) && agent !== null && !Str.includes(":")(Str.slice(4)(owner))
+    ? `${owner}:${agent}`
+    : owner;
+
 const isHumanReplyOrigin = (origin: string) =>
   origin === "cli-tty" || origin === "board" || origin === "desktop";
 
@@ -297,6 +304,7 @@ export interface DeliveryOutcome {
   readonly ownerAgent?: string | null;
   readonly decision?: string | null;
   readonly why?: string;
+  readonly held?: boolean;
 }
 
 export interface ThreadDeliverer {
@@ -367,6 +375,8 @@ export interface CollaborationApi {
   readonly taskRoomFeed: (
     input: TaskRoomInput,
   ) => Stream.Stream<TaskRoomResult, CollaborationError>;
+  readonly taskChatFocus: (task: string) => Stream.Stream<boolean>;
+  readonly taskChatFlush: (task: string) => Effect.Effect<ReadonlyArray<QueuedInquiry>>;
   readonly onAgentIdle: (agent: string) => Effect.Effect<void>;
   readonly events: Stream.Stream<ThreadEvent>;
 }
@@ -431,6 +441,7 @@ const clampWait = (configured: Duration.Duration, requested?: number) => {
 };
 
 export interface CollaborationHooks {
+  readonly inbox?: TaskChatInboxApi;
   readonly syncTaskSpec?: (
     task: string,
     spec: TaskSpec,
@@ -443,6 +454,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const runRecords = yield* RunRecords;
+      const inbox = hooks?.inbox;
       const reactivity = Option.getOrUndefined(yield* Effect.serviceOption(Reactivity.Reactivity));
       const taskWrites = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
       const notifyTaskChanged = (task: string) =>
@@ -1067,7 +1079,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     const deliveredSeq = yield* nextSeq;
                     yield* sql`
                       UPDATE collie_threads
-                      SET delivery_state = CASE WHEN delivery_state IN ('queued', 'failed') THEN 'delivered' ELSE delivery_state END,
+                      SET delivery_state = CASE WHEN ${sent.held === true ? 1 : 0} = 1 THEN 'queued' WHEN delivery_state IN ('queued', 'failed') THEN 'delivered' ELSE delivery_state END,
                           owner = ${resolvedTarget},
                           owner_rung = ${resolvedRung},
                           owner_agent = ${sent.ownerAgent ?? null},
@@ -1409,6 +1421,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                       duplicate: true,
                       previousOwner: existing.owner,
                       previousOwnerRung: existing.ownerRung,
+                      previousOwnerAgent: existing.ownerAgent,
+                      previousDeliveryState: existing.deliveryState,
                       previousWaitingRun: existing.waitingRun,
                       previousWaitingAgent: existing.waitingAgent,
                       recordedDecision: priorDecisionPost?.id ?? null,
@@ -1622,6 +1636,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                     duplicate: false,
                     previousOwner: existing.owner,
                     previousOwnerRung: existing.ownerRung,
+                    previousOwnerAgent: existing.ownerAgent,
+                    previousDeliveryState: existing.deliveryState,
                     previousWaitingRun: existing.waitingRun,
                     previousWaitingAgent: existing.waitingAgent,
                     previousWaitingMachine:
@@ -1688,6 +1704,9 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               message: settled.message,
             };
             yield* published(settledEvent);
+            if (!settled.duplicate && inbox !== undefined) {
+              yield* inbox.drop(threadId);
+            }
 
             const key = waiterKey(threadId, settled.message.turn);
             const inlineWaiter = (yield* Ref.get(waiters)).get(key);
@@ -1723,17 +1742,20 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
             if (
               !settled.duplicate &&
               isHumanReplyOrigin(ctx.actor.origin) &&
-              settled.previousOwnerRung !== "human"
+              settled.previousOwnerRung !== "human" &&
+              settled.previousDeliveryState === "delivered"
             ) {
+              const displaced = agentTarget(settled.previousOwner, settled.previousOwnerAgent);
               yield* deliverer
                 .deliver({
-                  target: settled.previousOwner,
+                  target: displaced,
                   text: humanAnsweredPrompt(settled.thread, settled.message),
-                  request: `${ctx.request}:answered:${settled.previousOwner}`,
+                  request: `${ctx.request}:answered:${displaced}`,
                   actor: ctx.actor,
                   thread: threadId,
                   task: settled.thread.task,
                   project: settled.thread.project,
+                  warmOnly: true,
                 })
                 .pipe(Effect.ignore);
             }
@@ -1878,7 +1900,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               yield* sql`
                 UPDATE collie_threads
                 SET status = ${"escalated"},
-                    delivery_state = ${sentRung === "human" ? "escalated" : "delivered"},
+                    delivery_state = ${sentRung === "human" ? "escalated" : sent.held === true ? "queued" : "delivered"},
                     owner = ${sent.resolvedTarget},
                     owner_rung = ${sentRung},
                     owner_agent = ${sent.ownerAgent ?? null},
@@ -1981,12 +2003,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               }
               if (current.remindedTurn < current.turnCount) {
                 const remindedAt = yield* nowIso;
-                const reminderTarget =
-                  Str.startsWith("run:")(current.owner) &&
-                  current.ownerAgent !== null &&
-                  !Str.includes(":")(Str.slice(4)(current.owner))
-                    ? `${current.owner}:${current.ownerAgent}`
-                    : current.owner;
+                const reminderTarget = agentTarget(current.owner, current.ownerAgent);
                 const sent = yield* deliverer
                   .deliver({
                     target: reminderTarget,
@@ -2034,10 +2051,31 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
               }
 
               const timedOutAt = yield* nowIso;
-              yield* sql
+              const timedOut = yield* sql
                 .withTransaction(
                   Effect.gen(function* () {
                     const outSeq = yield* nextSeq;
+                    const inserted = yield* sql<RawMessageRow>`
+                      INSERT INTO collie_thread_messages (
+                        seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                        to_target, body, request, decision, spec_revision, at
+                      ) VALUES (
+                        ${outSeq}, ${current.id}, ${current.turnCount}, ${"notify"},
+                        ${HOST_ACTOR.origin}, ${HOST_ACTOR.name}, ${HOST_ACTOR.run}, ${HOST_ACTOR.agent},
+                        ${current.requester.name},
+                        ${`${current.owner} did not answer turn ${current.turnCount}; the Thread timed out.`},
+                        ${`timed-out:${current.id}:t${current.turnCount}`}, ${null}, ${null}, ${timedOutAt}
+                      )
+                      RETURNING seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                                to_target, body, request, decision, spec_revision, at
+                    `;
+                    yield* recordTaskRoomEvent(
+                      current.task,
+                      "thread_message",
+                      current.id,
+                      outSeq,
+                      timedOutAt,
+                    );
                     yield* sql`
                       UPDATE collie_threads
                       SET status = ${"timed_out"},
@@ -2050,9 +2088,15 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
                           updated_at = ${timedOutAt}
                       WHERE id = ${current.id}
                     `;
+                    return toThreadMessage(inserted[0]!);
                   }),
                 )
                 .pipe(Effect.orDie);
+              yield* published({
+                _tag: "Message",
+                thread: (yield* readThread(current.id)) ?? current,
+                message: timedOut,
+              });
               const wakeMachine = current.waitingMachine ?? current.requester.machine ?? null;
               if (current.waitingRun !== null) {
                 yield* syncWaitControl(current.waitingRun, current.waitingAgent, wakeMachine);
@@ -2656,28 +2700,82 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
       const taskRoomFeed = (input: TaskRoomInput) =>
         Stream.unwrap(
           Effect.gen(function* () {
+            const limit = input.limit ?? DEFAULT_TASK_ROOM_LIMIT;
             const cursor = yield* Ref.make(input.lastSeq ?? 0);
             const read = Effect.gen(function* () {
               const entries: Array<TaskRoomEntry> = [];
-              let page = yield* taskRoom({ task: input.task, lastSeq: yield* Ref.get(cursor) });
+              let page = yield* taskRoom({
+                task: input.task,
+                lastSeq: yield* Ref.get(cursor),
+                limit,
+              });
               entries.push(...page.entries);
-              while (page.entries.length >= DEFAULT_TASK_ROOM_LIMIT) {
-                page = yield* taskRoom({ task: input.task, lastSeq: page.lastSeq });
+              while (page.entries.length >= limit) {
+                page = yield* taskRoom({ task: input.task, lastSeq: page.lastSeq, limit });
                 entries.push(...page.entries);
               }
               yield* Ref.set(cursor, page.lastSeq);
               const delta: TaskRoomResult = { task: page.task, entries, lastSeq: page.lastSeq };
               return delta;
             });
-            const moved =
+            const reads =
               reactivity === undefined
-                ? Stream.empty
-                : reactivity
-                    .stream([THREADS, TASK_CONTEXT], read)
-                    .pipe(Stream.filter((delta) => delta.entries.length > 0));
-            return Stream.concat(Stream.fromEffect(read), moved);
+                ? Stream.concat(
+                    Stream.fromEffect(read),
+                    Stream.mapEffect(
+                      Stream.fromSubscription(yield* PubSub.subscribe(bus)),
+                      () => read,
+                    ),
+                  )
+                : reactivity.stream([THREADS, TASK_CONTEXT], read);
+            return reads.pipe(
+              Stream.zipWithIndex,
+              Stream.filter(([delta, at]) => at === 0 || delta.entries.length > 0),
+              Stream.map(([delta]) => delta),
+            );
           }),
         );
+
+      const letIn = (inquiries: ReadonlyArray<QueuedInquiry>) =>
+        Effect.gen(function* () {
+          const ids = Arr.dedupe(Arr.map(inquiries, (one) => one.thread));
+          if (ids.length === 0) {
+            return inquiries;
+          }
+          const at = yield* nowIso;
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const seq = yield* nextSeq;
+                yield* sql`
+                  UPDATE collie_threads
+                  SET delivery_state = ${"delivered"},
+                      last_seq = ${seq},
+                      updated_at = ${at}
+                  WHERE id IN ${sql.in(ids)} AND delivery_state = 'queued'
+                `;
+              }),
+            )
+            .pipe(Effect.orDie);
+          if (reactivity !== undefined) {
+            yield* reactivity.invalidate([THREADS]);
+          }
+          return inquiries;
+        });
+
+      const taskChatFocus = (task: string) =>
+        inbox === undefined
+          ? Stream.never
+          : Stream.scoped(
+              Stream.fromEffect(
+                Effect.acquireRelease(inbox.focus(task, true), () =>
+                  Effect.flatMap(inbox.focus(task, false), letIn),
+                ).pipe(Effect.as(true)),
+              ).pipe(Stream.concat(Stream.never)),
+            );
+
+      const taskChatFlush = (task: string) =>
+        inbox === undefined ? Effect.succeed([]) : Effect.flatMap(inbox.flush(task), letIn);
 
       return Collaboration.of({
         ask,
@@ -2688,6 +2786,8 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
         threads,
         taskRoom,
         taskRoomFeed,
+        taskChatFocus,
+        taskChatFlush,
         onAgentIdle,
         events,
       });

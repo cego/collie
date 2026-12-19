@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Context, Effect, Layer, Option, Queue, Semaphore } from "effect";
+import { Context, Effect, Layer, Option, Semaphore } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { THREADS } from "./collaboration-model";
 import type { QueuedInquiry } from "./collaboration-model";
@@ -10,8 +10,9 @@ interface Held {
 }
 
 interface Chat {
-  focused: boolean;
-  readonly queue: Queue.Queue<Held>;
+  focused: number;
+  held: Array<Held>;
+  readonly lock: Semaphore.Semaphore;
 }
 
 export interface TaskChatInboxApi {
@@ -20,8 +21,9 @@ export interface TaskChatInboxApi {
     inquiry: QueuedInquiry,
     send: Effect.Effect<void, E, R>,
   ) => Effect.Effect<"held" | "sent", E, R>;
-  readonly focus: (task: string, focused: boolean) => Effect.Effect<void>;
+  readonly focus: (task: string, focused: boolean) => Effect.Effect<ReadonlyArray<QueuedInquiry>>;
   readonly flush: (task: string) => Effect.Effect<ReadonlyArray<QueuedInquiry>>;
+  readonly drop: (thread: string) => Effect.Effect<void>;
   readonly held: Effect.Effect<ReadonlyMap<string, number>>;
 }
 
@@ -33,19 +35,24 @@ export const taskChatInboxLayer = Layer.effect(TaskChatInbox)(
   Effect.gen(function* () {
     const reactivity = Option.getOrUndefined(yield* Effect.serviceOption(Reactivity.Reactivity));
     const moved = reactivity === undefined ? Effect.void : reactivity.invalidate([THREADS]);
-    const lock = yield* Semaphore.make(1);
     const chats = new Map<string, Chat>();
-    const chatOf = Effect.fnUntraced(function* (task: string) {
+    const chatOf = (task: string) => {
       const had = chats.get(task);
       if (had !== undefined) {
         return had;
       }
-      const chat: Chat = { focused: false, queue: yield* Queue.unbounded<Held>() };
+      const chat: Chat = { focused: 0, held: [], lock: Semaphore.makeUnsafe(1) };
       chats.set(task, chat);
       return chat;
-    });
+    };
+    const locked = <A, E, R>(task: string, work: (chat: Chat) => Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        const chat = chatOf(task);
+        return Semaphore.withPermits(chat.lock, 1)(work(chat));
+      });
     const drain = Effect.fnUntraced(function* (chat: Chat) {
-      const held = yield* Queue.clear(chat.queue);
+      const held = chat.held;
+      chat.held = [];
       for (const one of held) {
         yield* one.send;
       }
@@ -56,18 +63,14 @@ export const taskChatInboxLayer = Layer.effect(TaskChatInbox)(
     });
     const api: TaskChatInboxApi = {
       deliver: <E, R>(task: string, inquiry: QueuedInquiry, send: Effect.Effect<void, E, R>) =>
-        Semaphore.withPermits(
-          lock,
-          1,
-        )(
+        locked(task, (chat) =>
           Effect.gen(function* () {
-            const chat = yield* chatOf(task);
-            if (!chat.focused) {
+            if (chat.focused === 0) {
               yield* send;
               return "sent" as const;
             }
             const context = yield* Effect.context<R>();
-            yield* Queue.offer(chat.queue, {
+            chat.held.push({
               inquiry,
               send: send.pipe(
                 Effect.provideContext(context),
@@ -81,25 +84,26 @@ export const taskChatInboxLayer = Layer.effect(TaskChatInbox)(
           }),
         ),
       focus: (task, focused) =>
-        Semaphore.withPermits(
-          lock,
-          1,
-        )(
-          Effect.gen(function* () {
-            const chat = yield* chatOf(task);
-            chat.focused = focused;
-            if (!focused) {
-              yield* drain(chat);
-            }
-          }),
-        ),
-      flush: (task) => Semaphore.withPermits(lock, 1)(Effect.flatMap(chatOf(task), drain)),
-      held: Effect.gen(function* () {
+        locked(task, (chat) => {
+          chat.focused = Math.max(0, chat.focused + (focused ? 1 : -1));
+          return chat.focused === 0 ? drain(chat) : Effect.succeed([]);
+        }),
+      flush: (task) => locked(task, drain),
+      drop: (thread) =>
+        Effect.suspend(() => {
+          let dropped = 0;
+          for (const chat of chats.values()) {
+            const kept = Arr.filter(chat.held, (one) => one.inquiry.thread !== thread);
+            dropped += chat.held.length - kept.length;
+            chat.held = kept;
+          }
+          return dropped > 0 ? moved : Effect.void;
+        }),
+      held: Effect.sync(() => {
         const counts = new Map<string, number>();
         for (const [task, chat] of chats) {
-          const size = yield* Queue.size(chat.queue);
-          if (size > 0) {
-            counts.set(task, size);
+          if (chat.held.length > 0) {
+            counts.set(task, chat.held.length);
           }
         }
         const returned: ReadonlyMap<string, number> = counts;

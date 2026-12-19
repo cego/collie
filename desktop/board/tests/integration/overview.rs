@@ -2872,10 +2872,7 @@ fn agent_questions_held_while_the_human_types_show_as_a_badge_that_lets_them_in(
     let (mut runtime, _) = task_open(&harness, vec![task], "card-t1-name");
     runtime.update(|app, _| app.show_tab("terminal"));
     runtime.frame(1.0);
-    assert_eq!(
-        harness.fake.asked_of("taskChatFocus"),
-        [json!({"installation": "inst-pc", "task": "t1", "focused": true})]
-    );
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
     assert_eq!(
         name(&runtime, "task-chat-held"),
         "2 agent questions waiting"
@@ -2888,8 +2885,68 @@ fn agent_questions_held_while_the_human_types_show_as_a_badge_that_lets_them_in(
 
     runtime.update(|app, _| app.show_tab("overview"));
     runtime.frame(1.0);
-    assert_eq!(
-        harness.fake.asked_of("taskChatFocus").last(),
-        Some(&json!({"installation": "inst-pc", "task": "t1", "focused": false}))
-    );
+    assert!(harness.fake.open_of("taskChatFocus").is_empty());
+}
+
+fn held_t1() -> Value {
+    json!({"installation": "inst-pc", "task": "t1"})
+}
+
+fn chat_with_held(harness: &Harness<App>) -> Runtime<App> {
+    let (mut task, _) = refunds();
+    task["agents"] = json!([]);
+    task["chat"] = json!({"terminal": CHAT, "harness": "claude", "model": "opus",
+        "status": "idle", "held": 1});
+    let mut runtime = task_open(harness, vec![task], "card-t1-name").0;
+    runtime.poll = Some(collie_desktop_board::poll);
+    runtime
+}
+
+#[test]
+fn the_plan_and_chat_pane_holds_agent_questions_and_shows_the_badge() {
+    let harness = Harness::new();
+    let mut runtime = chat_with_held(&harness);
+    runtime.update(|app, _| app.show_tab("plan"));
+    runtime.frame(1.0);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+    assert_eq!(name(&runtime, "task-chat-held"), "1 agent question waiting");
+}
+
+#[test]
+fn a_blurred_window_or_a_dialog_over_the_chat_lets_agent_questions_in() {
+    let harness = Harness::new();
+    let mut runtime = chat_with_held(&harness);
+    runtime.update(|app, _| app.show_tab("terminal"));
+    runtime.frame(1.0);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+
+    runtime.window_focus(false);
+    runtime.frame(1.1);
+    assert!(harness.fake.open_of("taskChatFocus").is_empty(), "blurred");
+    runtime.window_focus(true);
+    runtime.frame(1.2);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+
+    runtime.update(|app, _| app.nav.status_open = true);
+    runtime.frame(1.3);
+    assert!(harness.fake.open_of("taskChatFocus").is_empty(), "overlaid");
+}
+
+#[test]
+fn a_popped_out_task_chat_holds_agent_questions_while_its_window_has_focus() {
+    let harness = Harness::new();
+    let mut runtime = chat_with_held(&harness);
+    runtime.update(|app, _| app.show_tab("terminal"));
+    runtime.frame(1.0);
+    runtime.update(|app, _| {
+        let side = app.focused_side();
+        app.pop_out(side);
+        app.show_tab("overview");
+    });
+    runtime.frame(1.1);
+    assert!(harness.fake.open_of("taskChatFocus").is_empty());
+
+    runtime.update(|app, _| app.popped_focus = Some(0));
+    runtime.frame(1.2);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
 }

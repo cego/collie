@@ -602,6 +602,7 @@ export const TaskRoomResult = Schema.Struct({
 export type TaskRoomResult = typeof TaskRoomResult.Type;
 
 export const QueuedInquiry = Schema.Struct({
+  thread: Schema.String,
   text: Schema.String,
   from: Schema.NullOr(Schema.String),
   at: Schema.Finite,

@@ -23,7 +23,9 @@ import {
   waitingOnThreadOf,
 } from "../src/collaboration";
 import type { DeliveryOutcome, ThreadDeliverer } from "../src/collaboration";
+import { TaskChatInbox, taskChatInboxLayer } from "../src/task-chat-inbox";
 import { runEffect } from "./support/effect";
+import { issued } from "./support/records";
 
 interface RecordedDelivery {
   readonly target: string;
@@ -36,12 +38,14 @@ const makeTestLayer = (
   deliveries: Array<RecordedDelivery>,
   options?: {
     readonly deliveredGate?: Deferred.Deferred<void>;
+    readonly inbox?: TaskChatInbox["Service"];
     readonly deliver?: (opts: {
       readonly target: string;
       readonly text: string;
       readonly request: string;
       readonly thread: string;
       readonly requesterMachine?: string | null;
+      readonly warmOnly?: boolean;
     }) => Effect.Effect<DeliveryOutcome>;
   },
 ) => {
@@ -64,7 +68,10 @@ const makeTestLayer = (
         return { delivered: true, resolvedTarget: opts.target };
       }),
   };
-  return collaborationLayer(deliverer).pipe(
+  return collaborationLayer(
+    deliverer,
+    options?.inbox === undefined ? undefined : { inbox: options.inbox },
+  ).pipe(
     Layer.provideMerge(runRecordsLayer),
     Layer.provideMerge(storeLayer()),
     Layer.provideMerge(sqlite),
@@ -972,11 +979,18 @@ test("onAgentIdle sends exactly one reminder then escalates task -> pm -> human 
         expect(deliveries).toHaveLength(beforePeerIdle + 1);
         expect(deliveries.at(-1)!.text).toContain(peerAsk.thread);
 
+        const beforeTimeout = (yield* collab.taskRoom({ task: "task-idle" })).lastSeq;
         yield* collab.onAgentIdle("peer-idle-agent");
         const peerState = yield* collab.threads({ thread: peerAsk.thread });
         expect(peerState.threads[0]!.thread.status).toBe("timed_out");
         expect(peerState.threads[0]!.thread.deliveryState).toBe("timed_out");
         expect(yield* waitingOnThreadOf("run-p", "p1")).toBeNull();
+        const moved = yield* collab.taskRoom({ task: "task-idle", lastSeq: beforeTimeout });
+        const last = moved.entries.at(-1);
+        expect(last?._tag === "ThreadMessage" && [last.thread.id, last.thread.status]).toEqual([
+          peerAsk.thread,
+          "timed_out",
+        ]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));
@@ -2521,6 +2535,22 @@ test("taskRoomFeed emits the Task Room, then only seq > lastSeq deltas as its Th
             },
           },
         );
+        const oneRead = yield* issued(collab.taskRoom({ task: "task-feed" }));
+        const opened = yield* issued(
+          Effect.gen(function* () {
+            const seen = yield* Deferred.make<void>();
+            const following = yield* Effect.forkChild(
+              collab.taskRoomFeed({ task: "task-feed" }).pipe(
+                Stream.tap(() => Deferred.succeed(seen, undefined)),
+                Stream.runDrain,
+              ),
+            );
+            yield* Deferred.await(seen);
+            yield* Effect.repeat(Effect.yieldNow, { times: 50 });
+            yield* Fiber.interrupt(following);
+          }),
+        );
+        expect(opened.statements).toBe(oneRead.statements);
         const firstSeen = yield* Deferred.make<void>();
         const feed = yield* Effect.forkChild(
           collab.taskRoomFeed({ task: "task-feed" }).pipe(
@@ -2544,6 +2574,164 @@ test("taskRoomFeed emits the Task Room, then only seq > lastSeq deltas as its Th
         expect(reply.seq).toBeGreaterThan(first!.lastSeq);
         expect(reply._tag === "ThreadMessage" && reply.message.body).toBe("The bounded one.");
         expect(reply._tag === "ThreadMessage" && reply.thread.status).toBe("answered");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("a question held for a focused Task chat stays queued without idle reminders until the focus ends, and a reply drops it unseen", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const inbox = yield* Effect.provide(Effect.service(TaskChatInbox), taskChatInboxLayer);
+      const deliveries: Array<RecordedDelivery> = [];
+      const typed: Array<string> = [];
+      const layer = makeTestLayer(deliveries, {
+        inbox,
+        deliver: (opts) =>
+          opts.target === "task"
+            ? Effect.map(
+                inbox.deliver(
+                  "task-h",
+                  { text: opts.text, from: "a1", at: 0, thread: opts.thread },
+                  Effect.sync(() => typed.push(opts.text)),
+                ),
+                (sent) => ({
+                  delivered: true,
+                  held: sent === "held",
+                  resolvedTarget: "task:task-h",
+                  ownerRung: "task" as const,
+                  ownerAgent: "chat-h",
+                }),
+              )
+            : Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const focused = yield* Deferred.make<void>();
+        const focus = yield* Effect.forkChild(
+          collab.taskChatFocus("task-h").pipe(
+            Stream.tap(() => Deferred.succeed(focused, undefined)),
+            Stream.runDrain,
+          ),
+        );
+        yield* Deferred.await(focused);
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+        const asking = (question: string, request: string) =>
+          collab.ask(
+            { to: "task", question, task: "task-h", waitSeconds: 0 },
+            { request, actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" } },
+          );
+        const first = yield* asking("Which tenant key?", "held-1");
+        const second = yield* asking("Which region?", "held-2");
+        const stateOf = (thread: string) =>
+          Effect.map(collab.threads({ thread }), (read) => read.threads[0]!.thread.deliveryState);
+        expect(yield* stateOf(first.thread)).toBe("queued");
+        expect(typed).toEqual([]);
+
+        yield* collab.onAgentIdle("chat-h");
+        yield* collab.onAgentIdle("chat-h");
+        expect(deliveries).toHaveLength(2);
+        expect(yield* stateOf(first.thread)).toBe("queued");
+
+        yield* collab.reply(
+          { thread: second.thread, answer: "eu-west" },
+          {
+            request: "held-reply",
+            actor: { origin: "desktop", name: "desktop", run: null, agent: null },
+          },
+        );
+        expect([...(yield* inbox.held)]).toEqual([["task-h", 1]]);
+        expect(Arr.map(deliveries, (one) => one.target)).toEqual(["task", "task", "run:run-a:a1"]);
+
+        yield* Fiber.interrupt(focus);
+        expect(typed).toHaveLength(1);
+        expect(typed[0]).toContain("Which tenant key?");
+        expect(yield* stateOf(first.thread)).toBe("delivered");
+
+        yield* collab.onAgentIdle("chat-h");
+        expect(deliveries.at(-1)!.text).toContain(first.thread);
+        expect(deliveries.at(-1)!.text).toContain("collie_reply");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("a human reply tells a run-owned Thread's displaced agent itself, only while it is warm", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const deliveries: Array<RecordedDelivery> = [];
+      const warm: Array<boolean | undefined> = [];
+      const layer = makeTestLayer(deliveries, {
+        deliver: (opts) =>
+          Effect.sync(() => {
+            warm.push(opts.warmOnly);
+            return {
+              delivered: true,
+              resolvedTarget: "run:run-b",
+              ownerRung: "peer" as const,
+              ownerAgent: "worker-2",
+            };
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const asked = yield* collab.ask(
+          { to: "run:run-b:worker-2", question: "Is the schema frozen?", waitSeconds: 0 },
+          {
+            request: "disp-ask",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        yield* collab.reply(
+          { thread: asked.thread, answer: "Frozen." },
+          {
+            request: "disp-reply",
+            actor: { origin: "desktop", name: "desktop", run: null, agent: null },
+          },
+        );
+        expect(deliveries.at(-1)!.target).toBe("run:run-b:worker-2");
+        expect(deliveries.at(-1)!.text).toContain("The human answered");
+        expect(warm.at(-1)).toBe(true);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
+test("taskRoomFeed still follows the Task Room when the host has no Reactivity", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer: ThreadDeliverer = {
+        deliver: (opts) => Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(
+          runRecordsLayer.pipe(
+            Layer.provideMerge(storeLayer()),
+            Layer.provideMerge(sqlite),
+            Layer.provide(Reactivity.layer),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const actor = { origin: "agent", name: "a1", run: "run-a", agent: "a1" };
+        const asked = yield* collab.ask(
+          { to: "run:run-b", question: "Which queue?", task: "task-bus", waitSeconds: 0 },
+          { request: "bus-ask", actor },
+        );
+        const firstSeen = yield* Deferred.make<void>();
+        const feed = yield* Effect.forkChild(
+          collab.taskRoomFeed({ task: "task-bus" }).pipe(
+            Stream.tap(() => Deferred.succeed(firstSeen, undefined)),
+            Stream.take(2),
+            Stream.runCollect,
+          ),
+        );
+        yield* Deferred.await(firstSeen);
+        yield* collab.reply(
+          { thread: asked.thread, answer: "The bounded one." },
+          { request: "bus-reply", actor },
+        );
+        const [, second] = yield* Fiber.join(feed);
+        expect(Arr.map(second!.entries, (entry) => entry._tag)).toEqual(["ThreadMessage"]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));

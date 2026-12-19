@@ -1745,6 +1745,7 @@ impl App {
             .as_ref()
             .filter(|tab| tab.chat)
             .map(|tab| self.chat_attach(&tab.name));
+        let chat_task = attach.as_ref().and(record.task.clone());
         let label = tab.map_or_else(|| "Agent".to_string(), |tab| tab.label);
         let out = Out {
             label: label.clone(),
@@ -1753,6 +1754,7 @@ impl App {
             runs: self.runs_of(side),
             menu: false,
             attach,
+            chat_task,
         };
         let title = format!("{label} · {}", record.machine);
         if n == self.popped.len() {
@@ -1801,6 +1803,9 @@ impl App {
             held.said = None;
         }
         self.pop_outs[n] = None;
+        if self.popped_focus == Some(n) {
+            self.popped_focus = None;
+        }
         self.sync_pane();
         self.read_launches();
     }

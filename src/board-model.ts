@@ -2679,8 +2679,10 @@ export const FrontDoorRpcs = RpcGroup.make(
     stream: true,
   }),
   Rpc.make("taskChatFocus", {
-    payload: { task: Schema.String, focused: Schema.Boolean },
+    payload: { task: Schema.String },
+    success: Schema.Boolean,
     error: HostRefused,
+    stream: true,
   }),
   Rpc.make("taskChatFlush", {
     payload: { task: Schema.String },

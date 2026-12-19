@@ -4994,7 +4994,12 @@ export const frontDoorHandlers = (
                 const resolvedTask =
                   taskId !== undefined && taskId !== null && taskId !== "" ? taskId : null;
                 if (resolvedTask !== null) {
-                  const inquiry = { text, from: actor.name, at: yield* Clock.currentTimeMillis };
+                  const inquiry = {
+                    thread,
+                    text,
+                    from: actor.name,
+                    at: yield* Clock.currentTimeMillis,
+                  };
                   const typedInto = (terminal: string) =>
                     inbox.deliver(
                       resolvedTask,
@@ -5040,6 +5045,7 @@ export const frontDoorHandlers = (
                         resolvedTarget: `task:${resolvedTask}`,
                         ownerRung: "task",
                         ownerAgent: liveChat.terminal,
+                        held: sent.success === "held",
                       };
                       return out;
                     }
@@ -5159,6 +5165,7 @@ export const frontDoorHandlers = (
                           resolvedTarget: `task:${resolvedTask}`,
                           ownerRung: "task",
                           ownerAgent: reopened.success.terminal,
+                          held: sent.success === "held",
                         };
                         return out;
                       }
@@ -5461,7 +5468,7 @@ export const frontDoorHandlers = (
         }).pipe(Effect.provideContext(hosted), Effect.provideContext(platform));
       const collaboration = Context.get(
         yield* Layer.buildWithScope(
-          collaborationLayer(threadDeliverer, { syncTaskSpec }),
+          collaborationLayer(threadDeliverer, { syncTaskSpec, inbox }),
           layerScope,
         ).pipe(Effect.provideContext(hosted)),
         Collaboration,
@@ -8341,8 +8348,8 @@ export const frontDoorHandlers = (
             };
           }),
         taskRoomFeed: (input) => collaboration.taskRoomFeed(input),
-        taskChatFocus: ({ task, focused }) => inbox.focus(task, focused),
-        taskChatFlush: ({ task }) => inbox.flush(task),
+        taskChatFocus: ({ task }) => collaboration.taskChatFocus(task),
+        taskChatFlush: ({ task }) => collaboration.taskChatFlush(task),
         taskRoom: (input, { client }) =>
           Effect.gen(function* () {
             const actor = threadActorOf(client);

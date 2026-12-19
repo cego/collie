@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Layer } from "effect";
+import { Effect, FileSystem, Layer, Option, Stream } from "effect";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as ShardingConfig from "effect/cluster/ShardingConfig";
@@ -22,7 +22,7 @@ import { ManagerLog, managerLogLayer } from "../src/manager-log";
 import { Tasks, tasksLayer, writeTask } from "../src/task";
 import { projectsLayer, writeProject } from "../src/project";
 import { applyInverse, claimActs, logManagerAct } from "../src/run-actions";
-import { Collaboration, collaborationLayer } from "../src/collaboration";
+import { Collaboration, collaborationLayer, threadWaits } from "../src/collaboration";
 import { appendEvent, editSpec, taskContextLayer } from "../src/task-context";
 import { readEnv } from "../src/env";
 
@@ -1135,6 +1135,7 @@ test("collie_threads and collie_thread_messages hot queries use indexed plans wi
              FROM collie_threads
              WHERE status IN ('open', 'waiting', 'escalated') AND task IS NOT NULL`,
           ),
+          { requireSubstrings: ["collie_threads_status_last_seq"] },
         );
         assertIndexed(
           "Threads.waitingByRunAgent",
@@ -1372,6 +1373,17 @@ test("collie_task_room_events and Collaboration.taskRoom use indexed plans and b
         const empty = yield* issued(collab.taskRoom({ task, lastSeq: full.value.lastSeq }));
         expect(empty.value.entries).toHaveLength(0);
         expect(empty.statements).toBe(1);
+
+        const opened = yield* issued(Stream.runHead(collab.taskRoomFeed({ task })));
+        expect(Option.getOrThrow(opened.value).entries).toHaveLength(10);
+        expect(opened.statements).toBe(5);
+
+        const paged = yield* issued(Stream.runHead(collab.taskRoomFeed({ task, limit: 4 })));
+        expect(Option.getOrThrow(paged.value).entries).toHaveLength(10);
+        expect(paged.statements).toBe(14);
+
+        const waits = yield* issued(threadWaits);
+        expect(waits.statements).toBe(1);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

@@ -6750,14 +6750,8 @@ pub struct ThreadReplySuccess {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TaskChatFocusPayload {
-    pub installation: String,
-    pub task: String,
-    pub focused: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskChatFlushSuccessItem {
+    pub thread: String,
     pub text: String,
     pub from: Option<String>,
     pub at: f64,

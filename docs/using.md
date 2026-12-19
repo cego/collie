@@ -3845,12 +3845,16 @@ of "Working": "Waiting on Task chat", "Waiting on Project Manager" or "Waiting o
 Thread that reaches you moves the card to Needs You. The Overview's **Task Room** lists the
 Task's open Threads, each with a box to answer it yourself, then its Threads, Decisions, spec
 revisions and Run starts and ends as one timeline that grows as they happen. Your answer settles
-the Thread, wakes the agent that asked, and tells the agent it was waiting on that you answered.
+the Thread, wakes the agent that asked, and tells the agent it was waiting on that you answered,
+if that agent was already shown the question and is still running.
 
 **Agent questions wait while you type in the Task chat.** While the Task chat is the pane taking
-your keys on **Agents**, an agent's question to it is held rather than typed over what you are
-writing, and the strip shows "N agent questions waiting". Pressing it, or leaving the pane, types
-them in, in the order they came.
+your keys, on **Agents**, on **Plan & chat** or in its own window, an agent's question to it is
+held rather than typed over what you are writing, and the pane's strip shows "N agent questions
+waiting". Pressing it types them in, in the order they came; so does leaving the pane, a dialog
+over it, the window losing focus, or Desktop losing its link to the host. A held question counts
+as not yet delivered, so its asker is not reminded meanwhile; one you answer in the Task Room
+first is never typed. A Thread that times out says so in the Task Room.
 
 **Hand to Collie builds the spec you read.** The Task's card says what its current spec
 revision still lacks: tickets, acceptance criteria, a ticket's repository, an answer to a

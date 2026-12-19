@@ -2257,8 +2257,8 @@ export const threadReplyOn = (
     Effect.mapError(threadRefusal(reply.request)),
   );
 
-export const taskChatFocusOn = (door: Reached, task: string, focused: boolean) =>
-  over(door, door.desktop.taskChatFocus({ task, focused }));
+export const taskChatFocusOn = (door: Reached, task: string) =>
+  door.desktop.taskChatFocus({ task }).pipe(Stream.mapError(threadRefusal()));
 
 export const taskChatFlushOn = (door: Reached, task: string) =>
   over(door, door.desktop.taskChatFlush({ task }));

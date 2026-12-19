@@ -4,7 +4,7 @@ import * as Order from "effect/Order";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Clock, Effect, Fiber, FileSystem, Layer, Path, Schema } from "effect";
+import { Clock, Deferred, Effect, Fiber, FileSystem, Layer, Path, Schema, Stream } from "effect";
 import { Agents, agentsLayer } from "../src/agents";
 import type { AgentHost, Launched } from "../src/agents";
 import { writeCheckpoint } from "../src/cards";
@@ -1777,7 +1777,14 @@ test("an agent's question to a Task chat the human has focused waits behind a ba
         yield* core.report(terminal, "idle");
         const door = yield* frontDoor(socketOf(world.state));
         yield* door.declare({ frontDoor: "desktop" });
-        yield* door.taskChatFocus({ task, focused: true });
+        const focused = yield* Deferred.make<void>();
+        const focus = yield* Effect.forkChild(
+          door.taskChatFocus({ task }).pipe(
+            Stream.tap(() => Deferred.succeed(focused, undefined)),
+            Stream.runDrain,
+          ),
+        );
+        yield* Deferred.await(focused);
 
         const asked = yield* collie(
           world,
@@ -1805,6 +1812,18 @@ test("an agent's question to a Task chat the human has focused waits behind a ba
           expect.stringContaining("Which tenant key?"),
         ]);
         expect(yield* typedQuestion).toBe(true);
+
+        yield* collie(
+          world,
+          ["ask", "task", "Which shard?", "--task", task, "--wait-seconds", "0"],
+          { COLLIE_RUN: asker.runId, COLLIE_AGENT: asker.agent },
+        );
+        const typedShard = Effect.map(sendsTo(core, terminal), (sent) =>
+          Arr.some(sent, (text) => Str.includes("Which shard?")(text)),
+        );
+        expect(yield* typedShard).toBe(false);
+        yield* Fiber.interrupt(focus);
+        expect(yield* until(() => typedShard, Boolean)).toBe(true);
       }),
     ["attended.workflow.ts"],
   ));

@@ -1092,8 +1092,10 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("taskChatFocus", {
-    payload: { installation: Schema.String, task: Schema.String, focused: Schema.Boolean },
+    payload: { installation: Schema.String, task: Schema.String },
+    success: Schema.Boolean,
     error: ActionFailed,
+    stream: true,
   }),
   Rpc.make("taskChatFlush", {
     payload: { installation: Schema.String, task: Schema.String },

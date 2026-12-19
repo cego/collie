@@ -5450,6 +5450,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .children(said)
         .child(rune::spacer())
         .children(state)
+        .children(super::room::held_badge(app, k))
         .child(open);
     col()
         .key("step-terminal")

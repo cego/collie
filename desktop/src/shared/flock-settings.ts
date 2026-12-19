@@ -124,9 +124,13 @@ const SUBS: ReadonlyArray<readonly [string, (key: string) => boolean]> = [
   [
     "Context and patience",
     (key) =>
-      ["compact_at_tokens", "claude_auto_compact_window", "quiet_ms", "idle_close_ms"].includes(
-        key,
-      ),
+      [
+        "compact_at_tokens",
+        "claude_auto_compact_window",
+        "quiet_ms",
+        "idle_close_ms",
+        "cache_ttl",
+      ].includes(key),
   ],
   [
     "Advanced",

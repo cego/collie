@@ -8,13 +8,13 @@ use crate::App;
 use crate::board::new_request;
 use crate::calls::{CallError, Stop};
 use collie_desktop_protocol::generated::{
-    OpenItem, TaskChatFlushSuccessItem, TaskChatFocusPayload, TaskRoomSuccess,
-    TaskRoomSuccessEntrie, ThreadMessageMessageKind, ThreadReplyPayload, ThreadReplySuccess,
+    OpenItem, TaskChatFlushSuccessItem, TaskRoomSuccess, TaskRoomSuccessEntrie,
+    ThreadMessageMessageKind, ThreadReplyPayload, ThreadReplySuccess,
 };
 use rune::edit::TextEdit;
 use rune::{El, col, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::HashMap;
 
 /// The timeline entries drawn, newest last.
@@ -123,46 +123,53 @@ impl App {
         );
     }
 
-    /// Tells each host whether its Task chat takes the human's keys, as that changes: while
-    /// it does, the host holds agent questions rather than typing them over the human's.
+    /// Leases the host's Task chat focus while its chat takes the human's keys; the lease ends with the connection too.
     pub(crate) fn task_chat_keys(&mut self) {
         let now = self.keys_in_task_chat();
         if now == self.task_chat_typing {
             return;
         }
-        let was = std::mem::replace(&mut self.task_chat_typing, now.clone());
-        let Some(core) = self.core.clone() else {
+        self.task_chat_typing = now.clone();
+        if let Some(stop) = self.task_chat_focus.take() {
+            stop();
+        }
+        let (Some(core), Some((installation, task))) = (self.core.clone(), now) else {
             return;
         };
-        let told = was.map(|key| (key, false)).into_iter();
-        for ((installation, task), focused) in told.chain(now.map(|key| (key, true))) {
-            core.request(
-                "taskChatFocus",
-                TaskChatFocusPayload {
-                    installation,
-                    task,
-                    focused,
-                },
-                |app: &mut App, done: Result<Value, CallError>| {
-                    if let Err(why) = done {
-                        app.warn(format!(
-                            "The Task chat's host was not told of its focus: {why}"
-                        ));
-                    }
-                },
-            );
-        }
+        self.task_chat_focus = Some(core.stream(
+            "taskChatFocus",
+            json!({"installation": installation, "task": task}),
+            |app: &mut App, held: Result<bool, CallError>| {
+                if let Err(why) = held {
+                    app.warn(format!(
+                        "The Task chat's host was not told of its focus: {why}"
+                    ));
+                }
+            },
+        ));
     }
 
     fn keys_in_task_chat(&self) -> Option<(String, String)> {
+        if let Some(n) = self.popped_focus {
+            let out = self.pop_outs.get(n)?.as_ref()?;
+            return Some((out.installation.clone(), out.chat_task.clone()?));
+        }
         let record = self.record.open.as_ref()?;
         let task = record.task.clone()?;
         let chat = self.chat_tab()?;
-        let shown = self.pane(self.focused_side())?.agent.as_deref();
-        (self.nav.page == crate::shell::Page::Board
-            && self.record_tab() == "terminal"
-            && shown == Some(chat.name.as_str()))
-        .then(|| (record.installation.clone(), task))
+        let typing = match self.record_tab().as_str() {
+            "terminal" => self.pane(self.focused_side())?.agent.as_deref() == Some(&chat.name),
+            "plan" => {
+                self.step_pane().as_deref() == Some(&chat.name)
+                    && self.popped_at(&record.installation, &chat.name).is_none()
+            }
+            _ => false,
+        };
+        (typing
+            && !self.window_blurred
+            && !self.overlaid()
+            && self.nav.page == crate::shell::Page::Board)
+            .then(|| (record.installation.clone(), task))
     }
 }
 
