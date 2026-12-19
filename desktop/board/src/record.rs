@@ -176,7 +176,6 @@ pub struct Record {
     pub tell: TextEdit,
     /// The open decision's option picked inline on Flow.
     pub decision: Option<String>,
-    /// The words typed for a free-text decision inline on Flow.
     pub decision_text: TextEdit,
     /// The Run and question the inline decision's drafts belong to.
     pub decision_for: Option<(String, String)>,
@@ -1431,12 +1430,11 @@ impl App {
             "flow" => {}
             _ => return None,
         }
-        if self.child_work().is_some() {
-            let part = self.child_parts().map(|(_, part)| part)?;
-            let child = self.child_work()?;
-            let run = child.run.clone()?;
-            let live = self.flow_agent(&child.node, &run);
-            let drawn = part == inspector::Part::Terminal && inspector::at_work(&child.node);
+        if let Some(projection) = self.child_projection() {
+            let run = projection.work.run.clone()?;
+            let live = self.flow_agent(&projection.work.node, &run);
+            let drawn = projection.part == inspector::Part::Terminal
+                && inspector::at_work(&projection.work.node);
             return live.filter(|_| drawn).map(|agent| (agent, run));
         }
         let work = self.step_work()?;
@@ -2213,11 +2211,6 @@ impl App {
             r#ref: r#ref.clone(),
             offset: Some(Some(bytes.len() as i64)),
         };
-        let open_run = self
-            .record
-            .open
-            .as_ref()
-            .map_or(run.clone(), |r| r.run.clone());
         core.request(
             "runFile",
             payload,
@@ -2230,7 +2223,6 @@ impl App {
                 {
                     return;
                 }
-                let _ = &open_run;
                 match part_read(bytes, part.map_err(|e| e.to_string())) {
                     Part::Whole(whole) => app.item_read(&item, whole),
                     Part::More(bytes) => {
@@ -2430,6 +2422,18 @@ pub struct ChildWork<'a> {
     pub node: NodeRun,
     pub detail: Option<&'a Detail>,
     pub lane: Option<&'a Lane>,
+}
+
+pub struct ChildProjection<'a> {
+    pub work: ChildWork<'a>,
+    pub live: bool,
+    pub checks: Vec<&'a Verification>,
+    pub slices: Vec<inspector::SliceRow>,
+    pub rounds: Vec<inspector::RoundRow>,
+    pub outputs: Vec<inspector::OutputRow>,
+    pub log: inspector::StepLog,
+    pub parts: Vec<inspector::PartTab>,
+    pub part: inspector::Part,
 }
 
 /// The one read of a chosen Change run's record, beside the parent Run's.
@@ -2674,25 +2678,24 @@ impl App {
         inspector::step_evidence(&detail.verifications, &child.node.id, None)
     }
 
-    /// The parts of the selected Change run's Step work, and which is shown.
-    pub fn child_parts(&self) -> Option<(Vec<inspector::PartTab>, inspector::Part)> {
-        let child = self.child_work()?;
+    pub fn child_projection(&self) -> Option<ChildProjection<'_>> {
+        let work = self.child_work()?;
         let record = self.record.open.as_ref()?;
         let agents = self
             .task_of_record()
             .map_or(&[][..], |t| t.agents.as_slice());
-        let live = inspector::step_live(&child.node, self.record_live(), agents)
-            || child
+        let live = inspector::step_live(&work.node, self.record_live(), agents)
+            || work
                 .run
                 .as_deref()
-                .is_some_and(|run| self.flow_agent(&child.node, run).is_some());
-        let checks = self.child_checks(&child);
+                .is_some_and(|run| self.flow_agent(&work.node, run).is_some());
+        let checks = self.child_checks(&work);
         let slices = inspector::slices_of(&checks);
         let rounds = inspector::rounds_of(&checks);
-        let outputs = inspector::outputs_of(child.detail, &child.node.id, child.change.mr.as_ref());
-        let log = inspector::child_log(child.detail, &child.node, child.lane);
+        let outputs = inspector::outputs_of(work.detail, &work.node.id, work.change.mr.as_ref());
+        let log = inspector::child_log(work.detail, &work.node, work.lane);
         let parts = inspector::flow_parts(
-            &child.node,
+            &work.node,
             live,
             log.count,
             checks.len(),
@@ -2702,15 +2705,31 @@ impl App {
         );
         let chosen = record
             .part
-            .unwrap_or_else(|| inspector::flow_default_part(&child.node, live, checks.len()));
+            .unwrap_or_else(|| inspector::flow_default_part(&work.node, live, checks.len()));
         let part = inspector::shown_part(chosen, &parts);
-        Some((parts, part))
+        Some(ChildProjection {
+            work,
+            live,
+            checks,
+            slices,
+            rounds,
+            outputs,
+            log,
+            parts,
+            part,
+        })
+    }
+
+    /// The parts of the selected Change run's Step work, and which is shown.
+    pub fn child_parts(&self) -> Option<(Vec<inspector::PartTab>, inspector::Part)> {
+        let projection = self.child_projection()?;
+        Some((projection.parts, projection.part))
     }
 
     /// The parts of whichever work the Inspector shows: the selected Step's or Change run's.
     pub fn target_parts(&self) -> Vec<inspector::PartTab> {
-        if let Some((parts, _)) = self.child_parts() {
-            return parts;
+        if let Some(projection) = self.child_projection() {
+            return projection.parts;
         }
         self.step_work().map_or_else(Vec::new, |work| work.parts)
     }

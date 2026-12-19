@@ -14,6 +14,7 @@ import {
   readAhead,
   parentOf,
   RunRecords,
+  VERIFICATIONS_JOURNAL,
   runRecordsLayer,
   stepSamplesOf,
 } from "../src/run-records";
@@ -27,7 +28,7 @@ import {
   journalTopic,
   withHeldBatch,
 } from "../src/store-writes";
-import { readRunJournalWhole, runJournal } from "../src/journal";
+import { readBriefsByRun, readRunJournalWhole, runJournal } from "../src/journal";
 import { fastForward, runEffect } from "./support/effect";
 import { isVersionProbe, recordsAt, runFacts } from "./support/records";
 import { recordsReadLayer } from "../src/records";
@@ -632,6 +633,73 @@ test("legacy finding counts include zero and warm board reads stay batched acros
       yield* one.put("run-0", OPEN_FINDINGS, "0");
       expect((yield* read(Arr.drop(runs, 1))).statements).toBe(0);
       expect((yield* read(runs)).value[0]).toBe("0");
+    }).pipe(Effect.scoped),
+  ));
+
+test("a second readAhead over unchanged Runs issues zero journal SELECTs and a warm rebuild reads only seq deltas", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a", "run-b"]);
+      const one = yield* builtBy(model);
+      const journal = VERIFICATIONS_JOURNAL;
+      const proof = (name: string, result: string, tail?: string) => {
+        const base = { name, result, at: "2026-10-23T09:00:00.000Z" };
+        return JSON.stringify(tail === undefined ? base : { ...base, tail });
+      };
+      yield* one.append("run-a", journal, [
+        proof("a1", "pass", "stdout a1"),
+        proof("a2", "fail", "stderr a2"),
+      ]);
+      yield* one.append("run-b", journal, [proof("b1", "pass")]);
+      const read = (ids: ReadonlyArray<string>) => readAhead(one, ids).briefsOf(ids, journal);
+      const first = yield* issued(read(["run-a", "run-b"]));
+      expect(first.statements).toBe(1);
+      expect(first.value.get("run-a")).toHaveLength(2);
+      expect(first.value.get("run-a")![0]).not.toContain("stdout a1");
+      expect(first.value.get("run-a")![1]).toContain("stderr a2");
+
+      const second = yield* issued(read(["run-a", "run-b"]));
+      expect(second.statements).toBe(0);
+      expect(second.value.get("run-a")).toBe(first.value.get("run-a"));
+
+      const schema = Schema.fromJsonString(
+        Schema.Struct({
+          name: Schema.String,
+          result: Schema.String,
+          at: Schema.String,
+          tail: Schema.optionalKey(Schema.String),
+        }),
+      );
+      const decoded = (ids: ReadonlyArray<string>) =>
+        readBriefsByRun(ids, journal, schema).pipe(Effect.provideService(RunRecords, one));
+      const firstProofs = yield* decoded(["run-a", "run-b"]);
+      const secondProofs = yield* decoded(["run-a", "run-b"]);
+      expect(secondProofs.get("run-a")![0]).toBe(firstProofs.get("run-a")![0]);
+      expect(secondProofs.get("run-a")![1]).toBe(firstProofs.get("run-a")![1]);
+
+      yield* one.append("run-a", journal, [proof("a3", "pass", "stdout a3")]);
+      const captured: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const captureSql: Statement.Transformer = (self) =>
+        Effect.sync(() => {
+          if (!isVersionProbe(self)) {
+            const [sqlText, params] = self.compile();
+            captured.push([sqlText, params]);
+          }
+          return self;
+        });
+      const third = yield* read(["run-a", "run-b"]).pipe(
+        Effect.provideService(Statement.CurrentTransformer, captureSql),
+      );
+      expect(captured).toHaveLength(1);
+      expect(captured[0]![0]).toContain("l.seq > ?");
+      expect(captured[0]![1]).toContain(1);
+      expect(third.get("run-a")).toHaveLength(3);
+      expect(third.get("run-a")![2]).toContain("a3");
+      const thirdProofs = yield* decoded(["run-a", "run-b"]);
+      expect(thirdProofs.get("run-a")).toHaveLength(3);
+      expect(thirdProofs.get("run-a")![0]).toBe(firstProofs.get("run-a")![0]);
+      expect(thirdProofs.get("run-a")![1]).toBe(firstProofs.get("run-a")![1]);
+      expect(thirdProofs.get("run-a")![2]?.name).toBe("a3");
     }).pipe(Effect.scoped),
   ));
 

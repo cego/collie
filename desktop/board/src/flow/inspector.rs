@@ -5,8 +5,8 @@
 use super::model::duration;
 use crate::record::when::epoch_ms;
 use collie_desktop_protocol::generated::{
-    Agent, Detail, DetailMr, FlowLinkMr, GlyphState, Node, NodeKind, NodeRun, Note, Place,
-    Produces, Review, Verification, VerificationResult, Wait,
+    Agent, Detail, DetailMr, FlowLinkMr, FlowLinkMrState, GlyphState, Node, NodeKind, NodeRun,
+    Note, Place, Produces, Review, Verification, VerificationResult, Wait,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +59,6 @@ pub struct PartTab {
     pub label: String,
 }
 
-/// Whether a Step's agent's terminal can be shown: its Machine is reached and the card lists a
-/// live agent of that name, as `live` in `StepWork.vue`.
 pub fn step_live(node: &NodeRun, reached: bool, agents: &[Agent]) -> bool {
     let agent = node.agent.clone().flatten();
     reached
@@ -155,13 +153,6 @@ pub fn flow_parts(
             value: Part::Log,
             label: format!("Log · {logs}"),
         });
-    }
-    if parts.is_empty() {
-        parts.extend(
-            inspector_parts(node, live, logs, checks)
-                .into_iter()
-                .filter(|part| part.value != Part::Evidence),
-        );
     }
     parts
 }
@@ -545,6 +536,14 @@ pub struct OutputRow {
     pub state: GlyphState,
 }
 
+fn mr_state_word(state: &FlowLinkMrState) -> &'static str {
+    match state {
+        FlowLinkMrState::Open => "open",
+        FlowLinkMrState::Merged => "merged",
+        FlowLinkMrState::Closed => "closed",
+    }
+}
+
 /// A Step's outputs and merge request, as the Outputs part lists them.
 pub fn outputs_of(
     detail: Option<&Detail>,
@@ -588,7 +587,7 @@ pub fn outputs_of(
                 detail: mr
                     .url
                     .clone()
-                    .or_else(|| mr.state.clone().map(|state| format!("{state:?}")))
+                    .or_else(|| mr.state.as_ref().map(|state| mr_state_word(state).into()))
                     .unwrap_or_default(),
                 state: GlyphState::Done,
             });

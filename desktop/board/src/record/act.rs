@@ -723,7 +723,9 @@ impl App {
         let Some((run, step, title)) = child.or(parent) else {
             return;
         };
-        let revision = self.revision_of_run(&run);
+        let Some(revision) = self.revision_of_run(&run) else {
+            return;
+        };
         let Some(record) = &mut self.record.open else {
             return;
         };
@@ -733,7 +735,7 @@ impl App {
             write: actions::deliver(&run, Some(step), None, None, ""),
             retry: None,
             withdraw: None,
-            revision,
+            revision: Some(revision),
             edit: rune::edit::TextEdit::default(),
         });
     }
@@ -891,36 +893,55 @@ impl App {
         if !self.record_live() {
             return;
         }
-        let Some(record) = &mut self.record.open else {
-            return;
-        };
-        let Some(form) = record.form.take() else {
+        let Some(form) = self
+            .record
+            .open
+            .as_mut()
+            .and_then(|record| record.form.take())
+        else {
             return;
         };
         match form {
             Form::Text {
+                title,
                 installation,
                 write,
                 retry,
                 withdraw,
                 revision: given,
                 edit,
-                ..
             } => {
                 let said = edit.text.trim().to_string();
                 if said.is_empty() {
-                    record.form = Some(Form::Text {
-                        title: String::new(),
-                        installation,
-                        write,
-                        retry,
-                        withdraw,
-                        revision: given,
-                        edit,
-                    });
+                    if let Some(record) = &mut self.record.open {
+                        record.form = Some(Form::Text {
+                            title,
+                            installation,
+                            write,
+                            retry,
+                            withdraw,
+                            revision: given,
+                            edit,
+                        });
+                    }
                     return;
                 }
-                let write = actions::shown_at(actions::with_text(&write, &said), given.as_ref());
+                let resolved = given.clone().or_else(|| self.revision_for_action(&write));
+                let write = actions::shown_at(actions::with_text(&write, &said), resolved.as_ref());
+                if matches!(&write, ActPayloadAction::Deliver(d) if d.shown.is_none()) {
+                    if let Some(record) = &mut self.record.open {
+                        record.form = Some(Form::Text {
+                            title,
+                            installation,
+                            write,
+                            retry,
+                            withdraw,
+                            revision: given,
+                            edit,
+                        });
+                    }
+                    return;
+                }
                 let after = match retry {
                     Some(run) => After::Then(Box::new((actions::resume(&run), After::Nothing))),
                     None => After::Nothing,
@@ -956,12 +977,14 @@ impl App {
                 };
                 let typed = Some(one.edit.text.trim().to_string()).filter(|t| !t.is_empty());
                 let Some(said) = value.or(typed).or(one.picked.clone()) else {
-                    record.form = Some(Form::Answer {
-                        installation,
-                        run,
-                        questions,
-                        at,
-                    });
+                    if let Some(record) = &mut self.record.open {
+                        record.form = Some(Form::Answer {
+                            installation,
+                            run,
+                            questions,
+                            at,
+                        });
+                    }
                     return;
                 };
                 let action = actions::answer(&run, &one.id, &said);
@@ -971,7 +994,9 @@ impl App {
                 let next = (1..n)
                     .map(|step| (at + step) % n)
                     .find(|i| questions[*i].sent.is_none());
-                if let Some(next) = next {
+                if let Some(next) = next
+                    && let Some(record) = &mut self.record.open
+                {
                     record.form = Some(Form::Answer {
                         installation: installation.clone(),
                         run,
@@ -982,7 +1007,9 @@ impl App {
                 self.act_in_record(installation, action, After::Nothing);
             }
             form @ Form::Offer { .. } => {
-                record.form = Some(form);
+                if let Some(record) = &mut self.record.open {
+                    record.form = Some(form);
+                }
                 self.make_offer_in_record();
             }
             Form::Supersede {

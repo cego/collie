@@ -461,7 +461,7 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
       child.state === "running" || child.state === "waiting"
         ? activeClock?.clock?.from
         : child.state === "failed"
-          ? (failedAt ?? finishedAt)
+          ? failedAt
           : finishedAt;
     const attentionAt = timeOf(openAsked) ?? failedAt;
     const checks: Array<Types.Mutable<FlowLinkCheck>> = Arr.map(proofs, (proof, index) => {

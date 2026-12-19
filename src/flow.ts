@@ -103,6 +103,11 @@ interface StepRun {
 
 const going = (state: RunState) => state === "running" || state === "waiting";
 
+const currentFailure = (one: StepRun) => {
+  const retried = one.attempts.at(-1)!.at;
+  return one.failed !== null && one.failed.at >= retried ? one.failed : null;
+};
+
 const ordinal = (n: number) => {
   const tens = n % 100;
   const suffix = tens >= 11 && tens <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
@@ -274,15 +279,17 @@ export function laneOf(facts: LaneFacts) {
       );
       return Arr.join([command, ...output.slice(-19)], "\n");
     }
-    return Arr.join(Str.split(one.failed?.why ?? run.note ?? "Failed", "\n").slice(0, 20), "\n");
+    return Arr.join(
+      Str.split(currentFailure(one)?.why ?? run.note ?? "Failed", "\n").slice(0, 20),
+      "\n",
+    );
   };
 
   const stateOfRun = (one: StepRun) => {
     if (one.left !== null) {
       return "done";
     }
-    const retried = one.attempts.at(-1)!.at;
-    if (one.failed !== null && one.failed.at >= retried) {
+    if (currentFailure(one) !== null) {
       return "failed";
     }
     if (run.state === "stopped") {
@@ -318,7 +325,7 @@ export function laneOf(facts: LaneFacts) {
       case "waiting":
         return facts.wakes === null ? null : `Wakes at ${clockTime(epochMs(facts.wakes))}`;
       case "failed":
-        return firstLine(one.failed?.why ?? run.note ?? "") || "Failed";
+        return firstLine(currentFailure(one)?.why ?? run.note ?? "") || "Failed";
       case "stopped":
         return facts.stoppedBy === null ? "Stopped" : `Stopped by ${facts.stoppedBy}`;
       case "not-run":
@@ -347,7 +354,7 @@ export function laneOf(facts: LaneFacts) {
       offPath,
       place: placeSaid(one.place),
       started: one.entered,
-      ended: one.left ?? (state === "failed" ? (one.failed?.at ?? null) : null),
+      ended: one.left ?? (state === "failed" ? (currentFailure(one)?.at ?? null) : null),
       attempts: one.attempts,
       ranOn: ranOnFor(one.key),
       agent: agentFor(one.key),
@@ -473,7 +480,7 @@ export function laneOf(facts: LaneFacts) {
         state === "done"
           ? (calls.at(-1)!.left ?? null)
           : state === "failed"
-            ? (current.failed?.at ?? null)
+            ? (currentFailure(current)?.at ?? null)
             : null,
       attempts,
       ranOn: ranOnFor(current.key),

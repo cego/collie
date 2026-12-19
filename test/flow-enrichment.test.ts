@@ -1113,6 +1113,108 @@ test("Flow links date failed Steps by their fail event and leave undated failure
     }),
   ));
 
+test("a failed Step retried on a later attempt never reuses the earlier attempt's failure time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-flow-retried-" });
+      const project = `${dir}/project`;
+      yield* fs.makeDirectory(project, { recursive: true });
+      const env = readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: project });
+      const parent = yield* madeRun(dir, {
+        id: "r-retry-parent",
+        workflow: "implement",
+        task: "task-retry",
+        cwd: project,
+        state: "running",
+        created: "2026-10-23T09:00:00.000Z",
+      });
+      const child = yield* madeRun(dir, {
+        id: "r-retry-child",
+        workflow: "implement",
+        task: "task-retry",
+        parent: parent.id,
+        cwd: project,
+        repo: ".",
+        change: "retried",
+        branch: "feat/flow--retried",
+        state: "failed",
+        created: "2026-10-23T09:00:00.000Z",
+        finished: "2026-10-23T09:05:00.000Z",
+      });
+      const fanStep = stepMeta("repo-runs", "Change runs", "workflow");
+      const buildStep = stepMeta("build", "Build", "agent");
+      yield* appendStepLine(parent.dir, {
+        kind: "forecast",
+        steps: [fanStep],
+        at: "2026-10-23T09:00:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "enter",
+        key: "repo-runs@.--retried",
+        step: fanStep,
+        place: { item: ".--retried", items: [".--retried"] },
+        at: "2026-10-23T09:00:00.000Z",
+      });
+      yield* appendStepLine(parent.dir, {
+        kind: "child",
+        key: "repo-runs@.--retried",
+        run: child.id,
+        at: "2026-10-23T09:00:01.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "forecast",
+        steps: [buildStep],
+        at: "2026-10-23T09:00:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "enter",
+        key: "build",
+        step: buildStep,
+        place: null,
+        at: "2026-10-23T09:00:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "fail",
+        key: "build",
+        why: "Tests failed",
+        at: "2026-10-23T09:02:00.000Z",
+      });
+      yield* appendStepLine(child.dir, {
+        kind: "entry",
+        cause: "restarted",
+        at: "2026-10-23T09:04:00.000Z",
+      });
+      const flow = yield* taskFlowOf(
+        {
+          env,
+          runs: [parent, child],
+          tasks: [],
+          registered: [],
+          proposals: [],
+          mrStates: new Map(),
+        },
+        parent.id,
+      );
+      const fan = Option.getOrUndefined(
+        Arr.findFirst(
+          Option.getOrUndefined(Arr.findFirst(flow!.lanes, (one) => one.run === parent.id))!.nodes,
+          (one) => one.id === "repo-runs",
+        ),
+      );
+      const link = fan?.runs[0]?.link;
+      expect(link?.steps?.[0]).toMatchObject({
+        id: "build",
+        state: "failed",
+        started: epochMs("2026-10-23T09:00:00.000Z"),
+      });
+      expect(link?.steps?.[0]?.ended).toBeUndefined();
+      expect(link?.heartbeatAt).toBeUndefined();
+      expect(link?.attentionAt).toBeUndefined();
+      expect(link?.attention).toBe("Failed");
+    }),
+  ));
+
 test("Flow links read all linked Runs' verifications in one batched projection", () =>
   runEffect(
     Effect.gen(function* () {

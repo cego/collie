@@ -1,4 +1,4 @@
-//! Slice 04: the Flow Contextual Work Inspector's orchestrator rollup and matrix, child
+//! The Flow Contextual Work Inspector's orchestrator rollup and matrix, child
 //! micro-step drill-in, inline decisions and proposals, terminal handoff, checks, notes and
 //! checkpoints, driven through Rune with a fake core.
 
@@ -555,6 +555,46 @@ fn the_workflow_orchestrator_inspector_rolls_up_matrix_feed_and_navigates() {
     );
 }
 
+#[test]
+fn orchestrator_attention_uses_projected_state_and_phase_title() {
+    let harness = Harness::new();
+    let mut flow = parallel_flow();
+    flow["lanes"][0]["nodes"][1]["title"] = json!("Orchestrated changes");
+    let changes = flow["lanes"][0]["nodes"][1]["runs"]
+        .as_array_mut()
+        .expect("changes");
+    changes[0]["link"]["state"] = json!("needs-you");
+    changes[1]["link"]["state"] = json!("failed");
+    changes[1]["link"]["wait"] = json!(null);
+    changes[1]["link"]["steps"] = json!([micro("build", "Build", "failed")]);
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        flow,
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    press(&mut runtime, &format!("flow-{RUN}-changes"));
+    settle(&harness, &mut runtime);
+    let work = node_at(&runtime, "inspector-work").expect("inspector work");
+    assert_eq!(work["name"], "Orchestrated changes");
+    let fill = |key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key}"))
+            .fill
+    };
+    let failed = fill("orchestrator-attention-c-rust");
+    let needs_you = fill("orchestrator-attention-c-sec");
+    assert_ne!(
+        failed, needs_you,
+        "a failed attention row uses the failed projection's tone"
+    );
+}
+
 fn child_detail() -> Value {
     let flow = json!({"lanes": [{"run": "r-rust", "workflow": "implement", "title": "Implement",
         "machine": "mk-pc", "requestedBy": null, "execution": "running", "declared": true,
@@ -594,6 +634,36 @@ fn child_detail() -> Value {
             "outputs": [{"step": "review", "where": "report.md", "state": "recorded", "text": "Review notes"}]
         }),
     )
+}
+
+#[test]
+fn child_attach_is_disabled_until_child_detail_and_revision_are_known() {
+    let harness = Harness::new();
+    let mut runtime = scene(
+        &harness,
+        RUN,
+        parallel_flow(),
+        parallel_runs(),
+        (1600.0, 1000.0),
+        linear_agents(),
+    );
+    runtime.update(|app, _| app.select(at_change("c-rust", Some("review"))));
+    runtime.invalidate();
+    runtime.frame(1.0);
+    let summary = node_at(&runtime, "inspector-note").expect("child summary Attach");
+    assert!(
+        has_state(&summary, "disabled"),
+        "Attach waits for the child detail and revision: {summary:#}"
+    );
+    harness
+        .fake
+        .push_to("runDetail", "r-rust", Ok(child_detail()));
+    settle(&harness, &mut runtime);
+    let ready = node_at(&runtime, "inspector-note").expect("child detail Attach");
+    assert!(
+        !has_state(&ready, "disabled"),
+        "Attach enabled once detail and revision are known: {ready:#}"
+    );
 }
 
 #[test]
@@ -705,6 +775,14 @@ fn a_child_micro_step_keeps_the_graph_breadcrumbs_and_hydrates_checks_slices_rou
     let outputs = said_in(&runtime, "inspector-work");
     assert!(outputs.contains("report.md"), "{outputs}");
     assert!(outputs.contains("MR !781"), "{outputs}");
+    assert!(
+        outputs.contains("open"),
+        "MR state wording shown: {outputs}"
+    );
+    assert!(
+        !outputs.contains("Open"),
+        "MR state not Debug text: {outputs}"
+    );
 
     press(&mut runtime, "part-log");
     settle(&harness, &mut runtime);
@@ -1211,12 +1289,11 @@ fn checks_duration_pause_checkpoints_and_notes_pending_delivered() {
     );
     harness.fake.answer("act", Ok(json!("Pause armed.")));
     settle(&harness, &mut runtime);
-    let mut paused = parallel_flow_with(
+    let paused = parallel_flow_with(
         json!({"actions": ["pause"], "pauseTarget": "changes",
             "pause": {"by": "mk", "at": "2026-12-18T09:05:00Z"}}),
         json!({"agent": "rust-agent"}),
     );
-    paused["lanes"][0]["nodes"][1] = paused["lanes"][0]["nodes"][1].clone();
     harness.fake.push("runDetail", Ok(detail(RUN, paused)));
     settle(&harness, &mut runtime);
     assert!(
@@ -1236,14 +1313,13 @@ fn checks_duration_pause_checkpoints_and_notes_pending_delivered() {
 #[test]
 fn recovery_actions_from_the_host_are_surfaced_in_the_inspector() {
     let harness = Harness::new();
-    let flow = linear_nodes(json!({
+    let mut flow = linear_nodes(json!({
         "state": "failed",
         "primary": "retry",
         "actions": ["pause", "note", "retry-noted"],
         "pauseTarget": "review",
         "why": "Tests failed"
     }));
-    let mut flow = flow;
     flow["lanes"][0]["actions"] = json!(["hold", "stop", "resume"]);
     flow["lanes"][0]["nodes"][1]["state"] = json!("failed");
     let mut runtime = scene(
@@ -1367,8 +1443,8 @@ fn the_live_wave_feed_is_chronological_includes_checks_and_hides_unstarted_work(
         "consolidation started",
         "check cargo test",
         "desktop-rust › Build",
-        "desktop-rust › Review",
         "security finished",
+        "desktop-rust › Review",
     ];
     for pair in order.windows(2) {
         assert!(
@@ -1673,12 +1749,12 @@ fn r3_feed_uses_explicit_heartbeat_attention_mr_times_and_child_checks() {
         "security check lint · unstable",
         "security check build · fail",
         "desktop-rust › Build",
-        "desktop-rust › Review",
         "desktop-rust · Review r2 · waiting on you",
         "desktop-rust · Keep the zero-copy pointer or add a SafeHandle?",
         "MR !781 open",
         "MR !999 open",
         "security finished",
+        "desktop-rust › Review",
     ];
     for pair in order.windows(2) {
         assert!(

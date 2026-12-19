@@ -2792,7 +2792,6 @@ fn run_marks(line: &RunLine, k: &Kit) -> Vec<El> {
         .collect()
 }
 
-/// The inline Tell box for the selected work.
 fn tell_controls(record: &Record, k: &Kit) -> El {
     col()
         .key("inspector-tell")
@@ -2822,7 +2821,6 @@ fn tell_controls(record: &Record, k: &Kit) -> El {
         )
 }
 
-/// The Flock chat handoff for the selected work, independent of agent availability.
 fn discuss_control(k: &Kit) -> El {
     row()
         .key("inspector-discuss")
@@ -3037,7 +3035,14 @@ fn decision_card(record: &Record, node: &NodeRun, run: &str, acting: bool, k: &K
 }
 
 /// A Step's or Change run's notes, each pending or delivered, with Attach, Edit and Withdraw.
-fn notes_section(notes: &[Note], run: &str, step: &str, acting: bool, k: &Kit) -> Option<El> {
+fn notes_section(
+    notes: &[Note],
+    run: &str,
+    step: &str,
+    acting: bool,
+    attachable: bool,
+    k: &Kit,
+) -> Option<El> {
     if !acting && notes.is_empty() {
         return None;
     }
@@ -3054,6 +3059,7 @@ fn notes_section(notes: &[Note], run: &str, step: &str, acting: bool, k: &Kit) -
             Button::new("Attach note")
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
+                .disabled(!attachable)
                 .on_press(App::attach_note)
                 .build(k)
                 .key("inspector-note"),
@@ -3218,7 +3224,14 @@ fn step_context(
             .w_full()
     });
     let pause = steering.pause.clone().map(|p| quiet(p, k));
-    let notes = notes_section(&steering.notes, &spot.run, &parent.id, writable, k);
+    let notes = notes_section(
+        &steering.notes,
+        &spot.run,
+        &parent.id,
+        writable,
+        writable && app.revision_of_run(&spot.run).is_some(),
+        k,
+    );
     let entry_rows = (!entries.is_empty()).then(|| {
         section(
             "inspector-entries",
@@ -3359,9 +3372,9 @@ fn orchestrator_inspector_view(
             .w_full()
             .child(heading(&heading_text, k));
         for item in &attention_items {
-            let entry = match &item.target {
-                model::Target::Change { entry, .. } => Some(entry.clone()),
-                model::Target::Step(_) => None,
+            let (entry, micro_id) = match &item.target {
+                model::Target::Change { entry, micro, .. } => (Some(entry.clone()), micro.clone()),
+                model::Target::Step(_) => (None, None),
             };
             let change = entry.as_deref().and_then(|entry| {
                 phase
@@ -3370,6 +3383,14 @@ fn orchestrator_inspector_view(
                     .flat_map(|wave| &wave.changes)
                     .find(|change| change.entry == entry)
             });
+            let shown = match change {
+                Some(change) => micro_id
+                    .as_deref()
+                    .and_then(|id| change.steps.iter().find(|step| step.id == id))
+                    .map_or(change.shown, |step| step.shown),
+                None => phase.shown,
+            };
+            let colors = shown_colors(shown, k);
             let key = entry.unwrap_or_else(|| slug(&item.title));
             let target = item.target.clone();
             let said = item.said.clone().unwrap_or_default();
@@ -3406,11 +3427,11 @@ fn orchestrator_inspector_view(
                     .padding(8.0)
                     .w_full()
                     .radius(k.radius.md)
-                    .fill(k.c.warning.bg)
-                    .border(1.0, k.c.warning.border)
+                    .fill(colors.bg)
+                    .border(1.0, colors.border)
                     .hover(k.c.surface_hover)
                     .on_press(move |app: &mut App| app.select(target.clone()))
-                    .child(crate::flow::glyph::glyph(&GlyphState::NeedsYou, 14.0, k))
+                    .child(crate::flow::glyph::glyph(&shown_glyph(shown), 14.0, k))
                     .child(
                         col()
                             .gap(2.0)
@@ -3425,7 +3446,7 @@ fn orchestrator_inspector_view(
                             .children((!detail.is_empty()).then(|| {
                                 text(detail)
                                     .font(k.ty.text_xsmall)
-                                    .color(k.c.warning.fg)
+                                    .color(colors.fg)
                                     .wrap()
                                     .w_full()
                             })),
@@ -3640,7 +3661,7 @@ fn orchestrator_inspector_view(
                     continue;
                 }
                 add_event(
-                    step.ended.or(step.started),
+                    step.ended,
                     format!(
                         "{} › {} · {}",
                         change.name,
@@ -3706,7 +3727,7 @@ fn orchestrator_inspector_view(
     let body = col()
         .key("inspector-work")
         .role("region")
-        .label("Change runs")
+        .label(phase.title.clone())
         .gap(12.0)
         .w_full()
         .child(context)
@@ -3920,8 +3941,9 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
     let map = app.flow.as_ref()?;
     let record = app.record.open.as_ref()?;
     let graph = model::graph(&map.flow, &record.run);
-    let (parts, part) = app.child_parts()?;
-    let child = app.child_work()?;
+    let projection = app.child_projection()?;
+    let part = projection.part;
+    let child = &projection.work;
     let change = child.change.clone();
     let node = child.node.clone();
     let run = child.run.clone();
@@ -4118,9 +4140,14 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
                 .map(|a| action_button(a, format!("action-{}", slug(&a.label)), k)),
         )
     });
+    let attachable = writable
+        && child.detail.is_some()
+        && run
+            .as_deref()
+            .is_some_and(|run| app.revision_of_run(run).is_some());
     let notes = run
         .as_deref()
-        .and_then(|run| notes_section(&steering.notes, run, &node.id, writable, k));
+        .and_then(|run| notes_section(&steering.notes, run, &node.id, writable, attachable, k));
     let facts_el = (!found.is_empty()).then(|| {
         facts(found.iter().map(|f| fact(&f.label, f.value.clone(), k))).key("inspector-facts")
     });
@@ -4168,24 +4195,18 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
         .children(facts_el.map(|f| col().gap(14.0).w_full().child(rule_line(k)).child(f)))
         .children(pause);
 
-    let checks: Vec<&Verification> = child
-        .detail
-        .map(|detail| inspector::step_evidence(&detail.verifications, &node.id, None))
-        .unwrap_or_default();
-    let slices = inspector::slices_of(&checks);
-    let rounds = inspector::rounds_of(&checks);
-    let outputs = inspector::outputs_of(child.detail, &node.id, child.change.mr.as_ref());
-    let log = inspector::child_log(child.detail, &node, child.lane);
     let part_work = match part {
         Part::Terminal if live && inspector::at_work(&node) => step_terminal(app, record, k),
         Part::Terminal => step_finished(&node, k),
-        Part::Log => log_work(&log, &node, k),
-        Part::Checks => checks_work(&checks, run.as_deref(), record, k),
-        Part::Slices => slices_work(&slices, k),
-        Part::Rounds => rounds_work(&rounds, k),
-        Part::Outputs => outputs_work(&outputs, k),
+        Part::Log => log_work(&projection.log, &node, k),
+        Part::Checks => checks_work(&projection.checks, run.as_deref(), record, k),
+        Part::Slices => slices_work(&projection.slices, k),
+        Part::Rounds => rounds_work(&projection.rounds, k),
+        Part::Outputs => outputs_work(&projection.outputs, k),
         Part::Why => why_work(&steering, k),
-        Part::Evidence if !checks.is_empty() => checks_work(&checks, run.as_deref(), record, k),
+        Part::Evidence if !projection.checks.is_empty() => {
+            checks_work(&projection.checks, run.as_deref(), record, k)
+        }
         Part::Decision if record.form.is_none() => {
             quiet("It waits for an answer: press Answer or Review.", k)
         }
@@ -4200,7 +4221,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
         })
     };
     let form = form_view(app, record, k);
-    let tabs = part_tabs(&parts, part, k);
+    let tabs = part_tabs(&projection.parts, part, k);
     let work = col()
         .key("inspector-work")
         .role("region")

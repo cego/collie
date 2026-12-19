@@ -87,6 +87,49 @@ const decodeChunked = <A>(
   });
 };
 
+const decodeBriefLines = <A>(
+  texts: ReadonlyArray<string>,
+  json: Schema.Codec<A, string, never, never>,
+  decode: (text: string) => Option.Option<A>,
+) =>
+  Effect.gen(function* () {
+    let bySchema = decodedByLines.get(texts);
+    const hit = bySchema?.get(json);
+    if (hit !== undefined) {
+      // WARNING: hit was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
+      return hit.lines as ReadonlyArray<A>;
+    }
+    const prefix = linePrefixOf.get(texts);
+    const prevHit = prefix === undefined ? undefined : decodedByLines.get(prefix)?.get(json);
+    if (prevHit !== undefined && prefix !== undefined && texts.length > prefix.length) {
+      const suffix = yield* decodeChunked(texts.slice(prefix.length), decode);
+      const corrupt = prevHit.corrupt + (prevHit.trailingUndecodable ? 1 : 0) + suffix.corrupt;
+      // WARNING: prevHit.lines was decoded and stored under the exact same `json` Schema.Codec<A, string> key.
+      const combined: Array<A> = [...(prevHit.lines as ReadonlyArray<A>), ...suffix.lines];
+      if (bySchema === undefined) {
+        bySchema = new WeakMap();
+        decodedByLines.set(texts, bySchema);
+      }
+      bySchema.set(json, {
+        lines: combined,
+        corrupt,
+        trailingUndecodable: suffix.trailingUndecodable,
+      });
+      return combined;
+    }
+    const decoded = yield* decodeChunked(texts, decode);
+    if (bySchema === undefined) {
+      bySchema = new WeakMap();
+      decodedByLines.set(texts, bySchema);
+    }
+    bySchema.set(json, {
+      lines: decoded.lines,
+      corrupt: decoded.corrupt,
+      trailingUndecodable: decoded.trailingUndecodable,
+    });
+    return decoded.lines;
+  });
+
 const RAW_CACHE_LIMIT = 64;
 const decodedByRaw = new WeakMap<
   object,
@@ -225,7 +268,7 @@ export const readBriefsOf = Effect.fn("Journal.readBriefsOf")(function* <A>(
   for (const run of runs) {
     const raw = briefs.get(run);
     if (raw !== undefined) {
-      const { lines } = decodeSync(raw, decode);
+      const lines = yield* decodeBriefLines(raw, json, decode);
       for (const item of lines) {
         out.push(item);
       }
@@ -245,8 +288,7 @@ export const readBriefsByRun = Effect.fn("Journal.readBriefsByRun")(function* <A
   for (const run of runs) {
     const raw = briefs.get(run);
     if (raw !== undefined) {
-      const { lines } = decodeSync(raw, decode);
-      out.set(run, lines);
+      out.set(run, yield* decodeBriefLines(raw, json, decode));
     }
   }
   return out;

@@ -859,6 +859,102 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           }
           return Effect.flatMap(versionNow, check);
         });
+      const extendMany = (
+        runs: ReadonlyArray<string>,
+        key: string,
+        read: (
+          previous: ReadonlyMap<string, Option.Option<A>>,
+          changed: ReadonlyArray<string>,
+        ) => Effect.Effect<ReadonlyMap<string, A>>,
+      ) =>
+        Effect.suspend(() => {
+          const resolvedTopic = resolveTopic(key);
+          const fill = (now: number) => {
+            if (now !== version) {
+              byRun.clear();
+              version = now;
+            }
+            const result = new Map<string, A>();
+            const previous = new Map<string, Option.Option<A>>();
+            const changed: Array<string> = [];
+            const heldChanged: Array<{ readonly run: string; readonly at: number }> = [];
+            for (const run of Arr.dedupe(runs)) {
+              const at = topicAt(run, resolvedTopic);
+              if (!heldRecords.keeps(run)) {
+                previous.set(run, Option.none<A>());
+                changed.push(run);
+                continue;
+              }
+              const hit = byRun.get(run)?.get(key);
+              if (hit?.at === at) {
+                result.set(run, hit.value);
+                continue;
+              }
+              const wild = wildcardRevisions.get(run) ?? 0;
+              const stale =
+                hit !== undefined &&
+                resolvedTopic !== undefined &&
+                resolvedTopic !== "all" &&
+                wild <= hit.at
+                  ? Option.some(hit.value)
+                  : Option.none<A>();
+              previous.set(run, stale);
+              changed.push(run);
+              heldChanged.push({ run, at });
+            }
+            if (changed.length === 0) {
+              return Effect.succeed(result);
+            }
+            const done = (sinces: ReadonlyArray<number>) =>
+              Effect.tap(read(previous, changed), (values) =>
+                Effect.sync(() => {
+                  for (const [i, entry] of heldChanged.entries()) {
+                    const value = values.get(entry.run);
+                    if (
+                      value !== undefined &&
+                      heldRecords.keeps(entry.run) &&
+                      version === now &&
+                      cleared <= sinces[i]! &&
+                      (fences.get(entry.run) ?? 0) <= sinces[i]! &&
+                      topicAt(entry.run, resolvedTopic) === entry.at
+                    ) {
+                      byRun.set(
+                        entry.run,
+                        (byRun.get(entry.run) ?? new Map()).set(key, { at: entry.at, value }),
+                      );
+                    }
+                  }
+                }),
+              ).pipe(
+                Effect.map((values) => {
+                  for (const [run, value] of values) {
+                    result.set(run, value);
+                  }
+                  return result;
+                }),
+              );
+            if (heldChanged.length === 0) {
+              return done([]);
+            }
+            return Effect.scoped(
+              Effect.flatMap(
+                Effect.forEach(heldChanged, (entry) => readingFrom(entry.run)),
+                done,
+              ),
+            );
+          };
+          if (writerVersion !== undefined) {
+            return fill(writerVersion());
+          }
+          if (sql === undefined) {
+            return fill(0);
+          }
+          const active = batchedVersions.get(sql);
+          if (active !== undefined) {
+            return fill(active.version);
+          }
+          return Effect.flatMap(versionNow, fill);
+        });
       const readMany = (
         runs: ReadonlyArray<string>,
         key: string,
@@ -910,7 +1006,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           }
           return Effect.flatMap(versionNow, fill);
         });
-      return Object.assign(lookup, { peek, extend, readMany });
+      return Object.assign(lookup, { peek, extend, readMany, extendMany });
     },
     published: (version) => link?.published?.(version),
     versionOf: (sql) =>
