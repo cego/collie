@@ -2724,6 +2724,68 @@ test("a reminder held for a focused Task chat does not count toward escalation, 
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));
 
+test("a peer Thread escalated to a focused Task chat stays held until the human stops typing", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const inbox = yield* Effect.provide(Effect.service(TaskChatInbox), taskChatInboxLayer);
+      const deliveries: Array<RecordedDelivery> = [];
+      const typed: Array<string> = [];
+      const layer = makeTestLayer(deliveries, {
+        inbox,
+        deliver: (opts) =>
+          opts.target === "task" || opts.target === "task:task-p"
+            ? Effect.map(
+                inbox.deliver(
+                  "task-p",
+                  { text: opts.text, from: "a1", at: 0, thread: opts.thread },
+                  Effect.sync(() => typed.push(opts.text)),
+                ),
+                (sent) => ({
+                  delivered: true,
+                  held: sent === "held",
+                  resolvedTarget: "task:task-p",
+                  ownerRung: "task" as const,
+                  ownerAgent: "chat-p",
+                }),
+              )
+            : Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      });
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const asked = yield* collab.ask(
+          { to: "run:run-b", question: "Which tenant key?", task: "task-p", waitSeconds: 0 },
+          {
+            request: "peer-ask",
+            actor: { origin: "agent", name: "a1", run: "run-a", agent: "a1" },
+          },
+        );
+        const focused = yield* Deferred.make<void>();
+        const focus = yield* Effect.forkChild(
+          collab.taskChatFocus("task-p").pipe(
+            Stream.tap(() => Deferred.succeed(focused, undefined)),
+            Stream.runDrain,
+          ),
+        );
+        yield* Deferred.await(focused);
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+
+        yield* collab.escalate(
+          { thread: asked.thread, to: "task", reason: "Ask the Task chat" },
+          {
+            request: "peer-esc",
+            actor: { origin: "agent", name: "b1", run: "run-b", agent: "b1" },
+          },
+        );
+        expect([...(yield* inbox.held)]).toEqual([["task-p", 1]]);
+        expect(typed).toEqual([]);
+
+        yield* Fiber.interrupt(focus);
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+        expect(typed).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
+  ));
+
 test("taskRoomFeed reads a whole Room whatever limit it is given", () =>
   runEffect(
     Effect.gen(function* () {

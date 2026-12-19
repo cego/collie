@@ -1870,7 +1870,7 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
             reason: sent.why ?? `Escalation target ${effectiveTo} is not available.`,
           });
         }
-        if (inbox !== undefined) {
+        if (inbox !== undefined && sent.held !== true) {
           yield* inbox.drop(threadId);
         }
         const sentRung = sent.ownerRung ?? inferRung(sent.resolvedTarget);
