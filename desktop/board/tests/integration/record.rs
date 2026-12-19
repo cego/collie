@@ -660,7 +660,7 @@ fn a_steps_evidence_leaves_out_other_steps_and_narrows_to_a_picked_slice() {
     let check = |id: &str, step: &str, place: Value| -> Verification {
         serde_json::from_value(
             json!({"id": id, "step": step, "place": place, "name": "test", "result": "pass",
-            "expect": "pass", "exit": 0, "at": "2026-11-04T08:00:00Z", "by": "collie"}),
+            "expect": "pass", "exit": 0, "seconds": 1.0, "at": "2026-11-04T08:00:00Z", "by": "collie"}),
         )
         .unwrap()
     };
@@ -695,12 +695,12 @@ fn a_steps_timing_says_elapsed_and_usual_time_including_an_expected_step() {
     );
     assert_eq!(
         inspector::step_timing(&running, &[], now).as_deref(),
-        Some("9 min so far, usually 12")
+        Some("9m so far, usually 12m")
     );
     let next = node("next", json!({"usual": 120000}));
     assert_eq!(
         inspector::step_timing(&next, &[], now).as_deref(),
-        Some("usually 2 min")
+        Some("usually 2m")
     );
     let said = node(
         "x",

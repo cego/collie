@@ -952,7 +952,11 @@ const program = Effect.gen(function* () {
     }),
   );
   yield* run(binary, ["server", "stop", "--json"], env).pipe(Effect.ignore);
-  const left = yield* runningFrom(binary);
+  let left = yield* runningFrom(binary);
+  for (let attempt = 0; left.length > 0 && attempt < 20; attempt += 1) {
+    yield* Effect.sleep("100 millis");
+    left = yield* runningFrom(binary);
+  }
   for (const pid of left) {
     process.kill(Number(pid));
   }

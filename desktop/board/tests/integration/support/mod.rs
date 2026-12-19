@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod clock;
+pub mod flow_scenes;
 pub mod pane;
 
 use clock::FrameAt;

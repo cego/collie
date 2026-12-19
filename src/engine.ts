@@ -435,7 +435,7 @@ import {
 import { launchesOf, launchesOfAgents, readLaunches } from "./launches";
 import type { Launched } from "./launches";
 import { steerTarget } from "./steer-target";
-import { CurrentStep, appendStepLine, readStepLines } from "./steps";
+import { CurrentStep, appendStepLine, readStepLines, stepWaited } from "./steps";
 import type { StepNote } from "./steps";
 import { HasLeftStep } from "../workflows/step-history";
 import { classifyGivenSet, classifyGivenTarget, classifyWorkSource, defaultBase } from "./inputs";
@@ -6200,6 +6200,7 @@ export const hostLayer: (options: {
               }
               const pause = yield* reachPause(where, note.step.id);
               if (pause !== null) {
+                yield* noteStep(where, { kind: "wait", cause: "hold" });
                 yield* runRecords.setControl(
                   HOLD,
                   runId,
@@ -6207,6 +6208,12 @@ export const hostLayer: (options: {
                 );
                 yield* store.announce;
               }
+              return;
+            }
+            if (note.kind === "leave") {
+              const waited =
+                note.waited === true || stepWaited(yield* readStepLines(where), note.key);
+              yield* noteStep(where, waited ? { ...note, waited: true } : note);
               return;
             }
             const first =
@@ -6309,6 +6316,9 @@ export const hostLayer: (options: {
                   }
                   yield* put(PARK_CAUSE, cause);
                   yield* put(PARKED, why);
+                  yield* noteStep(runDir(dir, runId), { kind: "wait", cause: "park" }).pipe(
+                    Effect.provideService(RunRecords, runRecords),
+                  );
                   yield* store.announce;
                   yield* under(
                     Effect.gen(function* () {
@@ -12766,6 +12776,11 @@ const makeRegistry: (
         stopped.add(one);
       }
       yield* setControl(one, control, set);
+      if (control === HOLD && set) {
+        yield* noteStep(runDir(dir, one), { kind: "wait", cause: "hold" }).pipe(
+          Effect.provideService(RunRecords, runRecords),
+        );
+      }
     }
     yield* store.announce;
     // WARNING: a held run reads a hold at its next boundary, and no control waits on a release's wake.

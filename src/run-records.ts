@@ -495,7 +495,9 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
 export const STEP_SAMPLES = 10;
 
 export const stepSamplesOf = (run: string | null) => `WITH leaves AS (
-    SELECT l.run, l.key, json_extract(l.line, '$.at') AS at, r.workflow,
+    SELECT l.run, l.key, json_extract(l.line, '$.at') AS at,
+      coalesce(json_extract(l.line, '$.waited'), 0) AS waited,
+      r.workflow,
       row_number() OVER (PARTITION BY l.run, l.key ORDER BY json_extract(l.line, '$.at') DESC) AS nth
     FROM collie_run_lines l JOIN collie_runs r ON r.run = l.run
     WHERE l.journal = '${STEPS}' AND l.kind = 'leave' ${run === null ? "" : "AND l.run = ?1"}
@@ -504,12 +506,13 @@ export const stepSamplesOf = (run: string | null) => `WITH leaves AS (
     WHERE journal = '${STEPS}' AND kind = 'enter' ${run === null ? "" : "AND run = ?1"} GROUP BY run, key
   ), timed AS (
     SELECT leaves.run, leaves.key, leaves.workflow, json_extract(e.line, '$.step.id') AS step, leaves.at,
+      leaves.waited,
       CAST(round((julianday(leaves.at) - julianday(json_extract(e.line, '$.at'))) * 86400000) AS INTEGER) AS ms
     FROM leaves
     JOIN entered ON entered.run = leaves.run AND entered.key = leaves.key
     JOIN collie_run_lines e ON e.run = entered.run AND e.journal = '${STEPS}' AND e.seq = entered.seq
     WHERE leaves.nth = 1
-  ), samples AS (SELECT run, key, workflow, step, at, ms FROM timed WHERE ms >= 0)`;
+  ), samples AS (SELECT run, key, workflow, step, at, ms FROM timed WHERE ms >= 0 AND waited = 0)`;
 
 export const readAhead: (records: RunRecordsApi, runs: ReadonlyArray<string>) => RunRecordsApi = (
   records,
@@ -613,6 +616,11 @@ export const markWorked = (run: string) =>
 // WARNING: maps an incrementally extended journal array to the prior prefix array so Journal can decode only newly appended lines.
 export const linePrefixOf = new WeakMap<ReadonlyArray<string>, ReadonlyArray<string>>();
 
+const keepLinePrefix = (nextLines: ReadonlyArray<string>, prevLines: ReadonlyArray<string>) => {
+  linePrefixOf.delete(prevLines);
+  linePrefixOf.set(nextLines, prevLines);
+};
+
 interface KeptJournalLines {
   readonly lastSeq: number;
   readonly lines: ReadonlyArray<string>;
@@ -653,6 +661,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     // WARNING: "" owns rows written for another Run, and no write names it.
     const keeps = (run: string) => run !== "" && (held?.keeps(run) ?? false);
     const keptLines = held?.kept<KeptJournalLines>(sql, (journal) => journalTopic(journal));
+    const keptBriefs = held?.kept<KeptJournalLines>(sql, (journal) => journalTopic(journal));
     const keptFacts = held?.kept<{
       readonly rows: ReadonlyArray<{ readonly name: string; readonly data: string }>;
       readonly byName: ReadonlyMap<string, string>;
@@ -799,6 +808,63 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         ORDER BY l.seq
       `.pipe(Effect.orDie);
     };
+    const readBriefRows = (
+      asked: ReadonlyArray<{ readonly run: string; readonly after: number }>,
+    ) =>
+      Effect.gen(function* () {
+        type BriefRow = {
+          readonly run: string;
+          readonly seq: number;
+          readonly line: string;
+          readonly tail: BlobValue | null;
+        };
+        const found = new Map<string, Array<{ readonly seq: number; readonly line: string }>>();
+        if (asked.length > 0) {
+          const query = `WITH asked(run, after) AS (VALUES ${Arr.join(
+            Arr.map(asked, () => "(?, ?)"),
+            ", ",
+          )})
+            SELECT l.run, l.seq, l.line, CASE WHEN l.kind = 'fail' THEN b.body END AS tail
+            FROM asked
+            JOIN collie_run_lines l
+              ON l.run = asked.run AND l.journal = ? AND l.seq > asked.after
+            LEFT JOIN collie_run_blobs b
+              ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq`;
+          const params = [
+            ...Arr.flatMap(asked, (one) => [one.run, one.after]),
+            VERIFICATIONS_JOURNAL,
+          ];
+          const rows = yield* sql.unsafe<BriefRow>(query, params);
+          for (const row of rows) {
+            const line = reattachTail(row.line, decodeOptionalBlob(row.tail));
+            const list = found.get(row.run);
+            if (list === undefined) {
+              found.set(row.run, [{ seq: row.seq, line }]);
+            } else {
+              list.push({ seq: row.seq, line });
+            }
+          }
+        }
+        for (const list of found.values()) {
+          list.sort((one, other) => one.seq - other.seq);
+        }
+        return found;
+      }).pipe(Effect.orDie);
+    const plainBriefs = (runs: ReadonlyArray<string>) =>
+      readBriefRows(Arr.map(runs, (run) => ({ run, after: -1 }))).pipe(
+        Effect.map((byRun) => {
+          const out = new Map<string, ReadonlyArray<string>>();
+          for (const [run, rows] of byRun) {
+            if (rows.length > 0) {
+              out.set(
+                run,
+                Arr.map(rows, (row) => row.line),
+              );
+            }
+          }
+          return out;
+        }),
+      );
     const returned: RunRecordsApi = {
       lines: (run, journal) => {
         const readFull = readJournalRows(run, journal).pipe(
@@ -825,7 +891,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                         return prev;
                       }
                       const nextLines = [...prev.lines, ...Arr.map(delta, (row) => row.line)];
-                      linePrefixOf.set(nextLines, prev.lines);
+                      keepLinePrefix(nextLines, prev.lines);
                       return { lastSeq: delta.at(-1)!.seq, lines: nextLines };
                     }),
                   );
@@ -904,28 +970,64 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                 return byRun;
               }),
             ),
-      briefsOf: (runs, journal) =>
-        runs.length === 0
-          ? Effect.succeed(new Map())
-          : journal === VERIFICATIONS_JOURNAL
-            ? sql<{
-                readonly run: string;
-                readonly line: string;
-                readonly tail: BlobValue | null;
-              }>`
-                SELECT l.run, l.line, CASE WHEN l.kind = 'fail' THEN b.body END AS tail
-                FROM collie_run_lines l
-                LEFT JOIN collie_run_blobs b
-                  ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq
-                WHERE l.journal = ${journal} AND l.run IN ${sql.in(runs)}
-                ORDER BY l.run, l.seq
-              `.pipe(
-                Effect.map((rows) =>
-                  grouped(rows, (row) => reattachTail(row.line, decodeOptionalBlob(row.tail))),
-                ),
-                Effect.orDie,
-              )
-            : Effect.succeed(new Map()),
+      briefsOf: (runs, journal) => {
+        if (runs.length === 0 || journal !== VERIFICATIONS_JOURNAL) {
+          return Effect.succeed(new Map());
+        }
+        const ids = Arr.dedupe(runs);
+        const extend = keptBriefs?.extendMany;
+        if (extend === undefined) {
+          return plainBriefs(ids);
+        }
+        return Effect.map(
+          extend(ids, journal, (previous, changed) => {
+            const asked: Array<{ readonly run: string; readonly after: number }> = [];
+            const before = new Map<string, KeptJournalLines>();
+            for (const run of changed) {
+              const prev = previous.get(run);
+              if (prev !== undefined && Option.isSome(prev)) {
+                before.set(run, prev.value);
+                asked.push({ run, after: prev.value.lastSeq });
+              } else {
+                asked.push({ run, after: -1 });
+              }
+            }
+            return readBriefRows(asked).pipe(
+              Effect.map((byRun) => {
+                const out = new Map<string, KeptJournalLines>();
+                for (const run of changed) {
+                  const prev = before.get(run);
+                  const rows = byRun.get(run) ?? [];
+                  if (prev !== undefined) {
+                    if (rows.length === 0) {
+                      out.set(run, prev);
+                      continue;
+                    }
+                    const nextLines = [...prev.lines, ...Arr.map(rows, (row) => row.line)];
+                    keepLinePrefix(nextLines, prev.lines);
+                    out.set(run, { lastSeq: rows.at(-1)!.seq, lines: nextLines });
+                  } else {
+                    out.set(run, {
+                      lastSeq: rows.at(-1)?.seq ?? -1,
+                      lines: Arr.map(rows, (row) => row.line),
+                    });
+                  }
+                }
+                return out;
+              }),
+            );
+          }),
+          (all) => {
+            const out = new Map<string, ReadonlyArray<string>>();
+            for (const [run, entry] of all) {
+              if (entry.lines.length > 0) {
+                out.set(run, entry.lines);
+              }
+            }
+            return out;
+          },
+        );
+      },
       lastOf: (runs, journal, kinds) => {
         if (runs.length === 0) {
           return Effect.succeed(new Map());

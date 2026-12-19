@@ -49,6 +49,15 @@ export interface KeptLookup<A> {
     key: string,
     read: Effect.Effect<ReadonlyMap<string, A>>,
   ) => Effect.Effect<ReadonlyMap<string, A>>;
+  // WARNING: read must answer every changed Run; previous holds a stale held value only when its topic is still trustworthy.
+  readonly extendMany?: (
+    runs: ReadonlyArray<string>,
+    key: string,
+    read: (
+      previous: ReadonlyMap<string, Option.Option<A>>,
+      changed: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyMap<string, A>>,
+  ) => Effect.Effect<ReadonlyMap<string, A>>;
 }
 
 // WARNING: a kept answer is current only while its Run's facts revision and its connection's data_version have not moved since its read began.

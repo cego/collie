@@ -26,6 +26,7 @@ import type { StepLine, StepMeta, StepPlace } from "./steps";
 import type { Proof } from "./verify-model";
 import { clockTime, epochMs, minutes } from "./time";
 import { since, stepElapsed } from "./flow-timing";
+import { changeDisplayNameFromKey } from "./plan";
 import type { readStepSteering } from "./step-steering";
 import type { Effect } from "effect";
 
@@ -101,6 +102,11 @@ interface StepRun {
 }
 
 const going = (state: RunState) => state === "running" || state === "waiting";
+
+const currentFailure = (one: StepRun) => {
+  const retried = one.attempts.at(-1)!.at;
+  return one.failed !== null && one.failed.at >= retried ? one.failed : null;
+};
 
 const ordinal = (n: number) => {
   const tens = n % 100;
@@ -205,6 +211,7 @@ export function laneOf(facts: LaneFacts) {
         childIn.set(line.run, line.key);
         break;
       case "check":
+      case "wait":
         break;
     }
   }
@@ -272,15 +279,17 @@ export function laneOf(facts: LaneFacts) {
       );
       return Arr.join([command, ...output.slice(-19)], "\n");
     }
-    return Arr.join(Str.split(one.failed?.why ?? run.note ?? "Failed", "\n").slice(0, 20), "\n");
+    return Arr.join(
+      Str.split(currentFailure(one)?.why ?? run.note ?? "Failed", "\n").slice(0, 20),
+      "\n",
+    );
   };
 
   const stateOfRun = (one: StepRun) => {
     if (one.left !== null) {
       return "done";
     }
-    const retried = one.attempts.at(-1)!.at;
-    if (one.failed !== null && one.failed.at >= retried) {
+    if (currentFailure(one) !== null) {
       return "failed";
     }
     if (run.state === "stopped") {
@@ -316,7 +325,7 @@ export function laneOf(facts: LaneFacts) {
       case "waiting":
         return facts.wakes === null ? null : `Wakes at ${clockTime(epochMs(facts.wakes))}`;
       case "failed":
-        return firstLine(one.failed?.why ?? run.note ?? "") || "Failed";
+        return firstLine(currentFailure(one)?.why ?? run.note ?? "") || "Failed";
       case "stopped":
         return facts.stoppedBy === null ? "Stopped" : `Stopped by ${facts.stoppedBy}`;
       case "not-run":
@@ -345,7 +354,7 @@ export function laneOf(facts: LaneFacts) {
       offPath,
       place: placeSaid(one.place),
       started: one.entered,
-      ended: one.left,
+      ended: one.left ?? (state === "failed" ? (currentFailure(one)?.at ?? null) : null),
       attempts: one.attempts,
       ranOn: ranOnFor(one.key),
       agent: agentFor(one.key),
@@ -411,7 +420,11 @@ export function laneOf(facts: LaneFacts) {
     const repos = Arr.filter(started, (child) => child.wave !== null);
     const link = Option.getOrUndefined(Arr.findLast(started, (child) => child.wave === null))?.link;
     const fan =
-      repos.length === 0 ? [] : [...Arr.map(repos, linkRun), ...Arr.map(facts.toCome, toComeRun)];
+      repos.length > 0
+        ? [...Arr.map(repos, linkRun), ...Arr.map(facts.toCome, toComeRun)]
+        : calls.length === 1 && started.length > 1
+          ? Arr.map(started, linkRun)
+          : [];
     const made = Arr.map(calls, (one) => runNode(one, offPath));
     const toCome = Arr.map(
       Arr.filter(listed, (item) => !called.has(item)),
@@ -463,7 +476,12 @@ export function laneOf(facts: LaneFacts) {
       offPath,
       place: null,
       started: first.entered,
-      ended: state === "done" ? (calls.at(-1)!.left ?? null) : null,
+      ended:
+        state === "done"
+          ? (calls.at(-1)!.left ?? null)
+          : state === "failed"
+            ? (currentFailure(current)?.at ?? null)
+            : null,
       attempts,
       ranOn: ranOnFor(current.key),
       agent: agentFor(current.key),
@@ -508,7 +526,7 @@ export function laneOf(facts: LaneFacts) {
   withWait(nodes, facts.wait);
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]!;
-    const usual = facts.usual?.get(node.id) ?? null;
+    const usual = node.kind === "workflow" ? null : (facts.usual?.get(node.id) ?? null);
     const timing = (one: FlowRun) => {
       const long = one.state === "running" && usual !== null && stepElapsed(one, now) > usual * 2;
       return {
@@ -731,27 +749,30 @@ const linkRun: (child: ChildFact) => FlowRun = (child) => ({
   link: child.link,
 });
 
-const toComeRun: (repo: { readonly repo: string; readonly wave: number }) => FlowRun = (repo) => ({
-  id: `repo:${repo.repo}`,
-  title: repo.repo,
-  kind: "link",
-  description: "",
-  role: null,
-  declared: false,
-  state: "expected",
-  said: null,
-  wait: null,
-  produces: null,
-  offPath: false,
-  place: null,
-  started: null,
-  ended: null,
-  attempts: [],
-  ranOn: null,
-  questions: [],
-  wave: repo.wave,
-  link: { run: null, machine: null, state: "expected", said: null },
-});
+const toComeRun: (repo: { readonly repo: string; readonly wave: number }) => FlowRun = (repo) => {
+  const name = changeDisplayNameFromKey(repo.repo);
+  return {
+    id: `repo:${repo.repo}`,
+    title: name,
+    kind: "link",
+    description: "",
+    role: null,
+    declared: false,
+    state: "expected",
+    said: null,
+    wait: null,
+    produces: null,
+    offPath: false,
+    place: null,
+    started: null,
+    ended: null,
+    attempts: [],
+    ranOn: null,
+    questions: [],
+    wave: repo.wave,
+    link: { run: null, machine: null, state: "expected", said: null, name },
+  };
+};
 
 const fanState = (runs: ReadonlyArray<FlowRun>, ended: boolean) => {
   const states = new Set(Arr.map(runs, (one) => one.state));

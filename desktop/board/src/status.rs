@@ -176,7 +176,7 @@ impl Level {
     }
 }
 
-fn circle(c: [f32; 2], r: f32) -> Path {
+pub(crate) fn circle(c: [f32; 2], r: f32) -> Path {
     let k = r * 0.552_284_8;
     let [x, y] = c;
     Path::new()
@@ -189,7 +189,7 @@ fn circle(c: [f32; 2], r: f32) -> Path {
 }
 
 /// The arc of radius `r` around `c` from `from` to `to` radians, clockwise from three o'clock.
-fn arc(c: [f32; 2], r: f32, from: f32, to: f32) -> Vec<[f32; 2]> {
+pub(crate) fn arc(c: [f32; 2], r: f32, from: f32, to: f32) -> Vec<[f32; 2]> {
     let steps = 12;
     (0..=steps)
         .map(|i| {

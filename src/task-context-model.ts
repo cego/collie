@@ -151,6 +151,9 @@ export const TaskRunView = Schema.Struct({
     }).annotate({ identifier: "TaskRunDisposition" }),
   ),
   takesOverFrom: Schema.optionalKey(Schema.Array(Schema.String)),
+  parent: Schema.optionalKey(Schema.String),
+  wave: Schema.optionalKey(Schema.Finite),
+  change: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "TaskRun" });
 
 export const TaskRunsRead = Schema.Struct({

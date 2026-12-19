@@ -1826,6 +1826,15 @@ const opened = (question: Question) =>
  */
 export const watch = (options: Watching) =>
   Effect.gen(function* () {
+    const at = yield* CurrentStep;
+    if (at !== null) {
+      const host = yield* Host;
+      const runId = (yield* Run).id;
+      yield* Activity.make({
+        name: `watch.${options.name}.step`,
+        execute: host.step(runId, { kind: "wait", cause: "wait", key: at.key }),
+      });
+    }
     yield* watched(options, false);
     const woke = yield* DurableDeferred.await(
       DurableDeferred.make(options.name, { success: Schema.String }),

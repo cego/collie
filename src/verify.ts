@@ -26,7 +26,13 @@ import type { CheckOf } from "./check-processes";
 import { logged } from "./check-supervisor";
 import type { VerifySpec } from "./intent";
 import { failedAlone, failedTests, ranAlone, rerunArgv } from "./bun-tests";
-import { appendRunJournal, readBriefsOf, readRunJournal, runJournal } from "./journal";
+import {
+  appendRunJournal,
+  readBriefsByRun,
+  readBriefsOf,
+  readRunJournal,
+  runJournal,
+} from "./journal";
 import { RunRecords } from "./run-records";
 import { shell } from "./mr";
 import type { Ran } from "./mr";
@@ -35,7 +41,7 @@ import { CurrentStep } from "./steps";
 import type { StepPlace } from "./steps";
 import { Pass, ProofSchema, VerificationSchema } from "./verify-model";
 import { stringifyJson } from "./json";
-import type { FailedTest, MovedPath, Prepare, Snapshot } from "./verify-model";
+import type { FailedTest, MovedPath, Prepare, Proof, Snapshot } from "./verify-model";
 
 export const FINGERPRINT_MAX_BYTES = 50 * 1024 * 1024;
 
@@ -743,6 +749,18 @@ export const readProofsOf = Effect.fn("Verify.readProofsOf")(function* (
   return at.length === 0
     ? []
     : yield* readBriefsOf(
+        Arr.map(at, (one) => one.run),
+        at[0]!.name,
+        ProofJson,
+      );
+});
+export const readProofsByRunOf = Effect.fn("Verify.readProofsByRunOf")(function* (
+  runDirs: ReadonlyArray<string>,
+) {
+  const at = Arr.map(runDirs, verificationsPath);
+  return at.length === 0
+    ? new Map<string, ReadonlyArray<Proof>>()
+    : yield* readBriefsByRun(
         Arr.map(at, (one) => one.run),
         at[0]!.name,
         ProofJson,

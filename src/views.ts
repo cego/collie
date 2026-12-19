@@ -505,12 +505,13 @@ export const buildRunDetail = Effect.fn("Views.buildRunDetail")(function* (opts:
     }),
     verifications: Arr.map(
       yield* readVerifications(run.evidence).pipe(Effect.orElseSucceed(() => [])),
-      ({ id, name, result, expect, exit, at, by, step, place }) => ({
+      ({ id, name, result, expect, exit, seconds, at, by, step, place }) => ({
         id,
         name,
         result,
         expect,
         exit,
+        seconds,
         at,
         by,
         step,

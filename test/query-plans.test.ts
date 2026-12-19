@@ -240,6 +240,38 @@ test("hot host queries use indexes without unindexed scans or TEMP B-TREE sorts"
         );
         assertIndexed("RunRecords.factsOf", factsOfPlan);
 
+        const verificationBriefsPlan = yield* explain(
+          sql,
+          `WITH asked(run, after) AS (VALUES (?, ?), (?, ?))
+           SELECT l.run, l.seq, l.line, CASE WHEN l.kind = 'fail' THEN b.body END AS tail
+           FROM asked
+           JOIN collie_run_lines l
+             ON l.run = asked.run AND l.journal = ? AND l.seq > asked.after
+           LEFT JOIN collie_run_blobs b
+             ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq`,
+          ["run-1", -1, "run-2", -1, "evidence/steering/verifications.jsonl"],
+        );
+        assertIndexed("RunRecords.briefsOf(verifications)", verificationBriefsPlan, {
+          allowScanTables: ["asked"],
+          requireSubstrings: ["collie_run_lines", "collie_run_blobs"],
+        });
+
+        const verificationBriefsDeltaPlan = yield* explain(
+          sql,
+          `WITH asked(run, after) AS (VALUES (?, ?), (?, ?))
+           SELECT l.run, l.seq, l.line, CASE WHEN l.kind = 'fail' THEN b.body END AS tail
+           FROM asked
+           JOIN collie_run_lines l
+             ON l.run = asked.run AND l.journal = ? AND l.seq > asked.after
+           LEFT JOIN collie_run_blobs b
+             ON l.kind = 'fail' AND b.run = l.run AND b.journal = l.journal AND b.seq = l.seq`,
+          ["run-1", 49, "run-2", 10, "evidence/steering/verifications.jsonl"],
+        );
+        assertIndexed("RunRecords.briefsOf(verifications delta)", verificationBriefsDeltaPlan, {
+          allowScanTables: ["asked"],
+          requireSubstrings: ["collie_run_lines", "collie_run_blobs"],
+        });
+
         const lastOfSinglePlan = yield* explain(
           sql,
           `SELECT line FROM collie_run_lines WHERE run = ? AND journal = ? ORDER BY seq DESC LIMIT 1`,

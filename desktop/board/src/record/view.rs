@@ -7,28 +7,29 @@ use super::review::{
     Anchor, Change, Draft, Kind, Recorded, add_draft, edit_draft, kept, plan_anchor, remove_draft,
     spec_anchor,
 };
-use super::runs::{RunLine, later_runs, run_lines, take_over};
+use super::runs::{RunLine, history, later_runs, run_lines, take_over};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
-use super::when::{now, when_of};
+use super::when::{epoch_ms, now, when_of};
 use super::{Form, Item, Record};
 use crate::board::cards::{self, CardAction};
 use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actions};
 use crate::flow::inspector::{self, Part};
+use crate::flow::model;
 use crate::shell::panes::{Held, Side};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Plan,
-    PlanFileChange, PlanSent, Review, Ships, Side as FindingSide, Task, TaskChangesSuccess,
-    TaskContextSuccessCurrent, TaskContextSuccessCurrentTicket, Verification, VerificationResult,
+    Agent, Category, ControlControl, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node,
+    NodeKind, NodeRun, Note, Plan, PlanFileChange, PlanSent, Primary, Review, Ships,
+    Side as FindingSide, Task, TaskChangesSuccess, TaskContextSuccessCurrent,
+    TaskContextSuccessCurrentTicket, TaskRunsSuccess, Verification, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, Tab as Pane, rgb_of, terminal};
-use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, LiveRegion, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
 use rune_kit::markdown::Markdown;
 use rune_kit::{
     Badge, Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Menu,
-    MenuItem, SegmentedControl, TextArea, TextInput,
+    MenuItem, Placement, SegmentedControl, SplitPane, TextArea, TextInput,
 };
-use std::collections::HashMap;
 
 pub(super) fn scrolled(key: &str, content: El) -> El {
     let scroller = col()
@@ -274,7 +275,7 @@ fn slug(said: &str) -> String {
     said.chars()
         .filter_map(|c| match c {
             c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
-            ' ' | '-' | '_' | '.' | '/' | ':' => Some('-'),
+            ' ' | '-' | '_' | '.' | '/' | ':' | '\'' => Some('-'),
             _ => None,
         })
         .collect()
@@ -465,7 +466,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         }
     };
     let body = match shown.as_str() {
-        "flow" => flow_tab(app, record, k),
+        "flow" => flow_tab(app, record, k, layer),
         "plan" => plan_and_chat(app, record, k),
         "review" | "diff" => review_and_test(app, record, &shown, k),
         "evidence" => scrolled("evidence-scroll", evidence_page(app, record, k)),
@@ -1555,23 +1556,238 @@ fn action_button(action: &ActionView, key: String, k: &Kit) -> El {
 }
 
 /// The map is this wide or wider: the Step's details sit beside its work.
-const SIDE_BY_SIDE: f32 = 760.0;
+const SIDE_BY_SIDE: f32 = 520.0;
 /// The Step's details column, beside its work.
 const CONTEXT_W: f32 = 320.0;
 
-fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
+fn flow_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El {
     let Some(map) = &app.flow else {
         return quiet("This Run has no Flow.", k);
     };
+    let graph = model::graph(&map.flow, &record.run);
+    let filtered = model::filtered(&graph, record.flow_filter);
+    let rollup = model::rollup(&graph);
+    let attention = model::attention(&graph);
+    let target = app.flow_target();
+    let bar = flow_bar(app, record, map, rollup, k, layer);
+    let strip = (!attention.is_empty()).then(|| flow_attention(&attention, k));
+    let history_el = flow_history(app, record, map, k, layer);
+    let now = app.board.now();
+    let graph_el = flow_graph(app, map, &filtered, target.as_ref(), history_el, now, k);
+    let keys = move |app: &mut App, ev: &KeyEvent, _: &mut Tx| {
+        if ev.mods != rune::Mods::default() {
+            return false;
+        }
+        let press = {
+            let (Some(map), Some(record)) = (app.flow.as_ref(), app.record.open.as_ref()) else {
+                return false;
+            };
+            let graph = model::filtered(&model::graph(&map.flow, &record.run), record.flow_filter);
+            model::pressed(&graph, app.flow_target().as_ref(), &ev.key, false)
+        };
+        match press {
+            Some(model::Press::Go(target)) => {
+                app.select(target);
+                true
+            }
+            Some(model::Press::View(at)) => {
+                let part = app.target_parts().get(at).map(|part| part.value);
+                match part {
+                    Some(part) => {
+                        app.choose_part(part);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            None => false,
+        }
+    };
+    let wide =
+        app.nav.window.is_none_or(|w| w >= 900.0) && (record.width <= 0.0 || record.width >= 760.0);
+    let content_width = (record.width - 40.0).max(0.0);
+    let inspector_width = if wide {
+        content_width * (1.0 - record.flow_split)
+    } else {
+        content_width
+    };
+    let inspector = inspector_view(app, record, inspector_width, k);
+    let form = form_view(app, record, k);
+    let body = if let Some(second) = inspector {
+        let pane = if wide {
+            SplitPane::horizontal(record.flow_split, graph_el, second)
+                .key("flow-split")
+                .label("Resize Execution Graph and Inspector")
+                .min_sizes(240.0, 260.0)
+                .on_change(|app: &mut App, ratio| app.flow_split_set(ratio))
+        } else {
+            SplitPane::vertical(record.flow_split_stacked, graph_el, second)
+                .key("flow-split")
+                .label("Resize Execution Graph and Inspector")
+                .min_sizes(140.0, 140.0)
+                .on_change(|app: &mut App, ratio| app.flow_split_stacked_set(ratio))
+        };
+        pane.tab_stop(true).build(k)
+    } else {
+        col()
+            .key("flow-split")
+            .role("group")
+            .label("Execution Graph")
+            .gap(12.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(graph_el)
+            .children(form)
+    };
+    col()
+        .key("flow")
+        .role("group")
+        .label("Flow")
+        .gap(10.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .on_key(keys)
+        .on_layout(|app: &mut App, [_, _, _, height]| {
+            if let Some(record) = &mut app.record.open
+                && (record.flow_height - height).abs() > 0.5
+            {
+                record.flow_height = height;
+                if let Some(map) = &mut app.flow {
+                    map.reveal = map.inspected();
+                }
+            }
+        })
+        .child(bar)
+        .children(strip)
+        .child(
+            col()
+                .key("flow-body")
+                .gap(0.0)
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .child(body)
+                .child(
+                    text(map.announcement.clone())
+                        .key("flow-announcement")
+                        .live_region(LiveRegion::Polite)
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .h(0.0)
+                        .min_h(0.0),
+                ),
+        )
+}
+
+fn flow_bar(
+    app: &App,
+    record: &Record,
+    map: &flow::FlowMap,
+    rollup: model::Rollup,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
     let live = app.record_live();
-    let acts = app.record_archived().is_none();
+    let acting = app.record_archived().is_none() && app.flow_return.is_none();
+    let read = match &record.runs {
+        Some(Ok(Some(read))) if record.task.is_some() && !read.runs.is_empty() => Some(read),
+        _ => None,
+    };
+    let total = rollup.active
+        + rollup.needs_you
+        + rollup.done
+        + rollup.queued
+        + rollup.held
+        + rollup.failed;
+    let pill = |key: &str, label: String, filter: model::Filter| {
+        Button::new(label)
+            .variant(if record.flow_filter == filter {
+                ButtonVariant::Outline
+            } else {
+                ButtonVariant::Ghost
+            })
+            .control_size(ControlSize::Small)
+            .pressed(record.flow_filter == filter)
+            .on_press(move |app: &mut App| app.flow_filter_set(filter))
+            .build(k)
+            .key(key.to_string())
+    };
+    let mut filters = vec![
+        pill(
+            "flow-filter-all",
+            format!("All {total}"),
+            model::Filter::All,
+        ),
+        pill(
+            "flow-filter-active",
+            format!("Active {}", rollup.active),
+            model::Filter::Active,
+        ),
+        pill(
+            "flow-filter-needs-you",
+            format!("Needs you {}", rollup.needs_you),
+            model::Filter::NeedsYou,
+        ),
+        pill(
+            "flow-filter-done",
+            format!("Done {}", rollup.done),
+            model::Filter::Done,
+        ),
+        pill(
+            "flow-filter-queued",
+            format!("Queued {}", rollup.queued),
+            model::Filter::Queued,
+        ),
+    ];
+    if rollup.held > 0 {
+        filters.push(pill(
+            "flow-filter-held",
+            format!("Held {}", rollup.held),
+            model::Filter::Held,
+        ));
+    }
+    if rollup.failed > 0 {
+        filters.push(pill(
+            "flow-filter-failed",
+            format!("Failed {}", rollup.failed),
+            model::Filter::Failed,
+        ));
+    }
+    let density = |key: &str, label: &str, value: model::Density| {
+        Button::new(label.to_string())
+            .variant(if record.flow_density == value {
+                ButtonVariant::Outline
+            } else {
+                ButtonVariant::Ghost
+            })
+            .control_size(ControlSize::Small)
+            .pressed(record.flow_density == value)
+            .on_press(move |app: &mut App| app.flow_density_set(value))
+            .build(k)
+            .key(key.to_string())
+    };
+    let density_row = row()
+        .gap(4.0)
+        .center_y()
+        .child(density(
+            "flow-density-detailed",
+            "Detailed",
+            model::Density::Detailed,
+        ))
+        .child(density(
+            "flow-density-compact",
+            "Compact",
+            model::Density::Compact,
+        ));
     let lane = map
         .flow
         .lanes
         .iter()
         .find(|l| l.run == record.run)
         .or(map.flow.lanes.first())
-        .filter(|_| acts);
+        .filter(|_| acting);
     let lane_row = lane.map(|lane| {
         row().key("lane-actions").gap(6.0).center_y().children(
             lane_actions(lane, live)
@@ -1579,7 +1795,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .map(|a| action_button(a, format!("lane-{}", slug(&a.label)), k)),
         )
     });
-    let next = next_move(&map.flow).filter(|_| acts).and_then(|next| {
+    let next = next_move(&map.flow).filter(|_| acting).and_then(|next| {
         let node = crate::flow::actions::as_run(next.node);
         let action = crate::flow::actions::flow_action(&next.action, &node, next.lane, live)?;
         let tone = match action.tone {
@@ -1592,7 +1808,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .key("next-move")
                 .gap(12.0)
                 .center_y()
-                .padding(12.0)
+                .padding(10.0)
                 .grow(1.0)
                 .min_w(0.0)
                 .radius(k.radius.md)
@@ -1619,7 +1835,7 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
         .notice
         .clone()
         .flatten()
-        .filter(|_| next.is_none())
+        .filter(|_| acting && next.is_none())
         .map(|n| {
             row()
                 .key("flow-notice")
@@ -1637,65 +1853,996 @@ fn flow_tab(app: &App, record: &Record, k: &Kit) -> El {
                         .min_w(0.0),
                 )
         });
-    let lead = next.or(notice).unwrap_or_else(|| {
-        text(if map.selected.is_some() {
-            ""
-        } else {
-            "Choose a Step to see its work. Arrow keys move between Steps and Runs."
-        })
-        .font(k.ty.text_xsmall)
-        .color(k.c.text_faint)
-        .grow(1.0)
-        .min_w(0.0)
+    let current_marks = read.and_then(|read| {
+        let lines = run_lines(
+            read,
+            task_changes(record),
+            &record.run,
+            &|installation| super::overview::machine_of(app, installation),
+            now(),
+        );
+        let line = lines.iter().find(|line| line.run == record.run)?;
+        if !line.marks.iter().any(|mark| mark.to.is_some()) {
+            return None;
+        }
+        Some(
+            row()
+                .key("flow-current-marks")
+                .gap(4.0)
+                .center_y()
+                .children(run_marks(line, k)),
+        )
     });
-    let toolbar = row()
-        .key("flow-toolbar")
-        .gap(12.0)
+    let return_button = app.flow_return.as_ref().map(|_| {
+        Button::new("Return to current Run")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(App::flow_return_to_current)
+            .build(k)
+            .key("flow-return-current")
+    });
+    let menu = flow_run_menu(app, record, map, read, &record.run, k, layer);
+    let mut bar = row()
+        .key("flow-bar")
+        .role("group")
+        .label("Flow controls")
+        .gap(8.0)
         .center_y()
+        .wrap()
         .w_full()
-        .child(lead)
-        .children(lane_row);
-    let inspector = inspector_view(app, record, map.width, k);
-    let form = form_view(app, record, k);
-    let inspected = inspector.is_some();
+        .children(filters)
+        .child(density_row);
+    if let Some(button) = return_button {
+        bar = bar.child(button);
+    }
+    if let Some(marks) = current_marks {
+        bar = bar.child(marks);
+    }
+    if let Some(menu) = menu {
+        bar = bar.child(menu);
+    }
+    if let Some(lane_row) = lane_row {
+        bar = bar.child(lane_row);
+    }
+    if let Some(next) = next {
+        bar = bar.child(next);
+    } else if let Some(notice) = notice {
+        bar = bar.child(notice);
+    } else if map.selected.is_none() && app.flow_target().is_none() {
+        bar = bar.child(
+            text("Choose a Step to see its work. Arrow keys move between Steps and Changes.")
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint)
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    }
+    bar
+}
+
+fn flow_attention(items: &[model::Attention], k: &Kit) -> El {
+    let first = &items[0];
+    let said = first.said.clone().unwrap_or_default();
+    let label = if said.is_empty() {
+        format!("Attention: {}", first.title)
+    } else {
+        format!("Attention: {} — {said}", first.title)
+    };
+    let target = first.target.clone();
+    let more = items.len().saturating_sub(1);
+    let colors = crate::flow::glyph::colors(first.shown, k);
+    let asks = first.shown == model::Shown::NeedsYou;
+    row()
+        .key("flow-attention")
+        .role("status")
+        .label(label)
+        .gap(10.0)
+        .center_y()
+        .padding(10.0)
+        .w_full()
+        .radius(k.radius.md)
+        .fill(colors.bg)
+        .border(1.0, colors.border)
+        .child(crate::flow::glyph::mark(first.shown, 16.0, k))
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(format!(
+                        "{} {}",
+                        first.title,
+                        crate::flow::glyph::word(first.shown)
+                    ))
+                    .font(k.ty.text_small_medium)
+                    .color(k.c.text_strong),
+                )
+                .children((!said.is_empty()).then(|| {
+                    text(said.clone())
+                        .font(k.ty.text_xsmall)
+                        .color(colors.fg)
+                        .wrap()
+                        .w_full()
+                })),
+        )
+        .children((more > 0).then(|| {
+            text(format!("+{more} more"))
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted)
+        }))
+        .child(
+            Button::new(if asks { "Inspect & Answer" } else { "Inspect" })
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(move |app: &mut App| app.select(target.clone()))
+                .build(k)
+                .key("flow-attention-jump"),
+        )
+}
+
+fn flow_history(
+    app: &App,
+    record: &Record,
+    map: &flow::FlowMap,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> Option<El> {
+    let read = match &record.runs {
+        Some(Ok(Some(read))) if record.task.is_some() && !read.runs.is_empty() => read,
+        _ => return None,
+    };
+    let lines = run_lines(
+        read,
+        task_changes(record),
+        &record.run,
+        &|installation| super::overview::machine_of(app, installation),
+        now(),
+    );
+    let earlier = history(read, &record.run, Some(&map.flow)).earlier;
+    let earlier_lines: Vec<&RunLine> = lines
+        .iter()
+        .filter(|line| earlier.iter().any(|run| run == &line.run))
+        .collect();
+    if earlier_lines.is_empty() {
+        return None;
+    }
+    let count = earlier_lines.len();
+    let count_label = if count == 1 {
+        "1 earlier run".to_string()
+    } else {
+        format!("{count} earlier runs")
+    };
+    let superseded = earlier_lines.iter().any(|line| {
+        line.greyed
+            || line
+                .marks
+                .iter()
+                .any(|mark| mark.said.to_lowercase().contains("superseded"))
+    });
+    let label = if superseded {
+        format!("{count_label} · Superseded")
+    } else {
+        count_label
+    };
+    let toggle = Button::new(label)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .expanded(record.flow_history_open)
+        .on_press(App::flow_history_toggle)
+        .build(k)
+        .key("flow-history-toggle");
     let mut rail = col()
+        .key("flow-history")
+        .role("group")
+        .label("Earlier runs")
+        .gap(6.0)
+        .w_full()
+        .child(row().gap(8.0).center_y().w_full().child(toggle));
+    if record.flow_history_open {
+        let mut body = col().key("flow-history-body").gap(6.0).w_full();
+        for line in earlier_lines {
+            let pick = line.run.clone();
+            let words = Button::new(line.said.clone())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |app: &mut App| app.flow_previous(pick.clone()))
+                .build(k)
+                .key(format!("flow-history-{}", line.run))
+                .opacity(if line.greyed { 0.55 } else { 1.0 });
+            let marks = run_marks(line, k);
+            let menu = flow_run_menu(app, record, map, Some(read), &line.run, k, layer);
+            body = body.child(
+                col()
+                    .key(format!("flow-history-line-{}", line.run))
+                    .role("group")
+                    .label(line.said.clone())
+                    .gap(4.0)
+                    .w_full()
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .wrap()
+                            .w_full()
+                            .child(words)
+                            .children(marks)
+                            .children(menu),
+                    ),
+            );
+        }
+        if read.older > 0.0 {
+            body = body.child(
+                Button::new("Older Runs")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(App::older_task_runs)
+                    .build(k)
+                    .key("flow-runs-older"),
+            );
+        }
+        rail = rail.child(body);
+    }
+    Some(rail)
+}
+
+fn flow_run_menu(
+    app: &App,
+    record: &Record,
+    map: &flow::FlowMap,
+    read: Option<&TaskRunsSuccess>,
+    run: &str,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> Option<El> {
+    if app.record_archived().is_some() {
+        return None;
+    }
+    let read = read?;
+    let later = later_runs(read, run, Some(&map.flow));
+    let take = take_over(read, run, app.task_of_record()).is_some();
+    if later.is_empty() && !take {
+        return None;
+    }
+    let run = run.to_string();
+    let open = record.flow_run_menu.as_deref() == Some(run.as_str());
+    let toggle_run = run.clone();
+    let trigger = IconButton::new(&icons::MORE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label(format!("Run actions for Run {run}"))
+        .help("Run actions")
+        .expanded(open)
+        .on_press(move |app: &mut App| app.flow_run_menu_toggle(&toggle_run))
+        .build(k)
+        .key(format!("flow-run-menu-{run}"));
+    let mut menu = Menu::new(format!("flow-run-actions-{run}"))
+        .trigger(trigger)
+        .open(open)
+        .placement(Placement::BottomEnd)
+        .label("Run actions")
+        .on_close(|app: &mut App| app.flow_run_menu_close());
+    if !later.is_empty() {
+        let pick = run.clone();
+        menu = menu.item(
+            MenuItem::new("Mark superseded by…")
+                .key(format!("flow-supersede-{run}"))
+                .on_select(move |app: &mut App| {
+                    app.flow_run_menu_close();
+                    app.mark_superseded(pick.clone());
+                }),
+        );
+    }
+    if take {
+        let pick = run.clone();
+        menu = menu.item(
+            MenuItem::new("Take over in a new Run…")
+                .key(format!("flow-take-over-{run}"))
+                .on_select(move |app: &mut App| {
+                    app.flow_run_menu_close();
+                    app.take_over_run(pick.clone());
+                }),
+        );
+    }
+    Some(menu.build(k, layer))
+}
+
+fn micro_button(
+    phase: &model::Phase,
+    change: &model::Change,
+    step: &model::MicroStep,
+    target: Option<&model::Target>,
+    density: model::Density,
+    now: f64,
+    k: &Kit,
+) -> El {
+    let chosen = matches!(
+        target,
+        Some(model::Target::Change { step: at, entry, micro: Some(micro) })
+            if at == &phase.spot && entry == &change.entry && micro == &step.id
+    );
+    let spot = phase.spot.clone();
+    let entry = change.entry.clone();
+    let id = step.id.clone();
+    let colors = if chosen {
+        collie_desktop_theme::tones(k.dark).brand
+    } else {
+        crate::flow::glyph::colors(step.shown, k)
+    };
+    let took = match (step.started, step.ended) {
+        (Some(start), Some(end)) => Some(end - start),
+        (Some(start), None) if step.shown == model::Shown::Running => Some(now - start),
+        _ => None,
+    }
+    .map(model::duration);
+    let word = crate::flow::glyph::word(step.shown);
+    let (height, pad, font) = match density {
+        model::Density::Detailed => (24.0, 8.0, k.ty.text_xsmall),
+        model::Density::Compact => (21.0, 6.0, k.ty.small),
+    };
+    row()
+        .key(format!("flow-micro-{}-{}", change.entry, step.id))
+        .role("button")
+        .label(match &took {
+            Some(took) => format!("{} · {word} · {took}", step.label),
+            None => format!("{} · {word}", step.label),
+        })
+        .gap(5.0)
+        .center_y()
+        .h(height)
+        .px(pad)
+        .radius(k.radius.sm)
+        .fill(colors.bg)
+        .border(
+            if chosen { 1.5 } else { 1.0 },
+            if chosen { colors.icon } else { colors.border },
+        )
+        .hover(k.c.surface_hover)
+        .hover_border(k.c.border_strong)
+        .on_press(move |app: &mut App| {
+            app.select(model::Target::Change {
+                step: spot.clone(),
+                entry: entry.clone(),
+                micro: Some(id.clone()),
+            })
+        })
+        .child(crate::flow::glyph::mark(step.shown, 12.0, k))
+        .child(text(step.label.clone()).font(font).color(colors.fg))
+        .children(took.map(|took| text(took).font(font).color(colors.fg)))
+}
+
+fn armed_pause_badge(key: String, by: &str, k: &Kit) -> El {
+    text("PAUSE")
+        .key(key)
+        .label(format!("pause armed by {by}"))
+        .font(k.ty.text_xsmall_medium)
+        .color(k.c.warning.fg)
+        .px(4.0)
+        .py(1.0)
+        .radius(k.radius.sm)
+        .fill(k.c.warning.bg)
+}
+
+fn change_lane(
+    phase: &model::Phase,
+    change: &model::Change,
+    target: Option<&model::Target>,
+    density: model::Density,
+    now: f64,
+    k: &Kit,
+) -> El {
+    let focused = matches!(
+        target,
+        Some(model::Target::Change { step, entry, .. })
+            if step == &phase.spot && entry == &change.entry
+    );
+    let spot = phase.spot.clone();
+    let entry = change.entry.clone();
+    let colors = crate::flow::glyph::colors(change.shown, k);
+    let label = format!(
+        "Change run {}, {}",
+        change.name,
+        crate::flow::glyph::word(change.shown)
+    );
+    let open_key = format!("flow-change-open-{}", change.entry);
+    let iris = collie_desktop_theme::tones(k.dark).brand;
+    let queued = change.shown == model::Shown::Queued;
+    let lane_frame = |lane: El| {
+        let lane = lane
+            .fill(if queued {
+                rune::Color::TRANSPARENT
+            } else {
+                k.c.layer_01
+            })
+            .hover(k.c.surface_hover)
+            .hover_border(k.c.border_strong);
+        match (focused, queued) {
+            (true, _) => lane.border(1.5, iris.icon),
+            (false, true) => lane.border(1.0, colors.border).border_dash(4.0, 3.0),
+            (false, false) => lane.border(1.0, colors.border),
+        }
+    };
+    let select = move |app: &mut App| {
+        app.select(model::Target::Change {
+            step: spot.clone(),
+            entry: entry.clone(),
+            micro: None,
+        })
+    };
+    let micros =
+        || {
+            row().gap(4.0).center_y().flex_wrap().children(
+                change.steps.iter().enumerate().flat_map(|(at, step)| {
+                    let sep = (at > 0).then(|| {
+                        text("›")
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_muted)
+                            .a11y_hidden()
+                    });
+                    sep.into_iter().chain(std::iter::once(micro_button(
+                        phase, change, step, target, density, now, k,
+                    )))
+                }),
+            )
+        };
+    match density {
+        model::Density::Detailed => {
+            let mut header = row()
+                .gap(8.0)
+                .center_y()
+                .w_full()
+                .child(crate::flow::glyph::mark(change.shown, 16.0, k));
+            header = header
+                .child(
+                    text(change.name.clone())
+                        .font(k.ty.ui_medium)
+                        .color(if change.shown == model::Shown::Queued {
+                            k.c.text_muted
+                        } else {
+                            k.c.text_strong
+                        })
+                        .truncate(),
+                )
+                .child(
+                    text(crate::flow::glyph::word(change.shown))
+                        .font(k.ty.text_xsmall_medium)
+                        .color(colors.fg),
+                );
+            if let Some(branch) = &change.branch {
+                header = header.child(
+                    text(branch.clone())
+                        .font(k.ty.mono)
+                        .color(k.c.text_muted)
+                        .truncate(),
+                );
+            }
+            if let Some(heartbeat) = &change.heartbeat {
+                header = header.child(
+                    text(heartbeat.clone())
+                        .font(k.ty.text_xsmall)
+                        .color(
+                            if matches!(change.shown, model::Shown::NeedsYou | model::Shown::Failed)
+                            {
+                                colors.fg
+                            } else {
+                                k.c.text_muted
+                            },
+                        )
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                );
+            } else {
+                header = header.child(rune::spacer());
+            }
+            if let Some(mr) = &change.mr {
+                header = header.child(
+                    text(format!("MR {}", mr.id))
+                        .font(k.ty.mono)
+                        .color(k.c.success.fg)
+                        .truncate(),
+                );
+            }
+            if let Some(model) = &change.model {
+                header = header.child(
+                    text(model.clone())
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted)
+                        .truncate(),
+                );
+            }
+            if let Some(by) = &change.pause {
+                header = header.child(armed_pause_badge(
+                    format!(
+                        "flow-pause-change-{}-{}-{}",
+                        phase.spot.run, phase.spot.node, change.entry
+                    ),
+                    by,
+                    k,
+                ));
+            }
+            let elapsed = match (change.started, change.ended) {
+                (Some(start), Some(end)) => Some(end - start),
+                (Some(start), None) if change.shown != model::Shown::Queued => Some(now - start),
+                _ => None,
+            };
+            if let Some(elapsed) = elapsed {
+                header = header.child(
+                    text(model::duration(elapsed))
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted),
+                );
+            }
+            lane_frame(
+                col()
+                    .key(format!("flow-change-{}", change.entry))
+                    .role("group")
+                    .label(label.clone())
+                    .focusable(true)
+                    .focus_selected(focused)
+                    .gap(8.0)
+                    .py(10.0)
+                    .px(12.0)
+                    .w_full()
+                    .radius(k.radius.md),
+            )
+            .child(
+                col()
+                    .key(open_key)
+                    .role("button")
+                    .label(label)
+                    .gap(6.0)
+                    .w_full()
+                    .on_press(select)
+                    .child(header)
+                    .child(micros()),
+            )
+        }
+        model::Density::Compact => lane_frame(
+            col()
+                .key(format!("flow-change-{}", change.entry))
+                .role("group")
+                .label(label.clone())
+                .focusable(true)
+                .focus_selected(focused)
+                .gap(5.0)
+                .py(7.0)
+                .px(10.0)
+                .w_full()
+                .radius(k.radius.md),
+        )
+        .child(
+            row()
+                .key(open_key)
+                .role("button")
+                .label(label)
+                .gap(6.0)
+                .center_y()
+                .w_full()
+                .on_press(select)
+                .child(crate::flow::glyph::mark(change.shown, 14.0, k))
+                .child(
+                    text(change.name.clone())
+                        .font(k.ty.text_small_medium)
+                        .color(if change.shown == model::Shown::Queued {
+                            k.c.text_muted
+                        } else {
+                            k.c.text_strong
+                        })
+                        .truncate(),
+                )
+                .children(change.pause.as_ref().map(|by| {
+                    armed_pause_badge(
+                        format!(
+                            "flow-pause-change-{}-{}-{}",
+                            phase.spot.run, phase.spot.node, change.entry
+                        ),
+                        by,
+                        k,
+                    )
+                }))
+                .child(rune::spacer())
+                .child(micros()),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn phase_block(
+    map: &flow::FlowMap,
+    phase: &model::Phase,
+    target: Option<&model::Target>,
+    density: model::Density,
+    now: f64,
+    acting: bool,
+    live: bool,
+    k: &Kit,
+) -> El {
+    let selected = matches!(target, Some(model::Target::Step(spot)) if spot == &phase.spot);
+    let checked = selected
+        || matches!(
+            target,
+            Some(model::Target::Change { step, .. }) if step == &phase.spot
+        );
+    let said = phase.said.clone().filter(|said| !said.is_empty());
+    let mut label = match &said {
+        Some(said) => format!(
+            "{}, {}, {said}",
+            phase.title,
+            crate::flow::glyph::word(phase.shown)
+        ),
+        None => format!("{}, {}", phase.title, crate::flow::glyph::word(phase.shown)),
+    };
+    if let Some(by) = &phase.pause {
+        label = format!("{label}, pause armed by {by}");
+    }
+    let pause_badge = phase.pause.as_ref().map(|_| {
+        text("PAUSE")
+            .key(format!("flow-pause-{}-{}", phase.spot.run, phase.spot.node))
+            .font(k.ty.text_xsmall_medium)
+            .color(k.c.warning.fg)
+            .px(4.0)
+            .py(1.0)
+            .radius(k.radius.sm)
+            .fill(k.c.warning.bg)
+    });
+    let key = format!("flow-{}-{}", phase.spot.run, phase.spot.node);
+    let run = phase.spot.run.clone();
+    let node = phase.spot.node.clone();
+    let colors = crate::flow::glyph::colors(phase.shown, k);
+    let mut step_row = row()
+        .key(key.clone())
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .focus_selected(selected)
+        .checked(checked)
+        .gap(9.0)
+        .center_y()
+        .padding(10.0)
+        .w_full()
+        .radius(k.radius.md)
+        .fill(match phase.shown {
+            model::Shown::NeedsYou | model::Shown::Failed => colors.bg,
+            _ if selected => k.c.layer_03,
+            _ => k.c.layer_02,
+        })
+        .border(
+            if selected { 1.5 } else { 1.0 },
+            if selected {
+                k.c.border_strong
+            } else {
+                colors.border
+            },
+        )
+        .hover(k.c.surface_hover)
+        .on_press(move |app: &mut App| {
+            app.select(model::Target::Step(flow::Spot {
+                run: run.clone(),
+                node: node.clone(),
+            }))
+        })
+        .child(crate::flow::glyph::mark(phase.shown, 16.0, k))
+        .child(
+            col()
+                .gap(1.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(phase.title.clone())
+                        .font(k.ty.ui_medium)
+                        .color(if phase.shown == model::Shown::Queued {
+                            k.c.text_muted
+                        } else {
+                            k.c.text_strong
+                        })
+                        .truncate(),
+                )
+                .children(said.clone().map(|said| {
+                    text(said)
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted)
+                        .truncate()
+                })),
+        )
+        .children(pause_badge)
+        .child(
+            text(crate::flow::glyph::word(phase.shown))
+                .font(k.ty.text_xsmall)
+                .color(colors.fg),
+        );
+    if map.reveal.as_ref() == Some(&phase.spot) {
+        let scroll_key = key.clone();
+        step_row = step_row.on_layout_tx(move |app: &mut App, _, tx: &mut Tx| {
+            let take = app
+                .flow
+                .as_mut()
+                .is_some_and(|map| map.reveal.take().is_some());
+            if take {
+                tx.scroll_into_view(scroll_key.clone());
+            }
+        });
+    }
+    let mut block = col()
+        .key(format!("flow-phase-{}-{}", phase.spot.run, phase.spot.node))
+        .gap(8.0)
+        .w_full()
+        .child(step_row);
+    if !phase.waves.is_empty() {
+        let queued_boundary = phase
+            .waves
+            .iter()
+            .find(|wave| {
+                wave.changes
+                    .iter()
+                    .all(|change| change.shown == model::Shown::Queued)
+            })
+            .map(|wave| wave.n);
+        let offers_pause = acting
+            && live
+            && flow::node_at(&map.flow, &phase.spot).is_some_and(|node| {
+                let target = node
+                    .pause_target
+                    .clone()
+                    .flatten()
+                    .unwrap_or_else(|| node.id.clone());
+                target == node.id
+                    && (node.primary.clone().flatten() == Some(Primary::Pause)
+                        || node
+                            .actions
+                            .as_ref()
+                            .is_some_and(|actions| actions.contains(&Primary::Pause)))
+            });
+        let mut waves = col().gap(10.0).w_full();
+        for wave in &phase.waves {
+            let all_queued = wave
+                .changes
+                .iter()
+                .all(|change| change.shown == model::Shown::Queued);
+            let rail = rune::el()
+                .key(format!(
+                    "flow-wave-rail-{}-{}-{}",
+                    phase.spot.run, phase.spot.node, wave.n
+                ))
+                .w(1.5)
+                .a11y_hidden();
+            let rail = if all_queued {
+                rail.border(0.75, k.c.border_base).border_dash(4.0, 4.0)
+            } else {
+                rail.fill(k.c.border_base)
+            };
+            let wave_label = if wave.n > 1 && all_queued {
+                format!("Wave {} — queued · depends on Wave {}", wave.n, wave.n - 1)
+            } else {
+                format!(
+                    "Wave {} — {} parallel Change{}",
+                    wave.n,
+                    wave.changes.len(),
+                    if wave.changes.len() == 1 { "" } else { "s" }
+                )
+            };
+            let wave_pause = if Some(wave.n) == queued_boundary {
+                phase.pause.as_deref()
+            } else {
+                None
+            };
+            let wave_name = match wave_pause {
+                Some(by) => format!("{wave_label}, pause armed by {by}"),
+                None => wave_label.clone(),
+            };
+            let mut header = row().gap(6.0).center_y().pl(16.0).child(
+                text(wave_label)
+                    .font(k.ty.text_xsmall_medium)
+                    .color(k.c.text_muted),
+            );
+            if let Some(by) = wave_pause {
+                header = header.child(armed_pause_badge(
+                    format!(
+                        "flow-pause-wave-{}-{}-{}",
+                        phase.spot.run, phase.spot.node, wave.n
+                    ),
+                    by,
+                    k,
+                ));
+            }
+            if offers_pause && Some(wave.n) == queued_boundary {
+                let paused = wave_pause.is_some();
+                let run = phase.spot.run.clone();
+                let before = phase.spot.node.clone();
+                let label = if paused {
+                    format!("Disarm pause before Wave {}", wave.n)
+                } else {
+                    format!("Pause before Wave {}", wave.n)
+                };
+                header = header.child(
+                    Button::new(label)
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |app: &mut App| {
+                            app.run_effect(crate::flow::actions::Effect::Write(
+                                crate::flow::actions::control(
+                                    &run,
+                                    ControlControl::Hold,
+                                    !paused,
+                                    Some(before.clone()),
+                                ),
+                            ));
+                        })
+                        .build(k)
+                        .key(format!(
+                            "flow-wave-pause-{}-{}-{}",
+                            phase.spot.run, phase.spot.node, wave.n
+                        )),
+                );
+            }
+            let mut wave_col = col()
+                .key(format!(
+                    "flow-wave-{}-{}-{}",
+                    phase.spot.run, phase.spot.node, wave.n
+                ))
+                .role("group")
+                .label(wave_name)
+                .gap(7.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(header);
+            for change in &wave.changes {
+                wave_col = wave_col.child(
+                    row()
+                        .w_full()
+                        .child(
+                            rune::el()
+                                .key(format!("flow-lane-tick-{}", change.entry))
+                                .w(16.0)
+                                .h(1.5)
+                                .mt(20.0)
+                                .fill(k.c.border_base)
+                                .a11y_hidden(),
+                        )
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .child(change_lane(phase, change, target, density, now, k)),
+                        ),
+                );
+            }
+            waves = waves.child(
+                row()
+                    .w_full()
+                    .pl(10.0)
+                    .items_stretch()
+                    .child(rail)
+                    .child(wave_col),
+            );
+        }
+        block = block.child(waves);
+    }
+    block
+}
+
+fn phase_rail(
+    prev: Option<&model::Phase>,
+    phase: &model::Phase,
+    next: Option<&model::Phase>,
+    k: &Kit,
+) -> El {
+    let colors = crate::flow::glyph::colors(phase.shown, k);
+    let line = |el: El, dashed: bool| {
+        let el = el.w(1.5).a11y_hidden();
+        if dashed {
+            el.border(0.75, k.c.border_base).border_dash(4.0, 4.0)
+        } else {
+            el.fill(k.c.border_base)
+        }
+    };
+    let queued = |p: &model::Phase| p.shown == model::Shown::Queued;
+    col()
+        .w(20.0)
+        .items_center()
+        .child(match prev {
+            Some(_) => line(rune::el().h(14.0), queued(phase)),
+            None => rune::el().h(14.0).a11y_hidden(),
+        })
+        .child(
+            rune::el()
+                .size(10.0, 10.0)
+                .radius(5.0)
+                .fill(colors.bg)
+                .border(1.5, colors.border)
+                .a11y_hidden(),
+        )
+        .children(next.map(|next| {
+            line(
+                rune::el()
+                    .key(format!(
+                        "flow-connector-{}-{}",
+                        phase.spot.run, phase.spot.node
+                    ))
+                    .grow(1.0)
+                    .min_h(16.0),
+                queued(next),
+            )
+        }))
+}
+
+fn flow_graph(
+    app: &App,
+    map: &flow::FlowMap,
+    graph: &model::Graph,
+    target: Option<&model::Target>,
+    history_el: Option<El>,
+    now: f64,
+    k: &Kit,
+) -> El {
+    let acting = app.record_archived().is_none() && app.flow_return.is_none();
+    let live = acting && app.record_live();
+    let mut content = col().w_full().padding(8.0);
+    if let Some(history_el) = history_el {
+        content = content.child(col().w_full().pb(12.0).child(history_el));
+    }
+    for (at, phase) in graph.phases.iter().enumerate() {
+        let prev = at.checked_sub(1).and_then(|at| graph.phases.get(at));
+        let next = graph.phases.get(at + 1);
+        content = content.child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .items_stretch()
+                .child(phase_rail(prev, phase, next, k))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .pb(if next.is_some() { 14.0 } else { 0.0 })
+                        .child(phase_block(
+                            map,
+                            phase,
+                            target,
+                            app.record
+                                .open
+                                .as_ref()
+                                .map_or(model::Density::Detailed, |r| r.flow_density),
+                            now,
+                            acting,
+                            live,
+                            k,
+                        )),
+                ),
+        );
+    }
+    let rail = col()
         .key("flow-map-scroll")
-        .min_h(56.0)
+        .grow(1.0)
+        .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
         .scroll_anchor()
         .scroll_edge_fade(16.0)
-        .child(runs_and_map(app, record, map, k));
-    rail = if inspected {
-        rail.shrink().max_h(record.flow_height * 0.3)
-    } else {
-        rail.grow(1.0)
-    };
+        .child(content);
     col()
-        .key("flow-tab")
-        .gap(20.0)
+        .key("flow-graph")
+        .role("group")
+        .label("Execution Graph")
         .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0)
         .w_full()
-        .on_layout(|app: &mut App, [_, _, _, height]| {
-            if let Some(record) = &mut app.record.open
-                && (record.flow_height - height).abs() > 0.5
+        .focus_group()
+        .focus_follows()
+        .on_layout(|app: &mut App, [_, _, width, _]| {
+            if let Some(map) = &mut app.flow
+                && (map.width - width).abs() > 0.5
             {
-                record.flow_height = height;
-                if let Some(map) = &mut app.flow {
-                    map.reveal = map.inspected();
-                }
+                map.width = width;
             }
         })
-        .child(toolbar)
         .child(collie_desktop_chat::glide::smooth::<App>(
             rail,
             "flow-map-scroll",
         ))
-        .children(inspector)
-        .children(form.filter(|_| !inspected))
 }
 
 fn task_changes(record: &Record) -> Option<&TaskChangesSuccess> {
@@ -1703,25 +2850,6 @@ fn task_changes(record: &Record) -> Option<&TaskChangesSuccess> {
         Some(Ok(Some(read))) => Some(read),
         _ => None,
     }
-}
-
-/// Each lane's merge requests by its Run, as the Task's changes name them.
-fn lane_labels(record: &Record) -> HashMap<String, String> {
-    let mut labels: HashMap<String, String> = HashMap::new();
-    for change in task_changes(record).map_or(&[][..], |c| c.changes.as_slice()) {
-        let runs = change.runs.iter().map(|one| &one.run);
-        let pushers = change.pushers.iter().flatten().map(|one| &one.run);
-        for run in runs.chain(pushers) {
-            let said = labels.entry(run.clone()).or_default();
-            if !said.split(", ").any(|one| one == change.label) {
-                if !said.is_empty() {
-                    said.push_str(", ");
-                }
-                said.push_str(&change.label);
-            }
-        }
-    }
-    labels
 }
 
 fn run_marks(line: &RunLine, k: &Kit) -> Vec<El> {
@@ -1743,135 +2871,364 @@ fn run_marks(line: &RunLine, k: &Kit) -> Vec<El> {
         .collect()
 }
 
-/// The Task's Runs newest first, the open one expanded with its map and every other folded to
-/// a line that opens it; a record outside a Task, or before its Runs are read, is its map alone.
-fn runs_and_map(app: &App, record: &Record, map: &flow::FlowMap, k: &Kit) -> El {
-    let drawn = flow::flow_map(
-        map,
-        super::flow_of,
-        App::step_chosen,
-        &lane_labels(record),
-        Some(&record.run),
-        k,
-    );
-    let read = match &record.runs {
-        Some(Ok(Some(read))) if record.task.is_some() && !read.runs.is_empty() => read,
-        _ => return drawn,
-    };
-    let lines = run_lines(
-        read,
-        task_changes(record),
-        &record.run,
-        &|installation| super::overview::machine_of(app, installation),
-        now(),
-    );
-    let mut drawn = Some(drawn);
-    let card = app.task_of_record();
-    let acting = app.record_archived().is_none();
-    let run_actions = |line: &RunLine| {
-        let mut shown = Vec::new();
-        if !acting {
-            return shown;
-        }
-        if !later_runs(read, &line.run).is_empty() {
-            let pick = line.run.clone();
-            shown.push(
-                Button::new("Mark superseded by…")
-                    .variant(ButtonVariant::Ghost)
+fn tell_controls(record: &Record, k: &Kit) -> El {
+    col()
+        .key("inspector-tell")
+        .gap(6.0)
+        .w_full()
+        .child(
+            TextInput::new(&record.tell)
+                .width(None)
+                .placeholder("Tell the agent directly…")
+                .label("Tell the agent")
+                .on_edit(|app: &mut App| {
+                    &mut app.record.open.as_mut().expect("an open record").tell
+                })
+                .on_submit(|app: &mut App, _| app.send_tell())
+                .build(k)
+                .key("tell-input"),
+        )
+        .child(
+            row().gap(6.0).center_y().w_full().child(
+                Button::new("Send")
+                    .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Small)
-                    .on_press(move |app: &mut App| app.mark_superseded(pick.clone()))
+                    .on_press(App::send_tell)
                     .build(k)
-                    .key(format!("flow-supersede-{}", line.run)),
-            );
-        }
-        if take_over(read, &line.run, card).is_some() {
-            let pick = line.run.clone();
-            shown.push(
-                Button::new("Take over in a new Run…")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .on_press(move |app: &mut App| app.take_over_run(pick.clone()))
-                    .build(k)
-                    .key(format!("flow-take-over-{}", line.run)),
-            );
-        }
-        shown
-    };
-    let mut body = col().key("flow-runs").gap(8.0).w_full();
-    if !lines.iter().any(|line| line.open) {
-        body = body.child(
+                    .key("tell-send"),
+            ),
+        )
+}
+
+fn discuss_control(k: &Kit) -> El {
+    row()
+        .key("inspector-discuss")
+        .gap(6.0)
+        .center_y()
+        .w_full()
+        .child(
+            Button::new("Discuss in Flock chat")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::discuss_in_flock)
+                .build(k)
+                .key("discuss-in-flock"),
+        )
+}
+
+/// The open decision and proposal of `node`, answered inline in its Run.
+fn decision_card(record: &Record, node: &NodeRun, run: &str, acting: bool, k: &Kit) -> Option<El> {
+    if !acting {
+        return None;
+    }
+    let mut cards: Vec<El> = Vec::new();
+    if let Some(asked) = node
+        .questions
+        .iter()
+        .find(|q| q.id.is_some() && q.open.unwrap_or(q.answered.is_none()))
+        && let Some(id) = asked.id.clone()
+    {
+        let options = asked.options.clone().flatten().unwrap_or_default();
+        let has_options = !options.is_empty();
+        let title = asked
+            .text
+            .clone()
+            .flatten()
+            .unwrap_or_else(|| asked.name.clone());
+        let question = id.clone();
+        let target_run = run.to_string();
+        let bound = record
+            .decision_for
+            .as_ref()
+            .is_some_and(|(bound_run, bound_question)| bound_run == run && bound_question == &id);
+        let selected = bound.then(|| record.decision.clone()).flatten();
+        let option_rows: Vec<El> = options
+            .iter()
+            .map(|option| {
+                let chosen = selected.as_deref() == Some(option.id.as_str());
+                let pick = option.id.clone();
+                let bind_run = target_run.clone();
+                let bind_question = question.clone();
+                let recommended = option.recommended == Some(true);
+                let label = if recommended {
+                    format!("{} · Recommended", option.title)
+                } else {
+                    option.title.clone()
+                };
+                let mut option_el = col().gap(2.0).w_full().child(
+                    Button::new(option.title.clone())
+                        .variant(if chosen {
+                            ButtonVariant::Outline
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .pressed(chosen)
+                        .on_press(move |app: &mut App| {
+                            if let Some(record) = &mut app.record.open {
+                                record.decision = Some(pick.clone());
+                                record.decision_for =
+                                    Some((bind_run.clone(), bind_question.clone()));
+                            }
+                        })
+                        .build(k)
+                        .key(format!("decision-option-{}", option.id))
+                        .label(label),
+                );
+                let subtitle = option
+                    .subtitle
+                    .clone()
+                    .filter(|said| !said.trim().is_empty());
+                let subtitle = match (recommended, subtitle) {
+                    (true, Some(said)) => Some(format!("Recommended · {said}")),
+                    (true, None) => Some("Recommended".to_string()),
+                    (false, said) => said,
+                };
+                if let Some(subtitle) = subtitle {
+                    option_el = option_el.child(
+                        text(subtitle)
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_base)
+                            .wrap()
+                            .w_full(),
+                    );
+                }
+                if let Some(detail) = option.detail.clone().filter(|said| !said.trim().is_empty()) {
+                    option_el = option_el.child(
+                        text(detail)
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .w_full(),
+                    );
+                }
+                option_el
+            })
+            .collect();
+        let answer_field = (!has_options).then(|| {
+            let edit_run = target_run.clone();
+            let edit_question = question.clone();
+            TextInput::new(&record.decision_text)
+                .width(None)
+                .placeholder("Your answer")
+                .label("Your answer")
+                .on_edit(move |app: &mut App| {
+                    let record = app.record.open.as_mut().expect("an open record");
+                    record.decision_for = Some((edit_run.clone(), edit_question.clone()));
+                    &mut record.decision_text
+                })
+                .build(k)
+                .key("decision-text")
+        });
+        let ready = bound
+            && if has_options {
+                record.decision.is_some()
+            } else {
+                !record.decision_text.text.trim().is_empty()
+            };
+        let submit = Button::new("Submit answer")
+            .variant(ButtonVariant::Submit)
+            .disabled(!ready)
+            .on_press(move |app: &mut App| {
+                let value = if has_options {
+                    app.record
+                        .open
+                        .as_ref()
+                        .and_then(|record| record.decision.clone())
+                } else {
+                    app.record
+                        .open
+                        .as_ref()
+                        .map(|record| record.decision_text.text.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                };
+                if let Some(value) = value {
+                    app.answer_inline(target_run.clone(), question.clone(), value);
+                }
+            })
+            .build(k)
+            .key("decision-submit");
+        cards.push(
             col()
-                .key(format!("flow-open-{}", record.run))
+                .key("decision-inline")
                 .role("group")
-                .label("The Run shown")
-                .expanded(true)
+                .label(format!("Decision needed: {title}"))
+                .gap(8.0)
+                .padding(10.0)
                 .w_full()
-                .children(drawn.take()),
+                .radius(k.radius.md)
+                .fill(k.c.warning.bg)
+                .border(1.0, k.c.warning.border)
+                .child(
+                    text(title)
+                        .font(k.ty.text_small_medium)
+                        .color(k.c.text_strong)
+                        .wrap()
+                        .w_full(),
+                )
+                .children(option_rows)
+                .children(answer_field)
+                .child(submit),
         );
     }
-    for line in &lines {
-        let words = text(line.said.clone())
-            .font(k.ty.text_small_medium)
-            .color(k.c.text_strong)
-            .wrap()
-            .min_w(0.0);
-        let shown = if line.open {
+    if let Some(proposal) = node.proposal.clone().flatten() {
+        let yes = proposal.clone();
+        let no = proposal.clone();
+        cards.push(
             col()
-                .key(format!("flow-open-{}", line.run))
+                .key("proposal-inline")
                 .role("group")
-                .label(format!("Run {}", line.n))
-                .expanded(true)
-                .gap(12.0)
+                .label("Proposal")
+                .gap(8.0)
+                .padding(10.0)
                 .w_full()
+                .radius(k.radius.md)
+                .fill(k.c.info.bg)
+                .border(1.0, k.c.info.border)
+                .child(markdown(&proposal.text, k))
                 .child(
                     row()
                         .gap(8.0)
-                        .center_y()
-                        .wrap()
-                        .w_full()
-                        .child(words.opacity(if line.greyed { 0.55 } else { 1.0 }))
-                        .children(run_marks(line, k))
-                        .children(run_actions(line)),
-                )
-                .children(drawn.take())
-        } else {
-            let pick = line.run.clone();
-            row()
-                .key(format!("flow-fold-{}", line.run))
-                .gap(8.0)
-                .center_y()
-                .wrap()
-                .w_full()
-                .child(
-                    Button::new(line.said.clone())
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .help(format!("Open the Steps of Run {}", line.n))
-                        .on_press(move |app: &mut App| app.choose_run(pick.clone()))
-                        .build(k)
-                        .key("open")
-                        .expanded(false)
-                        .opacity(if line.greyed { 0.55 } else { 1.0 }),
-                )
-                .children(run_marks(line, k))
-                .children(run_actions(line))
-        };
-        body = body.child(shown);
-    }
-    if read.older > 0.0 {
-        body = body.child(
-            Button::new("Older Runs")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(App::older_task_runs)
-                .build(k)
-                .key("flow-runs-older"),
+                        .child(
+                            Button::new("Confirm")
+                                .variant(ButtonVariant::Submit)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |app: &mut App| {
+                                    app.answer_proposal(yes.clone(), true)
+                                })
+                                .build(k)
+                                .key("proposal-confirm"),
+                        )
+                        .child(
+                            Button::new("Decline")
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |app: &mut App| {
+                                    app.answer_proposal(no.clone(), false)
+                                })
+                                .build(k)
+                                .key("proposal-decline"),
+                        ),
+                ),
         );
     }
-    body
+    (!cards.is_empty()).then(|| {
+        col()
+            .key("inspector-decisions")
+            .gap(10.0)
+            .w_full()
+            .children(cards)
+    })
+}
+
+/// A Step's or Change run's notes, each pending or delivered, with Attach, Edit and Withdraw.
+fn notes_section(
+    notes: &[Note],
+    run: &str,
+    step: &str,
+    acting: bool,
+    attachable: bool,
+    k: &Kit,
+) -> Option<El> {
+    if !acting && notes.is_empty() {
+        return None;
+    }
+    let now = now();
+    let mut section_el = col()
+        .key("inspector-notes")
+        .role("group")
+        .label("Notes")
+        .gap(8.0)
+        .w_full()
+        .child(heading("Notes", k));
+    if acting {
+        section_el = section_el.child(
+            Button::new("Attach note")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(!attachable)
+                .on_press(App::attach_note)
+                .build(k)
+                .key("inspector-note"),
+        );
+    }
+    for note in notes {
+        let state = match &note.read {
+            Some(at) => format!("delivered {}", when_of(at, now)),
+            None => "pending".to_string(),
+        };
+        let (edit_run, edit_step, edit_id, edit_text) = (
+            run.to_string(),
+            step.to_string(),
+            note.id.clone(),
+            note.text.clone(),
+        );
+        let (gone_run, gone_id) = (run.to_string(), note.id.clone());
+        let editable = acting && note.read.is_none();
+        section_el = section_el.child(
+            col()
+                .key(format!("note-{}", note.id))
+                .gap(6.0)
+                .padding(10.0)
+                .w_full()
+                .radius(k.radius.sm)
+                .fill(k.c.layer_01)
+                .child(
+                    text(note.text.clone())
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    row()
+                        .gap(4.0)
+                        .center_y()
+                        .w_full()
+                        .child(
+                            text(format!(
+                                "{} · {} · {state}",
+                                note.by,
+                                when_of(&note.at, now)
+                            ))
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_faint)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                        )
+                        .children(editable.then(|| {
+                            Button::new("Edit")
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |app: &mut App| {
+                                    app.edit_note(
+                                        edit_run.clone(),
+                                        edit_step.clone(),
+                                        edit_id.clone(),
+                                        edit_text.clone(),
+                                    )
+                                })
+                                .build(k)
+                                .key(format!("note-edit-{}", note.id))
+                        }))
+                        .children(editable.then(|| {
+                            Button::new("Withdraw")
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |app: &mut App| {
+                                    app.withdraw_note(gone_run.clone(), gone_id.clone())
+                                })
+                                .build(k)
+                                .key(format!("note-withdraw-{}", note.id))
+                        })),
+                ),
+        );
+    }
+    Some(section_el)
 }
 
 /// The selected Step's details: its state, what it is for, its actions, facts and notes.
+#[allow(clippy::too_many_arguments)]
 fn step_context(
     app: &App,
     record: &Record,
@@ -1879,20 +3236,29 @@ fn step_context(
     parent: &Node,
     node: &NodeRun,
     lane: Option<&Lane>,
+    show_entries: bool,
     k: &Kit,
 ) -> El {
     let live = app.record_live();
-    let now = now();
-    let entries = inspector::entries_of(parent);
+    let acting = app.record_archived().is_none() && app.flow_return.is_none();
+    let writable = acting && live;
+    let can_tell = writable && app.flow_agent(node, &spot.run).is_some();
+    let now = app.board.now();
+    let entries = if show_entries {
+        inspector::entries_of(parent)
+    } else {
+        Vec::new()
+    };
     let timing = inspector::step_timing(node, &parent.runs, now);
     let status = inspector::status_of(node, timing.as_deref());
     let found = inspector::facts_of(node, |iso| when_of(iso, now));
     let steering = inspector::step_steering(node);
     let actions = lane
-        .filter(|_| app.record_archived().is_none())
+        .filter(|_| writable)
         .map(|lane| step_actions(node, lane, live))
         .unwrap_or_default();
-    let state = crate::flow::written(&node.state).replace('-', " ");
+    let shown = model::step_shown(&node.state, node.wait.as_ref().or(parent.wait.as_ref()));
+    let state = crate::flow::glyph::word(shown);
     let close = IconButton::new(&icons::CLOSE)
         .label("Close the Step's details")
         .on_press(|app: &mut App| {
@@ -1910,7 +3276,7 @@ fn step_context(
         .gap(10.0)
         .center_y()
         .w_full()
-        .child(crate::flow::glyph::glyph(&node.state, 18.0, k))
+        .child(crate::flow::glyph::mark(shown, 18.0, k))
         .child(
             col()
                 .gap(1.0)
@@ -1926,11 +3292,11 @@ fn step_context(
                 .child(
                     text(match &status {
                         Some(said) => format!("{state} · {said}"),
-                        None => state.clone(),
+                        None => state.to_string(),
                     })
                     .key("inspector-status")
                     .font(k.ty.text_xsmall)
-                    .color(crate::flow::glyph::tone(&node.state, k))
+                    .color(crate::flow::glyph::colors(shown, k).fg)
                     .wrap()
                     .w_full(),
                 ),
@@ -1946,71 +3312,14 @@ fn step_context(
             .w_full()
     });
     let pause = steering.pause.clone().map(|p| quiet(p, k));
-    let run = spot.run.clone();
-    let notes = steering.notes.iter().map(|note| {
-        let (edit_run, edit_step, id, said) = (
-            run.clone(),
-            parent.id.clone(),
-            note.id.clone(),
-            note.text.clone(),
-        );
-        let (gone_run, gone_id) = (run.clone(), note.id.clone());
-        let read = note.read.as_ref().map_or("unread".to_string(), |at| {
-            format!("read {}", when_of(at, now))
-        });
-        col()
-            .key(format!("note-{}", note.id))
-            .gap(6.0)
-            .padding(10.0)
-            .w_full()
-            .radius(k.radius.sm)
-            .fill(k.c.layer_01)
-            .child(
-                text(note.text.clone())
-                    .font(k.ty.text_xsmall)
-                    .color(k.c.text_base)
-                    .wrap()
-                    .w_full(),
-            )
-            .child(
-                row()
-                    .gap(4.0)
-                    .center_y()
-                    .w_full()
-                    .child(
-                        text(format!("{} · {} · {read}", note.by, when_of(&note.at, now)))
-                            .font(k.ty.text_xsmall)
-                            .color(k.c.text_faint)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .children(note.read.is_none().then(|| {
-                        Button::new("Edit")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(move |app: &mut App| {
-                                app.edit_note(
-                                    edit_run.clone(),
-                                    edit_step.clone(),
-                                    id.clone(),
-                                    said.clone(),
-                                )
-                            })
-                            .build(k)
-                            .key(format!("note-edit-{}", note.id))
-                    }))
-                    .children(note.read.is_none().then(|| {
-                        Button::new("Withdraw")
-                            .variant(ButtonVariant::Ghost)
-                            .on_press(move |app: &mut App| {
-                                app.withdraw_note(gone_run.clone(), gone_id.clone())
-                            })
-                            .build(k)
-                            .key(format!("note-withdraw-{}", note.id))
-                    })),
-            )
-    });
-    let notes: Vec<El> = notes.collect();
+    let notes = notes_section(
+        &steering.notes,
+        &spot.run,
+        &parent.id,
+        writable,
+        writable && app.revision_of_run(&spot.run).is_some(),
+        k,
+    );
     let entry_rows = (!entries.is_empty()).then(|| {
         section(
             "inspector-entries",
@@ -2023,10 +3332,15 @@ fn step_context(
                 .children(entries.iter().map(|one| {
                     let id = one.id.clone();
                     let chosen = record.entry.as_deref() == Some(one.id.as_str());
+                    let one_shown = model::step_shown(&one.state, one.wait.as_ref());
                     row()
                         .key(format!("entry-{}", one.id))
                         .role("button")
-                        .label(one.title.clone())
+                        .label(format!(
+                            "{}, {}",
+                            one.title,
+                            crate::flow::glyph::word(one_shown)
+                        ))
                         .focusable(true)
                         .checked(chosen)
                         .h(26.0)
@@ -2052,7 +3366,7 @@ fn step_context(
                                 .is_some_and(|r| r.entry.as_deref() == Some(id.as_str()));
                             app.choose_entry((!again).then(|| id.clone()));
                         })
-                        .child(crate::flow::glyph::glyph(&one.state, 12.0, k))
+                        .child(crate::flow::glyph::mark(one_shown, 12.0, k))
                         .child(
                             text(one.title.clone())
                                 .font(k.ty.text_xsmall)
@@ -2085,18 +3399,989 @@ fn step_context(
         .w_full()
         .child(title)
         .children(purpose)
+        .children(decision_card(record, node, &spot.run, writable, k))
+        .children(can_tell.then(|| tell_controls(record, k)))
+        .children(acting.then(|| discuss_control(k)))
         .children(action_row)
+        .children(notes)
         .children(fact_rows.map(|f| col().gap(14.0).w_full().child(rule()).child(f)))
         .children(entry_rows)
         .children(pause)
-        .children((!notes.is_empty()).then(|| section("inspector-notes", "Notes", k, notes)))
 }
 
 fn map_selected(app: &App) -> bool {
     app.flow.as_ref().is_some_and(|m| m.selected.is_some())
 }
 
+fn change_elapsed(change: &model::Change, now: f64) -> Option<f64> {
+    match (change.started, change.ended) {
+        (Some(start), Some(end)) => Some(end - start),
+        (Some(start), None) if change.shown != model::Shown::Queued => Some(now - start),
+        _ => None,
+    }
+}
+
+fn mr_state_word(mr: &collie_desktop_protocol::generated::FlowLinkMr) -> &'static str {
+    match mr.state {
+        Some(collie_desktop_protocol::generated::FlowLinkMrState::Open) | None => "open",
+        Some(collie_desktop_protocol::generated::FlowLinkMrState::Merged) => "merged",
+        Some(collie_desktop_protocol::generated::FlowLinkMrState::Closed) => "closed",
+    }
+}
+
+fn check_state_word(state: &GlyphState) -> &'static str {
+    match state {
+        GlyphState::Done => "pass",
+        GlyphState::Failed => "fail",
+        GlyphState::NeedsYou => "unstable",
+        GlyphState::Running => "running",
+        GlyphState::Waiting => "waiting",
+        GlyphState::Stopped => "stopped",
+        GlyphState::NotRun => "not run",
+        GlyphState::Expected => "expected",
+    }
+}
+
+/// A workflow Step's Inspector: the outcomes of its Wave, not an empty log box.
+fn orchestrator_inspector_view(
+    app: &App,
+    record: &Record,
+    parent: &Node,
+    node: &NodeRun,
+    lane: Option<&Lane>,
+    phase: &model::Phase,
+    k: &Kit,
+) -> El {
+    let attention_items = model::attention(&model::Graph {
+        phases: vec![phase.clone()],
+    });
+    let attention = (!attention_items.is_empty()).then(|| {
+        let heading_text = format!("Needs attention in {}", phase.title);
+        let mut list = col()
+            .key("orchestrator-attention")
+            .role("group")
+            .label(heading_text.clone())
+            .gap(8.0)
+            .w_full()
+            .child(heading(&heading_text, k));
+        for item in &attention_items {
+            let entry = match &item.target {
+                model::Target::Change { entry, .. } => Some(entry.clone()),
+                model::Target::Step(_) => None,
+            };
+            let change = entry.as_deref().and_then(|entry| {
+                phase
+                    .waves
+                    .iter()
+                    .flat_map(|wave| &wave.changes)
+                    .find(|change| change.entry == entry)
+            });
+            let shown = item.shown;
+            let colors = crate::flow::glyph::colors(shown, k);
+            let key = entry.unwrap_or_else(|| slug(&item.title));
+            let target = item.target.clone();
+            let said = item.said.clone().unwrap_or_default();
+            let heartbeat = change.and_then(|c| c.heartbeat.clone()).unwrap_or_default();
+            let micro = change
+                .and_then(model::best_micro)
+                .and_then(|id| {
+                    change.and_then(|c| {
+                        c.steps
+                            .iter()
+                            .find(|step| step.id == id)
+                            .map(|step| step.label.clone())
+                    })
+                })
+                .unwrap_or_default();
+            let words = if micro.is_empty() {
+                item.title.clone()
+            } else {
+                format!("{} › {micro}", item.title)
+            };
+            let detail = if !said.is_empty() { said } else { heartbeat };
+            list = list.child(
+                row()
+                    .key(format!("orchestrator-attention-{key}"))
+                    .role("button")
+                    .label(if detail.is_empty() {
+                        format!("{words}, {}", crate::flow::glyph::word(shown))
+                    } else {
+                        format!("{words}, {} — {detail}", crate::flow::glyph::word(shown))
+                    })
+                    .focusable(true)
+                    .gap(8.0)
+                    .center_y()
+                    .padding(8.0)
+                    .w_full()
+                    .radius(k.radius.md)
+                    .fill(colors.bg)
+                    .border(1.0, colors.border)
+                    .hover(k.c.surface_hover)
+                    .on_press(move |app: &mut App| app.select(target.clone()))
+                    .child(crate::flow::glyph::mark(shown, 14.0, k))
+                    .child(
+                        col()
+                            .gap(2.0)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(
+                                text(words)
+                                    .font(k.ty.text_small_medium)
+                                    .color(k.c.text_strong)
+                                    .truncate(),
+                            )
+                            .children((!detail.is_empty()).then(|| {
+                                text(detail)
+                                    .font(k.ty.text_xsmall)
+                                    .color(colors.fg)
+                                    .wrap()
+                                    .w_full()
+                            })),
+                    ),
+            );
+        }
+        list
+    });
+    let now = app.board.now();
+    let mut matrix = col()
+        .key("orchestrator-matrix")
+        .role("group")
+        .label("Progress matrix")
+        .gap(8.0)
+        .w_full()
+        .child(heading("Progress matrix", k));
+    let mut feed_events: Vec<(Option<f64>, String)> = Vec::new();
+    let mut add_event = |at: Option<f64>, said: String| feed_events.push((at, said));
+    if let Some(at) = parent.started.as_deref().and_then(epoch_ms) {
+        add_event(Some(at), format!("{} started", phase.title));
+    }
+    if let Some(at) = parent.ended.as_deref().and_then(epoch_ms) {
+        add_event(Some(at), format!("{} finished", phase.title));
+    }
+    let parent_checks = record
+        .detail()
+        .map(|detail| detail.verifications.as_slice())
+        .unwrap_or(&[]);
+    for check in parent_checks {
+        if check
+            .step
+            .as_ref()
+            .and_then(|step| step.as_ref())
+            .is_some_and(|step| step == &parent.id)
+        {
+            let result = crate::flow::written(&check.result);
+            add_event(
+                epoch_ms(&check.at),
+                format!("{} check {} · {result}", phase.title, check.name),
+            );
+        }
+    }
+    for wave in &phase.waves {
+        let mut wave_col = col()
+            .key(format!("orchestrator-wave-{}", wave.n))
+            .role("group")
+            .label(format!("Wave {}", wave.n))
+            .gap(6.0)
+            .w_full()
+            .child(heading(&format!("Wave {}", wave.n), k));
+        for change in &wave.changes {
+            let target = model::Target::Change {
+                step: phase.spot.clone(),
+                entry: change.entry.clone(),
+                micro: None,
+            };
+            let colors = crate::flow::glyph::colors(change.shown, k);
+            let mut top = row()
+                .key(format!("orchestrator-row-{}", change.entry))
+                .role("button")
+                .label(format!(
+                    "{} {}, {}",
+                    change.name,
+                    crate::flow::glyph::word(change.shown),
+                    change_elapsed(change, now).map_or_else(String::new, model::duration)
+                ))
+                .focusable(true)
+                .gap(8.0)
+                .center_y()
+                .padding(8.0)
+                .w_full()
+                .radius(k.radius.sm)
+                .fill(k.c.layer_01)
+                .border(1.0, k.c.border_weak)
+                .hover(k.c.surface_hover)
+                .on_press(move |app: &mut App| app.select(target.clone()))
+                .child(crate::flow::glyph::mark(change.shown, 14.0, k))
+                .child(
+                    text(change.name.clone())
+                        .font(k.ty.text_small_medium)
+                        .color(k.c.text_strong)
+                        .truncate(),
+                )
+                .child(
+                    text(crate::flow::glyph::word(change.shown))
+                        .font(k.ty.text_xsmall_medium)
+                        .color(colors.fg),
+                );
+            if let Some(step) = model::best_micro(change)
+                .and_then(|id| change.steps.iter().find(|step| step.id == id))
+            {
+                top = top.child(
+                    text(format!(
+                        "{} · {}",
+                        step.label,
+                        crate::flow::glyph::word(step.shown)
+                    ))
+                    .key(format!("orchestrator-active-{}", change.entry))
+                    .font(k.ty.text_xsmall)
+                    .color(crate::flow::glyph::colors(step.shown, k).fg),
+                );
+            }
+            if let Some(mr) = &change.mr {
+                top = top.child(
+                    text(format!("MR {}", mr.id))
+                        .font(k.ty.mono)
+                        .color(k.c.success.fg)
+                        .truncate(),
+                );
+            }
+            if let Some(elapsed) = change_elapsed(change, now) {
+                top = top.child(
+                    text(model::duration(elapsed))
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_faint),
+                );
+            }
+            let mut foot = row().gap(6.0).center_y().w_full();
+            if let Some(heartbeat) = &change.heartbeat {
+                foot = foot.child(
+                    text(heartbeat.clone())
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                );
+            }
+            if let Some(model) = &change.model {
+                foot = foot.child(
+                    text(model.clone())
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_faint)
+                        .truncate(),
+                );
+            }
+            let mut segments = row().gap(4.0).center_y().w_full();
+            if change.steps.is_empty() {
+                segments = segments.child(
+                    rune::el()
+                        .h(6.0)
+                        .grow(1.0)
+                        .radius(3.0)
+                        .fill(colors.icon)
+                        .a11y_hidden(),
+                );
+            } else {
+                for step in &change.steps {
+                    let step_colors = crate::flow::glyph::colors(step.shown, k);
+                    let target = model::Target::Change {
+                        step: phase.spot.clone(),
+                        entry: change.entry.clone(),
+                        micro: Some(step.id.clone()),
+                    };
+                    segments = segments.child(
+                        row()
+                            .key(format!("orchestrator-seg-{}-{}", change.entry, step.id))
+                            .role("button")
+                            .label(format!(
+                                "{} {} {}",
+                                change.name,
+                                step.label,
+                                crate::flow::glyph::word(step.shown)
+                            ))
+                            .focusable(true)
+                            .grow(1.0)
+                            .min_w(18.0)
+                            .h(18.0)
+                            .center()
+                            .radius(4.0)
+                            .fill(step_colors.bg)
+                            .border(1.0, step_colors.border)
+                            .hover(k.c.surface_hover)
+                            .on_press(move |app: &mut App| app.select(target.clone()))
+                            .child(crate::flow::glyph::mark(step.shown, 12.0, k)),
+                    );
+                }
+            }
+            wave_col = wave_col.child(
+                col()
+                    .gap(4.0)
+                    .w_full()
+                    .child(top)
+                    .child(foot)
+                    .child(segments),
+            );
+            if let Some(started) = change.started {
+                add_event(Some(started), format!("{} started", change.name));
+            }
+            if let Some(heartbeat) = &change.heartbeat {
+                add_event(
+                    change.heartbeat_at,
+                    format!("{} · {heartbeat}", change.name),
+                );
+            }
+            if let Some(attention) = &change.attention {
+                add_event(
+                    change.attention_at,
+                    format!("{} · {attention}", change.name),
+                );
+            }
+            for check in &change.checks {
+                add_event(
+                    check.at,
+                    format!(
+                        "{} check {} · {}",
+                        change.name,
+                        check.name,
+                        check_state_word(&check.state)
+                    ),
+                );
+            }
+            for step in &change.steps {
+                if step.shown == model::Shown::Queued {
+                    continue;
+                }
+                let at = if step.shown == model::Shown::Running {
+                    step.started
+                } else {
+                    step.ended
+                };
+                add_event(
+                    at,
+                    format!(
+                        "{} › {} · {}",
+                        change.name,
+                        step.label,
+                        crate::flow::glyph::word(step.shown)
+                    ),
+                );
+            }
+            if let Some(mr) = &change.mr {
+                add_event(mr.at, format!("MR {} {}", mr.id, mr_state_word(mr)));
+            }
+            if let Some(ended) = change.ended {
+                add_event(Some(ended), format!("{} finished", change.name));
+            }
+        }
+        let queued = wave
+            .changes
+            .iter()
+            .all(|change| change.shown == model::Shown::Queued);
+        if queued {
+            let said = if wave.n > 1 {
+                format!(
+                    "Wave {} waits for Wave {} to finish before allocating worktrees.",
+                    wave.n,
+                    wave.n - 1
+                )
+            } else {
+                format!("Wave {} waits to start.", wave.n)
+            };
+            add_event(None, said);
+        }
+        matrix = matrix.child(wave_col);
+    }
+    drop(add_event);
+    feed_events.sort_by(|a, b| {
+        a.0.unwrap_or(f64::INFINITY)
+            .total_cmp(&b.0.unwrap_or(f64::INFINITY))
+    });
+    let feed = col()
+        .key("orchestrator-feed")
+        .role("group")
+        .label("Live wave feed")
+        .gap(6.0)
+        .w_full()
+        .child(heading("Live wave feed", k))
+        .children(
+            feed_events
+                .into_iter()
+                .enumerate()
+                .map(|(at, (when, said))| {
+                    let line = when.map_or(said.clone(), |ms| {
+                        format!("{} · {said}", when_of(&iso_of(ms), now))
+                    });
+                    text(line)
+                        .key(format!("orchestrator-feed-{at}"))
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .w_full()
+                }),
+        );
+    let context = step_context(app, record, &phase.spot, parent, node, lane, false, k);
+    let body = col()
+        .key("inspector-work")
+        .role("region")
+        .label(phase.title.clone())
+        .gap(12.0)
+        .w_full()
+        .child(context)
+        .children(attention)
+        .child(matrix)
+        .child(feed);
+    panel(k)
+        .key("inspector")
+        .grow(1.0)
+        .min_h(0.0)
+        .role("group")
+        .label(format!("Step {}", phase.title))
+        .children(form_view(app, record, k))
+        .child(scrolled("inspector-content", body))
+}
+
+fn part_tabs(parts: &[inspector::PartTab], part: Part, k: &Kit) -> Option<El> {
+    (parts.len() > 1).then(|| {
+        segments(k)
+            .key("inspector-parts")
+            .role("tablist")
+            .label("Step's work")
+            .focus_group()
+            .gap(4.0)
+            .flex_wrap()
+            .w_full()
+            .children(parts.iter().map(|p| {
+                let value = p.value;
+                let label = p.label.clone();
+                segment(label.clone(), value == part, k)
+                    .on_press(move |app: &mut App| app.choose_part(value))
+                    .key(format!("part-{}", slug(&format!("{value:?}"))))
+                    .role("tab")
+                    .label(label)
+            }))
+    })
+}
+
+fn log_work(log: &inspector::StepLog, node: &NodeRun, k: &Kit) -> El {
+    match &log.text {
+        Some(lines) => col()
+            .gap(6.0)
+            .w_full()
+            .children(log.older.map(|o| quiet(o, k)))
+            .child(
+                col()
+                    .w_full()
+                    .padding(12.0)
+                    .radius(k.radius.md)
+                    .fill(k.c.layer_01)
+                    .border(1.0, k.c.border_weak)
+                    .child(mono(lines, "inspector-log", k)),
+            ),
+        None => quiet(inspector::quiet_work(node), k),
+    }
+}
+
+fn checks_work(checks: &[&Verification], run: Option<&str>, record: &Record, k: &Kit) -> El {
+    if checks.is_empty() {
+        return quiet("No checks recorded yet.", k);
+    }
+    col().gap(2.0).w_full().children(
+        checks
+            .iter()
+            .map(|v| verification_row_run(v, record, run, k)),
+    )
+}
+
+fn slices_work(rows: &[inspector::SliceRow], k: &Kit) -> El {
+    if rows.is_empty() {
+        return quiet("No slices recorded yet.", k);
+    }
+    col().gap(6.0).w_full().children(rows.iter().map(|slice| {
+        let label = match &slice.name {
+            Some(name) => format!("{}: {name}", slice.id),
+            None => slice.id.clone(),
+        };
+        row()
+            .key(format!("slice-{}", slug(&slice.id)))
+            .role("group")
+            .label(label)
+            .gap(8.0)
+            .center_y()
+            .padding(8.0)
+            .w_full()
+            .radius(k.radius.sm)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+            .child(crate::flow::glyph::glyph(&slice.state, 14.0, k))
+            .child(
+                text(slice.id.clone())
+                    .font(k.ty.mono)
+                    .color(k.c.text_base)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .children(slice.name.as_ref().map(|name| {
+                text(name.clone())
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_faint)
+                    .truncate()
+            }))
+    }))
+}
+
+fn rounds_work(rows: &[inspector::RoundRow], k: &Kit) -> El {
+    if rows.is_empty() {
+        return quiet("No rounds recorded yet.", k);
+    }
+    col().gap(6.0).w_full().children(rows.iter().map(|round| {
+        let words = match round.of {
+            Some(of) => format!("Round {} of {of}", round.round),
+            None => format!("Round {}", round.round),
+        };
+        row()
+            .key(format!("round-{}", round.round))
+            .role("group")
+            .label(words.clone())
+            .gap(8.0)
+            .center_y()
+            .padding(8.0)
+            .w_full()
+            .radius(k.radius.sm)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+            .child(crate::flow::glyph::glyph(&round.state, 14.0, k))
+            .child(
+                text(words)
+                    .font(k.ty.text_small_medium)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(
+                text(match round.seconds {
+                    Some(seconds) => format!(
+                        "{} checks · {}",
+                        round.checks,
+                        model::duration(seconds * 1000.0)
+                    ),
+                    None => format!("{} checks", round.checks),
+                })
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_faint),
+            )
+    }))
+}
+
+fn outputs_work(rows: &[inspector::OutputRow], k: &Kit) -> El {
+    if rows.is_empty() {
+        return quiet("No outputs recorded yet.", k);
+    }
+    col().gap(6.0).w_full().children(rows.iter().map(|out| {
+        let state = crate::flow::written(&match out.state {
+            GlyphState::Done => collie_desktop_protocol::generated::OutputState::Recorded,
+            GlyphState::Failed => collie_desktop_protocol::generated::OutputState::Missing,
+            _ => collie_desktop_protocol::generated::OutputState::Unreadable,
+        });
+        row()
+            .key(format!("output-{}", slug(&out.name)))
+            .role("group")
+            .label(format!("{}: {state}", out.name))
+            .gap(8.0)
+            .center_y()
+            .padding(8.0)
+            .w_full()
+            .radius(k.radius.sm)
+            .fill(k.c.layer_01)
+            .border(1.0, k.c.border_weak)
+            .child(crate::flow::glyph::glyph(&out.state, 14.0, k))
+            .child(
+                col()
+                    .gap(1.0)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .child(
+                        text(out.name.clone())
+                            .font(k.ty.mono)
+                            .color(k.c.text_base)
+                            .truncate(),
+                    )
+                    .children((!out.detail.trim().is_empty()).then(|| {
+                        text(out.detail.clone())
+                            .font(k.ty.text_xsmall)
+                            .color(k.c.text_faint)
+                            .wrap()
+                            .w_full()
+                    })),
+            )
+    }))
+}
+
+fn why_work(steering: &inspector::Steering, k: &Kit) -> El {
+    col()
+        .gap(6.0)
+        .w_full()
+        .child(heading("Why it failed", k))
+        .child(
+            col()
+                .w_full()
+                .padding(12.0)
+                .radius(k.radius.md)
+                .fill(k.c.danger.bg)
+                .border(1.0, k.c.danger.border)
+                .child(mono(&steering.retry_text, "inspector-why", k)),
+        )
+}
+
+fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) -> Option<El> {
+    let map = app.flow.as_ref()?;
+    let record = app.record.open.as_ref()?;
+    let graph = model::graph(&map.flow, &record.run);
+    let projection = app.child_projection()?;
+    let part = projection.part;
+    let child = &projection.work;
+    let change = child.change.clone();
+    let node = child.node.clone();
+    let run = child.run.clone();
+    let selected_micro = match target {
+        model::Target::Change { micro, .. } => micro.as_deref(),
+        model::Target::Step(_) => None,
+    };
+    let mut crumbs = row()
+        .key("inspector-crumbs")
+        .gap(4.0)
+        .center_y()
+        .flex_wrap()
+        .w_full();
+    for (at, crumb) in model::crumbs(&graph, target).into_iter().enumerate() {
+        if at > 0 {
+            crumbs = crumbs.child(text("›").font(k.ty.text_xsmall).color(k.c.text_faint));
+        }
+        match crumb.to {
+            Some(to) => {
+                crumbs = crumbs.child(
+                    Button::new(crumb.label)
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |app: &mut App| app.select(to.clone()))
+                        .build(k)
+                        .key(format!("inspector-crumb-{at}")),
+                );
+            }
+            None => {
+                crumbs = crumbs.child(
+                    text(crumb.label)
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted),
+                );
+            }
+        }
+    }
+    let colors = crate::flow::glyph::colors(change.shown, k);
+    let mut meta_rows = Vec::new();
+    if let Some(branch) = &change.branch {
+        meta_rows.push(
+            text(branch.clone())
+                .font(k.ty.mono)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    }
+    if let Some(model) = &change.model {
+        meta_rows.push(
+            text(model.clone())
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    }
+    if let Some(heartbeat) = &change.heartbeat {
+        meta_rows.push(
+            text(heartbeat.clone())
+                .font(k.ty.text_xsmall)
+                .color(colors.fg)
+                .wrap()
+                .w_full(),
+        );
+    }
+    if let Some(attention) = &change.attention {
+        meta_rows.push(
+            text(attention.clone())
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    }
+    if let Some(mr) = &change.mr {
+        meta_rows.push(
+            text(format!("MR {} {}", mr.id, mr_state_word(mr)))
+                .font(k.ty.mono)
+                .color(k.c.success.fg)
+                .wrap()
+                .w_full(),
+        );
+    }
+    let meta = (!meta_rows.is_empty()).then(|| {
+        col()
+            .key("inspector-meta")
+            .gap(2.0)
+            .w_full()
+            .children(meta_rows)
+    });
+    let title = row()
+        .gap(10.0)
+        .center_y()
+        .w_full()
+        .child(crate::flow::glyph::mark(change.shown, 18.0, k))
+        .child(
+            col()
+                .gap(1.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(change.name.clone())
+                        .key("inspector-title")
+                        .font(k.ty.body_medium)
+                        .color(k.c.text_strong)
+                        .truncate(),
+                )
+                .child(
+                    text(format!(
+                        "Change run · {}",
+                        crate::flow::glyph::word(change.shown)
+                    ))
+                    .key("inspector-status")
+                    .font(k.ty.text_xsmall)
+                    .color(colors.fg),
+                ),
+        );
+    let micros = (!change.steps.is_empty()).then(|| {
+        col()
+            .key("inspector-micro-steps")
+            .gap(4.0)
+            .w_full()
+            .children(change.steps.iter().map(|step| {
+                let chosen = selected_micro == Some(step.id.as_str());
+                let spot = match target {
+                    model::Target::Change { step: phase, .. } => phase.clone(),
+                    model::Target::Step(_) => return rune::el(),
+                };
+                let entry = change.entry.clone();
+                let id = step.id.clone();
+                let step_colors = crate::flow::glyph::colors(step.shown, k);
+                row()
+                    .key(format!("inspector-micro-{}", step.id))
+                    .gap(6.0)
+                    .center_y()
+                    .w_full()
+                    .padding(6.0)
+                    .radius(k.radius.sm)
+                    .fill(if chosen { k.c.layer_03 } else { k.c.layer_01 })
+                    .border(
+                        1.0,
+                        if chosen {
+                            k.c.border_strong
+                        } else {
+                            k.c.border_weak
+                        },
+                    )
+                    .on_press(move |app: &mut App| {
+                        app.select(model::Target::Change {
+                            step: spot.clone(),
+                            entry: entry.clone(),
+                            micro: Some(id.clone()),
+                        })
+                    })
+                    .child(crate::flow::glyph::mark(step.shown, 12.0, k))
+                    .child(
+                        text(step.label.clone())
+                            .font(k.ty.text_xsmall)
+                            .color(step_colors.fg)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    )
+                    .child(
+                        text(crate::flow::glyph::word(step.shown))
+                            .font(k.ty.text_xsmall)
+                            .color(step_colors.fg),
+                    )
+            }))
+    });
+    let acting = app.record_archived().is_none() && app.flow_return.is_none();
+    let writable = acting && app.record_live();
+    let now = app.board.now();
+    let live = run
+        .as_deref()
+        .is_some_and(|run| app.flow_agent(&node, run).is_some());
+    let can_tell = writable && live;
+    let steering = inspector::step_steering(&node);
+    let found = inspector::facts_of(&node, |iso| when_of(iso, now));
+    let actions = child
+        .lane
+        .filter(|_| writable)
+        .map(|lane| {
+            let mut all = step_actions(&node, lane, app.record_live());
+            all.extend(lane_actions(lane, app.record_live()));
+            all
+        })
+        .unwrap_or_default();
+    let action_row = (!actions.is_empty()).then(|| {
+        row().key("step-actions").gap(6.0).flex_wrap().children(
+            actions
+                .iter()
+                .map(|a| action_button(a, format!("action-{}", slug(&a.label)), k)),
+        )
+    });
+    let attachable = writable
+        && child.detail.is_some()
+        && run
+            .as_deref()
+            .is_some_and(|run| app.revision_of_run(run).is_some());
+    let notes = run
+        .as_deref()
+        .and_then(|run| notes_section(&steering.notes, run, &node.id, writable, attachable, k));
+    let facts_el = (!found.is_empty()).then(|| {
+        facts(found.iter().map(|f| fact(&f.label, f.value.clone(), k))).key("inspector-facts")
+    });
+    let pause = steering.pause.clone().map(|p| quiet(p, k));
+    let purpose = (!node.description.trim().is_empty()).then(|| {
+        text(node.description.trim().to_string())
+            .key("inspector-purpose")
+            .font(k.ty.text_small)
+            .color(k.c.text_base)
+            .wrap()
+            .w_full()
+    });
+    let context = col()
+        .key("inspector-context")
+        .gap(10.0)
+        .w_full()
+        .child(crumbs)
+        .child(title)
+        .children(purpose)
+        .child(
+            text(format!(
+                "Run {} · {}",
+                child
+                    .detail
+                    .map(|d| d.id.as_str())
+                    .or(run.as_deref())
+                    .unwrap_or(change.name.as_str()),
+                inspector::status_of(&node, None)
+                    .unwrap_or_else(|| { crate::flow::written(&node.state).replace('-', " ") })
+            ))
+            .key("inspector-child-detail")
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted),
+        )
+        .children(meta)
+        .children(micros)
+        .children(
+            run.as_deref()
+                .and_then(|run| decision_card(record, &node, run, writable, k)),
+        )
+        .children(can_tell.then(|| tell_controls(record, k)))
+        .children(acting.then(|| discuss_control(k)))
+        .children(action_row)
+        .children(notes)
+        .children(facts_el.map(|f| col().gap(14.0).w_full().child(rule_line(k)).child(f)))
+        .children(pause);
+
+    let part_work = match part {
+        Part::Terminal if live && inspector::at_work(&node) => step_terminal(app, record, k),
+        Part::Terminal => step_finished(&node, k),
+        Part::Log => log_work(&projection.log, &node, k),
+        Part::Checks => checks_work(&projection.checks, run.as_deref(), record, k),
+        Part::Slices => slices_work(&projection.slices, k),
+        Part::Rounds => rounds_work(&projection.rounds, k),
+        Part::Outputs => outputs_work(&projection.outputs, k),
+        Part::Why => why_work(&steering, k),
+        Part::Evidence if !projection.checks.is_empty() => {
+            checks_work(&projection.checks, run.as_deref(), record, k)
+        }
+        Part::Decision if record.form.is_none() => {
+            quiet("It waits for an answer: press Answer or Review.", k)
+        }
+        Part::Decision => rune::el(),
+        _ => quiet(inspector::quiet_work(&node), k),
+    };
+    let part_work = if part == Part::Terminal && live && inspector::at_work(&node) {
+        part_work
+    } else {
+        scrolled("inspector-content", part_work).scroll(ScrollSpec {
+            stick_bottom: part == Part::Log,
+        })
+    };
+    let form = form_view(app, record, k);
+    let tabs = part_tabs(&projection.parts, part, k);
+    let work = col()
+        .key("inspector-work")
+        .role("region")
+        .label("Change run work")
+        .gap(12.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .children(form)
+        .children(tabs.map(|tabs| row().child(tabs)))
+        .child(part_work);
+    let context_scroll = col()
+        .key("inspector-context-scroll")
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(context);
+    let beside = width >= SIDE_BY_SIDE;
+    let context_w = (width * 0.38).clamp(220.0, CONTEXT_W);
+    let body = if beside {
+        row()
+            .gap(24.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(context_scroll.w(context_w))
+            .child(rune::el().w(1.0).fill(k.c.border_weak).a11y_hidden())
+            .child(work)
+    } else {
+        col()
+            .gap(16.0)
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(
+                context_scroll
+                    .w_full()
+                    .shrink()
+                    .max_h(record.flow_height * 0.25),
+            )
+            .child(work)
+    };
+    Some(
+        panel(k)
+            .key("inspector")
+            .grow(1.0)
+            .min_h(0.0)
+            .role("group")
+            .label(format!("Change run {}", change.name))
+            .child(body),
+    )
+}
+
+fn rule_line(k: &Kit) -> El {
+    rune::el()
+        .h(1.0)
+        .w_full()
+        .fill(k.c.border_weak)
+        .a11y_hidden()
+}
+
 fn inspector_view(app: &App, record: &Record, width: f32, k: &Kit) -> Option<El> {
+    if let Some(target @ model::Target::Change { .. }) = app.flow_target() {
+        return child_inspector_view(app, &target, width, k);
+    }
     let super::StepWork {
         spot,
         parent,
@@ -2108,58 +4393,36 @@ fn inspector_view(app: &App, record: &Record, width: f32, k: &Kit) -> Option<El>
         parts,
         part,
     } = app.step_work()?;
+    if parent.kind == NodeKind::Workflow
+        && let Some(map) = &app.flow
+    {
+        let graph = model::graph(&map.flow, &record.run);
+        if let Some(phase) = graph
+            .phases
+            .iter()
+            .find(|phase| phase.spot == spot && !phase.waves.is_empty())
+        {
+            return Some(orchestrator_inspector_view(
+                app, record, parent, &node, lane, phase, k,
+            ));
+        }
+    }
+    let live = live && app.flow_return.is_none();
     let steering = inspector::step_steering(&node);
-    let part_tabs = (parts.len() > 1).then(|| {
-        segments(k)
-            .key("inspector-parts")
-            .role("tablist")
-            .label("Step's work")
-            .focus_group()
-            .children(parts.iter().map(|p| {
-                let value = p.value;
-                segment(p.label.clone(), value == part, k)
-                    .on_press(move |app: &mut App| app.choose_part(value))
-                    .key(format!("part-{}", slug(&format!("{value:?}"))))
-                    .role("tab")
-                    .label(p.label.clone())
-            }))
-    });
+    let part_tabs = part_tabs(&parts, part, k);
+    let slices = inspector::slices_of(&proofs);
+    let rounds = inspector::rounds_of(&proofs);
+    let outputs = inspector::outputs_of(record.detail(), &node.id, None);
     let work = match part {
         Part::Terminal if live && inspector::at_work(&node) => step_terminal(app, record, k),
         Part::Terminal => step_finished(&node, k),
-        Part::Log => match &log.text {
-            Some(lines) => col()
-                .gap(6.0)
-                .w_full()
-                .children(log.older.map(|o| quiet(o, k)))
-                .child(
-                    col()
-                        .w_full()
-                        .padding(12.0)
-                        .radius(k.radius.md)
-                        .fill(k.c.layer_01)
-                        .border(1.0, k.c.border_weak)
-                        .child(mono(lines, "inspector-log", k)),
-                ),
-            None => quiet(inspector::quiet_work(&node), k),
-        },
-        Part::Evidence if !proofs.is_empty() => col()
-            .gap(2.0)
-            .w_full()
-            .children(proofs.iter().map(|v| verification_row(v, record, k))),
-        Part::Why => col()
-            .gap(6.0)
-            .w_full()
-            .child(heading("Why it failed", k))
-            .child(
-                col()
-                    .w_full()
-                    .padding(12.0)
-                    .radius(k.radius.md)
-                    .fill(k.c.danger.bg)
-                    .border(1.0, k.c.danger.border)
-                    .child(mono(&steering.retry_text, "inspector-why", k)),
-            ),
+        Part::Log => log_work(&log, &node, k),
+        Part::Checks => checks_work(&proofs, None, record, k),
+        Part::Slices => slices_work(&slices, k),
+        Part::Rounds => rounds_work(&rounds, k),
+        Part::Outputs => outputs_work(&outputs, k),
+        Part::Evidence if !proofs.is_empty() => checks_work(&proofs, None, record, k),
+        Part::Why => why_work(&steering, k),
         Part::Decision if record.form.is_none() => {
             quiet("It waits for an answer: press Answer or Review.", k)
         }
@@ -2191,15 +4454,18 @@ fn inspector_view(app: &App, record: &Record, width: f32, k: &Kit) -> Option<El>
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(step_context(app, record, &spot, parent, &node, lane, k));
+        .child(step_context(
+            app, record, &spot, parent, &node, lane, true, k,
+        ));
     let beside = width >= SIDE_BY_SIDE;
+    let context_w = (width * 0.38).clamp(220.0, CONTEXT_W);
     let body = if beside {
         row()
             .gap(24.0)
             .grow(1.0)
             .min_h(0.0)
             .w_full()
-            .child(context.w(CONTEXT_W))
+            .child(context.w(context_w))
             .child(rune::el().w(1.0).fill(k.c.border_weak).a11y_hidden())
             .child(work)
     } else {
@@ -2226,7 +4492,7 @@ pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let form = record
         .form
         .as_ref()
-        .filter(|_| app.record_archived().is_none())?;
+        .filter(|_| app.record_archived().is_none() && app.record_live())?;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
         .on_press(|app: &mut App| {
@@ -4413,6 +6679,15 @@ fn verification_row(
     record: &Record,
     k: &Kit,
 ) -> El {
+    verification_row_run(v, record, None, k)
+}
+
+fn verification_row_run(
+    v: &collie_desktop_protocol::generated::Verification,
+    record: &Record,
+    run: Option<&str>,
+    k: &Kit,
+) -> El {
     use collie_desktop_protocol::generated::GlyphState;
     let expected = crate::flow::written(&v.expect);
     let state = match &v.result {
@@ -4427,7 +6702,7 @@ fn verification_row(
         .color(k.c.text_base)
         .truncate()
         .grow(1.0)
-        .min_w(40.0);
+        .min_w(120.0);
     let verdict = text(format!("{result}, expected {expected}"))
         .font(k.ty.text_xsmall)
         .color(k.c.text_muted);
@@ -4445,19 +6720,30 @@ fn verification_row(
     .color(k.c.text_faint)
     .w(170.0)
     .align(rune::Align::End);
+    let duration = text(
+        v.seconds
+            .map_or_else(String::new, |seconds| model::duration(seconds * 1000.0)),
+    )
+    .font(k.ty.text_xsmall)
+    .color(k.c.text_faint);
     let facts = row()
         .flex_wrap()
         .justify_end()
         .center_y()
         .gap(4.0)
         .shrink()
-        .min_w(0.0)
+        .min_w(170.0)
+        .child(duration)
         .child(verdict)
         .child(ran);
+    let item = match run {
+        Some(run) => format!("run:{run}:verification:{}", v.id),
+        None => format!("verification:{}", v.id),
+    };
     evidence_text(
         EvidenceRow {
             key: format!("check-{}", v.id),
-            item: format!("verification:{}", v.id),
+            item,
             label: format!("{}: {result}, expected {expected}, exit {}", v.name, v.exit),
             parts: vec![crate::flow::glyph::glyph(&state, 14.0, k), title, facts],
             aside: None,
@@ -4503,6 +6789,7 @@ fn evidence_text(row_of: EvidenceRow, record: &Record, k: &Kit) -> El {
         .focusable(true)
         .focus_ring(2.0, 0.0, k.c.border_focus)
         .gap(10.0)
+        .flex_wrap()
         .center_y()
         .min_h(32.0)
         .py(4.0)
@@ -5421,7 +7708,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .find(|tab| Some(tab.name.as_str()) == shown)
         .map(|tab| agent_one(&tab, k));
     let link = pane_link(held);
-    let open = Button::new("Open in Terminal tab")
+    let open = Button::new("Go to pane")
         .variant(ButtonVariant::Ghost)
         .on_press(|app: &mut App| app.open_terminal_from("inspector-terminal"))
         .build(k)
@@ -5432,8 +7719,9 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .key("terminal-bar")
         .gap(12.0)
         .center_y()
+        .wrap()
         .w_full()
-        .h(32.0)
+        .min_h(32.0)
         .children(one)
         .children(said)
         .child(rune::spacer())
@@ -5492,7 +7780,7 @@ fn step_finished(node: &NodeRun, k: &Kit) -> El {
                 .min_w(0.0),
         )
         .children(agent.map(|agent| {
-            Button::new("Open in Terminal tab")
+            Button::new("Go to pane")
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |app: &mut App| {
                     app.pick_agent(agent.clone());

@@ -3,8 +3,20 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { Clock, Effect, FileSystem } from "effect";
-import type { Flow, FlowLane, FlowNode, FlowRun, MrState } from "./board-model";
-import { mrRefOf, mrUrlOf } from "./board-model";
+import type { Types } from "effect";
+import type {
+  Flow,
+  FlowLane,
+  FlowLink,
+  FlowLinkCheck,
+  FlowLinkMr,
+  FlowLinkStep,
+  FlowLinkWait,
+  FlowNode,
+  FlowRun,
+  MrState,
+} from "./board-model";
+import { mrLabel, mrRefOf, mrUrlOf } from "./board-model";
 import { lastAudit, whoActed } from "./audit";
 import type { PluginEnv } from "./env";
 import { currentOf, laneOf, linkSaid, linkState, releaseRow } from "./flow";
@@ -17,10 +29,11 @@ import { readStepLines } from "./steps";
 import { readStepSteering } from "./step-steering";
 import { stepTimesByWorkflow, usualStepTimes } from "./step-durations";
 import { readRunLinks } from "./run-links";
-import { settleFlow } from "./flow-timing";
+import { settledSaid, settleFlow } from "./flow-timing";
 import { epochMs } from "./time";
-import { readProofsOf } from "./verify";
-import { changeKey } from "./plan";
+import { readProofsByRunOf, readProofsOf } from "./verify";
+import type { Proof } from "./verify-model";
+import { changeDisplayName } from "./plan";
 
 const executionOfState = (state: RunState) => {
   switch (state) {
@@ -91,6 +104,7 @@ export const laneFor = Effect.fn("Flow.lane")(function* (
   run: RunFacts,
   context: LaneContext = ALONE,
   usual?: ReadonlyMap<string, number>,
+  proofs?: ReadonlyArray<Proof>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const launches = yield* Effect.forEach(yield* readLaunches(run.id), (launch) =>
@@ -121,7 +135,7 @@ export const laneFor = Effect.fn("Flow.lane")(function* (
     usual: usual ?? (yield* usualStepTimes(run.workflow)),
     launches,
     questions: run.engine?.questions ?? [],
-    verifications: yield* readProofsOf([run.evidence]),
+    verifications: proofs ?? (yield* readProofsOf([run.evidence])),
     ...context,
     wakes: run.engine?.wakes ?? null,
     stoppedBy: run.state === "stopped" && stop !== undefined ? whoActed(stop.actor) : null,
@@ -178,6 +192,7 @@ export interface TaskFacts {
   readonly readiness: string | null;
   readonly mrOf: (run: RunFacts) => string | null;
   readonly mrIdOf: (run: RunFacts) => Effect.Effect<string | null>;
+  readonly mrAtOf?: (run: RunFacts) => Effect.Effect<string | null>;
 }
 
 export const flowInputsFor = Effect.fn("Flow.inputs")(function* (
@@ -229,15 +244,239 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
   const byId = new Map(Arr.map(rows, (run) => [run.id, run]));
   const inTask = new Set(Arr.map(rows, (run) => run.id));
   const machine = machineOf(env);
+  const selected = task.leaderOnly === true ? [task.leader] : rows;
+  const proofRuns: Array<RunFacts> = [];
+  const collected = new Set<string>();
+  const collect = (run: RunFacts) => {
+    if (collected.has(run.id)) {
+      return;
+    }
+    collected.add(run.id);
+    proofRuns.push(run);
+  };
+  for (const run of selected) {
+    collect(run);
+    const repos = task.repoRunsOf.get(run.id) ?? [];
+    for (const child of inputs.children.get(run.id) ?? []) {
+      if (!inTask.has(child.id) && !repos.includes(child)) {
+        collect(child);
+      }
+    }
+    for (const repo of repos) {
+      collect(repo);
+    }
+    for (const child of inputs.requested.get(run.id) ?? []) {
+      if (!inTask.has(child.id)) {
+        collect(child);
+      }
+    }
+  }
+  const proofsByRun = yield* readProofsByRunOf(Arr.map(proofRuns, (run) => run.evidence));
+  const proofsOf = (run: RunFacts) => proofsByRun.get(run.id) ?? [];
   const lane = (run: RunFacts, context: LaneContext = ALONE) =>
-    laneFor(env, run, context, inputs.usual.get(run.workflow) ?? new Map());
+    laneFor(env, run, context, inputs.usual.get(run.workflow) ?? new Map(), proofsOf(run));
 
-  const linkOf = Effect.fn("Flow.link")(function* (child: RunFacts) {
-    const linked = yield* lane(child);
+  const firstNonEmptyLine = (text: string | null | undefined) => {
+    if (text == null) {
+      return undefined;
+    }
+    const line = Str.trim(Str.split(text, "\n")[0] ?? "");
+    return line === "" ? undefined : line;
+  };
+
+  const linkMrNumber = (mr: string) => {
+    const label = mrLabel(mr);
+    const bang = Option.getOrElse(pipe_(label, Str.lastIndexOf("!")), () => -1);
+    const hash = Option.getOrElse(pipe_(label, Str.lastIndexOf("#")), () => -1);
+    const at = Math.max(bang, hash);
+    return at < 0 ? label : pipe_(label, Str.slice(at));
+  };
+
+  const linkMrState = (state: MrState | null) => {
+    switch (state) {
+      case "merged":
+      case "on-stage":
+      case "in-prod":
+        return "merged" as const;
+      case "closed":
+        return "closed" as const;
+      case "open":
+      case null:
+        return "open" as const;
+    }
+  };
+
+  const stepWaitOf = (node: FlowNode) => {
+    const returned: FlowLinkWait | undefined =
+      node.wait === "hold"
+        ? "hold"
+        : node.wait === "proposal"
+          ? "approval"
+          : Arr.some(node.questions, (one) => one.open === true) ||
+              (node.state === "needs-you" && node.wait === null)
+            ? "decision"
+            : undefined;
+    return returned;
+  };
+
+  const linkWaitOf = (child: RunFacts, childWait: LaneWait | null, linked: FlowLane) => {
+    if (childWait?.wait === "hold" || child.held) {
+      return "hold" as const;
+    }
+    if (childWait?.wait === "proposal") {
+      return "approval" as const;
+    }
+    if (
+      child.asking.length > 0 ||
+      Arr.some(linked.nodes, (node) => Arr.some(node.questions, (one) => one.open === true))
+    ) {
+      return "decision" as const;
+    }
+    for (const node of linked.nodes) {
+      const wait = stepWaitOf(node);
+      if (wait !== undefined) {
+        return wait;
+      }
+    }
+    return undefined;
+  };
+
+  const linkAttentionOf = (child: RunFacts, childWait: LaneWait | null, linked: FlowLane) => {
+    const openQuestion =
+      firstNonEmptyLine(child.asking[0]?.prompt) ??
+      firstNonEmptyLine(
+        Option.getOrUndefined(
+          Arr.findFirst(
+            Arr.flatMap(linked.nodes, (node) => node.questions),
+            (one) => one.open === true,
+          ),
+        )?.text,
+      );
+    if (openQuestion !== undefined) {
+      return openQuestion;
+    }
+    if (childWait?.needsYou === true) {
+      return firstNonEmptyLine(childWait.said);
+    }
+    if (child.state === "failed") {
+      const failed = Option.getOrUndefined(
+        Arr.findLast(linked.nodes, (node) => node.state === "failed"),
+      );
+      return firstNonEmptyLine(failed?.why ?? child.note) ?? "Failed";
+    }
+    return undefined;
+  };
+
+  const linkStepsOf = (linked: FlowLane) =>
+    Arr.map(linked.nodes, (node) => {
+      const started = node.started === null ? undefined : epochMs(node.started);
+      const ended = node.ended === null ? undefined : epochMs(node.ended);
+      const wait = stepWaitOf(node);
+      const step: Types.Mutable<FlowLinkStep> = {
+        id: node.id,
+        label: node.title,
+        state: node.state,
+      };
+      if (started !== undefined && Number.isFinite(started)) {
+        step.started = started;
+      }
+      if (ended !== undefined && Number.isFinite(ended)) {
+        step.ended = ended;
+      }
+      if (wait !== undefined) {
+        step.wait = wait;
+      }
+      return step;
+    });
+
+  const linkOf = Effect.fn("Flow.link")(function* (child: RunFacts, displayName: string) {
+    const childWait = task.waitOf(child);
+    const linked = yield* lane(child, { ...ALONE, wait: childWait });
     const at = currentOf(linked);
+    const activeNode =
+      at === null
+        ? undefined
+        : Option.getOrUndefined(Arr.findFirst(linked.nodes, (node) => node.id === at.node));
+    const now = yield* Clock.currentTimeMillis;
     const mr = task.mrOf(child);
     const mrId = yield* task.mrIdOf(child);
-    return {
+    const mrState = mrId === null ? null : (task.mrStates.get(mrId) ?? null);
+    const mrRead = task.mrAtOf === undefined ? null : yield* task.mrAtOf(child);
+    const proofs = proofsOf(child);
+    const mrRef = mr === null ? null : mrRefOf(mr);
+    const mrUrl = mrRef === null ? undefined : (mrUrlOf(mrRef) ?? undefined);
+    const model =
+      activeNode?.ranOn ??
+      Option.getOrUndefined(Arr.findLast(linked.nodes, (node) => node.ranOn !== null))?.ranOn ??
+      undefined;
+    const agent =
+      activeNode?.agent ??
+      Option.getOrUndefined(Arr.findLast(linked.nodes, (node) => node.agent != null))?.agent ??
+      undefined;
+    const branch = child.branch ?? child.worktree?.branch ?? undefined;
+    const started = epochMs(child.created);
+    const ended = child.finished === null ? undefined : epochMs(child.finished);
+    const wait = linkWaitOf(child, childWait, linked);
+    const attention = linkAttentionOf(child, childWait, linked);
+    const activeClock = activeNode?.said == null ? undefined : settledSaid(activeNode.said, now);
+    const activeSaid = activeClock?.said ?? null;
+    const heartbeat =
+      child.state === "running" || child.state === "waiting"
+        ? activeNode !== undefined
+          ? activeSaid !== null
+            ? `${activeNode.title} · ${activeSaid}`
+            : `${activeNode.title} running`
+          : firstNonEmptyLine(child.summary ?? child.note)
+        : child.state === "failed"
+          ? (attention ?? "Failed")
+          : child.state === "stopped"
+            ? "Stopped"
+            : (firstNonEmptyLine(child.summary) ??
+              (mr !== null ? `${linkMrNumber(mr)} ${linkMrState(mrState)}` : "Done"));
+    const steps = linkStepsOf(linked);
+    const failedNode = Option.getOrUndefined(
+      Arr.findLast(linked.nodes, (node) => node.state === "failed"),
+    );
+    const openAsked =
+      Option.getOrUndefined(
+        Arr.findFirst(child.engine?.questions ?? [], (one) => one.open && one.asked !== null),
+      )?.asked ??
+      Option.getOrUndefined(
+        Arr.findFirst(
+          Arr.flatMap(linked.nodes, (node) => node.questions),
+          (one) => one.open === true && one.asked !== null,
+        ),
+      )?.asked ??
+      null;
+    const timeOf = (iso: string | null | undefined) => {
+      if (iso == null) {
+        return undefined;
+      }
+      const at = epochMs(iso);
+      return Number.isFinite(at) ? at : undefined;
+    };
+    const failedAt = timeOf(failedNode?.ended);
+    const finishedAt = timeOf(child.finished);
+    const heartbeatAt =
+      child.state === "running" || child.state === "waiting"
+        ? activeClock?.clock?.from
+        : child.state === "failed"
+          ? failedAt
+          : finishedAt;
+    const attentionAt = timeOf(openAsked) ?? failedAt;
+    const checks: Array<Types.Mutable<FlowLinkCheck>> = Arr.map(proofs, (proof, index) => {
+      const at = epochMs(proof.at);
+      const check: Types.Mutable<FlowLinkCheck> = {
+        id: `${proof.step ?? "check"}:${proof.name}:${index}`,
+        name: proof.name,
+        state: proof.result === "pass" ? "done" : proof.result === "fail" ? "failed" : "needs-you",
+      };
+      if (Number.isFinite(at)) {
+        check.at = at;
+      }
+      return check;
+    });
+    const link: Types.Mutable<FlowLink> = {
       run: child.id,
       machine,
       canResume:
@@ -251,18 +490,71 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
         finished: child.finished,
         note: child.note,
         mr,
-        mrState: mrId === null ? null : (task.mrStates.get(mrId) ?? null),
-        current:
-          at === null
-            ? null
-            : (Option.getOrUndefined(Arr.findFirst(linked.nodes, (node) => node.id === at.node))
-                ?.said ?? null),
+        mrState,
+        current: activeNode?.said ?? null,
       }),
     };
+    if (displayName !== "") {
+      link.name = displayName;
+    }
+    if (branch != null && branch !== "") {
+      link.branch = branch;
+    }
+    if (linked.title !== "") {
+      link.title = linked.title;
+    }
+    if (model != null && model !== "") {
+      link.model = model;
+    }
+    if (agent != null && agent !== "") {
+      link.agent = agent;
+    }
+    if (heartbeat !== undefined) {
+      link.heartbeat = heartbeat;
+    }
+    if (heartbeatAt !== undefined) {
+      link.heartbeatAt = heartbeatAt;
+    }
+    if (Number.isFinite(started)) {
+      link.started = started;
+    }
+    if (ended !== undefined && Number.isFinite(ended)) {
+      link.ended = ended;
+    }
+    if (wait !== undefined) {
+      link.wait = wait;
+    }
+    if (attention !== undefined) {
+      link.attention = attention;
+    }
+    if (attentionAt !== undefined) {
+      link.attentionAt = attentionAt;
+    }
+    if (mr !== null) {
+      const linkMr: Types.Mutable<FlowLinkMr> = {
+        id: linkMrNumber(mr),
+        state: linkMrState(mrState),
+      };
+      if (mrUrl !== undefined) {
+        linkMr.url = mrUrl;
+      }
+      const mrAt = mrRead === null ? Number.NaN : epochMs(mrRead);
+      if (Number.isFinite(mrAt)) {
+        linkMr.at = mrAt;
+      }
+      link.mr = linkMr;
+    }
+    if (checks.length > 0) {
+      link.checks = checks;
+    }
+    if (steps.length > 0) {
+      link.steps = steps;
+    }
+    return link;
   });
 
   const lanes: Array<FlowLane> = [];
-  for (const run of task.leaderOnly === true ? [task.leader] : rows) {
+  for (const run of selected) {
     const repos = task.repoRunsOf.get(run.id) ?? [];
     const own = Arr.filter(
       inputs.children.get(run.id) ?? [],
@@ -270,13 +562,14 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
     );
     const children: Array<ChildFact> = [];
     for (const child of own) {
+      const displayName = pipe_(child.id, Str.startsWith(`${run.id}.`))
+        ? pipe_(child.id, Str.slice(run.id.length + 1))
+        : child.id;
       children.push({
         id: child.id,
-        title: pipe_(child.id, Str.startsWith(`${run.id}.`))
-          ? pipe_(child.id, Str.slice(run.id.length + 1))
-          : child.id,
+        title: displayName,
         created: child.created,
-        link: yield* linkOf(child),
+        link: yield* linkOf(child, displayName),
         wave: null,
       });
     }
@@ -289,14 +582,13 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
       return at === -1 ? waves.length : at;
     };
     for (const repo of [...repos].sort((one, other) => planned(one) - planned(other))) {
+      const displayName =
+        repo.repo === null ? repo.id : changeDisplayName({ path: repo.repo, change: repo.change });
       children.push({
         id: repo.id,
-        title:
-          repo.repo === null
-            ? repo.id
-            : changeKey({ path: repo.repo, change: repo.change ?? undefined }),
+        title: displayName,
         created: repo.created,
-        link: yield* linkOf(repo),
+        link: yield* linkOf(repo, displayName),
         wave: Option.getOrUndefined(Arr.findFirst(waves, (one) => one.run === repo.id))?.wave ?? 1,
       });
     }
@@ -323,7 +615,7 @@ export const taskFlowFor = Effect.fn("Flow.task")(function* (
               (one.at === undefined || one.at <= epochMs(child.created)),
           ),
         );
-        const link = yield* linkOf(child);
+        const link = yield* linkOf(child, child.id);
         links.push({
           step: launch?.step?.step ?? null,
           node: requestedLink({

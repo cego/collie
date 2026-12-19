@@ -5,6 +5,8 @@ use crate::support;
 
 use collie_desktop_board::App;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::flow::Spot;
+use collie_desktop_board::flow::model::Target;
 use collie_desktop_board::view;
 use collie_desktop_protocol::generated::TerminalPayload;
 use collie_desktop_terminal::view::Tab;
@@ -1352,7 +1354,7 @@ fn the_overviews_rows_say_from_their_left() {
     let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
     let mut read = detail("r-review");
     read["detail"]["verifications"] = json!([{"id": "v1", "name": "test", "result": "fail",
-        "expect": "pass", "exit": 1, "at": "2026-11-11T11:00:00Z", "by": "collie"}]);
+        "expect": "pass", "exit": 1, "seconds": 1.0, "at": "2026-11-11T11:00:00Z", "by": "collie"}]);
     press(&mut runtime, "card-t1-name");
     harness.fake.push("runDetail", Ok(read));
     harness.fake.answer("taskContext", Ok(context(json!([]))));
@@ -1764,6 +1766,29 @@ fn flow_lane(run: &str, title: &str, nodes: Value, started_by: Value) -> Value {
     lane
 }
 
+fn flow_workflow_node(id: &str, title: &str, node_state: &str, runs: Value) -> Value {
+    let mut node = flow_node(id, title);
+    node["kind"] = json!("workflow");
+    node["state"] = json!(node_state);
+    node["runs"] = runs;
+    node
+}
+
+fn change_run_entry(entry: &str, wave: u32, title: &str, link: Value) -> Value {
+    json!({"id": entry, "title": title, "kind": "link", "description": "", "role": null,
+        "declared": false, "state": link["state"].clone(), "said": null, "wait": null,
+        "produces": null, "offPath": false, "place": null, "started": null, "ended": null,
+        "attempts": [], "ranOn": null, "questions": [], "wave": wave, "link": link})
+}
+
+fn change_link(run: &str, link_state: &str, more: Value) -> Value {
+    let mut link = json!({"run": run, "machine": "mk-pc", "state": link_state, "said": null});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        link[key] = value.clone();
+    }
+    link
+}
+
 fn with_flow(run: &str, lanes: Value) -> Value {
     let mut read = detail(run);
     read["detail"]["flow"] = json!({"lanes": lanes, "current": null, "release": null});
@@ -1842,46 +1867,58 @@ fn oxlint_flow_carded(
 #[test]
 fn the_flow_lists_every_run_of_the_task_with_one_expanded_and_its_hand_over_both_ways() {
     let harness = Harness::new();
-    let runtime = oxlint_flow(&harness, "r11", own_flow("r11"));
-    assert_eq!(keys_starting(&runtime, "flow-open-"), ["flow-open-r11"]);
-    let folded = keys_starting(&runtime, "flow-fold-");
+    let mut runtime = oxlint_flow(&harness, "r11", own_flow("r11"));
+    assert!(
+        node(&runtime, "flow-r11-build").is_some(),
+        "the open Run's map"
+    );
+    let toggle = name(&runtime, "flow-history-toggle");
+    assert!(toggle.contains("10 earlier runs"), "{toggle}");
+    assert!(toggle.contains("Superseded"), "{toggle}");
+    assert!(
+        node(&runtime, "flow-history-body").is_none(),
+        "history starts collapsed"
+    );
+
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
     assert_eq!(
-        folded,
+        keys_starting(&runtime, "flow-history-r"),
         (1..=10)
             .rev()
-            .map(|n| format!("flow-fold-r{n}"))
+            .map(|n| format!("flow-history-r{n}"))
             .collect::<Vec<_>>(),
-        "every other Run folded, newest first"
+        "every earlier standalone Run is in the history rail, newest first"
     );
-    let seventh = said_in(&runtime, "flow-fold-r7");
+    let seventh = said_in(&runtime, "flow-history-line-r7");
     assert!(seventh.contains("Run 7 · implement · failed"), "{seventh}");
     assert!(seventh.contains("superseded by Run 8"), "{seventh}");
     assert!(
-        said_in(&runtime, "flow-fold-r8").contains("takes over from Run 7"),
+        said_in(&runtime, "flow-history-line-r8").contains("takes over from Run 7"),
         "{}",
-        said_in(&runtime, "flow-fold-r8")
+        said_in(&runtime, "flow-history-line-r8")
     );
-    assert!(said_in(&runtime, "flow-fold-r3").contains("pushed 3 heads to !609"));
-    assert!(
-        node(&runtime, "flow-open-r11/flow-row-r11").is_some(),
-        "the open Run's map"
-    );
+    assert!(said_in(&runtime, "flow-history-line-r3").contains("pushed 3 heads to !609"));
 }
 
 #[test]
 fn choosing_a_folded_run_expands_it_and_folds_the_one_open_before() {
     let harness = Harness::new();
     let mut runtime = oxlint_flow(&harness, "r11", own_flow("r11"));
-    press(&mut runtime, "flow-fold-r5/open");
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    press(&mut runtime, "flow-history-r5");
     harness.fake.push("runDetail", Ok(own_flow("r5")));
     settle(&harness, &mut runtime);
     assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r5");
     assert_eq!(runtime.state.record_tab(), "flow");
-    assert_eq!(keys_starting(&runtime, "flow-open-"), ["flow-open-r5"]);
-    assert!(node(&runtime, "flow-fold-r11").is_some());
-    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 10);
+    assert!(node(&runtime, "flow-r5-build").is_some());
+    assert!(node(&runtime, "flow-return-current").is_some());
+    let toggle = name(&runtime, "flow-history-toggle");
+    assert!(toggle.contains("10 earlier runs"), "{toggle}");
+    assert_eq!(keys_starting(&runtime, "flow-history-r").len(), 10);
 
-    press(&mut runtime, "flow-fold-r7/mark-r8");
+    press(&mut runtime, "flow-history-line-r7/mark-r8");
     harness.fake.push("runDetail", Ok(own_flow("r8")));
     settle(&harness, &mut runtime);
     assert_eq!(
@@ -1900,15 +1937,23 @@ fn a_change_run_is_drawn_under_the_step_that_started_it_with_its_merge_request()
             "Implement",
             json!([
                 flow_node("build", "Build"),
-                flow_node("change-runs", "Change runs")
+                flow_workflow_node(
+                    "change-runs",
+                    "Change runs",
+                    "done",
+                    json!([change_run_entry(
+                        "c1",
+                        1,
+                        "Change run 1",
+                        change_link(
+                            "c1",
+                            "done",
+                            json!({"name": "change-1", "mr": {"id": "!610", "state": "open"}})
+                        )
+                    )])
+                )
             ]),
             Value::Null
-        ),
-        flow_lane(
-            "c1",
-            "Change run 1",
-            json!([flow_node("build", "Build")]),
-            json!({"run": "r11", "step": "change-runs"})
         ),
         flow_lane(
             "c2",
@@ -1943,20 +1988,15 @@ fn a_change_run_is_drawn_under_the_step_that_started_it_with_its_merge_request()
     press(&mut runtime, "tab-flow");
     settle(&harness, &mut runtime);
 
-    let under = node(
-        &runtime,
-        "flow-row-r11/flow-under-r11-change-runs/flow-row-c1",
-    )
-    .expect("Change run 1 under the Step that started it");
     assert!(
-        under["name"].as_str().unwrap().contains("!610"),
-        "{}",
-        under["name"]
+        node(&runtime, "flow-wave-r11-change-runs-1/flow-change-c1").is_some(),
+        "Change run 1 is under the Step that started it"
     );
-    assert!(node(&runtime, "flow/flow-row-c2").is_some());
+    let under = said_in(&runtime, "flow-change-c1");
+    assert!(under.contains("!610"), "{under}");
     assert!(
-        node(&runtime, "flow-row-r11/flow-row-c2").is_none(),
-        "a lane no Step started is drawn as today"
+        node(&runtime, "flow-c2-review").is_none(),
+        "a lane no Step started is not drawn inside the open Run's graph"
     );
 }
 
@@ -1968,7 +2008,11 @@ fn a_hand_over_to_a_run_on_an_older_page_pages_it_in_and_expands_it() {
     first["older"] = json!(1.0);
     first["runs"][0]["takesOverFrom"] = json!(["r1"]);
     let mut runtime = oxlint_flow_with(&harness, "r11", own_flow("r11"), first.clone(), vec![]);
-    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 9);
+    assert!(name(&runtime, "flow-history-toggle").contains("9 earlier runs"));
+    assert!(node(&runtime, "flow-history-body").is_none());
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    assert_eq!(keys_starting(&runtime, "flow-history-r").len(), 9);
 
     let mut older = oxlint("runs");
     older["runs"] = json!([oldest]);
@@ -1977,7 +2021,7 @@ fn a_hand_over_to_a_run_on_an_older_page_pages_it_in_and_expands_it() {
     harness
         .fake
         .will_answer("taskChanges", Ok(oxlint("changes")));
-    press(&mut runtime, "flow-open-r11/mark-r1");
+    press(&mut runtime, "flow-current-marks/mark-r1");
     harness.fake.push("runDetail", Ok(own_flow("r1")));
     settle(&harness, &mut runtime);
     settle(&harness, &mut runtime);
@@ -1988,9 +2032,11 @@ fn a_hand_over_to_a_run_on_an_older_page_pages_it_in_and_expands_it() {
         "r2",
         "the page holding Run 1 is read"
     );
-    assert_eq!(keys_starting(&runtime, "flow-open-"), ["flow-open-r1"]);
-    assert_eq!(keys_starting(&runtime, "flow-fold-").len(), 10);
-    assert!(node(&runtime, "flow-open-r1/flow-row-r1").is_some());
+    assert!(node(&runtime, "flow-r1-build").is_some());
+    assert!(name(&runtime, "flow-history-toggle").contains("10 earlier runs"));
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    assert_eq!(keys_starting(&runtime, "flow-history-r").len(), 10);
 }
 
 #[test]
@@ -2020,21 +2066,36 @@ fn a_successor_in_another_task_opens_with_that_tasks_own_runs() {
             "changes": []}),
         ),
     );
-    press(&mut runtime, "flow-fold-r7/mark-x1");
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    press(&mut runtime, "flow-history-r7");
+    harness.fake.push("runDetail", Ok(own_flow("r7")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r7");
+    assert!(
+        node(&runtime, "flow-return-current").is_some(),
+        "opening Run 7 from history remembers Run 11"
+    );
+    press(&mut runtime, "flow-current-marks/mark-x1");
     harness.fake.push("runDetail", Ok(own_flow("x1")));
     settle(&harness, &mut runtime);
 
     let record = runtime.state.record.open.as_ref().unwrap();
     assert_eq!(record.run, "x1");
     assert_eq!(record.task.as_deref(), Some("t8"));
+    assert_eq!(runtime.state.flow_return, None);
     assert_eq!(
         harness.fake.asked_of("taskRuns").last().unwrap()["task"],
         "t8"
     );
-    assert_eq!(keys_starting(&runtime, "flow-open-"), ["flow-open-x1"]);
+    assert!(node(&runtime, "flow-x1-build").is_some());
     assert!(
-        keys_starting(&runtime, "flow-fold-").is_empty(),
-        "no Run of the Task left"
+        node(&runtime, "flow-return-current").is_none(),
+        "following a hand-over to another Task clears the return marker"
+    );
+    assert!(
+        node(&runtime, "flow-history-toggle").is_none(),
+        "no earlier Run of the Task left"
     );
 }
 
@@ -2053,8 +2114,12 @@ fn a_successor_on_another_machine_opens_there() {
     gpu["message"]["installation"] = json!("inst-gpu");
     gpu["message"]["projects"] = json!([]);
     let mut runtime = oxlint_flow_with(&harness, "r11", own_flow("r11"), runs, vec![gpu]);
-    assert!(said_in(&runtime, "flow-fold-r7").contains("superseded by Run run-9f on gpu-box"));
-    press(&mut runtime, "flow-fold-r7/mark-run-9f");
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    assert!(
+        said_in(&runtime, "flow-history-line-r7").contains("superseded by Run run-9f on gpu-box")
+    );
+    press(&mut runtime, "flow-history-line-r7/mark-run-9f");
     harness.fake.push("runDetail", Ok(own_flow("run-9f")));
     settle(&harness, &mut runtime);
 
@@ -2068,67 +2133,60 @@ fn a_successor_on_another_machine_opens_there() {
 #[test]
 fn change_runs_nest_under_the_open_runs_steps_alone_and_follow_the_run_chosen() {
     let harness = Harness::new();
-    let steps = || {
-        json!([
-            flow_node("build", "Build"),
-            flow_node("change-runs", "Change runs")
-        ])
-    };
     let lanes = json!([
-        flow_lane(
-            "p0",
-            "Plan",
-            json!([flow_node("fan", "Fan out")]),
-            Value::Null
-        ),
         flow_lane(
             "r11",
             "Implement",
-            steps(),
-            json!({"run": "p0", "step": "fan"})
+            json!([
+                flow_node("build", "Build"),
+                flow_workflow_node(
+                    "change-runs",
+                    "Change runs",
+                    "done",
+                    json!([change_run_entry(
+                        "c1",
+                        1,
+                        "Change run 1",
+                        change_link("c1", "done", json!({"name": "child-1"}))
+                    )])
+                )
+            ]),
+            Value::Null
         ),
         flow_lane(
-            "c1",
-            "Change run 1",
-            json!([flow_node("build", "Build")]),
-            json!({"run": "r11", "step": "change-runs"})
-        ),
-        flow_lane("r10", "Implement", steps(), Value::Null),
-        flow_lane(
-            "c2",
-            "Change run 2",
-            json!([flow_node("build", "Build")]),
-            json!({"run": "r10", "step": "change-runs"})
+            "r10",
+            "Implement",
+            json!([
+                flow_node("build", "Build"),
+                flow_workflow_node(
+                    "change-runs",
+                    "Change runs",
+                    "done",
+                    json!([change_run_entry(
+                        "c2",
+                        1,
+                        "Change run 2",
+                        change_link("c2", "done", json!({"name": "child-2"}))
+                    )])
+                )
+            ]),
+            Value::Null
         ),
     ]);
     let mut runtime = oxlint_flow(&harness, "r11", with_flow("r11", lanes.clone()));
+    assert!(node(&runtime, "flow-wave-r11-change-runs-1/flow-change-c1").is_some());
     assert!(
-        node(
-            &runtime,
-            "flow-row-r11/flow-under-r11-change-runs/flow-row-c1"
-        )
-        .is_some()
-    );
-    assert!(
-        node(&runtime, "flow-row-p0/flow-row-r11").is_none(),
-        "the open Run is drawn at the top though a Step started it"
-    );
-    assert!(
-        node(&runtime, "flow-row-r10/flow-row-c2").is_none(),
-        "a folded Run's Change run is not nested"
+        node(&runtime, "flow-change-c2").is_none(),
+        "another Run's Change run is not nested under the open Run"
     );
 
-    press(&mut runtime, "flow-fold-r10/open");
+    press(&mut runtime, "flow-history-toggle");
+    runtime.frame(1.0);
+    press(&mut runtime, "flow-history-r10");
     harness.fake.push("runDetail", Ok(with_flow("r10", lanes)));
     settle(&harness, &mut runtime);
-    assert!(
-        node(
-            &runtime,
-            "flow-row-r10/flow-under-r10-change-runs/flow-row-c2"
-        )
-        .is_some()
-    );
-    assert!(node(&runtime, "flow-row-r11/flow-row-c1").is_none());
+    assert!(node(&runtime, "flow-wave-r10-change-runs-1/flow-change-c2").is_some());
+    assert!(node(&runtime, "flow-change-c1").is_none());
 }
 
 /// oxlint's Task on its Overview, with `changes` as its host reads them.
@@ -2318,12 +2376,18 @@ fn has_state(runtime: &Runtime<App>, path: &str, state: &str) -> bool {
 #[test]
 fn the_picker_for_a_run_lists_the_tasks_later_runs_with_the_newest_preselected() {
     let harness = Harness::new();
-    let mut runtime = oxlint_flow_with(&harness, "r8", own_flow("r8"), eight_runs(), vec![]);
+    let runtime = oxlint_flow_with(&harness, "r8", own_flow("r8"), eight_runs(), vec![]);
     assert!(
-        node(&runtime, "flow-supersede-r8").is_none(),
+        node(&runtime, "flow-run-menu-r8").is_none(),
         "the Task's newest Run has nothing later to be superseded by"
     );
+
+    let harness = Harness::new();
+    let mut runtime = oxlint_flow_with(&harness, "r5", own_flow("r5"), eight_runs(), vec![]);
+    press(&mut runtime, "flow-run-menu-r5");
+    runtime.frame(1.0);
     press(&mut runtime, "flow-supersede-r5");
+    runtime.frame(1.0);
     assert_eq!(
         keys_starting(&runtime, "supersede-pick-"),
         [
@@ -2343,10 +2407,67 @@ fn the_picker_for_a_run_lists_the_tasks_later_runs_with_the_newest_preselected()
 }
 
 #[test]
+fn a_run_level_form_renders_while_a_child_change_is_selected() {
+    let harness = Harness::new();
+    let lanes = json!([flow_lane(
+        "r5",
+        "Implement",
+        json!([flow_workflow_node(
+            "change-runs",
+            "Change runs",
+            "running",
+            json!([change_run_entry(
+                "c1",
+                1,
+                "child",
+                change_link(
+                    "c1",
+                    "running",
+                    json!({
+                        "name": "child-one",
+                        "steps": [{"id": "build", "label": "Build", "state": "running"}]
+                    })
+                )
+            )])
+        )]),
+        Value::Null
+    )]);
+    let mut runtime =
+        oxlint_flow_with(&harness, "r5", with_flow("r5", lanes), eight_runs(), vec![]);
+    press(&mut runtime, "flow-micro-c1-build");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.flow_target(),
+        Some(Target::Change {
+            step: Spot {
+                run: "r5".into(),
+                node: "change-runs".into(),
+            },
+            entry: "c1".into(),
+            micro: Some("build".into()),
+        })
+    );
+    assert!(node(&runtime, "inspector").is_some());
+    press(&mut runtime, "flow-run-menu-r5");
+    runtime.frame(1.0);
+    press(&mut runtime, "flow-supersede-r5");
+    runtime.frame(1.0);
+    assert!(
+        node(&runtime, "flow-form").is_some(),
+        "the supersede form renders beside the selected child Change"
+    );
+    assert!(node(&runtime, "supersede-pick-r8").is_some());
+    assert!(said_in(&runtime, "flow-form").contains("Run 5 stays succeeded"));
+}
+
+#[test]
 fn confirming_the_picker_sends_one_dispose_naming_the_run_picked_and_says_a_refusal() {
     let harness = Harness::new();
-    let mut runtime = oxlint_flow_with(&harness, "r8", own_flow("r8"), eight_runs(), vec![]);
+    let mut runtime = oxlint_flow_with(&harness, "r5", own_flow("r5"), eight_runs(), vec![]);
+    press(&mut runtime, "flow-run-menu-r5");
+    runtime.frame(1.0);
     press(&mut runtime, "flow-supersede-r5");
+    runtime.frame(1.0);
     press(&mut runtime, "supersede-pick-r7");
     press(&mut runtime, "supersede-confirm");
     settle(&harness, &mut runtime);
@@ -2377,7 +2498,7 @@ fn eleven_failed() -> Value {
 #[test]
 fn take_over_is_offered_only_on_a_failed_latest_run_whose_offer_takes_over() {
     let harness = Harness::new();
-    let runtime = oxlint_flow_carded(
+    let mut runtime = oxlint_flow_carded(
         &harness,
         "r11",
         own_flow("r11"),
@@ -2385,6 +2506,10 @@ fn take_over_is_offered_only_on_a_failed_latest_run_whose_offer_takes_over() {
         vec![],
         json!({"offers": [take_over_offer()]}),
     );
+    assert!(node(&runtime, "flow-run-menu-r11").is_some());
+    assert!(keys_starting(&runtime, "flow-take-over-").is_empty());
+    press(&mut runtime, "flow-run-menu-r11");
+    runtime.frame(1.0);
     assert!(node(&runtime, "flow-take-over-r11").is_some());
     assert!(
         node(&runtime, "flow-take-over-r10").is_none(),
@@ -2403,9 +2528,10 @@ fn take_over_is_offered_only_on_a_failed_latest_run_whose_offer_takes_over() {
         json!({"offers": [older]}),
     );
     assert!(
-        node(&runtime, "flow-take-over-r10").is_none(),
+        keys_starting(&runtime, "flow-take-over-").is_empty(),
         "an offer naming a failed Run with a later one does not take it over"
     );
+    assert!(node(&runtime, "flow-run-menu-r11").is_none());
 
     let harness = Harness::new();
     let mut plain = take_over_offer();
@@ -2418,7 +2544,8 @@ fn take_over_is_offered_only_on_a_failed_latest_run_whose_offer_takes_over() {
         vec![],
         json!({"offers": [plain]}),
     );
-    assert!(node(&runtime, "flow-take-over-r11").is_none());
+    assert!(keys_starting(&runtime, "flow-take-over-").is_empty());
+    assert!(node(&runtime, "flow-run-menu-r11").is_none());
 }
 
 #[test]
@@ -2432,6 +2559,8 @@ fn confirming_take_over_starts_the_offer_then_marks_the_old_run_by_the_run_it_st
         vec![],
         json!({"offers": [take_over_offer()]}),
     );
+    press(&mut runtime, "flow-run-menu-r11");
+    runtime.frame(1.0);
     press(&mut runtime, "flow-take-over-r11");
     assert!(acts(&harness).is_empty(), "nothing starts before its yes");
     press(&mut runtime, "take-over-confirm");
@@ -2462,6 +2591,8 @@ fn confirming_take_over_starts_the_offer_then_marks_the_old_run_by_the_run_it_st
         said.contains("r12 started, but Run 11 was not marked superseded"),
         "{said}"
     );
+    press(&mut runtime, "flow-run-menu-r11");
+    runtime.frame(1.0);
     assert!(node(&runtime, "flow-supersede-r11").is_some());
 }
 
@@ -2545,9 +2676,9 @@ fn refunds_read() -> Value {
             {"path": "refunds.rs", "status": "modified", "added": 1, "removed": 0}]},
         "verifications": [
             {"id": "v1", "name": "typecheck", "result": "pass", "expect": "pass", "exit": 0,
-                "at": "2026-11-11T11:00:00Z", "by": "collie"},
+                "seconds": 1.0, "at": "2026-11-11T11:00:00Z", "by": "collie"},
             {"id": "v2", "name": "tests", "result": "unstable", "expect": "pass", "exit": 1,
-                "at": "2026-11-11T11:00:00Z", "by": "collie"},
+                "seconds": 1.0, "at": "2026-11-11T11:00:00Z", "by": "collie"},
         ],
     });
     for (key, value) in more.as_object().into_iter().flatten() {

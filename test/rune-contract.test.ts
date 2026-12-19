@@ -497,4 +497,236 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
         expect(got).toEqual(want);
       }),
     ));
+
+  test("enriched and legacy FlowLink and TaskRunView payloads roundtrip cleanly through Rust", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const taskRunsRpc = DesktopRpcs.requests.get("taskRuns")!;
+        const detailFlow = {
+          lanes: [
+            {
+              run: "r-parent",
+              workflow: "implement",
+              title: "Implement",
+              machine: "vm-mk",
+              requestedBy: null,
+              execution: "running" as const,
+              declared: true,
+              nodes: [
+                {
+                  id: "repo-runs",
+                  title: "Change runs",
+                  kind: "workflow" as const,
+                  description: "",
+                  role: null,
+                  declared: true,
+                  state: "running" as const,
+                  said: null,
+                  wait: null,
+                  produces: null,
+                  offPath: false,
+                  place: null,
+                  started: "2026-10-23T09:00:00.000Z",
+                  ended: null,
+                  attempts: [],
+                  ranOn: null,
+                  questions: [],
+                  runs: [
+                    {
+                      id: "r-enriched",
+                      title: "security",
+                      kind: "link" as const,
+                      description: "",
+                      role: null,
+                      declared: false,
+                      state: "waiting" as const,
+                      said: "Asked 2 min ago",
+                      wait: null,
+                      produces: null,
+                      offPath: false,
+                      place: null,
+                      started: "2026-10-23T09:01:00.000Z",
+                      ended: null,
+                      attempts: [],
+                      ranOn: null,
+                      questions: [],
+                      wave: 1,
+                      link: {
+                        run: "r-enriched",
+                        machine: "vm-mk",
+                        state: "waiting" as const,
+                        said: "Asked 2 min ago",
+                        name: "security",
+                        branch: "feat/flow--security",
+                        title: "Implement",
+                        model: "claude/claude-opus-4",
+                        agent: "reviewer-sec",
+                        heartbeat: "Review · Asked 2 min ago",
+                        heartbeatAt: 1_792_746_360_000,
+                        attentionAt: 1_792_746_420_000,
+                        started: 1_792_746_060_000,
+                        ended: 1_792_746_660_000,
+                        wait: "decision" as const,
+                        attention: "Confirm token rotation policy?",
+                        mr: {
+                          id: "!412",
+                          url: "https://gitlab.example.com/team/api/-/merge_requests/412",
+                          state: "open" as const,
+                          at: 1_792_746_480_000,
+                        },
+                        checks: [
+                          {
+                            id: "check-1",
+                            name: "cargo test",
+                            state: "done" as const,
+                            at: 1_792_746_120_000,
+                          },
+                        ],
+                        steps: [
+                          {
+                            id: "build",
+                            label: "Build",
+                            state: "done" as const,
+                            started: 1_792_746_060_000,
+                            ended: 1_792_746_300_000,
+                          },
+                          {
+                            id: "review",
+                            label: "Review",
+                            state: "needs-you" as const,
+                            started: 1_792_746_300_000,
+                            wait: "decision" as const,
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      id: "r-legacy",
+                      title: "legacy",
+                      kind: "link" as const,
+                      description: "",
+                      role: null,
+                      declared: false,
+                      state: "running" as const,
+                      said: null,
+                      wait: null,
+                      produces: null,
+                      offPath: false,
+                      place: null,
+                      started: "2026-10-23T09:02:00.000Z",
+                      ended: null,
+                      attempts: [],
+                      ranOn: null,
+                      questions: [],
+                      wave: 1,
+                      link: {
+                        run: "r-legacy",
+                        machine: "vm-mk",
+                        state: "running" as const,
+                        said: null,
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+          current: { run: "r-parent", node: "repo-runs" },
+          release: null,
+        };
+        const taskRunsSuccess = {
+          task: "task-waves",
+          runs: [
+            {
+              installation: "inst-1",
+              run: "r-parent",
+              workflow: "implement",
+              state: "running",
+              created: "2026-10-23T09:00:00.000Z",
+              finished: null,
+              evidence: [],
+              unavailable: null,
+            },
+            {
+              installation: "inst-1",
+              run: "r-enriched",
+              workflow: "implement",
+              state: "waiting",
+              created: "2026-10-23T09:01:00.000Z",
+              finished: null,
+              evidence: [],
+              unavailable: null,
+              parent: "r-parent",
+              wave: 1,
+              change: "security",
+            },
+          ],
+          older: 0,
+          unreadable: null,
+        };
+        const sent: ReadonlyArray<Frame> = [
+          {
+            _tag: "Request",
+            id: 4,
+            tag: "runDetail",
+            payload: yield* encoder(detail.payloadSchema)({
+              installation: "inst-1",
+              runId: "r-parent",
+            }),
+            headers: [],
+          },
+          {
+            _tag: "Chunk",
+            requestId: 4,
+            values: [
+              yield* encoder(KeptRecord)({
+                detail: runDetail({ id: "r-parent", flow: detailFlow }),
+                asOf: null,
+                bytes: 2048,
+              }),
+            ],
+          },
+          { _tag: "Exit", requestId: 4, exit: yield* encoder(Rpc.exitSchema(detail))(Exit.void) },
+          {
+            _tag: "Request",
+            id: 5,
+            tag: "taskRuns",
+            payload: yield* encoder(taskRunsRpc.payloadSchema)({
+              installation: "inst-1",
+              task: "task-waves",
+            }),
+            headers: [],
+          },
+          {
+            _tag: "Exit",
+            requestId: 5,
+            exit: yield* encoder(Rpc.exitSchema(taskRunsRpc))(Exit.succeed(taskRunsSuccess)),
+          },
+        ];
+        const ran = yield* exec([roundtrip], {
+          stdin: Buffer.from(
+            Arr.join(
+              Arr.map(sent, (frame) => `${stringifyJson(frame)}\n`),
+              "",
+            ),
+          ),
+        });
+        expect(ran.exitCode).toBe(0);
+        expect(ran.stderr).toBe("");
+        for (const field of ["heartbeatAt", "attentionAt", "checks", "check-1"]) {
+          expect(ran.stdout).toContain(`"${field}"`);
+        }
+        const back: ReadonlyArray<Frame> = yield* Effect.forEach(
+          Str.split(Str.trimEnd(ran.stdout), "\n"),
+          (line) => fromLine(line, { onExcessProperty: "error" }),
+        );
+        const tags = new Map<number, DesktopRpc>([
+          [4, detail],
+          [5, taskRunsRpc],
+        ]);
+        const want = yield* Effect.forEach(sent, (frame) => typed(frame, tags));
+        const got = yield* Effect.forEach(back, (frame) => typed(frame, tags));
+        expect(got).toEqual(want);
+      }),
+    ));
 });

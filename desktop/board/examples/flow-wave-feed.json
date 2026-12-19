@@ -1,0 +1,9 @@
+[
+  {
+    "t": 0.3,
+    "type": "wheel",
+    "key": "inspector-content",
+    "dx": 0,
+    "dy": -1000
+  }
+]

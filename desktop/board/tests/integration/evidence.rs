@@ -78,7 +78,7 @@ fn settle(runtime: &mut Runtime<App>, harness: &Harness<App>, at: f64) {
 /// Build box's r1 open on Evidence, with a check, a kept log and a handoff note.
 fn evidence(harness: &Harness<App>) -> Runtime<App> {
     let checks = json!([{"id": "v1", "name": "bun test", "result": "fail", "expect": "pass",
-        "exit": 1, "at": "2026-11-05T11:00:00Z", "by": "collie"}]);
+        "exit": 1, "seconds": 1.0, "at": "2026-11-05T11:00:00Z", "by": "collie"}]);
     open_on(harness, "evidence", checks)
 }
 
@@ -262,7 +262,7 @@ fn an_output_that_could_not_be_read_says_so() {
 fn four_checks() -> Value {
     let check = |id: &str, name: &str, result: &str, expect: &str, exit: i32, at: &str| {
         json!({"id": id, "name": name, "result": result, "expect": expect, "exit": exit,
-            "at": format!("2026-11-05T{at}:00Z"), "by": "agent", "step": "build"})
+            "seconds": 1.0, "at": format!("2026-11-05T{at}:00Z"), "by": "agent", "step": "build"})
     };
     json!([
         check("t1", "test", "fail", "pass", 1, "10:00"),

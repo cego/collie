@@ -2708,7 +2708,7 @@ fn workspace_card(runtime: &mut Runtime<App>) {
 }
 
 fn verification(id: &str, name: &str, result: &str, at: &str) -> Value {
-    json!({"id": id, "name": name, "result": result, "expect": "pass", "exit": 0, "at": at, "by": "collie"})
+    json!({"id": id, "name": name, "result": result, "expect": "pass", "exit": 0, "seconds": 1.0, "at": at, "by": "collie"})
 }
 
 fn criterion(words: &str, tick: Value) -> Value {

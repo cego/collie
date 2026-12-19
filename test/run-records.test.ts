@@ -13,7 +13,9 @@ import { materializeFindings, OPEN_FINDINGS } from "../src/finding-status";
 import {
   readAhead,
   parentOf,
+  linePrefixOf,
   RunRecords,
+  VERIFICATIONS_JOURNAL,
   runRecordsLayer,
   stepSamplesOf,
 } from "../src/run-records";
@@ -27,7 +29,7 @@ import {
   journalTopic,
   withHeldBatch,
 } from "../src/store-writes";
-import { readRunJournalWhole, runJournal } from "../src/journal";
+import { readBriefsByRun, readRunJournalWhole, runJournal } from "../src/journal";
 import { fastForward, runEffect } from "./support/effect";
 import { isVersionProbe, recordsAt, runFacts } from "./support/records";
 import { recordsReadLayer } from "../src/records";
@@ -632,6 +634,176 @@ test("legacy finding counts include zero and warm board reads stay batched acros
       yield* one.put("run-0", OPEN_FINDINGS, "0");
       expect((yield* read(Arr.drop(runs, 1))).statements).toBe(0);
       expect((yield* read(runs)).value[0]).toBe("0");
+    }).pipe(Effect.scoped),
+  ));
+
+test("a second readAhead over unchanged Runs issues zero journal SELECTs and a warm rebuild reads only seq deltas", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a", "run-b"]);
+      const one = yield* builtBy(model);
+      const journal = VERIFICATIONS_JOURNAL;
+      const proof = (name: string, result: string, tail?: string) => {
+        const base = { name, result, at: "2026-10-23T09:00:00.000Z" };
+        return JSON.stringify(tail === undefined ? base : { ...base, tail });
+      };
+      yield* one.append("run-a", journal, [
+        proof("a1", "pass", "stdout a1"),
+        proof("a2", "fail", "stderr a2"),
+      ]);
+      yield* one.append("run-b", journal, [proof("b1", "pass")]);
+      const read = (ids: ReadonlyArray<string>) => readAhead(one, ids).briefsOf(ids, journal);
+      const first = yield* issued(read(["run-a", "run-b"]));
+      expect(first.statements).toBe(1);
+      expect(first.value.get("run-a")).toHaveLength(2);
+      expect(first.value.get("run-a")![0]).not.toContain("stdout a1");
+      expect(first.value.get("run-a")![1]).toContain("stderr a2");
+
+      const second = yield* issued(read(["run-a", "run-b"]));
+      expect(second.statements).toBe(0);
+      expect(second.value.get("run-a")).toBe(first.value.get("run-a"));
+
+      const schema = Schema.fromJsonString(
+        Schema.Struct({
+          name: Schema.String,
+          result: Schema.String,
+          at: Schema.String,
+          tail: Schema.optionalKey(Schema.String),
+        }),
+      );
+      const decoded = (ids: ReadonlyArray<string>) =>
+        readBriefsByRun(ids, journal, schema).pipe(Effect.provideService(RunRecords, one));
+      const firstProofs = yield* decoded(["run-a", "run-b"]);
+      const secondProofs = yield* decoded(["run-a", "run-b"]);
+      expect(secondProofs.get("run-a")![0]).toBe(firstProofs.get("run-a")![0]);
+      expect(secondProofs.get("run-a")![1]).toBe(firstProofs.get("run-a")![1]);
+
+      yield* one.append("run-a", journal, [proof("a3", "pass", "stdout a3")]);
+      const captured: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const captureSql: Statement.Transformer = (self) =>
+        Effect.sync(() => {
+          if (!isVersionProbe(self)) {
+            const [sqlText, params] = self.compile();
+            captured.push([sqlText, params]);
+          }
+          return self;
+        });
+      const third = yield* read(["run-a", "run-b"]).pipe(
+        Effect.provideService(Statement.CurrentTransformer, captureSql),
+      );
+      expect(captured).toHaveLength(1);
+      expect(captured[0]![0]).toContain("WITH asked(run, after)");
+      expect(captured[0]![0]).toContain("l.seq > asked.after");
+      expect(captured[0]![1]).toContain(1);
+      expect(third.get("run-a")).toHaveLength(3);
+      expect(third.get("run-a")![2]).toContain("a3");
+      const thirdProofs = yield* decoded(["run-a", "run-b"]);
+      expect(thirdProofs.get("run-a")).toHaveLength(3);
+      expect(thirdProofs.get("run-a")![0]).toBe(firstProofs.get("run-a")![0]);
+      expect(thirdProofs.get("run-a")![1]).toBe(firstProofs.get("run-a")![1]);
+      expect(thirdProofs.get("run-a")![2]?.name).toBe("a3");
+    }).pipe(Effect.scoped),
+  ));
+
+test("warm verification and journal prefixes keep only the predecessor needed for decoding", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const one = yield* builtBy(model);
+      const proof = (n: number) =>
+        JSON.stringify({
+          name: `p${n}`,
+          result: "pass",
+          at: "2026-10-23T09:00:00.000Z",
+        });
+      const progress = (n: number) => JSON.stringify({ kind: "progress", n });
+      let latestBriefs: ReadonlyArray<string> = [];
+      for (let n = 0; n < 100; n++) {
+        yield* one.append("run-a", VERIFICATIONS_JOURNAL, [proof(n)]);
+        latestBriefs =
+          (yield* readAhead(one, ["run-a"]).briefsOf(["run-a"], VERIFICATIONS_JOURNAL)).get(
+            "run-a",
+          ) ?? [];
+      }
+      let slots = 0;
+      let chain: ReadonlyArray<string> | undefined = latestBriefs;
+      let depth = 0;
+      while (chain !== undefined) {
+        slots += chain.length;
+        chain = linePrefixOf.get(chain);
+        depth += 1;
+      }
+      expect(depth).toBeLessThanOrEqual(2);
+      expect(slots).toBeLessThanOrEqual(latestBriefs.length * 2 - 1);
+
+      let latestLines: ReadonlyArray<string> = [];
+      for (let n = 0; n < 100; n++) {
+        yield* one.append("run-a", "steps.jsonl", [progress(n)]);
+        latestLines = yield* one.lines("run-a", "steps.jsonl");
+      }
+      slots = 0;
+      chain = latestLines;
+      depth = 0;
+      while (chain !== undefined) {
+        slots += chain.length;
+        chain = linePrefixOf.get(chain);
+        depth += 1;
+      }
+      expect(depth).toBeLessThanOrEqual(2);
+      expect(slots).toBeLessThanOrEqual(latestLines.length * 2 - 1);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a mixed batch of a new Run and a changed held Run reads briefs in one query", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a", "run-b"]);
+      const one = yield* builtBy(model);
+      const proof = (name: string) =>
+        JSON.stringify({ name, result: "pass", at: "2026-10-23T09:00:00.000Z" });
+      yield* one.append("run-a", VERIFICATIONS_JOURNAL, [proof("a1")]);
+      const first = yield* issued(
+        readAhead(one, ["run-a"]).briefsOf(["run-a"], VERIFICATIONS_JOURNAL),
+      );
+      expect(first.statements).toBe(1);
+      yield* one.append("run-a", VERIFICATIONS_JOURNAL, [proof("a2")]);
+      yield* one.append("run-b", VERIFICATIONS_JOURNAL, [proof("b1")]);
+      const mixed = yield* issued(
+        readAhead(one, ["run-a", "run-b"]).briefsOf(["run-a", "run-b"], VERIFICATIONS_JOURNAL),
+      );
+      expect(mixed.statements).toBe(1);
+      expect(mixed.value.get("run-a")).toHaveLength(2);
+      expect(mixed.value.get("run-b")).toHaveLength(1);
+    }).pipe(Effect.scoped),
+  ));
+
+test("warm verification delta reads handle more than SQLite's compound SELECT term limit", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runs = Arr.makeBy(501, (i) => `run-${i}`);
+      const model = yield* held(runs);
+      const one = yield* builtBy(model);
+      const proof = (n: number) =>
+        JSON.stringify({
+          name: `p${n}`,
+          result: "pass",
+          at: "2026-10-23T09:00:00.000Z",
+        });
+      yield* Effect.forEach(runs, (run, i) => one.append(run, VERIFICATIONS_JOURNAL, [proof(i)]), {
+        discard: true,
+      });
+      const first = yield* issued(readAhead(one, runs).briefsOf(runs, VERIFICATIONS_JOURNAL));
+      expect(first.statements).toBe(1);
+      expect(first.value.size).toBe(501);
+      yield* Effect.forEach(
+        runs,
+        (run, i) => one.append(run, VERIFICATIONS_JOURNAL, [proof(i + 501)]),
+        { discard: true },
+      );
+      const second = yield* issued(readAhead(one, runs).briefsOf(runs, VERIFICATIONS_JOURNAL));
+      expect(second.statements).toBe(1);
+      expect(second.value.get("run-0")).toHaveLength(2);
+      expect(second.value.get("run-500")).toHaveLength(2);
     }).pipe(Effect.scoped),
   ));
 

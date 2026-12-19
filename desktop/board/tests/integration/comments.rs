@@ -715,7 +715,7 @@ const FINISHED: &str = "1. `src/a.rs:2`";
 /// A finished Run nobody is live on, done as the board's lane says, whose host answers
 /// `offers`; `test` failed and `lint` passed at its newest attempt.
 fn finished_offering(harness: &Harness<App>, offers: Value) -> Runtime<App> {
-    let check = |id: &str, name: &str, result: &str, at: &str| json!({"id": id, "name": name, "result": result, "expect": "pass", "exit": 0, "at": at, "by": "collie"});
+    let check = |id: &str, name: &str, result: &str, at: &str| json!({"id": id, "name": name, "result": result, "expect": "pass", "exit": 0, "seconds": 1.0, "at": at, "by": "collie"});
     let flow = json!({"lanes": [{"run": "r1", "workflow": "implement", "title": "Build", "machine": "Build box",
         "execution": "completed", "declared": true, "nodes": [], "actions": ["follow-up"]}],
         "current": null});
