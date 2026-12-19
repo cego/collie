@@ -1004,9 +1004,13 @@ export const register = (share: number) => {
         expect(why).toContain(`["note"]`);
         expect(why).toEndWith("Correct it, then resume r1.");
         expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("step-failed");
-        expect(
-          Arr.last(yield* readStepLines(runDir(dir, "r1")).pipe(Effect.provide(recordsAt(dir)))),
-        ).toEqual(Option.some(expect.objectContaining({ kind: "fail", key: "review", why })));
+        const lines = yield* readStepLines(runDir(dir, "r1")).pipe(Effect.provide(recordsAt(dir)));
+        expect(Arr.findLast(lines, (line) => line.kind === "fail")).toEqual(
+          Option.some(expect.objectContaining({ kind: "fail", key: "review", why })),
+        );
+        expect(Arr.last(lines)).toEqual(
+          Option.some(expect.objectContaining({ kind: "wait", cause: "park" })),
+        );
         expect(sent(yield* rig.calls(), "not usable")).toBe(1);
       }),
     ));

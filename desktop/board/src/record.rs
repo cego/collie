@@ -1462,7 +1462,7 @@ impl App {
         }
         live.iter()
             .find(|a| a.status == "working")
-            .or_else(|| live.iter().next())
+            .or_else(|| live.first())
             .map(|a| a.name.clone())
     }
 

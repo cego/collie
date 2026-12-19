@@ -434,7 +434,7 @@ fn an_expanded_check_keeps_its_name_clear_of_its_verdict_at_narrow_widths() {
             let shown = |said: &dyn Fn(&str) -> bool| {
                 elements
                     .iter()
-                    .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| said(t)))
+                    .find(|e| !e.exiting && e.text.as_deref().is_some_and(said))
                     .map(|e| e.rect)
             };
             let name = shown(&|t| t == "bun run typecheck").expect("the check's name");

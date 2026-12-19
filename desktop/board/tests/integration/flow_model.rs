@@ -1113,9 +1113,9 @@ fn r3_incomplete_round_durations_stay_unknown() {
     let timed = round_check("timed", "pass", Some(2.0));
     let legacy = round_check("legacy", "pass", None);
     let rows = inspector::rounds_of(&[&timed]);
-    assert_eq!(serde_json::to_value(&rows[0].seconds).unwrap(), json!(2.0));
+    assert_eq!(serde_json::to_value(rows[0].seconds).unwrap(), json!(2.0));
     let rows = inspector::rounds_of(&[&timed, &legacy]);
-    assert_eq!(serde_json::to_value(&rows[0].seconds).unwrap(), json!(null));
+    assert_eq!(serde_json::to_value(rows[0].seconds).unwrap(), json!(null));
     let rows = inspector::rounds_of(&[&legacy]);
-    assert_eq!(serde_json::to_value(&rows[0].seconds).unwrap(), json!(null));
+    assert_eq!(serde_json::to_value(rows[0].seconds).unwrap(), json!(null));
 }

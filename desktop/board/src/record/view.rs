@@ -2447,6 +2447,7 @@ fn change_lane(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn phase_block(
     map: &flow::FlowMap,
     phase: &model::Phase,
@@ -3229,6 +3230,7 @@ fn notes_section(
 }
 
 /// The selected Step's details: its state, what it is for, its actions, facts and notes.
+#[allow(clippy::too_many_arguments)]
 fn step_context(
     app: &App,
     record: &Record,
