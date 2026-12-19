@@ -199,7 +199,8 @@ import type { Verifying } from "./verify";
 import { agentName, launchedAs, legacyAgentName, reason, unsafePathComponent } from "./naming";
 import { machineName } from "./peers";
 import type { MachineCatalogue } from "./harness-choice";
-import { askRouteTo, taskChatRoute } from "./handoff";
+import { askRouteTo, recordsIn } from "./handoff";
+import type { DecisionField } from "./handoff";
 import { TaskContext, taskNotes } from "./task-context";
 import { epochMs, nowIso } from "./time";
 import { noteContext, noteReminder } from "./metrics";
@@ -252,9 +253,18 @@ import { isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { awaitOutput, outputCollected } from "./output-submit";
 import { ClaudeSubagents, readSubagents, subagentSettings, subagentVersion } from "./subagents";
+import {
+  harnessCacheLaunch,
+  mergeCacheTtlPolicies,
+  parseCacheTtl,
+  readCacheTtlConfig,
+  resolveCacheTtlTier,
+} from "./cache-ttl-model";
+import { readOperatorClaudeSettings } from "./cache-ttl";
 import { Collecting, collectingLayer } from "./collecting";
 import type { CollectingApi } from "./collecting";
 import { holdsBudgetOf, waitForMemory } from "./memory-wait";
+import { waitingOnThreadOf } from "./collaboration";
 import { machineShare, threadEnv } from "./cores";
 import {
   appendLine,
@@ -456,8 +466,12 @@ export interface AgentsApi {
     runId: string,
     seen: Omit<AtDispatch, "dirty"> & { readonly cwd: string; readonly dir: string | null },
   ) => Effect.Effect<void>;
-  readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
-  readonly taskChatRoute: (task: string) => Effect.Effect<string>;
+  readonly askRoute: (
+    role: string,
+    lineage: ReadonlyArray<string>,
+    task?: string,
+    records?: DecisionField,
+  ) => Effect.Effect<string>;
   readonly pollMs: number;
   readonly untilStopped: (runId: string) => Effect.Effect<void>;
   readonly wakes: (
@@ -765,7 +779,10 @@ export const agentWork: <
       input: work.input,
       skills,
       cwd: work.cwd,
-      asking: place.task === null ? undefined : yield* agents.taskChatRoute(place.task),
+      asking:
+        place.task === null || place.heals !== undefined
+          ? undefined
+          : yield* agents.askRoute("planner", place.lineage, place.task, recordsIn(work.output)),
       handover: admitted === null ? undefined : admitted.briefing,
       output,
       contract: plain ? null : jsonSchemaFor(work.output),
@@ -3029,16 +3046,34 @@ const makeAgents: (
             host.env.raw.OPENCODE_CONFIG_CONTENT,
           )
         : undefined;
+    const storedCacheTtl = parseCacheTtl(isString(config.cache_ttl) ? config.cache_ttl : "");
+    const cachePolicy = mergeCacheTtlPolicies(
+      "policy" in storedCacheTtl ? storedCacheTtl.policy : {},
+      yield* readCacheTtlConfig,
+    );
+    const cacheRole = ask.role === "helper" || ask.workflow === "helper" ? "helper" : "run";
+    const operatorClaude =
+      adapter.id === "claude" ? yield* readOperatorClaudeSettings(host.env) : {};
+    const cacheLaunch = harnessCacheLaunch({
+      harness: adapter.id,
+      tier: resolveCacheTtlTier(cachePolicy, cacheRole, adapter.id),
+      operatorEnv: host.env.raw,
+      profileEnv,
+      ...(adapter.id === "claude" && {
+        claudeSettings: { ...operatorClaude, ...(profile.claude ?? {}) },
+      }),
+      opencodeSettings: operators,
+    });
     const settings =
       adapter.id === "opencode"
         ? yield* withOpencodePlugin(
             ask,
             agent,
-            operators ?? {},
+            cacheLaunch.opencodeSettings ?? {},
             session?.resumed === true ? session.id : null,
             window.passed,
           )
-        : operators;
+        : cacheLaunch.opencodeSettings;
     const served = adapter.mcp({
       command,
       env: serverEnv,
@@ -3132,6 +3167,7 @@ const makeAgents: (
                 `${dirFor(ask.runId)}/${stemOf(ask)}`,
                 yield* quietFor(ask, agent, personaBody, profile),
                 ask.claudeSubagents,
+                cacheLaunch.claudeSettings,
               )
             : controls.args;
         const args = [
@@ -3181,6 +3217,7 @@ const makeAgents: (
             env: {
               ...serverEnv,
               ...adapter.env,
+              ...cacheLaunch.env,
               ...mcp.env,
               ...opencodeAuth,
               ...agyEnv,
@@ -3418,7 +3455,7 @@ const makeAgents: (
           ask.step === undefined
             ? ""
             : yield* takeStepNotes(`${host.dir}/runs/${ask.runId}`, ask.step.step, file);
-        const address = `You are ${agent} of ${ask.runId} on ${machineName()}. Message another Run's agent with collie_do deliver to its Run and agent, or collie run steer <run> --operation <agent> "<words>"; push your branch before starting work on another Machine. ${READING_DELIVERIES} ${SHELL_HABITS} ${REGISTERING}${adapter.id === "codex" || adapter.id === "pi" ? ` ${ASKING}` : ""}`;
+        const address = `You are ${agent} of ${ask.runId} on ${machineName()}. Ask another Run's agent with collie_ask {"to":"run:<run>","question":"<your question>"}, or tell it without waiting with collie_notify {"to":"run:<run>","message":"<what it should know>"}; push your branch before starting work on another Machine. ${READING_DELIVERIES} ${SHELL_HABITS} ${REGISTERING}${adapter.id === "codex" || adapter.id === "pi" ? ` ${ASKING}` : ""}`;
         yield* write(
           file,
           `${notes === "" ? "" : `${notes}\n\n`}${address}\n\n${prefix === "" ? ask.prompt : `${prefix}\n\n${ask.prompt}`}`,
@@ -4028,6 +4065,9 @@ const makeAgents: (
                 if (yield* holdsBudgetOf(launched.runId, launched.agent)) {
                   return false;
                 }
+                if ((yield* waitingOnThreadOf(launched.runId, launched.agent)) !== null) {
+                  return false;
+                }
                 return yield* turnOver;
               }),
               usable: usable ?? (() => true),
@@ -4149,6 +4189,7 @@ const makeAgents: (
             (yield* unasked) &&
             (yield* may) &&
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
+            (yield* waitingOnThreadOf(launched.runId, launched.agent)) === null &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
             // WARNING: an Output already written needs no confirming read from core.
             (yield* absent) &&
@@ -5436,23 +5477,22 @@ const makeAgents: (
       under(listAttachments(attachmentsDir(`${host.dir}/runs/${runId}`))).pipe(
         Effect.orElseSucceed(() => []),
       ),
-    askRoute: (role, lineage) =>
+    askRoute: (role, lineage, task, records = null) =>
       under(
         Effect.gen(function* () {
           const alive = yield* host.herdr.agentList();
           const entry = yield* lineageAgent(alive, role, lineage);
-          const pin = yield* TaskContext.use((context) => context.pinned(lineage[0] ?? "")).pipe(
-            Effect.orElseSucceed(() => null),
-          );
+          const taskOf =
+            task ??
+            (yield* TaskContext.use((context) => context.pinned(lineage[0] ?? "")).pipe(
+              Effect.orElseSucceed(() => null),
+            ))?.task;
           return askRouteTo(
             entry !== null && verifyIncarnation(entry, alive).ok ? entry : null,
-            pin === null ? null : ((yield* liveTaskChat(pin.task)) ?? null),
+            taskOf === undefined ? null : ((yield* liveTaskChat(taskOf)) ?? null),
+            records,
           );
-        }).pipe(Effect.orElseSucceed(() => askRouteTo(null))),
-      ),
-    taskChatRoute: (task) =>
-      under(liveTaskChat(task)).pipe(
-        Effect.map((chat) => (chat === undefined ? "" : taskChatRoute(chat))),
+        }).pipe(Effect.orElseSucceed(() => askRouteTo(null, null, records))),
       ),
     pollMs: host.pollMs ?? DEFAULT_POLL_MS,
     collectMs: host.collectMs ?? DEFAULT_COLLECT_MS,
@@ -6167,6 +6207,7 @@ const claudeSettings = (
   stem: string,
   quiet: Readonly<Record<string, string>>,
   policy?: ClaudeSubagents,
+  cacheSettings?: JsonObject,
 ) =>
   Effect.gen(function* () {
     const at = controls.indexOf("--settings");
@@ -6182,6 +6223,7 @@ const claudeSettings = (
           );
     const skillOverrides = { ...quiet, ...overlay.skillOverrides };
     const merged = {
+      ...cacheSettings,
       ...mergeClaudeSettings(collie, overlay),
       autoMode: { ...autoMode },
     };

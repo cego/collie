@@ -1731,3 +1731,36 @@ Its Flow forecasts one Step, Heal, which produces evidence.
 Module: [`workflows/heal.workflow.ts`](../workflows/heal.workflow.ts), with its prompt in
 [`workflows/heal.md`](../workflows/heal.md) and its agent's Persona in
 [`personas/healer.md`](../personas/healer.md).
+
+## `helper`
+
+**For:** short, focused delegation spawned by another Run through [`collie delegate`](cli.md#collaboration-threads)
+(or MCP `collie_delegate`). You normally start it from an agent via `collie delegate` rather than
+from the board.
+
+**Inputs:** `goal` (what the helper must investigate or draft), `mode` (`read-only` by default, or
+`isolated-worktree`), `thread` (the Collaboration Thread shared with its parent), and `parent`
+(optional parent Run id).
+
+**What happens:** one helper agent runs inside the caller's Task with the `short` (`5m`)
+prompt-cache TTL policy so short delegations avoid extended cache-write premiums. In `read-only`
+mode, the host runs the helper in an isolated detached worktree containing the caller's current
+working-tree diff and untracked files, keeping the caller's checkout unchanged. In
+`isolated-worktree` mode, the host creates a detached git worktree from `HEAD` for isolated edits.
+While working, the helper can ask clarifying questions on its linked Thread via `collie ask`.
+When it delivers its final report via `collie reply` (or finishes with its structured
+`{ summary, findings }` Output), the host delivers the report to the parent, closes the helper's
+pane (`closes: "reported"`), and removes its worktree. Answering an open question addressed to the
+helper does not close it.
+
+Guardrails enforce at most 4 concurrent helpers per Task (`DelegationConcurrencyLimit` on
+overflow) and a maximum nesting depth of 2 (escalating depth-3 requests to `human` with a Collie
+Decision). When a parent Run finishes, stops, or fails, the host recursively tears down all active
+child helpers and cleans up their worktrees; active helpers survive graceful host restarts and are
+recovered on startup.
+
+Its Flow forecasts one Step, Help.
+
+Module: [`workflows/helper.workflow.ts`](../workflows/helper.workflow.ts), with its prompt in
+[`workflows/helper.md`](../workflows/helper.md) and its agent's Persona in
+[`personas/helper.md`](../personas/helper.md).

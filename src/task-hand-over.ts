@@ -1,7 +1,8 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
-import { Effect, Option, Result } from "effect";
+import { Effect, FileSystem, Option, Path, Result } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import type { HandOver, TaskView } from "./board-model";
 import { escalationsFor, pendingFor } from "./proposals";
 import type { ProposalLine } from "./proposals";
@@ -10,6 +11,7 @@ import type { Readiness } from "./task-context";
 import { workSourceOf } from "./strategies";
 import { parseDomain } from "./plan";
 import { WORK_DOMAINS } from "./settings";
+import { ticketNumber } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
 
 export const HAND_OVER_WORKFLOW = "implement";
@@ -137,6 +139,111 @@ export const planFiles = (text: string, tickets: ReadonlyArray<Ticket>) => {
   ];
   return returned;
 };
+
+export interface PlanDirSyncResult {
+  readonly updatedTickets: ReadonlyArray<string>;
+  readonly skippedStartedTickets: ReadonlyArray<string>;
+  readonly removedTickets: ReadonlyArray<string>;
+}
+
+const atomicWriteFile = Effect.fn("TaskHandOver.atomicWriteFile")(function* (
+  targetPath: string,
+  content: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
+  yield* fs.makeDirectory(path.dirname(targetPath), { recursive: true });
+  const tmp = `${targetPath}.tmp-${yield* random.uuidV4()}`;
+  yield* fs.writeFileString(tmp, content);
+  yield* fs.rename(tmp, targetPath).pipe(Effect.tapError(() => fs.remove(tmp).pipe(Effect.ignore)));
+});
+
+// WARNING: mutates only unread upcoming ticket files in a Run's own plan dir; frozen Task revision folders and already-started tickets are never touched.
+export const syncPlanDirTickets = Effect.fn("TaskHandOver.syncPlanDirTickets")(function* (
+  planDir: string,
+  spec: { readonly text: string; readonly tickets: ReadonlyArray<Ticket> },
+  startedTickets: ReadonlySet<string>,
+  seedFrom?: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const issuesDir = path.join(planDir, "issues");
+  const startedNums = new Set(Arr.map([...startedTickets], ticketNumber));
+  const ownIssuesExists = yield* fs.exists(issuesDir).pipe(Effect.orElseSucceed(() => false));
+  if (!ownIssuesExists && seedFrom !== undefined && seedFrom !== planDir) {
+    const seedIssuesDir = path.join(seedFrom, "issues");
+    const seededFiles = Arr.filter(
+      yield* fs.readDirectory(seedIssuesDir).pipe(Effect.orElseSucceed(() => [])),
+      (name) => Str.endsWith(".md")(name),
+    );
+    yield* fs.makeDirectory(issuesDir, { recursive: true });
+    for (const name of seededFiles) {
+      if (startedNums.has(ticketNumber(name))) {
+        const content = yield* fs
+          .readFileString(path.join(seedIssuesDir, name))
+          .pipe(Effect.orElseSucceed(() => ""));
+        yield* atomicWriteFile(path.join(issuesDir, name), content);
+      }
+    }
+  }
+  const existing = Arr.filter(
+    yield* fs.readDirectory(issuesDir).pipe(Effect.orElseSucceed(() => [])),
+    (name) => Str.endsWith(".md")(name),
+  );
+  const existingByNum = new Map<string, Array<string>>();
+  for (const name of existing) {
+    const num = ticketNumber(name);
+    const list = existingByNum.get(num);
+    if (list === undefined) {
+      existingByNum.set(num, [name]);
+    } else {
+      list.push(name);
+    }
+  }
+
+  yield* atomicWriteFile(path.join(planDir, "SPEC.md"), spec.text);
+
+  const updatedTickets: Array<string> = [];
+  const skippedStartedTickets: Array<string> = [];
+  const removedTickets: Array<string> = [];
+  const nextNums = new Set<string>();
+
+  for (const [relPath, content] of planFiles(spec.text, spec.tickets)) {
+    if (!Str.startsWith("issues/")(relPath)) {
+      continue;
+    }
+    const fileName = Str.slice(7)(relPath);
+    const num = ticketNumber(fileName);
+    nextNums.add(num);
+    if (startedNums.has(num)) {
+      skippedStartedTickets.push(num);
+      continue;
+    }
+    for (const prior of existingByNum.get(num) ?? []) {
+      if (prior !== fileName) {
+        yield* fs.remove(path.join(issuesDir, prior)).pipe(Effect.ignore);
+      }
+    }
+    yield* atomicWriteFile(path.join(issuesDir, fileName), content);
+    updatedTickets.push(fileName);
+  }
+
+  for (const name of existing) {
+    const num = ticketNumber(name);
+    if (!startedNums.has(num) && !nextNums.has(num)) {
+      yield* fs.remove(path.join(issuesDir, name)).pipe(Effect.ignore);
+      removedTickets.push(name);
+    }
+  }
+
+  const returned: PlanDirSyncResult = {
+    updatedTickets,
+    skippedStartedTickets,
+    removedTickets,
+  };
+  return returned;
+});
 
 type HandedRun = Pick<RunFacts, "id" | "asking" | "settled">;
 

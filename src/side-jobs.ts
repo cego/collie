@@ -218,10 +218,8 @@ const mergesEvery = Config.Duration("COLLIE_HOST_MERGES_EVERY").pipe(
 const SWEEP_EVERY = "10 minutes";
 const BACKSTOP_MS = 5 * 60_000;
 export const connectionSync = (env: PluginEnv) =>
-  everyOnGit(
-    GIT_SYNC_EVERY,
-    Effect.gen(function* () {
-      const rows = yield* ConnectionRows;
+  Effect.flatMap(ConnectionRows, (rows) => {
+    const round = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       for (const at of yield* rows.wanted) {
         if (at.read === 0 || now - at.read >= BACKSTOP_MS) {
@@ -230,10 +228,14 @@ export const connectionSync = (env: PluginEnv) =>
           yield* recordHostConnectionNews(env, at.id, reading);
         }
       }
-    }),
-  );
+    }).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("a Connection sync round failed", cause)),
+    );
+    return Stream.mergeAll([Stream.make(undefined), rows.wants, gitBackstop], {
+      concurrency: "unbounded",
+    }).pipe(Stream.runForEach(() => round));
+  });
 
-const GIT_SYNC_EVERY = "2 seconds";
 const GIT_SLOW_MS = 5000;
 
 interface SyncedBoard {

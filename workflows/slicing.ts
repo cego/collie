@@ -286,7 +286,7 @@ const Opened = Schema.Struct({
   pushed: Schema.Boolean,
 });
 
-const SliceBuilt = Schema.Struct({
+export const SliceBuilt = Schema.Struct({
   changed: Schema.String.annotate({ description: "what this Slice changed, in one line" }),
   fixed_on_the_way: Schema.Array(Schema.String).annotate({
     description: "what you fixed that the ticket did not ask for, one line each",
@@ -342,6 +342,15 @@ const SliceSchema = Schema.Struct({
   benchmark: Schema.NullOr(text),
   prerequisites: Schema.Array(Schema.Struct({ run: text, change: Schema.NullOr(text) })),
 });
+
+// WARNING: older Runs journaled tickets.N as an array of Slices; decode both shapes on replay.
+export const TicketsReadingSchema = Schema.Union([
+  Schema.Array(SliceSchema),
+  Schema.Struct({
+    plan: text,
+    tickets: Schema.Array(SliceSchema),
+  }),
+]);
 
 const Checked = Schema.Struct({
   head: text,
@@ -1290,22 +1299,38 @@ export const slicePath = (ask: {
       readings += 1;
       return Activity.make({
         name: `tickets.${readings}`,
-        success: Schema.Array(SliceSchema),
-        execute: orderedTicketsOf(
-          source.value,
-          place.options.repo ?? "",
-          place.options.change ?? "",
-        ),
+        success: TicketsReadingSchema,
+        execute: Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const own = `${place.dir}/plan`;
+          const dir =
+            source.kind === "plan-dir" &&
+            (yield* fs.exists(`${own}/issues`).pipe(Effect.orElseSucceed(() => false)))
+              ? own
+              : source.value;
+          const rows = yield* orderedTicketsOf(
+            dir,
+            place.options.repo ?? "",
+            place.options.change ?? "",
+          );
+          return { plan: dir, tickets: rows };
+        }),
       }).pipe(
-        Effect.map((rows) =>
-          Arr.map(rows, (row) => {
+        Effect.map((reading) => {
+          const rows = "plan" in reading ? reading.tickets : reading;
+          const plan = "plan" in reading ? reading.plan : source.value;
+          if (plan !== source.value) {
+            source = { ...source, value: plan };
+            told = { ...told, inputs: { ...told.inputs, plan } };
+          }
+          return Arr.map(rows, (row) => {
             const slice: Slice = {
               ...row,
               domain: row.domain ?? null,
             };
             return slice;
-          }),
-        ),
+          });
+        }),
       );
     });
 

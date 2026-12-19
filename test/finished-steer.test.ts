@@ -263,6 +263,7 @@ test("the host accepts a queued comment with a truthful receipt and later submit
 const chat = () => ({
   origin: "chat" as const,
   requestId: `req-chat-${++asked}`,
+  said: "steer it",
 });
 
 test("historical final evidence agrees across stop, view, board and chat without inventing success", () =>
@@ -459,9 +460,12 @@ for (const [status, terminal, offer] of [
               cli.envelope.data,
             ).pipe(Effect.orDie)).workflowNotice,
           );
-          const tool = yield* toolNamed("collie_do")!.call(env, {
-            actions: [deliver(runId, agent.name, `OUTPUT_PATH: ${launch!.output}`)],
-          });
+          const tool = yield* toolNamed("collie_do")!.call(
+            { ...env, asker: { origin: "chat", said: "look again" } },
+            {
+              actions: [deliver(runId, agent.name, `OUTPUT_PATH: ${launch!.output}`)],
+            },
+          );
           check(tool);
           const desktop = yield* act(
             { machine: { profile: "local", name: "mk-pc" }, desktop: client },

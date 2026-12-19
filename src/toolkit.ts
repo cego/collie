@@ -11,6 +11,14 @@ import { DEFAULT_LIMIT, ListState } from "./run-list";
 import { DEFAULT_LINES } from "./text-lines";
 import { RegisterArtefact } from "./artefact-model";
 import {
+  AskInput,
+  DelegateInput,
+  EscalateInput,
+  NotifyInput,
+  ReplyInput,
+  ThreadsInput,
+} from "./collaboration-model";
+import {
   ASKED_KINDS,
   ENDED_AGENT,
   headerSentence,
@@ -755,7 +763,7 @@ export const CollieTools = Toolkit.make(
       "revision you read, `task_adopt_plan` to adopt a Run's plan, `criterion_tick` to tick " +
       "or untick one of its acceptance criteria, `task_chat` to open a Task's chat in a core " +
       "terminal (or name the one already live; `workspace` plans it in a detached checkout or " +
-      "at `projects-root`; `text` sends it your words under your sender line, as a question from your build), `task_start` to hand a ready spec revision to Collie (a Workflow whose " +
+      "at `projects-root`; `text` types a human's words into it; a Run's agent asks it with `collie_ask` to `task` instead), `task_start` to hand a ready spec revision to Collie (a Workflow whose " +
       "work source it fills with that revision's plan; handed over at once for humans, chats and " +
       "Project Managers, and waiting for a human's yes on the Task when a Run agent asks), " +
       "`disposition` to record what became of a finished Run's work, and `seen` to acknowledge " +
@@ -801,6 +809,59 @@ export const CollieTools = Toolkit.make(
       "Only the human or chat carrying their words answers with collie_do confirm, option id and optional words.",
     parameters: ProposeInput,
   }),
+  collieTool("collie_ask", {
+    readOnly: false,
+    title: "Ask another agent on a Collaboration Thread",
+    description:
+      "Ask a live Run or agent a question on a host-owned Collaboration Thread. Pass `thread` to " +
+      "continue an existing multi-turn Thread. Blocks briefly inline (up to `waitSeconds`, default 60s) " +
+      'and returns the reply directly if answered in time; otherwise returns `{ status: "waiting", ' +
+      "thread, waitingOn }` and places the asking step in `waiting_on_thread` until Delivery wakes it " +
+      "with the answer.",
+    parameters: AskInput,
+  }),
+  collieTool("collie_reply", {
+    readOnly: false,
+    title: "Answer an open Collaboration Thread",
+    description:
+      "Answer an open Collaboration Thread by its `thread` id. Settles the current turn, clears " +
+      "the requester's wait state, and wakes the asking agent directly (inline or via host Delivery).",
+    parameters: ReplyInput,
+  }),
+  collieTool("collie_escalate", {
+    readOnly: false,
+    title: "Escalate a Collaboration Thread up the authority ladder",
+    description:
+      "Transfer ownership of an open Collaboration Thread up the authority ladder (`task` -> `pm` " +
+      "-> `human`), increment hop count, and open a standard Collie Decision when escalated to `human`.",
+    parameters: EscalateInput,
+  }),
+  collieTool("collie_notify", {
+    readOnly: false,
+    title: "Send a non-blocking Collaboration Thread notification",
+    description:
+      "Append a non-blocking notification to an existing Thread or Task Room and enqueue it for " +
+      "warm-batched delivery without blocking the caller or cold-waking sleeping targets.",
+    parameters: NotifyInput,
+  }),
+  collieTool("collie_threads", {
+    readOnly: true,
+    title: "List or read Collaboration Threads",
+    description:
+      "Read Collaboration Threads filtered by `thread`, `task`, `project`, `run`, or `status`, " +
+      "with incremental `lastSeq` (`seq > lastSeq`) delta reads so you never replay full transcripts.",
+    parameters: ThreadsInput,
+  }),
+  collieTool("collie_delegate", {
+    readOnly: false,
+    title: "Delegate work to a lightweight helper child Run",
+    description:
+      "Spawn a built-in lightweight `helper` child Run inside the caller's Task linked to a new " +
+      'or existing Thread. Defaults to `"read-only"` mode (no working-tree edits) or ' +
+      '`"isolated-worktree"` for isolated edits, uses the `short` (5m) prompt-cache TTL policy, ' +
+      'auto-closes on report (`closes: "reported"`), and enforces depth/concurrency caps.',
+    parameters: DelegateInput,
+  }),
 );
 
 export type ToolName = keyof typeof CollieTools.tools;
@@ -818,9 +879,64 @@ export const SubmitTool = collieTool("collie_submit", {
 });
 
 export const ROLE_TOOLS = new Map<string, ReadonlyArray<ToolName>>([
-  ["implementer", ["collie_run", "collie_artefacts", "collie_report", "collie_do"]],
-  ["reviewer", ["collie_run", "collie_artefacts", "collie_report"]],
-  ["healer", ["collie_do", "collie_artefacts", "collie_report", "collie_run"]],
+  [
+    "implementer",
+    [
+      "collie_run",
+      "collie_artefacts",
+      "collie_report",
+      "collie_do",
+      "collie_ask",
+      "collie_reply",
+      "collie_escalate",
+      "collie_notify",
+      "collie_threads",
+      "collie_delegate",
+    ],
+  ],
+  [
+    "reviewer",
+    [
+      "collie_run",
+      "collie_artefacts",
+      "collie_report",
+      "collie_ask",
+      "collie_reply",
+      "collie_escalate",
+      "collie_notify",
+      "collie_threads",
+      "collie_delegate",
+    ],
+  ],
+  [
+    "healer",
+    [
+      "collie_do",
+      "collie_artefacts",
+      "collie_report",
+      "collie_run",
+      "collie_ask",
+      "collie_reply",
+      "collie_escalate",
+      "collie_notify",
+      "collie_threads",
+      "collie_delegate",
+    ],
+  ],
+  [
+    "helper",
+    [
+      "collie_run",
+      "collie_artefacts",
+      "collie_report",
+      "collie_ask",
+      "collie_reply",
+      "collie_escalate",
+      "collie_notify",
+      "collie_threads",
+      "collie_delegate",
+    ],
+  ],
 ]);
 
 export const TAKES: Record<ToolName, string> = {
@@ -850,6 +966,18 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"actions": [...]}, and every action has to be one of the kinds in the schema. An action with no "run" acts on the board\'s selection.',
   collie_propose:
     'It takes {"interpretation": "...", "actions": [...]}, and every action has to be one of the kinds in the schema.',
+  collie_ask:
+    'It takes {"to": "task|pm|human|run:<id>|agent:<name>", "question": "..."}, with optional "thread", "subject", "task", "project", "grant", "waitSeconds" (0-120), and "request_id".',
+  collie_reply:
+    'It takes {"thread": "<thread id>", "answer": "..."}, with optional "decision", "spec_revision", and "request_id".',
+  collie_escalate:
+    'It takes {"thread": "<thread id>", "to": "task|pm|human", "reason": "..."}, with optional "request_id".',
+  collie_notify:
+    'It takes {"to": "task|pm|human|run:<id>|agent:<name>", "message": "..."}, with optional "thread", "subject", "task", "project", and "request_id".',
+  collie_threads:
+    'It takes optional "thread", "task", "project", "run", "status" (array), "lastSeq", and "limit".',
+  collie_delegate:
+    'It takes {"goal": "..."}, with optional "mode" ("read-only" | "isolated-worktree"), "model", "thread", "task", "project", and "request_id".',
 };
 
 const HERD_CARDS = 40;

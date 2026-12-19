@@ -396,6 +396,16 @@ pub fn settings() -> Vec<Setting> {
             ),
         ),
         of(
+            "cache_ttl",
+            Json,
+            "",
+            words(
+                "Agents",
+                "Prompt cache TTL policy",
+                "Per-role and per-harness prompt cache TTL tier (\"short\" or \"long\"). Defaults to long for pm, task_chat, and run, and short for helper Runs.",
+            ),
+        ),
+        of(
             "worktrees_directory",
             Text,
             "~/.collie/worktrees",

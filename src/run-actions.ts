@@ -74,6 +74,7 @@ import {
   offersOf,
   startRun,
   steerRun,
+  steeringRefused,
   withdrawNoteRun,
   setFindingRun,
   resumeRun,
@@ -169,7 +170,7 @@ import { connectPeer } from "./host";
 import { clearOverride, collieOwnRefusal, err, revisionOf, workspaceNamed } from "./operations";
 import type { Failure, OpResult } from "./operations";
 import { Herdr, TASK_CHAT_LABEL } from "./herdr";
-import { CLAUDE_CHAT_MODEL, taskChatLaunch } from "./chat";
+import { CLAUDE_CHAT_MODEL, taskChatLaunch, writeTaskChatSession } from "./chat";
 import { ownCheckout, taskContext } from "./task-chat";
 import { defaultBase, shell } from "./inputs";
 import { readTaskContext } from "./task-record";
@@ -536,20 +537,24 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   registerExecutor("deliver", (action, by, env) => {
     const delivered = carry(
-      Effect.suspend(() =>
-        steerRun(env, {
-          runId: action.run,
-          agent: action.agent,
-          to: action.to,
-          text: action.text,
-          request: by.requestId,
-          mode: action.mode,
-          step: action.step,
-          attachments: action.attachments,
-          plan: action.plan,
-          door: by,
-        }),
-      ),
+      Effect.gen(function* () {
+        const refused = steeringRefused(by);
+        return (
+          refused ??
+          (yield* steerRun(env, {
+            runId: action.run,
+            agent: action.agent,
+            to: action.to,
+            text: action.text,
+            request: by.requestId,
+            mode: action.mode,
+            step: action.step,
+            attachments: action.attachments,
+            plan: action.plan,
+            door: by,
+          }))
+        );
+      }),
     );
     return delivered;
   });
@@ -2305,6 +2310,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   registerExecutor("task_chat", (action, by, env) =>
     Effect.gen(function* () {
+      if (action.text !== undefined && by.origin === "agent") {
+        return failed(
+          'an agent asks a Task chat with collie_ask {"to":"task","question":"..."}, which waits for the answer; task_chat\'s text is for the human\'s words',
+        );
+      }
       if ((yield* readTask(action.task)) === null) {
         return failed(taskMissing(action.task));
       }
@@ -5119,11 +5129,40 @@ const cutPlanningCheckout = Effect.fn("RunActions.cutPlanningCheckout")(function
   return at;
 });
 
+const compactColdStartContext = (
+  task: string,
+  read: Awaited<Effect.Success<ReturnType<typeof readTaskContext>>>,
+  openThread: string,
+) => {
+  const parts: Array<string> = [
+    `Cold-started fresh Task chat for ${task} (prior session past warm prompt-cache window).`,
+  ];
+  const specText = read?.current?.text ?? "";
+  if (Str.trim(specText) !== "") {
+    parts.push(`## Task Spec (rev ${read?.current?.revision ?? 0})\n${Str.trim(specText)}`);
+  }
+  const decisions = Arr.filter(read?.activity.posts ?? [], (post) => post.kind === "decision");
+  if (decisions.length > 0) {
+    parts.push(
+      `## Decisions\n${Arr.join(
+        Arr.map(decisions, (one) => `- [${one.id}] ${one.text}`),
+        "\n",
+      )}`,
+    );
+  }
+  parts.push(`## Open Thread\n${openThread}`);
+  return Arr.join(parts, "\n\n");
+};
+
 // WARNING: at most one live chat per Task: core's roster is asked under the lock before a launch.
-const openTaskChat = (
+export const openTaskChat = (
   env: PluginEnv,
   task: string,
   where: { readonly root: string } | { readonly source: string } | null,
+  reopen?: {
+    readonly resumeSession?: string;
+    readonly compactThreadContext?: string;
+  },
 ) =>
   openingChat(task).withPermits(1)(
     Effect.gen(function* () {
@@ -5157,18 +5196,24 @@ const openTaskChat = (
               ),
             )
           : undefined);
+      const read = yield* readTaskContext({ task, stateDir: env.stateDir });
+      const context =
+        reopen?.compactThreadContext !== undefined
+          ? compactColdStartContext(task, read, reopen.compactThreadContext)
+          : taskContext({
+              id: task,
+              machine: undefined,
+              task: yield* CardRows.use((rows) => rows.viewOf(task)),
+              read,
+              kept: undefined,
+              now: yield* Clock.currentTimeMillis,
+            });
       const launch = yield* taskChatLaunch({
         env,
         task,
-        context: taskContext({
-          id: task,
-          machine: undefined,
-          task: yield* CardRows.use((rows) => rows.viewOf(task)),
-          read: yield* readTaskContext({ task, stateDir: env.stateDir }),
-          kept: undefined,
-          now: yield* Clock.currentTimeMillis,
-        }),
+        context,
         checkout,
+        ...(reopen?.resumeSession !== undefined && { resumeSession: reopen.resumeSession }),
       });
       const terminal = `${task}-chat`;
       yield* herdr.agentLaunch({
@@ -5178,6 +5223,13 @@ const openTaskChat = (
         env: launch.serverEnv,
         labels: { [TASK_CHAT_LABEL]: task, harness: launch.harness, model: launch.model },
       });
+      yield* writeTaskChatSession(env.stateDir, task, {
+        session: launch.session,
+        harness: launch.harness,
+        model: launch.model,
+        cwd: launch.cwd,
+        lastActiveAt: yield* nowIso,
+      }).pipe(Effect.ignore);
       return answer(terminal, launch.harness, launch.model);
     }),
   );

@@ -786,7 +786,10 @@ pub fn card_state_label(task: &Task) -> String {
     match status {
         Status::Queued | Status::Parked | Status::Held | Status::Ready => status.label().into(),
         _ if task.state == State::Blocked => "Asks you".into(),
-        _ => state_label(&task.state).into(),
+        _ => task
+            .waiting
+            .clone()
+            .unwrap_or_else(|| state_label(&task.state).into()),
     }
 }
 

@@ -221,6 +221,8 @@ export const recordFrom = Effect.fn("UsageLedger.recordFrom")(function* (
         input: one.input,
         cacheRead: one.cacheRead,
         cacheCreation: one.cacheCreation,
+        ...(one.cacheCreation5m !== null && { cacheCreation5m: one.cacheCreation5m }),
+        ...(one.cacheCreation1h !== null && { cacheCreation1h: one.cacheCreation1h }),
         output: one.output,
         reasoning: one.reasoning,
       });

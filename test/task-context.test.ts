@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
+import { addressedIn } from "./collaboration-calls.test-utils";
 import {
   adoptPlan,
   activityOf,
@@ -361,6 +362,9 @@ test("a Run in a described Project is briefed with the human's text as it stood,
       const first = yield* pinRun({ task, run: "r1", at: "2026-09-02T00:00:00.000Z", here });
       expect(first.briefing).toContain("Refunds settle once, through the ledger.");
       expect(first.briefing).toContain("written by human on 2026-09-01");
+      expect(addressedIn(first.briefing, "collie_ask")).toEqual(["pm"]);
+      expect(addressedIn(first.briefing, "collie_notify")).toEqual(["pm"]);
+      expect(first.briefing).not.toContain("task_post");
 
       const kept = yield* readProject(project.id);
       yield* writeProject({

@@ -68,6 +68,7 @@ impl App {
             record.sitting = Some(sitting);
         }
         self.read_merge_entry();
+        self.follow_room();
     }
 
     /// The Overview's decisions see the board and the answers as they now stand, and its
@@ -1075,6 +1076,7 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     }
     let mut sections = Vec::new();
     sections.extend(decisions(app, record, k));
+    sections.extend(super::room::section_of(record, k));
     sections.extend(task.and_then(|task| approval_wait(task, k)));
     sections.extend(task.and_then(|task| merge_receipt(app, record, task, k)));
     sections.extend(task.map(|task| standing(record, task, k)));

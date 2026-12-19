@@ -13,6 +13,7 @@ const SHIPPED = [
   "architecture",
   "general",
   "heal",
+  "helper",
   "implement",
   "investigate",
   "plan",

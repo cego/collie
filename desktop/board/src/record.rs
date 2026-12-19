@@ -11,6 +11,7 @@ mod overview;
 pub(crate) mod plan;
 pub mod reports;
 pub mod review;
+pub mod room;
 pub mod runs;
 pub mod tabs;
 pub(crate) mod view;
@@ -233,6 +234,7 @@ pub struct Record {
     pub runs: Option<Result<Option<TaskRunsSuccess>, String>>,
     evidence_follows: Vec<Stop>,
     pub live: overview::Live,
+    pub room: room::Room,
     /// The Task's merge requests and review reports as its host read them, once read.
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The Review tab's finding the Diff tab was opened at, which Back returns to.
@@ -302,6 +304,7 @@ impl Record {
             runs: None,
             evidence_follows: Vec::new(),
             live: overview::Live::default(),
+            room: room::Room::default(),
             changes: None,
             from_finding: None,
             offers: Vec::new(),
@@ -843,7 +846,9 @@ impl App {
         }
         if let Some(mut record) = self.record.open.take() {
             record.stop_evidence();
+            record.room.stop();
         }
+        self.task_chat_keys();
         self.read_launches();
         self.open_run = None;
         self.diff = None;
@@ -1118,6 +1123,7 @@ impl App {
             }
         }
         self.tab_opened();
+        self.task_chat_keys();
     }
 
     /// Opens or closes one of the page's folds; it stays as left while the Task is open.
@@ -1612,6 +1618,7 @@ impl App {
         if let Some(held) = self.pane_mut(other) {
             held.focus(false);
         }
+        self.task_chat_keys();
     }
 
     /// Switches the focused pane to another of the Task's agents; an agent already drawn is
@@ -1643,6 +1650,7 @@ impl App {
             }
         }
         self.attach_pane(side);
+        self.task_chat_keys();
     }
 
     pub fn toggle_pane_menu(&mut self, side: Side) {
@@ -1737,6 +1745,7 @@ impl App {
             .as_ref()
             .filter(|tab| tab.chat)
             .map(|tab| self.chat_attach(&tab.name));
+        let chat_task = attach.as_ref().and(record.task.clone());
         let label = tab.map_or_else(|| "Agent".to_string(), |tab| tab.label);
         let out = Out {
             label: label.clone(),
@@ -1745,6 +1754,7 @@ impl App {
             runs: self.runs_of(side),
             menu: false,
             attach,
+            chat_task,
         };
         let title = format!("{label} · {}", record.machine);
         if n == self.popped.len() {
@@ -1793,6 +1803,9 @@ impl App {
             held.said = None;
         }
         self.pop_outs[n] = None;
+        if self.popped_focus == Some(n) {
+            self.popped_focus = None;
+        }
         self.sync_pane();
         self.read_launches();
     }

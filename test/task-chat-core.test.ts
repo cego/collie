@@ -5,6 +5,7 @@ import * as Str from "effect/String";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { Effect, Fiber, FileSystem, Result, Schema, Stream, SubscriptionRef } from "effect";
+import type { Action } from "../src/actions";
 import { readAudit } from "../src/audit";
 import type { TaskView } from "../src/board-model";
 import { connect, frontDoor, socketOf } from "../src/host";
@@ -558,8 +559,9 @@ test("the Task chat's prompt has it keep the plan with task_edit_spec in the tic
         expect(prompt).toContain("## Tickets");
         expect(prompt).toContain("**Repo:**");
         expect(prompt).toContain("**Domain:**");
-        expect(prompt).toContain("A message that starts with a sender line");
-        expect(prompt).toContain("collie_do deliver");
+        expect(prompt).toContain("[Collie Thread");
+        expect(prompt).toContain("collie_reply");
+        expect(prompt).not.toContain("collie_do deliver");
 
         const spec = [
           "# Refunds",
@@ -752,7 +754,7 @@ const agentOf = (world: World, runId: string) =>
       Option.getOrThrow(Arr.findFirst(registered, (entry) => entry.runId === runId)).agent,
   );
 
-test("a Run in a Task whose Task chat is live is told to ask it with task_chat; a Run in a Task without one is told as before", () =>
+test("a Run in a Task is told to ask it with collie_ask, naming the Task chat's terminal only while one is live", () =>
   proves(
     "collie-task-chat-handoff-",
     (world, core) =>
@@ -780,17 +782,18 @@ test("a Run in a Task whose Task chat is live is told to ask it with task_chat; 
             return yield* fs.readFileString(path);
           });
         const told = yield* promptOf(chatting, "start-chatting");
-        expect(told).toContain(`collie_do task_chat`);
-        expect(told).toContain(`"task":"${chatting}"`);
+        expect(told).toContain(`collie_ask {"to":"task"`);
+        expect(told).not.toContain(`"kind":"task_chat"`);
         expect(told).toContain(opened?.terminal ?? "no terminal");
         const asIs = yield* promptOf(quiet, "start-quiet");
+        expect(asIs).toContain(`collie_ask {"to":"task","question":`);
         expect(asIs).not.toContain("task_chat");
-        expect(asIs).not.toContain("Task chat");
+        expect(asIs).not.toContain("core terminal");
       }),
     ["attended.workflow.ts"],
   ));
 
-test("an agent's task_chat with text sends the Task chat one prompt: its sender line, then the text", () =>
+test("an agent's task_chat with text is refused and pointed at collie_ask, and nothing is typed into the Task chat", () =>
   proves(
     "collie-task-chat-agent-text-",
     (world, core) =>
@@ -809,7 +812,7 @@ test("an agent's task_chat with text sends the Task chat one prompt: its sender 
         )(start.envelope.data);
         const agent = yield* agentOf(world, runId);
         const question = "Should a replayed refund be refused or ignored?";
-        yield* collie(
+        const asked = yield* collie(
           world,
           [
             "tools",
@@ -823,12 +826,102 @@ test("an agent's task_chat with text sends the Task chat one prompt: its sender 
           ],
           { ...hostEnv, COLLIE_RUN: runId, COLLIE_AGENT: agent },
         );
-        const sent = yield* sentTo(core, opened?.terminal ?? "no terminal");
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toStartWith(`From ${agent} of ${runId} on `);
-        expect(sent[0]).toContain(`collie_do deliver to ${runId}`);
-        expect(sent[0]).toEndWith(`\n${question}`);
+        const { text } = yield* Schema.decodeUnknownEffect(Said)(asked.envelope.data);
+        expect(text).toStartWith("task_chat: failed");
+        expect(text).toContain('collie_ask {"to":"task"');
+        expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([]);
         expect(yield* launchesFor(core, task)).toHaveLength(1);
+      }),
+    ["attended.workflow.ts"],
+  ));
+
+test("a chat and the Project Manager steer a Run, and neither the Manager nor a Run's agent types into a Task chat", () =>
+  proves(
+    "collie-steer-who-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const hostEnv = hostEnvOf(world, core);
+        yield* connect(world.state, { hostEnv });
+        const door = yield* frontDoor(socketOf(world.state));
+        const [made] = yield* door.act({
+          actions: [{ kind: "project_create" as const, name: "Core" }],
+          request: "project-1",
+        });
+        const project = made?.project ?? "";
+        const [filed] = yield* door.act({
+          actions: [{ kind: "create_task" as const, instruction: "Answer the builder", project }],
+          request: "task-1",
+        });
+        const task = filed?.task ?? "";
+        const opened = yield* chatOf(world, task, "board-chat");
+        const { runId } = yield* door.start({
+          project: world.project,
+          id: "attended",
+          request: "start-1",
+          input: { work: "identity" },
+          task,
+        });
+        const agent = yield* agentOf(world, runId);
+        const done = (env: Record<string, string>, action: Action, request: string) =>
+          Effect.flatMap(
+            collie(
+              world,
+              [
+                "tools",
+                "call",
+                "collie_do",
+                "--input",
+                stringifyJson({ actions: [action], request_id: request }),
+              ],
+              { ...hostEnv, ...env },
+            ),
+            (out) =>
+              Effect.map(Schema.decodeUnknownEffect(Said)(out.envelope.data), (said) => said.text),
+          );
+        const steer: Action = {
+          kind: "deliver",
+          run: runId,
+          agent,
+          text: "Keep going.",
+          mode: "boundary",
+        };
+        const asAgent = { COLLIE_RUN: runId, COLLIE_AGENT: agent };
+        const byAgent = yield* done(asAgent, steer, "agent-steers");
+        expect(byAgent).toStartWith("deliver: failed");
+        expect(byAgent).toContain('collie_ask {"to":"run:');
+        const fromPane = yield* collie(
+          world,
+          ["run", "steer", runId, "Keep going.", "--operation", agent],
+          { ...hostEnv, ...asAgent },
+        );
+        expect(fromPane.envelope.ok).toBe(false);
+        expect(yield* done({ COLLIE_MANAGER: project }, steer, "manager-steers")).toContain(
+          "deliver: applied",
+        );
+        const typed = yield* done(
+          { COLLIE_MANAGER: project },
+          { kind: "task_chat", task, text: "Split ticket 02." },
+          "manager-types",
+        );
+        expect(typed).toStartWith("task_chat: failed");
+        expect(typed).toContain('collie_ask {"to":"task"');
+        expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([]);
+        const fromChat = { ...steer, text: "The chat says: keep going." };
+        expect(yield* done({}, fromChat, "chat-steers")).toContain("deliver: applied");
+        const sent = Effect.map(coreCalls(core), (calls) =>
+          Arr.filterMap(calls, (call) =>
+            call.cmd === "terminal.send"
+              ? Result.succeed(call.params?.text ?? "")
+              : Result.failVoid,
+          ),
+        );
+        expect(Arr.some(yield* sent, Str.includes("The chat says: keep going."))).toBe(true);
+        expect(
+          yield* done({}, { kind: "task_chat", task, text: "Split ticket 02." }, "chat-types"),
+        ).not.toStartWith("task_chat: failed");
+        expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([
+          "Split ticket 02.",
+        ]);
       }),
     ["attended.workflow.ts"],
   ));

@@ -1618,6 +1618,8 @@ export interface Place {
   readonly workspace: string | null;
   /** This Run, then the Runs it was started from or builds a plan of, and so on: whose agents it may ask. */
   readonly lineage: ReadonlyArray<string>;
+  /** The Run this one heals, where it is a Heal. */
+  readonly heals?: string;
   /** What its workflow does, fixed when it started; absent from an older host. */
   readonly features?: RunFeatures;
   /** What a Claude agent's auto mode is told this Run authorises: the branch it made, and who started it. */

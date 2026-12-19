@@ -21,6 +21,7 @@ import {
   deliveryText,
   fitDelivery,
   DELIVERY_TOKEN,
+  typedByCollie,
 } from "../src/dispatcher";
 import { appendLine, causalKey, readLedger } from "../src/steering";
 import type { Delivery } from "../src/steering";
@@ -63,9 +64,7 @@ test("every delivery mode carries the agent Actor's sender line before its uncha
           Option.getOrUndefined(
             Arr.findFirst(sent.calls, (line) => pipe_(line, Str.startsWith("agentPrompt"))),
           ),
-        ).toContain(
-          `From source-agent of r-source on laptop. Answer with collie_do deliver to r-source (or collie run steer r-source --operation source-agent "…").\n${text}`,
-        );
+        ).toContain(`From source-agent of r-source on laptop.\n${text}`);
       }
     }),
   ));
@@ -103,9 +102,30 @@ test("each door's Delivery names its sender on its first line, and Collie's own 
       { origin: "agent", from: { run: "r-source", agent: "source-agent" } },
       AT,
     ),
-  ).toBe(
-    `From source-agent of r-source on this Machine. Answer with collie_do deliver to r-source (or collie run steer r-source --operation source-agent "…").\nmerge it`,
-  );
+  ).toBe(`From source-agent of r-source on this Machine.\nmerge it`);
+});
+
+test("a Thread's message or notification, under an agent's sender line or bare, is told apart from the human's words", () => {
+  const agent = { origin: "agent" as const, from: { run: "run-source", agent: "source-agent" } };
+  const question =
+    '[Collie Thread th-1 · turn 1] Which index? (Reply with collie_reply thread "th-1" or escalate with collie_escalate)';
+  expect(typedByCollie(deliveryText(question, agent, AT))).toBe(true);
+  expect(
+    typedByCollie(
+      "[Collie Thread th-1 · reminder] You went idle while owning unanswered Thread th-1 (turn 1).",
+    ),
+  ).toBe(true);
+  const notified = "[Collie Notify · Thread th-2 #3] pm: The index is chosen.";
+  expect(typedByCollie(deliveryText(notified, { origin: "host" }, AT))).toBe(true);
+  expect(typedByCollie(deliveryText(notified, agent, AT))).toBe(true);
+  expect(
+    typedByCollie(
+      "[Collie Notify · 2 updates]\n- [Thread th-2 #3] pm: One.\n- [Thread th-3 #1] pm: Two.",
+    ),
+  ).toBe(true);
+  expect(typedByCollie("Refunds live in the ledger.")).toBe(false);
+  expect(typedByCollie("From the planning notes: refunds live in the ledger.")).toBe(false);
+  expect(typedByCollie("From notes of meeting on Tuesday.\nUse the ledger.")).toBe(false);
 });
 
 test("a fallback that is itself over the paste budget is still typed, and its receipt says so", () =>
@@ -128,7 +148,10 @@ test("an agent's long sender line counts against the budget, and its kept words 
     Effect.gen(function* () {
       const into = `${stateDir}/runs/r1/attachments`;
       const token = `${DELIVERY_TOKEN}r1-req-2-steer-1`;
-      const source = { origin: "agent" as const, from: { run: "r-source", agent: "source-agent" } };
+      const source = {
+        origin: "agent" as const,
+        from: { run: "r-source", agent: `source-agent-${pipe_("a", Str.repeat(100))}` },
+      };
       const words = pipe_("w", Str.repeat(560));
       expect((yield* fitDelivery(into, token, words, { origin: "board" })).kept).toBeNull();
       const fitted = yield* fitDelivery(into, token, words, source);

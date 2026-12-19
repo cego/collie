@@ -51,6 +51,11 @@ pub struct App {
     pub go_to: Option<GoTo>,
     /// The Task chats each host answered `task_chat` with, by installation and Task.
     pub task_chats: std::collections::HashMap<(String, String), TaskChatSuccessOpenedChat>,
+    /// The installation and Task whose chat takes the human's keys, as its host was told.
+    pub task_chat_typing: Option<(String, String)>,
+    task_chat_focus: Option<calls::Stop>,
+    pub window_blurred: bool,
+    pub popped_focus: Option<usize>,
     /// The reference "Send to…" offers, while its list is open.
     pub send_to: Option<String>,
     pub sending: Option<shell::send::Sending>,
@@ -84,6 +89,7 @@ pub struct App {
 
 /// Rune's per-frame poll, on the window's clock in seconds.
 pub fn poll(app: &mut App, clock: f64, tx: &mut rune::Tx) -> bool {
+    app.task_chat_keys();
     app.send_held(clock, tx)
 }
 

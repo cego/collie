@@ -491,18 +491,11 @@ export const register = (share: number) => {
           (yield* collie(at.world, ["run", "steer", at.runId, "from a script", "--to", at.agent]))
             .envelope.ok,
         ).toBe(true);
-        expect(
-          yield* tell(at, "from an agent", {
-            origin: "agent",
-            requestId: "agent-deliver",
-            from: { run: at.runId, agent: at.agent },
-          }),
-        ).toMatchObject({ state: "applied" });
         const steered = Arr.filter(
           yield* deliveredTo(at.world.state, at.runId),
           (one) => one.cause.kind === "steer" && SENT_STATES.has(one.state),
         );
-        expect(steered).toHaveLength(2);
+        expect(steered).toHaveLength(1);
 
         const go = rowOf(yield* waitingOf(at), "go");
         expect(go).toMatchObject({ answer: null });

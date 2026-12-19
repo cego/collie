@@ -2778,3 +2778,192 @@ fn a_fold_open_on_one_run_closes_with_one_press_on_the_next() {
     runtime.update(|app, _| app.toggle_fold("summary"));
     assert!(!runtime.state.fold_open("summary"), "one press closes it");
 }
+
+fn room_frame(status: &str) -> Value {
+    let requester = json!({"origin": "agent", "name": "r-review-reviewer-r2",
+        "run": "r-review", "agent": "r-review-reviewer-r2"});
+    let thread = json!({"id": "thread-1", "task": "t1", "project": null, "subject": "Ledger",
+        "status": status, "deliveryState": "delivered", "owner": "task:t1", "ownerRung": "task",
+        "ownerAgent": null, "remindedTurn": 0, "decision": null, "grant": null,
+        "requester": requester, "waitingRun": null, "waitingAgent": null, "turnCount": 1,
+        "hopCount": 0, "lastSeq": 1, "createdAt": "2026-11-11T11:00:00Z",
+        "updatedAt": "2026-11-11T11:00:00Z"});
+    let open = if status == "waiting" {
+        json!([{"id": "thread-1", "subject": "Ledger", "status": "waiting", "owner": "task:t1",
+            "ownerRung": "task", "asker": "r-review-reviewer-r2",
+            "question": "Is the ledger keyed per tenant?", "turn": 1}])
+    } else {
+        json!([])
+    };
+    json!({"task": "t1", "lastSeq": 2, "open": open, "entries": [
+        {"_tag": "ThreadMessage", "seq": 1, "task": "t1", "at": "2026-11-11T11:00:00Z",
+            "thread": thread, "message": {"seq": 10, "thread": "thread-1", "turn": 1,
+            "kind": "ask", "from": requester, "to": "task:t1",
+            "body": "Is the ledger keyed per tenant?", "request": null, "decision": null,
+            "specRevision": null, "at": "2026-11-11T11:00:00Z"}},
+        {"_tag": "Decision", "seq": 2, "task": "t1", "at": "2026-11-11T11:01:00Z",
+            "id": "post-1", "text": "Refunds are idempotent per request.",
+            "actor": {"by": "mk", "kind": "human"}, "about": [], "thread": null},
+    ]})
+}
+
+#[test]
+fn the_task_room_draws_its_timeline_and_sends_the_humans_reply_to_an_open_thread() {
+    let harness = Harness::new();
+    let (mut runtime, _) = refunds_open(&harness, None);
+    assert_eq!(
+        harness.fake.asked_of("taskRoom"),
+        [json!({"installation": "inst-pc", "task": "t1"})]
+    );
+    harness.fake.push("taskRoom", Ok(room_frame("waiting")));
+    settle(&harness, &mut runtime);
+    let room = said_in(&runtime, "overview-room");
+    assert!(
+        room.contains("Refunds are idempotent per request."),
+        "{room}"
+    );
+    assert!(
+        said_in(&runtime, "room-thread-thread-1").contains("Is the ledger keyed per tenant?"),
+        "the open Thread's question"
+    );
+    runtime.update(|app, _| {
+        app.record
+            .open
+            .as_mut()
+            .unwrap()
+            .room
+            .replies
+            .entry("thread-1".into())
+            .or_default()
+            .insert("Yes, per tenant.")
+    });
+    press(&mut runtime, "room-reply-thread-1");
+    let asked = harness.fake.asked_of("threadReply");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        (
+            &asked[0]["installation"],
+            &asked[0]["thread"],
+            &asked[0]["answer"]
+        ),
+        (
+            &json!("inst-pc"),
+            &json!("thread-1"),
+            &json!("Yes, per tenant.")
+        )
+    );
+    assert!(asked[0]["request"].as_str().is_some_and(|r| !r.is_empty()));
+
+    harness.fake.push("taskRoom", Ok(room_frame("answered")));
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "room-thread-thread-1").is_none(),
+        "a settled Thread is not open"
+    );
+}
+
+#[test]
+fn agent_questions_held_while_the_human_types_show_as_a_badge_that_lets_them_in() {
+    let harness = Harness::new();
+    let (mut task, _) = refunds();
+    task["agents"] = json!([]);
+    task["chat"] = json!({"terminal": CHAT, "harness": "claude", "model": "opus",
+        "status": "idle", "held": 2});
+    let (mut runtime, _) = task_open(&harness, vec![task], "card-t1-name");
+    runtime.update(|app, _| app.show_tab("terminal"));
+    runtime.frame(1.0);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+    assert_eq!(
+        name(&runtime, "task-chat-held"),
+        "2 agent questions waiting"
+    );
+    press(&mut runtime, "task-chat-held");
+    assert_eq!(
+        harness.fake.asked_of("taskChatFlush"),
+        [json!({"installation": "inst-pc", "task": "t1"})]
+    );
+
+    runtime.update(|app, _| app.show_tab("overview"));
+    runtime.frame(1.0);
+    assert!(harness.fake.open_of("taskChatFocus").is_empty());
+}
+
+fn held_t1() -> Value {
+    json!({"installation": "inst-pc", "task": "t1"})
+}
+
+fn chat_with_held(harness: &Harness<App>) -> Runtime<App> {
+    let (mut task, _) = refunds();
+    task["agents"] = json!([]);
+    task["chat"] = json!({"terminal": CHAT, "harness": "claude", "model": "opus",
+        "status": "idle", "held": 1});
+    let mut runtime = task_open(harness, vec![task], "card-t1-name").0;
+    runtime.poll = Some(collie_desktop_board::poll);
+    runtime
+}
+
+#[test]
+fn the_plan_and_chat_pane_holds_agent_questions_and_shows_the_badge() {
+    let harness = Harness::new();
+    let mut runtime = chat_with_held(&harness);
+    runtime.update(|app, _| app.show_tab("plan"));
+    runtime.frame(1.0);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+    assert_eq!(name(&runtime, "task-chat-held"), "1 agent question waiting");
+}
+
+#[test]
+fn a_blurred_window_or_a_dialog_over_the_chat_lets_agent_questions_in() {
+    let harness = Harness::new();
+    let mut runtime = chat_with_held(&harness);
+    runtime.update(|app, _| app.show_tab("terminal"));
+    runtime.frame(1.0);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+
+    runtime.window_focus(false);
+    runtime.frame(1.1);
+    assert!(harness.fake.open_of("taskChatFocus").is_empty(), "blurred");
+    runtime.window_focus(true);
+    runtime.frame(1.2);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+
+    runtime.update(|app, _| app.nav.status_open = true);
+    runtime.frame(1.3);
+    assert!(harness.fake.open_of("taskChatFocus").is_empty(), "overlaid");
+}
+
+#[test]
+fn a_popped_out_task_chat_holds_agent_questions_while_its_window_has_focus() {
+    let harness = Harness::new();
+    let mut runtime = chat_with_held(&harness);
+    runtime.update(|app, _| app.show_tab("terminal"));
+    runtime.frame(1.0);
+    runtime.update(|app, _| {
+        let side = app.focused_side();
+        app.pop_out(side);
+        app.show_tab("overview");
+    });
+    runtime.frame(1.1);
+    assert!(harness.fake.open_of("taskChatFocus").is_empty());
+
+    runtime.update(|app, _| app.popped_focus = Some(0));
+    runtime.frame(1.2);
+    assert_eq!(harness.fake.open_of("taskChatFocus"), [held_t1()]);
+
+    let mut window = Runtime::new(
+        App::default(),
+        collie_desktop_board::shell::panes::popped,
+        (900.0, 600.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    window.set_window_key(Some("pane-0"));
+    std::mem::swap(&mut window.state, &mut runtime.state);
+    window.frame(1.3);
+    assert_eq!(name(&window, "task-chat-held"), "1 agent question waiting");
+    press(&mut window, "task-chat-held");
+    std::mem::swap(&mut window.state, &mut runtime.state);
+    assert_eq!(harness.fake.asked_of("taskChatFlush"), [held_t1()]);
+}

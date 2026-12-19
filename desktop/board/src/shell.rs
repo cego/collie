@@ -346,6 +346,7 @@ impl App {
         }
         self.nav.returns_to = None;
         self.nav.page = page;
+        self.task_chat_keys();
         match page {
             Page::Board | Page::Unsorted | Page::Suggested => {}
             Page::Backlog => pages::backlog::Backlog::opened(self),
@@ -974,6 +975,8 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
             app.nav.window = Some(width);
         })
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
+            app.window_blurred = !focused;
+            app.task_chat_keys();
             if !focused {
                 use panes::Side;
                 for side in [Side::Shown, Side::Beside, Side::Step] {
@@ -1000,17 +1003,22 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
 /// the keys once Go to pane opens it. Tab still moves focus into the app, and nothing is
 /// typed into a pane under a dialog.
 pub fn on_key(app: &mut App, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    let over = app.nav.switcher.is_some()
-        || app.nav.status_open
-        || app.board.dialog.is_some()
-        || app.board.menu.is_some()
-        || app.standing.open
-        || app.send_to.is_some()
-        || app.pages.machines.job.is_some();
-    (key.key != rune::Key::Tab && !over && app.type_into_pane(key, tx)) || app.switcher_key(key)
+    (key.key != rune::Key::Tab && !app.overlaid() && app.type_into_pane(key, tx))
+        || app.switcher_key(key)
 }
 
 impl App {
+    /// Something drawn over the panes takes the keys.
+    pub fn overlaid(&self) -> bool {
+        self.nav.switcher.is_some()
+            || self.nav.status_open
+            || self.board.dialog.is_some()
+            || self.board.menu.is_some()
+            || self.standing.open
+            || self.send_to.is_some()
+            || self.pages.machines.job.is_some()
+    }
+
     /// A key typed into the shown pane, as its grid takes one. Ctrl+V reads the clipboard
     /// first, so files on it are given to the pane rather than left to the pane's program.
     fn type_into_pane(&mut self, key: &rune::KeyEvent, tx: &mut Tx) -> bool {

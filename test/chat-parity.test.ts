@@ -453,6 +453,12 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
       action: { kind: "deliver", run: RUN, to: "builder", text: "keep going" },
     },
   ],
+  ["ask", { route: "write", tool: "collie_ask" }],
+  ["reply", { route: "write", tool: "collie_reply" }],
+  ["escalate", { route: "write", tool: "collie_escalate" }],
+  ["notify", { route: "write", tool: "collie_notify" }],
+  ["delegate", { route: "write", tool: "collie_delegate" }],
+  ["threads", { route: "read", tool: "collie_threads", input: { task: "task-1" } }],
 ];
 
 type CommandNode = (typeof app.subcommands)[number]["commands"][number];

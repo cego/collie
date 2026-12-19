@@ -61,7 +61,7 @@ const senderLine = (actor: Asker | undefined, at: number) => {
   if (actor.origin === "agent" || actor.origin === "host") {
     const sender = actor.from;
     return sender?.run !== undefined && sender.agent !== undefined
-      ? `From ${sender.agent} of ${sender.run} on ${sender.machine?.name ?? sender.client ?? "this Machine"}. Answer with collie_do deliver to ${sender.run} (or collie run steer ${sender.run} --operation ${sender.agent} "…").`
+      ? `From ${sender.agent} of ${sender.run} on ${sender.machine?.name ?? sender.client ?? "this Machine"}.`
       : null;
   }
   const when = localMinute(at);
@@ -79,8 +79,8 @@ const senderLine = (actor: Asker | undefined, at: number) => {
   return `From chat for the human, ${when}.${quote}`;
 };
 
-export const fromAnAgent = (typed: string) =>
-  /^From \S+ of \S+ on [^\n]+\. Answer with collie_do deliver to /.test(typed);
+export const typedByCollie = (typed: string) =>
+  /^(?:From \S+ of run-\S+ on [^\n]+\.\n)?\[Collie (?:Thread|Notify) /.test(typed);
 
 export const deliveryText = (
   words: string,

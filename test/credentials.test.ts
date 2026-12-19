@@ -171,7 +171,7 @@ test("an agent's prompt, a delivery to it and everything sent to core carry the 
               mode: "boundary",
             },
           ],
-          { origin: "chat", requestId: "chat-1" },
+          { origin: "chat", requestId: "chat-1", said: "merge it" },
         );
         expect(delivered).toMatchObject({ kind: "deliver", state: "applied" });
         expect(delivered?.note).toContain("removed 1 credential-shaped value(s): <github token>");

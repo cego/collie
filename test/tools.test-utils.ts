@@ -103,13 +103,13 @@ export const register = (share: number) => {
 
   const aRun = (goal: string) => hostedRun(world, goal);
 
-  const call = (name: string, input: JsonObject = {}) =>
+  const call = (name: string, input: JsonObject = {}, caller?: PluginEnv) =>
     Effect.suspend(() => {
       const tool = toolNamed(name);
       if (tool === null) {
         throw new Error(`no tool ${name}`);
       }
-      return tool.call(env, input);
+      return tool.call(caller ?? env, input);
     });
 
   const inWorld = <A, E>(body: Effect.Effect<A, E, PlatformServices | Records | Scope.Scope>) =>
@@ -133,11 +133,14 @@ export const register = (share: number) => {
       ),
     ).toEqual([
       "collie_artefacts",
+      "collie_ask",
       "collie_backlog",
       "collie_change_diff",
       "collie_connections",
       "collie_definitions",
+      "collie_delegate",
       "collie_do",
+      "collie_escalate",
       "collie_guidance",
       "collie_handover",
       "collie_herd",
@@ -146,12 +149,15 @@ export const register = (share: number) => {
       "collie_linear",
       "collie_models",
       "collie_news",
+      "collie_notify",
       "collie_project",
       "collie_propose",
       "collie_receipts",
+      "collie_reply",
       "collie_report",
       "collie_run",
       "collie_task_changes",
+      "collie_threads",
       "collie_workspaces",
     ]);
     for (const tool of TOOLS) {
@@ -178,11 +184,14 @@ export const register = (share: number) => {
       ),
     ).toEqual([
       "collie_artefacts",
+      "collie_ask",
       "collie_backlog",
       "collie_change_diff",
       "collie_connections",
       "collie_definitions",
+      "collie_delegate",
       "collie_do",
+      "collie_escalate",
       "collie_guidance",
       "collie_handover",
       "collie_herd",
@@ -191,12 +200,15 @@ export const register = (share: number) => {
       "collie_linear",
       "collie_models",
       "collie_news",
+      "collie_notify",
       "collie_project",
       "collie_propose",
       "collie_receipts",
+      "collie_reply",
       "collie_report",
       "collie_run",
       "collie_task_changes",
+      "collie_threads",
       "collie_workspaces",
     ]);
     for (const tool of Rec.values(CollieTools.tools)) {
@@ -212,11 +224,16 @@ export const register = (share: number) => {
       (tool) => tool.name,
     );
     expect(Arr.sort(writes, Order.String)).toEqual([
+      "collie_ask",
+      "collie_delegate",
       "collie_do",
+      "collie_escalate",
       "collie_hold",
       "collie_installation",
       "collie_news",
+      "collie_notify",
       "collie_propose",
+      "collie_reply",
     ]);
   });
 
@@ -1658,6 +1675,35 @@ export const register = (share: number) => {
           conversation: NATIVE,
           said: "stop the picker run, it is going nowhere",
         });
+      }),
+    ));
+
+  test("a Task chat's action is never recorded with the Home chat's words, while the Home chat's still is", () =>
+    inWorld(
+      Effect.gen(function* () {
+        yield* chatting();
+        const fromTask = yield* aRun("add a picker");
+        const fromHome = yield* aRun("add a filter");
+        yield* hear(env, hookInput("s-1", "Show me the OTHER project"));
+        const taskChat = { ...env, raw: { ...env.raw, COLLIE_TASK_CHAT: "task-1" } };
+        yield* Effect.all(
+          [
+            call("collie_hold", { run: fromTask.id }, taskChat),
+            call("collie_hold", { run: fromHome.id }),
+          ],
+          { concurrency: 2 },
+        );
+        const holderOf = (dir: string) =>
+          Effect.map(
+            readAudit(dir),
+            (trail) =>
+              Option.getOrUndefined(Arr.findFirst(trail, (line) => line.operation === "hold"))
+                ?.actor,
+          );
+        const held = yield* holderOf(fromTask.dir);
+        expect(held).toMatchObject({ origin: "chat", conversation: NATIVE });
+        expect(held?.said).toBeUndefined();
+        expect(yield* holderOf(fromHome.dir)).toMatchObject({ said: "Show me the OTHER project" });
       }),
     ));
 

@@ -1739,8 +1739,8 @@ when the turn ends, and a message from any other Claude session is not used.
 "Chat about this Task" does: a fresh Claude Code agent each time, seeded from the Task
 context. Each message you send is posted to the Task as a note first, so the Task's next
 Hand-over reads it, and the agent is given the Task context again with it (the
-`chat task-turn` hook). A message that starts with an agent's sender line is that agent's
-question, sent with `task_chat`'s `text`, and is not posted as yours. It runs in the Task's
+`chat task-turn` hook). A message that starts `[Collie Thread <thread>` is an agent's
+question on a Collaboration Thread, and is not posted as yours. It runs in the Task's
 own checkout when one of its Runs has a worktree on this Machine, and otherwise in a folder
 of its own; a Project is never a directory.
 
@@ -1774,11 +1774,11 @@ tickets, each with a `**Repo:**` line, a `**Blocked by:**` line where one applie
 its acceptance criteria.
 
 `--text` sends the Task chat words once it is open, starting one first when none is live,
-through core's agent prompt. An agent's words (`task_chat` with `text` through
-`collie_do`) start with its sender line, `From <agent> of <run> on <machine>. Answer with
-collie_do deliver to <run> …`; a human's, from this command, Desktop or the board, go
-as typed. The Task chat's prompt tells it that a message with a sender line is that agent's
-question, and to answer with `collie_do deliver` to its Run and agent. A chat core still
+through core's agent prompt, as typed. The text is a human's, from this command, Desktop or the
+board: a Run's agent that sends `task_chat` with `text` is refused and pointed at
+`collie_ask` to `task` ([Collaboration Threads](#collaboration-threads)). The Task chat's
+prompt tells it that a message starting `[Collie Thread <thread>` is a build's question, and
+to answer it with `collie_reply` on that Thread or hand it up with `collie_escalate`. A chat core still
 answers `unavailable` while it starts is tried again every half second for up to a minute.
 A request id sends the text once, however often it is retried.
 
@@ -4449,3 +4449,98 @@ Use the revision actually inspected when acknowledging it. Reusing a request id 
 its result; changing its arguments conflicts. `--json` uses the normal CLI envelope.
 
 See [Inspecting a Run's material](artefacts.md) for native presentation and tracking limits.
+
+## Collaboration Threads
+
+`collie ask`, `collie reply`, `collie escalate`, `collie notify`, `collie threads`, and
+`collie delegate` run agent-to-agent and human-to-agent collaboration through host-owned
+Collaboration Threads in `host.db`. The same operations are exposed over MCP as `collie_ask`,
+`collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, and `collie_delegate`.
+
+```sh
+collie ask task "Which migration owns this table?" --wait-seconds 60 --request-id ask-1
+collie ask pm "Should we split this PR?" --request-id ask-pm
+collie ask human "Approve production cutover?" --request-id ask-human
+collie ask run:<id> "Follow-up question" --thread thread-<id> --request-id ask-2
+collie reply thread-<id> "Migration 68 on main." --decision "Keep thread tables in migration 68." --request-id reply-1
+collie reply thread-<id> "Amended spec." --spec-file SPEC.md --spec-expected 1 --spec-rationale "Drop XML" --request-id reply-2
+collie escalate thread-<id> pm "Needs project-wide decision" --request-id esc-1
+collie notify pm "Heads up: slice 3 ready" --task <task> --request-id notify-1
+collie delegate "Inspect callers of foo" --mode read-only --model <model> --thread thread-<id> --request-id del-1
+collie threads --task <task> --status open,waiting --last-seq 0 --limit 50
+collie threads --cursors '{"<installation-a>":12,"<installation-b>":7}' --limit 50
+```
+
+`collie ask` opens a Thread (or appends a turn when `--thread` is given) and resolves logical
+targets on the host: `task` routes to a live Task chat, else a live Planner Run in lineage,
+else reopens a previously existing Task chat, else falls back to `pm` (or `human` if Unsorted);
+`pm` wakes or starts the Project Manager urgently (bypassing quiet hours and periodic check-ins,
+respecting only explicit `paused`, and falling back to `human` for Unsorted Tasks); `human`
+immediately creates a standard Collie Decision linked to the Thread; and peer targets
+(`run:<id>`, `run:<id>:<agent>`, `agent:<name>`) enforce same-Project boundaries and fail
+cleanly when the target Run has already settled. Inquiries block inline up to `--wait-seconds`
+(default 60, capped at 120; `COLLIE_ASK_WAIT` overrides the default); if still unanswered or
+routed to `human`, `ask` returns `{ status: "waiting", thread, seq, turn, waitingOn }` and
+records a `waiting_on_thread` control on the asking agent, pausing Output-missing reminders and
+idle timeout clocks until a reply wakes it via Delivery. Hard guardrails cap Threads at 6 turns
+and 2 hops (auto-escalating breaches to `human` with full Thread context) and keep locked
+human-only grants (`merge_default`, `release`, `stage`) restricted to human approval.
+
+`collie reply` settles an `open`, `waiting`, or `escalated` Thread turn, clears
+`waiting_on_thread`, and wakes the asking agent inline or via Delivery. Passing `--decision`
+(or MCP `decision`) atomically records a durable Task Decision in the same SQLite transaction and
+links its id on the Thread message. Passing `--spec-file` / `--spec-expected` / `--spec-rationale`
+(or MCP `spec_revision`) validates and persists the new Task Spec revision, embeds the `compareSpecs`
+diff summary in the delivered reply, and re-syncs unread upcoming tickets into each live Implement Run's own `plan/` directory without mutating already-started tickets or the Task's frozen `plans/<revision>` folder. Answering a `thread:*` Collie Decision via
+`collie run answer` settles its linked Thread the same way. When the human answers a Thread an
+agent owned (from the CLI on a terminal, the board or Desktop), that agent is also told the human
+answered it, so it stops working on the question.
+
+`collie notify` appends a non-blocking notification to an existing Thread or Task Room and enqueues
+it on an Effect `Queue` for warm-batched delivery without blocking the caller or forcing a cold
+wake on sleeping targets.
+
+`collie escalate` transfers an open Thread up the authority ladder (`task` → `pm` → `human`),
+increments its hop count, and opens a standard Collie Decision when escalated to `human`. When
+a recipient agent goes `idle` while owning an unanswered `delivered` Thread without replying or
+escalating, the host sends one automatic reply reminder naming the Thread id; going `idle` a
+second time times out the turn and escalates one rung up (`task` → `pm` → `human`, or
+`timed_out` for peers).
+
+`collie delegate` spawns a built-in lightweight [`helper`](workflows.md#helper) child Run inside
+the caller's Task, linked to a new Thread or an existing `--thread`. It defaults to `--mode
+read-only`, which runs in an isolated detached worktree seeded with the caller's working-tree
+diff and untracked files so the helper sees uncommitted edits without being able to modify the
+caller's checkout. Passing `--mode isolated-worktree` creates a detached git worktree from `HEAD`
+for isolated edits and returns its path. Helper Runs inherit the `short` (`5m`) prompt-cache TTL
+policy. A running helper can ask follow-up questions on the shared Thread with `collie ask` and
+delivers its final report with `collie reply` (or its Run Output), after which the host closes its
+pane and removes its worktree (`closes: "reported"`). Replying to an open question addressed to
+the helper answers that question without closing the helper. When a parent Run finishes, stops, or
+fails, the host tears down all active child helpers recursively, and active helpers are recovered
+across host restarts. Guardrails cap each Task at 4 concurrent helpers (returning
+`DelegationConcurrencyLimit` on overflow) and cap nesting at depth 2 (escalating depth-3 requests
+to `human` with a Collie Decision). Reusing `--request-id` returns the recorded delegation
+idempotently and rejects changed arguments with `ThreadConflict`.
+
+`collie threads` lists Threads filtered by `--thread`, `--task`, `--project`, `--run`, or
+`--status`. Scoped reads (`--thread`, `--task`, `--project`, or `--run`) and single-Machine
+reads support incremental `--last-seq` (`last_seq > lastSeq` and `seq > lastSeq`) deltas that
+include both new messages and status transitions. On a host with paired Machines, an unfiltered
+read merges Threads from the local host and each paired Machine and returns per-host `cursors`
+keyed by installation id; pass those cursors back with `--cursors '<json>'` (or MCP `cursors`)
+for incremental reads. Passing a bare `--last-seq > 0` without `--cursors` or a scope filter
+on a paired host is refused with `ThreadInvalidInput`, because each host maintains its own
+`seq` sequence. When `--limit` truncates a merged read, each host's returned cursor is bounded
+below its lowest dropped `lastSeq` so later delta reads do not skip dropped Threads.
+
+Across paired Machines, `collie ask`, `collie reply`, `collie escalate`, `collie notify`, and
+`collie threads` route over the peer-link channel to the Task's canonical owner host while
+preserving the originating agent and Machine identity. When an owner host is transiently
+unreachable, outbound Thread mutations (`ask`, `reply`, `escalate`, `notify`) are persisted in
+the local peer-link outbox under their idempotent `--request-id` (reusing a request id with a
+different payload is rejected) and replayed automatically with exponential backoff and on peer
+reconnect without creating duplicate Threads or messages. If a queued `ask` is permanently
+refused on replay, the host clears `waiting_on_thread` and notifies the waiting asker. Replies
+settled on the owner host (by an agent or a human Decision) propagate back to remote waiting
+askers to clear `waiting_on_thread` and wake them via Delivery.

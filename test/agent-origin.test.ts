@@ -15,7 +15,6 @@ import { runEffect } from "./support/effect";
 import { stopHost, until } from "./support/host";
 import { twoMachines } from "./support/peers";
 import type { Side } from "./support/peers";
-import { parseJson } from "../src/json";
 
 const encodeValue = flow(
   Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)),
@@ -99,17 +98,20 @@ test("a piped CLI command in an agent's pane records its Run and agent, and a pl
             `${first.world.state}/agents/${runId}/build.prompt.md`,
           );
           expect(prompt).toContain(`You are ${agent.agent} of ${runId} on ${machineName()}.`);
-          const words = "my exact words\n  and spacing";
           expect(
-            (yield* first.cli(["run", "steer", runId, words, "--request-id", "from-agent"], {
+            (yield* first.cli(["run", "steer", runId, "my words", "--request-id", "agent-steer"], {
+              COLLIE_AGENT: agent.agent,
+            })).envelope.error?.message,
+          ).toContain('collie_ask {"to":"run:<run>"');
+          expect(
+            (yield* first.cli(["run", "hold", runId, "--request-id", "from-agent"], {
               COLLIE_AGENT: agent.agent,
             })).envelope,
           ).toMatchObject({ ok: true });
           expect(
-            (yield* first.cli(
-              ["run", "steer", runId, "from a plain pane", "--request-id", "from-cli"],
-              { COLLIE_AGENT: "not-an-agent" },
-            )).envelope.ok,
+            (yield* first.cli(["run", "release", runId, "--request-id", "from-cli"], {
+              COLLIE_AGENT: "not-an-agent",
+            })).envelope.ok,
           ).toBe(true);
           const trail = yield* trailOf(first.world.state, runId);
           expect(
@@ -127,52 +129,6 @@ test("a piped CLI command in an agent's pane records its Run and agent, and a pl
             Option.getOrUndefined(Arr.findFirst(trail, (line) => line.request === "from-cli"))
               ?.actor.origin,
           ).toBe("cli");
-          expect(yield* fs.readFileString(first.coreLog)).toContain(
-            `From ${agent.agent} of ${runId} on `,
-          );
-          const atCap = Str.repeat(8 * 1024)("x");
-          expect(
-            (yield* first.cli(
-              [
-                "run",
-                "steer",
-                runId,
-                atCap,
-                "--operation",
-                "build",
-                "--request-id",
-                "agent-at-cap",
-              ],
-              { COLLIE_AGENT: agent.agent },
-            )).envelope.ok,
-          ).toBe(true);
-          const message = `${runDir(first.world.state, runId)}/attachments/message-${pipe(new Bun.CryptoHasher("sha256").update(atCap).digest("hex"), Str.slice(0, 8))}.md`;
-          expect(yield* fs.readFileString(message)).toBe(atCap);
-          const calls = Arr.map(
-            Arr.filter(
-              Str.split(yield* fs.readFileString(first.coreLog), "\n"),
-              (line) => line !== "",
-            ),
-            (line) =>
-              flow(
-                Schema.decodeUnknownResult(
-                  Schema.Struct({
-                    params: Schema.optionalKey(
-                      Schema.Struct({ text: Schema.optionalKey(Schema.String) }),
-                    ),
-                  }),
-                ),
-                Result.getOrThrow,
-              )(parseJson(Schema.Unknown, line)),
-          );
-          const sentWords = Arr.map(calls, (call) => call.params?.text ?? "");
-          const said = Option.getOrUndefined(
-            Arr.findFirst(sentWords, (word) =>
-              pipe(word, Str.includes(`Their message is in ${message}.`)),
-            ),
-          );
-          expect(said).toContain(`From ${agent.agent} of ${runId} on `);
-          expect(said).toContain("Read it whole and act on it as that agent's.");
           const humanAtCap = Str.repeat(8 * 1024)("y");
           expect(
             (yield* first.cli(
@@ -199,6 +155,41 @@ test("a piped CLI command in an agent's pane records its Run and agent, and a pl
     ),
   ));
 
+const pairedRuns = Effect.fn("pairedRuns")(function* (first: Side, second: Side) {
+  const fs = yield* FileSystem.FileSystem;
+  const startOn = (side: Side) =>
+    Effect.gen(function* () {
+      yield* fs.writeFileString(
+        `${Str.split(side.env.PATH!, ":")[0]}/claude`,
+        "#!/bin/sh\necho 2.1.300\n",
+        { mode: 0o755 },
+      );
+      const outputs = `${side.world.home}/outputs.json`;
+      yield* fs.writeFileString(outputs, encodeValue([{ verdict: "done" }]));
+      const start = yield* side.cli(["run", "start", "attended", "--input", "work=conversation"]);
+      const { runId } = yield* Schema.decodeUnknownEffect(Schema.Struct({ runId: Schema.String }))(
+        start.envelope.data,
+      ).pipe(Effect.orDie);
+      const host = yield* connect(side.world.state);
+      yield* until(
+        () => host.run({ runId }),
+        (view) => Arr.some(view?.waiting ?? [], (one) => one.answer === null),
+      );
+      const entry = Option.getOrUndefined(
+        Arr.findFirst(yield* registeredAt(side.world.state), (one) => one.runId === runId),
+      )!;
+      return { runId, agent: entry.agent, pane: entry.paneId };
+    });
+  const [here, there] = yield* Effect.all([startOn(first), startOn(second)], {
+    concurrency: 2,
+  });
+  yield* first.lists([second]);
+  expect((yield* first.cli(["--machine", "second", "board"])).envelope).toMatchObject({
+    ok: true,
+  });
+  return { here, there };
+});
+
 test("two paired hosts carry an agent conversation and resolve Native chat reads by Run", () =>
   runEffect(
     twoMachines(
@@ -206,82 +197,53 @@ test("two paired hosts carry an agent conversation and resolve Native chat reads
       (first, second) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const startOn = (side: typeof first) =>
-            Effect.gen(function* () {
-              yield* fs.writeFileString(
-                `${Str.split(side.env.PATH!, ":")[0]}/claude`,
-                "#!/bin/sh\necho 2.1.300\n",
-                { mode: 0o755 },
-              );
-              const outputs = `${side.world.home}/outputs.json`;
-              yield* fs.writeFileString(outputs, encodeValue([{ verdict: "done" }]));
-              const start = yield* side.cli([
-                "run",
-                "start",
-                "attended",
-                "--input",
-                "work=conversation",
-              ]);
-              const { runId } = yield* Schema.decodeUnknownEffect(
-                Schema.Struct({ runId: Schema.String }),
-              )(start.envelope.data).pipe(Effect.orDie);
-              const host = yield* connect(side.world.state);
-              yield* until(
-                () => host.run({ runId }),
-                (view) => Arr.some(view?.waiting ?? [], (one) => one.answer === null),
-              );
-              const entry = Option.getOrUndefined(
-                Arr.findFirst(yield* registeredAt(side.world.state), (one) => one.runId === runId),
-              )!;
-              return { runId, agent: entry.agent, pane: entry.paneId };
-            });
-          const here = yield* startOn(first);
-          const there = yield* startOn(second);
-          yield* first.lists([second]);
-          expect((yield* first.cli(["--machine", "second", "board"])).envelope).toMatchObject({
-            ok: true,
-          });
+          const { here, there } = yield* pairedRuns(first, second);
           const words = "Can you explain this?\n  Keep these words.";
-          const told = yield* first.cli(
-            [
-              "tools",
-              "call",
-              "collie_do",
-              "--input",
-              encodeValue({
-                actions: [{ kind: "deliver", run: there.runId, agent: there.agent, text: words }],
-              }),
-            ],
-            { COLLIE_RUN: here.runId, COLLIE_AGENT: here.agent },
+          const deliverWords = (env: Record<string, string>) =>
+            Effect.flatMap(
+              first.cli(
+                [
+                  "tools",
+                  "call",
+                  "collie_do",
+                  "--input",
+                  encodeValue({
+                    actions: [
+                      { kind: "deliver", run: there.runId, agent: there.agent, text: words },
+                    ],
+                  }),
+                ],
+                env,
+              ),
+              (told) =>
+                Effect.map(
+                  Schema.decodeUnknownEffect(Schema.Struct({ text: Schema.String }))(
+                    told.envelope.data,
+                  ).pipe(Effect.orDie),
+                  (one) => one.text,
+                ),
+            );
+          expect(
+            yield* deliverWords({ COLLIE_RUN: here.runId, COLLIE_AGENT: here.agent }),
+          ).toContain('collie_ask {"to":"run:<run>"');
+          expect(yield* deliverWords({ COLLIE_AGENT: "not-an-agent" })).toContain(
+            "deliver: applied",
           );
           expect(
-            (yield* Schema.decodeUnknownEffect(Schema.Struct({ text: Schema.String }))(
-              told.envelope.data,
-            ).pipe(Effect.orDie)).text,
-          ).toContain("deliver: applied");
-          const remote = yield* trailOf(second.world.state, there.runId);
-          expect(
-            Option.getOrUndefined(Arr.findFirst(remote, (one) => one.operation === "deliver"))
-              ?.actor,
-          ).toMatchObject({
-            origin: "agent",
-            from: { run: here.runId, agent: here.agent, machine: { name: machineName() } },
-          });
-          const log = yield* fs.readFileString(second.coreLog);
-          expect(log).toContain(`From ${here.agent} of ${here.runId} on ${machineName()}.`);
-          const kept =
-            /Their message is in (\S+)\. Read it whole and act on it as that agent's\./.exec(
-              log,
-            )?.[1];
-          expect(yield* fs.readFileString(kept ?? "")).toBe(words);
+            Arr.map(
+              Arr.filter(
+                yield* trailOf(second.world.state, there.runId),
+                (one) => one.operation === "deliver",
+              ),
+              (one) => one.actor.origin,
+            ),
+          ).toEqual(["chat"]);
           const replied = yield* second.cli(
             ["run", "steer", here.runId, "Here is the answer.", "--operation", here.agent],
-            { COLLIE_AGENT: there.agent },
+            { COLLIE_AGENT: "not-an-agent" },
           );
           expect(replied.envelope).toMatchObject({ ok: true });
-          expect(yield* fs.readFileString(first.coreLog)).toContain(
-            `From ${there.agent} of ${there.runId} on second.`,
-          );
+          expect(yield* fs.readFileString(first.coreLog)).toContain("Here is the answer.");
           for (const tool of ["collie_run", "collie_receipts"]) {
             const read = yield* first.cli([
               "tools",
@@ -335,6 +297,19 @@ test("two paired hosts carry an agent conversation and resolve Native chat reads
               )?.note,
             ).toContain("reconciled as sent");
           }
+        }),
+      ["attended.workflow.ts"],
+    ),
+  ));
+
+test("a paired host lists another Machine's Run, refuses a forged sender, stops and disposes the Run, and marks the Machine away", () =>
+  runEffect(
+    twoMachines(
+      "collie-away-",
+      (first, second) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const { here, there } = yield* pairedRuns(first, second);
           const listed = yield* first.cli(["run", "list"]);
           expect(listed.envelope.data).toMatchObject({
             runs: expect.arrayContaining([

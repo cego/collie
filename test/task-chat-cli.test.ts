@@ -106,7 +106,7 @@ test("collie chat --task opens a fresh claude in the Task's own checkout or a fo
     ["plain.workflow.ts"],
   ));
 
-test("a Task chat turn that is an agent's question under its sender line is not kept on the Task as the human's note", () =>
+test("a Task chat turn that is an agent's Thread question or the host's reminder is not kept on the Task as the human's note", () =>
   proves(
     "collie-task-turn-agent-",
     (world) =>
@@ -128,7 +128,10 @@ test("a Task chat turn that is an agent's question under its sender line is not 
             stringifyJson({ session_id: "s", prompt }),
           );
         yield* turn(
-          'From build-1 of run-abc on vm-1. Answer with collie_do deliver to run-abc (or collie run steer run-abc --operation build-1 "…").\nWhere do refunds live?',
+          'From build-1 of run-abc on vm-1.\n[Collie Thread th-8 · turn 1] Where do refunds live? (Reply with collie_reply thread "th-8" or escalate with collie_escalate)',
+        );
+        yield* turn(
+          '[Collie Thread th-8 · reminder] You went idle while owning unanswered Thread th-8 (turn 1). Answer with collie_reply thread "th-8" or escalate with collie_escalate.',
         );
         yield* turn("Refunds live in the ledger.");
         const read = yield* door.taskContext({ task });

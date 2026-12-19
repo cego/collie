@@ -72,9 +72,11 @@ fn sub_of(key: &str) -> &'static str {
         "harness" | "model" | "effort" | "models" | "role_models" | "fallbacks" => SUBS[0],
         "manager.agent" | "manager.effort" | "manager.fallbacks" => SUBS[0],
         "permissions" | "trust" => SUBS[1],
-        "compact_at_tokens" | "claude_auto_compact_window" | "quiet_ms" | "idle_close_ms" => {
-            SUBS[2]
-        }
+        "compact_at_tokens"
+        | "claude_auto_compact_window"
+        | "quiet_ms"
+        | "idle_close_ms"
+        | "cache_ttl" => SUBS[2],
         "agent_profile" | "claude_subagents" | "decision_api_key" | "decision_model" => SUBS[3],
         _ if key.starts_with("models.") => SUBS[3],
         _ if key.starts_with("release.") => SUBS[4],

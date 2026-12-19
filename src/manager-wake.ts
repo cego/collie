@@ -16,6 +16,7 @@ import {
 } from "effect";
 import { MANAGER_ROTATIONS, ManagerWake, NEWS_BATCH } from "./board-model";
 import type { ManagerRotation, ManagerWokenBy, Significance } from "./board-model";
+import { CacheTtlResolver, resolveEffectiveCacheTtl, resolveRoleCacheTtlInput } from "./cache-ttl";
 import { OPENCODE_USAGE } from "./compactors";
 import { loadDefaults } from "./config";
 import { promptManager } from "./dispatcher";
@@ -38,7 +39,7 @@ import { machineHerd } from "./steering";
 import { epochMs, nowIso } from "./time";
 import { projectHandover } from "./tools";
 import { Usage } from "./usage";
-import { contextOf, readSource } from "./usage-ledger-model";
+import { contextOf, observedCacheTtlOf, readSource } from "./usage-ledger-model";
 import type { Format, Request, Source } from "./usage-ledger-model";
 import { roomFor, usedFor } from "./usage-model";
 
@@ -111,6 +112,7 @@ const Line = Schema.Union([
     at: Schema.String,
     tokens: Schema.Finite,
     context: Schema.NullOr(Schema.Finite),
+    cacheTtlMs: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
   }),
 ]);
 const LineJson = Schema.fromJsonString(Line);
@@ -138,6 +140,7 @@ export interface ManagerMemo {
   readonly fallback?: { readonly from: string; readonly why: string } | undefined;
   readonly pending?: ManagerRotation | undefined;
   readonly outOfUsage?: { readonly until?: string } | undefined;
+  readonly observedCacheTtlMs?: number | undefined;
 }
 
 // WARNING: the board reads this, never the journal, so a board build does no file reads for its Managers.
@@ -176,6 +179,12 @@ const recall = Effect.fn("ManagerWake.recall")(function* (stateDir: string, proj
   const woke = Arr.findLast(lines, (line) => line.kind === "wake");
   const ended = Arr.findLast(lines, (line) => line.kind === "ended");
   const rotated = Option.getOrUndefined(Arr.findLast(lines, (line) => line.kind === "rotated"));
+  const used = Option.getOrUndefined(
+    Arr.findLast(
+      lines,
+      (line) => line.kind === "usage" && line.cacheTtlMs !== undefined && line.cacheTtlMs !== null,
+    ),
+  );
   // WARNING: a remember made during the read is newer than the journal, so it must not be overwritten.
   if (memos.has(project)) {
     return;
@@ -189,6 +198,10 @@ const recall = Effect.fn("ManagerWake.recall")(function* (stateDir: string, proj
     ...(rotated?.from !== undefined && {
       fallback: { from: rotated.from, why: rotated.why ?? "" },
     }),
+    ...(used !== undefined &&
+      used.kind === "usage" &&
+      used.cacheTtlMs !== undefined &&
+      used.cacheTtlMs !== null && { observedCacheTtlMs: used.cacheTtlMs }),
   });
 });
 
@@ -224,10 +237,34 @@ export const heldFor = Effect.fn("ManagerWake.held")(function* (env: PluginEnv, 
   return { files, items: oldestFirst };
 });
 
-const warmFor = Config.Duration("COLLIE_MANAGER_WARM").pipe(
-  Config.withDefault(Duration.minutes(5)),
-  Effect.orDie,
+const explicitWarmOverride = Config.option(Config.Duration("COLLIE_MANAGER_WARM")).pipe(
+  Effect.orElseSucceed(Option.none),
 );
+
+export const managerWarmWindowMs = Effect.fn("ManagerWake.warmWindowMs")(function* (
+  env: PluginEnv,
+  project: string,
+  live: ManagerTerminal | undefined,
+) {
+  const override = yield* explicitWarmOverride;
+  if (Option.isSome(override)) {
+    return Duration.toMillis(override.value);
+  }
+  const harness = live?.harness ?? "claude";
+  const resolver = yield* Effect.serviceOption(CacheTtlResolver);
+  if (Option.isSome(resolver)) {
+    const resolved = yield* resolver.value.resolve({ id: project, harness, role: "pm" });
+    return Duration.toMillis(resolved.warmWindow);
+  }
+  const observedMs = memos.get(project)?.observedCacheTtlMs;
+  const input = yield* resolveRoleCacheTtlInput({
+    env,
+    harness,
+    role: "pm",
+    observedTtl: observedMs !== undefined ? Duration.millis(observedMs) : null,
+  });
+  return Duration.toMillis(resolveEffectiveCacheTtl(input).warmWindow);
+});
 
 export const CHECK_IN_WORKFLOW = "manager-check-in";
 
@@ -398,7 +435,7 @@ export const wakeManagerDetailed = (
         }
         const outcome: DetailedWakeOutcome =
           asked === undefined
-            ? yield* decide(project, by, policy, held.items, live)
+            ? yield* decide(env, project, by, policy, held.items, live)
             : busy(live?.status)
               ? "held"
               : "woke";
@@ -424,6 +461,7 @@ export const wakeManager = (env: PluginEnv, project: string, by: ManagerWokenBy,
   });
 
 const decide = Effect.fn("ManagerWake.decide")(function* (
+  env: PluginEnv,
   project: string,
   by: ManagerWokenBy,
   policy: WakePolicy,
@@ -449,7 +487,7 @@ const decide = Effect.fn("ManagerWake.decide")(function* (
     lastTurnEnded: ended === undefined ? undefined : epochMs(ended),
     now,
     minute: localMinute(now),
-    warmMs: Duration.toMillis(yield* warmFor),
+    warmMs: yield* managerWarmWindowMs(env, project, live),
   });
   return said(decided === "wake" ? "woke" : "held");
 });
@@ -591,7 +629,19 @@ export const managerTurns = (env: PluginEnv, herdr: Herdr) => {
             kind: "ended",
             at,
           });
-          yield* remember(one.project, { lastTurnEnded: at });
+          yield* remember(one.project, {
+            lastTurnEnded: at,
+            ...(used !== null &&
+              used.cacheTtlMs !== null && { observedCacheTtlMs: used.cacheTtlMs }),
+          });
+          const resolver = yield* Effect.serviceOption(CacheTtlResolver);
+          if (Option.isSome(resolver)) {
+            yield* resolver.value.invalidate({
+              id: one.project,
+              harness: one.harness || "claude",
+              role: "pm",
+            });
+          }
           if (used !== null) {
             const { compactAtTokens } = yield* loadDefaults(env.userDir).pipe(
               Effect.orElseSucceed(() => ({ compactAtTokens: COMPACT_AT_TOKENS })),
@@ -763,6 +813,7 @@ const sessionUsage = Effect.fn("ManagerWake.sessionUsage")(function* (
       last = one;
     }
   }
+  const observedTtl = observedCacheTtlOf(all);
   return {
     tokens: Arr.reduce(
       Arr.filter(all, (one) => Number.isFinite(one.at) && dayOf(one.at) === today),
@@ -770,6 +821,7 @@ const sessionUsage = Effect.fn("ManagerWake.sessionUsage")(function* (
       (sum, one) => sum + tokensOf(one),
     ),
     context: last === undefined ? null : contextOf(last),
+    cacheTtlMs: observedTtl === null ? null : Duration.toMillis(observedTtl),
   };
 });
 

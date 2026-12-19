@@ -1,6 +1,24 @@
 // WARNING: no I/O and no Bun-only import: a browser bundle imports this too.
 import { NarrativeReport } from "./narrative-model";
 import {
+  AskInput,
+  AskResult,
+  CollaborationError,
+  DelegateInput,
+  DelegateResult,
+  EscalateInput,
+  EscalateResult,
+  NotifyInput,
+  NotifyResult,
+  ReplyInput,
+  ReplyResult,
+  TaskRoomInput,
+  TaskRoomResult,
+  ThreadsInput,
+  ThreadsResult,
+  QueuedInquiry,
+} from "./collaboration-model";
+import {
   Artefact,
   ArtefactCollection,
   ArtefactMatches,
@@ -544,6 +562,8 @@ export const TaskChat = Schema.Struct({
   harness: Schema.String,
   model: Schema.String,
   status: Schema.String,
+  // WARNING: agent inquiries held while the human has the pane focused; absent when none are.
+  held: Schema.optionalKey(Schema.Int),
 });
 export type TaskChat = typeof TaskChat.Type;
 
@@ -670,6 +690,8 @@ export const TaskView = Schema.Struct({
   // WARNING: absent from an older host; Desktop then draws the Task in Building with no badge.
   phase: Schema.optionalKey(Phase),
   needs: Schema.optionalKey(Schema.Boolean),
+  // WARNING: present only while the Task works and an agent-owned Thread waits; a human-owned one is a Decision instead.
+  waiting: Schema.optionalKey(Schema.String),
   // WARNING: present only while a Release Run waits on the forge's approval.
   approval: Schema.optionalKey(TaskApproval),
   // WARNING: absent where its work goes to the default branch, or its host is older.
@@ -2614,6 +2636,69 @@ export const FrontDoorRpcs = RpcGroup.make(
     success: ManagerReport,
     error: HostRefused,
   }),
+  Rpc.make("threadAsk", {
+    payload: {
+      ...AskInput.fields,
+      request: Schema.String,
+      preferredThread: Schema.optionalKey(Schema.String),
+    },
+    success: AskResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
+  Rpc.make("threadReply", {
+    payload: { ...ReplyInput.fields, request: Schema.String },
+    success: ReplyResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
+  Rpc.make("threadEscalate", {
+    payload: { ...EscalateInput.fields, request: Schema.String },
+    success: EscalateResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
+  Rpc.make("threadNotify", {
+    payload: {
+      ...NotifyInput.fields,
+      request: Schema.String,
+      preferredThread: Schema.optionalKey(Schema.String),
+    },
+    success: NotifyResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
+  Rpc.make("threadDelegate", {
+    payload: {
+      ...DelegateInput.fields,
+      request: Schema.String,
+    },
+    success: DelegateResult,
+    error: Schema.Union([HostRefused, RequestConflict, CollaborationError]),
+  }),
+  Rpc.make("threadList", {
+    payload: ThreadsInput.fields,
+    success: ThreadsResult,
+    error: Schema.Union([HostRefused, CollaborationError]),
+  }),
+  Rpc.make("taskRoom", {
+    payload: TaskRoomInput.fields,
+    success: TaskRoomResult,
+    error: Schema.Union([HostRefused, CollaborationError]),
+  }),
+  Rpc.make("taskRoomFeed", {
+    payload: TaskRoomInput.fields,
+    success: TaskRoomResult,
+    error: Schema.Union([HostRefused, CollaborationError]),
+    stream: true,
+  }),
+  Rpc.make("taskChatFocus", {
+    payload: { task: Schema.String },
+    success: Schema.Boolean,
+    error: HostRefused,
+    stream: true,
+  }),
+  Rpc.make("taskChatFlush", {
+    payload: { task: Schema.String },
+    success: Schema.Array(QueuedInquiry),
+    error: HostRefused,
+  }),
   Rpc.make("focus", {
     payload: {
       runId: Schema.String,
@@ -3783,6 +3868,24 @@ export const phased = (view: TaskView, outcome: string) => {
   };
   return returned;
 };
+
+export const waitingOver = (views: ReadonlyArray<TaskView>, waits: ReadonlyMap<string, string>) =>
+  waits.size === 0
+    ? views
+    : Arr.map(views, (view) => {
+        const waiting = waits.get(view.id);
+        return waiting === undefined || sectionOf(view) !== "working" ? view : { ...view, waiting };
+      });
+
+export const heldOver = (views: ReadonlyArray<TaskView>, held: ReadonlyMap<string, number>) =>
+  held.size === 0
+    ? views
+    : Arr.map(views, (view) => {
+        const count = held.get(view.id);
+        return count === undefined || view.chat === undefined
+          ? view
+          : { ...view, chat: { ...view.chat, held: count } };
+      });
 
 export const SECTIONS: ReadonlyArray<readonly [Section, string]> = [
   ["needs-you", "Needs you"],

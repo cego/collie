@@ -56,6 +56,10 @@ import { entryKeyOf, ledgerOf, UsageEntry } from "./usage-ledger-model";
 import { ShipGrant, ShippingGo } from "./shipping";
 import { PROOF_SQL } from "./verify-model";
 
+const decodeTaskPostKind = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ kind: Schema.String })),
+);
+
 const Run = Schema.Struct({
   run: Schema.String,
   request: Schema.String,
@@ -1930,6 +1934,279 @@ export const migrations = (imports: {
           SELECT 1 FROM collie_proposals answer
           WHERE answer.proposal = asked.proposal AND answer.kind IN ('confirmed', 'declined')
         )
+    `;
+  }),
+  "68_collaboration_threads": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_threads (
+        id TEXT PRIMARY KEY,
+        task TEXT,
+        project TEXT,
+        subject TEXT,
+        status TEXT NOT NULL,
+        delivery_state TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        requester_origin TEXT NOT NULL,
+        requester_name TEXT NOT NULL,
+        requester_run TEXT,
+        requester_agent TEXT,
+        waiting_run TEXT,
+        waiting_agent TEXT,
+        turn_count INTEGER NOT NULL DEFAULT 0,
+        hop_count INTEGER NOT NULL DEFAULT 0,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_status_updated
+      ON collie_threads (status, updated_at, id)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_status_last_seq
+      ON collie_threads (status, last_seq, id)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_task_status
+      ON collie_threads (task, status, last_seq)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_project_status
+      ON collie_threads (project, status, last_seq)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_owner_status
+      ON collie_threads (owner, status, updated_at)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_waiting_run
+      ON collie_threads (waiting_run, waiting_agent)
+      WHERE waiting_run IS NOT NULL
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_last_seq
+      ON collie_threads (last_seq, id)
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_thread_messages (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread TEXT NOT NULL,
+        turn INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        from_origin TEXT NOT NULL,
+        from_name TEXT NOT NULL,
+        from_run TEXT,
+        from_agent TEXT,
+        to_target TEXT NOT NULL,
+        body TEXT NOT NULL,
+        request TEXT,
+        decision TEXT,
+        spec_revision INTEGER,
+        at TEXT NOT NULL,
+        UNIQUE (thread, request)
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_thread_messages_thread_seq
+      ON collie_thread_messages (thread, seq)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_thread_messages_request
+      ON collie_thread_messages (request, kind, from_origin, from_name)
+      WHERE request IS NOT NULL
+    `;
+  }),
+  "69_collaboration_routing": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_threads)`;
+    const existing = new Set(Arr.map(cols, (c) => c.name));
+    if (!existing.has("owner_rung")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN owner_rung TEXT NOT NULL DEFAULT 'peer'`;
+    }
+    if (!existing.has("owner_agent")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN owner_agent TEXT`;
+    }
+    if (!existing.has("reminded_turn")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN reminded_turn INTEGER NOT NULL DEFAULT 0`;
+    }
+    if (!existing.has("decision")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN decision TEXT`;
+    }
+    if (!existing.has("grant_kind")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN grant_kind TEXT`;
+    }
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_threads_owner_agent_delivery
+      ON collie_threads (owner_agent, delivery_state, status, updated_at)
+      WHERE owner_agent IS NOT NULL
+    `;
+  }),
+  "70_collaboration_task_room": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_task_room_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        task TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ref_id TEXT NOT NULL,
+        ref_seq INTEGER NOT NULL,
+        at TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_task_room_events_task_seq
+      ON collie_task_room_events (task, seq)
+    `;
+    const existing = yield* sql<{ readonly n: number }>`
+      SELECT 1 AS n FROM collie_task_room_events LIMIT 1
+    `;
+    if (existing.length > 0) {
+      return;
+    }
+    const postRows = yield* sql<{
+      readonly task: string;
+      readonly seq: number;
+      readonly id: string;
+      readonly at: string;
+      readonly record: string;
+    }>`SELECT task, seq, id, at, record FROM collie_task_posts`;
+    const specRows = yield* sql<{
+      readonly task: string;
+      readonly revision: number;
+      readonly at: string;
+    }>`SELECT task, revision, at FROM collie_task_specs`;
+    const messageRows = yield* sql<{
+      readonly task: string;
+      readonly thread: string;
+      readonly seq: number;
+      readonly at: string;
+    }>`
+      SELECT t.task, m.thread, m.seq, m.at
+      FROM collie_thread_messages m
+      INNER JOIN collie_threads t ON t.id = m.thread
+      WHERE t.task IS NOT NULL
+    `;
+    interface BackfillEvent {
+      readonly task: string;
+      readonly kind: string;
+      readonly refId: string;
+      readonly refSeq: number;
+      readonly at: string;
+    }
+    const events: Array<BackfillEvent> = [];
+    for (const row of postRows) {
+      const parsed = decodeTaskPostKind(row.record);
+      if (Option.isNone(parsed)) {
+        continue;
+      }
+      if (parsed.value.kind === "decision") {
+        events.push({
+          task: row.task,
+          kind: "decision",
+          refId: row.id,
+          refSeq: row.seq,
+          at: row.at,
+        });
+      } else if (parsed.value.kind === "run_started" || parsed.value.kind === "run_ended") {
+        events.push({
+          task: row.task,
+          kind: "run_milestone",
+          refId: row.id,
+          refSeq: row.seq,
+          at: row.at,
+        });
+      }
+    }
+    for (const row of specRows) {
+      events.push({
+        task: row.task,
+        kind: "spec_revision",
+        refId: String(row.revision),
+        refSeq: row.revision,
+        at: row.at,
+      });
+    }
+    for (const row of messageRows) {
+      events.push({
+        task: row.task,
+        kind: "thread_message",
+        refId: row.thread,
+        refSeq: row.seq,
+        at: row.at,
+      });
+    }
+    const ordered = Arr.sort(
+      events,
+      Order.combineAll<BackfillEvent>([
+        Order.mapInput(Order.String, (ev) => ev.at),
+        Order.mapInput(Order.Number, (ev) => ev.refSeq),
+        Order.mapInput(Order.String, (ev) => ev.refId),
+      ]),
+    );
+    if (ordered.length > 0) {
+      yield* sql.withTransaction(
+        Effect.forEach(
+          ordered,
+          (ev) =>
+            sql`
+              INSERT INTO collie_task_room_events (task, kind, ref_id, ref_seq, at)
+              VALUES (${ev.task}, ${ev.kind}, ${ev.refId}, ${ev.refSeq}, ${ev.at})
+            `,
+          { discard: true },
+        ),
+      );
+    }
+  }),
+  "71_collaboration_peer_sync": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cols = yield* sql<{ readonly name: string }>`PRAGMA table_xinfo(collie_threads)`;
+    const existing = new Set(Arr.map(cols, (c) => c.name));
+    if (!existing.has("requester_machine")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN requester_machine TEXT`;
+    }
+    if (!existing.has("waiting_machine")) {
+      yield* sql`ALTER TABLE collie_threads ADD COLUMN waiting_machine TEXT`;
+    }
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_thread_routes (
+        kind TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        peer_installation TEXT NOT NULL,
+        peer_name TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (kind, target_id)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_thread_outbox (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        request TEXT NOT NULL UNIQUE,
+        peer_installation TEXT NOT NULL,
+        peer_name TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        thread TEXT,
+        task TEXT,
+        sender_origin TEXT NOT NULL,
+        sender_run TEXT,
+        sender_agent TEXT,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_thread_outbox_status_peer_seq
+      ON collie_thread_outbox (status, peer_installation, seq)
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_thread_outbox_status_next_seq
+      ON collie_thread_outbox (status, next_attempt_at, seq)
     `;
   }),
 });

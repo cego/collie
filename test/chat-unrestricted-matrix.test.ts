@@ -101,7 +101,7 @@ test("every harness gets unrestricted permissions, Collie MCP/tools, and system 
   }
 });
 
-test("taskChatLaunch respects every harness, wires all Collie tools for Pi, and installs heard + task-turn hooks", () =>
+test("taskChatLaunch respects every harness, wires all Collie tools for Pi, and installs task-turn without heard", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -121,7 +121,7 @@ test("taskChatLaunch respects every harness, wires all Collie tools for Pi, and 
         "task-1",
       );
       expect(settings).toContain("task-turn");
-      expect(settings).toContain("heard");
+      expect(settings).not.toContain("heard");
 
       for (const harness of ALL_HARNESSES) {
         yield* writeConfigValue(env.userDir, CHAT_HARNESS_KEY, harness);
@@ -133,6 +133,7 @@ test("taskChatLaunch respects every harness, wires all Collie tools for Pi, and 
         });
         expect(launch.harness).toBe(harness);
         expect(launch.binary).toBe(harnessBinary(harness));
+        expect(launch.serverEnv.COLLIE_TASK_CHAT).toBe(`task-${harness}`);
         const ext = yield* fs.readFileString(
           `${env.stateDir}/task-chats/task-${harness}/collie.ts`,
         );

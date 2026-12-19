@@ -27,11 +27,11 @@ the human's own message that chat turn, attached by the tool host and never by t
 with credential-shaped values removed. An agent's Delivery starts with:
 
 ```text
-From <agent> of <run> on <machine>. Answer with collie_do deliver to <run> (or collie run steer <run> --operation <agent> "…").
+From <agent> of <run> on <machine>.
 ```
 
 The text follows word for word. The receiving Run's operations record the sender's Run,
-agent and authenticated Machine. The answer follows the same route, found by Run id. The
+agent and authenticated Machine. The answer comes back with `collie_reply` on the same Thread. The
 answers to an agent's question ([ADR-0062](adr/0062-an-agents-question-is-asked-on-its-run.md))
 carry the line of whoever answered: one line, `Your question <header> is answered: <answer>`,
 or each question's answer joined with `; `. Answers given by different senders go as
@@ -43,8 +43,10 @@ agent's words.
 
 A Task chat belongs to no Run, so words sent to it with `task_chat`'s `text` are not a
 Delivery: they go through core's agent prompt with no `collie-delivery:` token and no
-ledger. An agent's (the `agent` or `host` door) start with the agent's line above, so the
-chat answers with `collie_do deliver` to that Run; anyone else's go as typed.
+ledger, as typed. Only a human's words go that way: a Run's agent asks the Task chat with
+`collie_ask` to `task` on a Collaboration Thread
+([ADR-draft-agents-collaborate-on-threads](adr/draft-agents-collaborate-on-threads.md)), and
+its `task_chat` with `text` is refused.
 
 ### The paste budget
 

@@ -2,18 +2,39 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import { pipe } from "effect/Function";
-import { Effect, FileSystem, Path, Result, Schema, flow } from "effect";
+import { Effect, FileSystem, Option, Order, Path, Result, Schema, flow } from "effect";
 import { CommandLine } from "effect/process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { everyAgentText } from "./agents";
 import { agyAutoSettings, agyMcpScript, ensureAgyConfig } from "./antigravity";
-import { autoCompactWindowAsWritten, readConfig, standingDirectionOn } from "./config";
+import {
+  harnessCacheLaunch,
+  mergeCacheTtlPolicies,
+  readCacheTtlConfig,
+  resolveCacheTtlTier,
+} from "./cache-ttl-model";
+import { readOperatorClaudeSettings } from "./cache-ttl";
+import { OPENCODE_USAGE } from "./compactors";
+import {
+  autoCompactWindowAsWritten,
+  FALLBACK_DEFAULTS,
+  loadDefaults,
+  readConfig,
+  standingDirectionOn,
+} from "./config";
 import { standingDirectionContext } from "./standing-direction";
 import { redact } from "./redact";
 import { NATIVE, newsPath } from "./news";
 import { selfCommand } from "./env";
 import type { PluginEnv } from "./env";
-import { autoCompactWindowFor, HARNESSES, harnessBinary, installedHelp } from "./harness";
+import {
+  autoCompactWindowFor,
+  HARNESSES,
+  harnessBinary,
+  installedHelp,
+  OPENCODE_PLUGIN_PACKAGE,
+  opencodeUsage,
+} from "./harness";
 import { DEFAULT_MODEL } from "./harness-choice";
 import type { Herdr } from "./herdr";
 import { reason } from "./naming";
@@ -25,6 +46,8 @@ import { herdDir, machineHerd } from "./steering";
 import { nowIso } from "./time";
 import { TOOLS } from "./tools";
 import { parseJson, stringifyJson } from "./json";
+
+const isJsonArray = Schema.is(Schema.Array(Schema.Json));
 
 export const CHAT_HARNESSES = ["claude", "codex", "pi", "antigravity", "opencode"] as const;
 export type ChatHarness = (typeof CHAT_HARNESSES)[number];
@@ -118,8 +141,7 @@ export function chatArgs(
         : ["--permission-mode", "bypassPermissions"];
     return [
       // WARNING: never --continue, which reopens the latest conversation in this directory, possibly someone else's.
-      "--session-id",
-      sessionId,
+      ...(options.resume ? ["--resume", sessionId] : ["--session-id", sessionId]),
       "--append-system-prompt-file",
       files.systemPrompt,
       "--mcp-config",
@@ -181,8 +203,7 @@ export function chatArgs(
     ];
   }
   return [
-    "--session-id",
-    sessionId,
+    ...(options.resume ? ["--session", sessionId] : ["--session-id", sessionId]),
     // WARNING: pi reads a path given here as file contents.
     "--append-system-prompt",
     files.systemPrompt,
@@ -435,15 +456,15 @@ export function taskChatSettings(
   command: ReadonlyArray<string>,
   env: Readonly<Record<string, string>>,
   task: string,
+  extra?: JsonObject,
 ) {
   const run = chatHook(command, env);
   const turn = { type: "command", command: run("task-turn", "--task", task) };
-  const heard = { type: "command", command: run("heard") };
   return `${stringifyJson(
     {
+      ...extra,
       hooks: {
-        UserPromptSubmit: [{ hooks: [turn, heard] }],
-        Stop: [{ hooks: [heard] }],
+        UserPromptSubmit: [{ hooks: [turn] }],
       },
     },
     2,
@@ -515,6 +536,9 @@ export const hear = Effect.fn("Chat.hear")(function* (env: PluginEnv, input: str
 });
 
 export const heardVoice = Effect.fn("Chat.heardVoice")(function* (env: PluginEnv) {
+  if (env.raw.COLLIE_TASK_CHAT !== undefined) {
+    return { conversation: NATIVE };
+  }
   const key = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   if (key === null) {
     return {};
@@ -618,7 +642,7 @@ const PLAN_IN_SPEC = `Keep this Task's plan in its Task spec, never only in this
 - [ ] <an acceptance criterion>`;
 
 const BUILD_QUESTIONS =
-  "A message that starts with a sender line (`From <agent> of <run> on <machine>.`) is that agent's question from building this Task's work, not the human's words. Answer it with collie_do deliver to that Run and agent, as its sender line says.";
+  "A `[Collie Thread <thread> · turn <n>]` message, or its `· reminder`, is an agent's question from building this Task's work, not the human's words. Answer it with collie_reply on that thread, writing the answer out in full and adding its decision or spec_revision where your answer settles one, or hand it up with collie_escalate. A `reply`, `answered`, `timed_out` or `refused` one only says how a Thread went: do not reply to it.";
 
 const piTools = () =>
   Arr.map(TOOLS, (tool) => ({
@@ -628,11 +652,111 @@ const piTools = () =>
     parameters: tool.input,
   }));
 
+export const TaskChatSession = Schema.Struct({
+  session: Schema.String,
+  harness: Schema.String,
+  model: Schema.String,
+  cwd: Schema.String,
+  lastActiveAt: Schema.String,
+});
+export type TaskChatSession = typeof TaskChatSession.Type;
+
+const TaskChatSessionJson = Schema.fromJsonString(TaskChatSession);
+const decodeTaskChatSession = Schema.decodeUnknownOption(TaskChatSessionJson);
+const encodeTaskChatSession = flow(Schema.encodeResult(TaskChatSessionJson), Result.getOrThrow);
+
+const taskChatSessionPath = (path: Path.Path, stateDir: string, task: string) =>
+  path.join(stateDir, "task-chats", task, "session.json");
+
+export const readTaskChatSession = Effect.fn("Chat.readTaskChatSession")(function* (
+  stateDir: string,
+  task: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const file = taskChatSessionPath(path, stateDir, task);
+  const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+  if (text === "") {
+    return null;
+  }
+  const decoded = decodeTaskChatSession(text);
+  return Option.isSome(decoded) ? decoded.value : null;
+});
+
+export const writeTaskChatSession = Effect.fn("Chat.writeTaskChatSession")(function* (
+  stateDir: string,
+  task: string,
+  record: TaskChatSession,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dir = path.join(stateDir, "task-chats", task);
+  yield* fs.makeDirectory(dir, { recursive: true });
+  yield* fs.writeFileString(
+    taskChatSessionPath(path, stateDir, task),
+    `${encodeTaskChatSession(record)}\n`,
+  );
+});
+
+export const touchTaskChatSession = Effect.fn("Chat.touchTaskChatSession")(function* (
+  stateDir: string,
+  task: string,
+  at: string,
+) {
+  const prior = yield* readTaskChatSession(stateDir, task);
+  if (prior !== null) {
+    yield* writeTaskChatSession(stateDir, task, { ...prior, lastActiveAt: at });
+  }
+});
+
+export const taskChatTranscriptFile = Effect.fn("Chat.taskChatTranscriptFile")(function* (
+  env: PluginEnv,
+  task: string,
+  record: TaskChatSession,
+) {
+  const path = yield* Path.Path;
+  if (record.harness === "claude") {
+    const dir = path.join(
+      env.raw.CLAUDE_CONFIG_DIR ?? path.join(env.home, ".claude"),
+      "projects",
+      Str.replaceAll(/[^A-Za-z0-9]/g, "-")(record.cwd),
+    );
+    return { path: path.join(dir, `${record.session}.jsonl`), format: "claude" as const };
+  }
+  if (record.harness === "pi") {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = path.join(
+      env.raw.PI_CODING_AGENT_DIR ?? path.join(env.home, ".pi", "agent"),
+      "sessions",
+      `--${Str.replaceAll(/[/\\:]/g, "-")(Str.replace(/^\//, "")(record.cwd))}--`,
+    );
+    const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+    const exact = `${record.session}.jsonl`;
+    const suffix = `_${record.session}.jsonl`;
+    const matches = Arr.sort(
+      Arr.filter(entries, (entry) => entry === exact || Str.endsWith(suffix)(entry)),
+      Order.String,
+    );
+    const chosen = Arr.last(matches);
+    return Option.isSome(chosen)
+      ? { path: path.join(dir, chosen.value), format: "pi" as const }
+      : null;
+  }
+  if (record.harness === "opencode") {
+    return {
+      path: path.join(env.stateDir, "task-chats", task, OPENCODE_USAGE),
+      format: "opencode" as const,
+    };
+  }
+  return null;
+});
+
 export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: {
   readonly env: PluginEnv;
   readonly task: string;
   readonly context: string;
   readonly checkout: string | undefined;
+  readonly resumeSession?: string;
 }) {
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
@@ -641,9 +765,31 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
   if (harness === "antigravity") {
     yield* ensureAgyConfig(env.home).pipe(Effect.ignore);
   }
+  const defaults = yield* loadDefaults(env.userDir).pipe(
+    Effect.orElseSucceed(() => FALLBACK_DEFAULTS),
+  );
+  const cachePolicy = mergeCacheTtlPolicies(defaults.cacheTtl, yield* readCacheTtlConfig);
+  const existingOcParsed =
+    env.raw.OPENCODE_CONFIG_CONTENT === undefined
+      ? null
+      : parseJson(Schema.Unknown, env.raw.OPENCODE_CONFIG_CONTENT);
+  const existingOcSettings: JsonObject = isJsonObject(existingOcParsed) ? existingOcParsed : {};
+  const operatorClaude = harness === "claude" ? yield* readOperatorClaudeSettings(env) : {};
+  const cacheLaunch = harnessCacheLaunch({
+    harness,
+    tier: resolveCacheTtlTier(cachePolicy, "task_chat", harness),
+    operatorEnv: env.raw,
+    profileEnv: {},
+    ...(harness === "claude" && { claudeSettings: operatorClaude }),
+    ...(harness === "opencode" && { opencodeSettings: existingOcSettings }),
+  });
   const own = path.join(env.stateDir, "task-chats", task);
   const self = selfCommand();
-  const serverEnv = { COLLIE_STATE_DIR: env.stateDir, COLLIE_USER_DIR: env.userDir };
+  const serverEnv = {
+    COLLIE_STATE_DIR: env.stateDir,
+    COLLIE_USER_DIR: env.userDir,
+    COLLIE_TASK_CHAT: task,
+  };
   const standing =
     harness === "claude"
       ? undefined
@@ -667,7 +813,7 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
       ),
       "\n\n",
     ),
-    settings: taskChatSettings(self, serverEnv, task),
+    settings: taskChatSettings(self, serverEnv, task, cacheLaunch.claudeSettings),
   });
   const systemPromptText = yield* fs
     .readFileString(files.systemPrompt)
@@ -680,20 +826,45 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
     agySettings = path.join(own, "agy-settings.json");
     yield* fs.writeFileString(agySettings, stringifyJson(yield* agyAutoSettings(env.home), 2));
   }
-  const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  const resumeId =
+    opts.resumeSession !== undefined && opts.resumeSession !== "" ? opts.resumeSession : null;
+  const resuming = resumeId !== null;
+  const session = resumeId !== null ? resumeId : yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  let opencodeConfig = env.raw.OPENCODE_CONFIG_CONTENT;
+  if (harness === "opencode") {
+    const withCache = cacheLaunch.opencodeSettings ?? existingOcSettings;
+    const pluginDir = path.join(own, "collie-plugin");
+    yield* fs.makeDirectory(pluginDir, { recursive: true });
+    yield* fs.writeFileString(path.join(pluginDir, "package.json"), OPENCODE_PLUGIN_PACKAGE);
+    yield* fs.writeFileString(
+      path.join(pluginDir, "index.js"),
+      opencodeUsage(path.join(own, OPENCODE_USAGE), null),
+    );
+    const plugins = isJsonArray(withCache.plugins)
+      ? withCache.plugins
+      : isJsonArray(withCache.plugin)
+        ? withCache.plugin
+        : [];
+    opencodeConfig = stringifyJson({ ...withCache, plugins: [...plugins, pluginDir] });
+  }
   return {
     harness,
     binary: harnessBinary(harness),
     model: harness === "claude" ? CLAUDE_CHAT_MODEL : DEFAULT_MODEL,
     cwd: opts.checkout ?? own,
-    serverEnv: chatLaunchEnv(harness, self, serverEnv, files, env.raw.OPENCODE_CONFIG_CONTENT),
+    serverEnv: {
+      ...chatLaunchEnv(harness, self, serverEnv, files, opencodeConfig),
+      ...cacheLaunch.env,
+    },
     session,
+    resumed: resuming,
     args: chatArgs(harness, session, files, null, {
       self,
       serverEnv,
       systemPromptText,
       claudeManagedDir: env.claudeManagedDir,
       bypassForbidden,
+      ...(resuming && { resume: true }),
       ...(agySettings !== undefined && { agySettings }),
     }),
   };

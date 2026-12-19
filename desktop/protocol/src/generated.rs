@@ -415,6 +415,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<TaskApproval>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
@@ -1167,6 +1169,8 @@ pub struct Chat {
     pub harness: String,
     pub model: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6479,6 +6483,278 @@ pub struct TaskReview {
     pub unavailable: Option<String>,
     pub reviewed: Option<String>,
     pub located: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRoomSuccess {
+    pub task: String,
+    pub entries: Vec<TaskRoomSuccessEntrie>,
+    pub open: Vec<OpenItem>,
+    #[serde(rename = "lastSeq")]
+    pub last_seq: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TaskRoomSuccessEntrie {
+    ThreadMessage(ThreadMessage),
+    Decision(TaskRoomSuccessEntrieDecision),
+    SpecRevision(SpecRevision),
+    RunMilestone(RunMilestone),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadMessage {
+    #[serde(rename = "_tag")]
+    pub tag: ThreadMessageTag,
+    pub seq: i64,
+    pub task: String,
+    pub at: String,
+    pub thread: ThreadMessageThread,
+    pub message: ThreadMessageMessage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ThreadMessageTag {
+    #[serde(rename = "ThreadMessage")]
+    ThreadMessage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadMessageThread {
+    pub id: String,
+    pub task: Option<String>,
+    pub project: Option<String>,
+    pub subject: Option<String>,
+    pub status: ThreadMessageThreadStatus,
+    #[serde(rename = "deliveryState")]
+    pub delivery_state: DeliveryState,
+    pub owner: String,
+    #[serde(rename = "ownerRung")]
+    pub owner_rung: OwnerRung,
+    #[serde(rename = "ownerAgent")]
+    pub owner_agent: Option<String>,
+    #[serde(rename = "remindedTurn")]
+    pub reminded_turn: i64,
+    pub decision: Option<String>,
+    pub grant: Option<String>,
+    pub requester: Requester,
+    #[serde(rename = "waitingRun")]
+    pub waiting_run: Option<String>,
+    #[serde(rename = "waitingAgent")]
+    pub waiting_agent: Option<String>,
+    #[serde(rename = "waitingMachine", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub waiting_machine: Option<Option<String>>,
+    #[serde(rename = "turnCount")]
+    pub turn_count: i64,
+    #[serde(rename = "hopCount")]
+    pub hop_count: i64,
+    #[serde(rename = "lastSeq")]
+    pub last_seq: i64,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ThreadMessageThreadStatus {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "escalated")]
+    Escalated,
+    #[serde(rename = "timed_out")]
+    TimedOut,
+    #[serde(rename = "closed")]
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DeliveryState {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "delivered")]
+    Delivered,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "escalated")]
+    Escalated,
+    #[serde(rename = "timed_out")]
+    TimedOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum OwnerRung {
+    #[serde(rename = "peer")]
+    Peer,
+    #[serde(rename = "task")]
+    Task,
+    #[serde(rename = "pm")]
+    Pm,
+    #[serde(rename = "human")]
+    Human,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Requester {
+    pub origin: String,
+    pub name: String,
+    pub run: Option<String>,
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub machine: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadMessageMessage {
+    pub seq: i64,
+    pub thread: String,
+    pub turn: i64,
+    pub kind: ThreadMessageMessageKind,
+    pub from: Requester,
+    pub to: String,
+    pub body: String,
+    pub request: Option<String>,
+    pub decision: Option<String>,
+    #[serde(rename = "specRevision")]
+    pub spec_revision: Option<i64>,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ThreadMessageMessageKind {
+    #[serde(rename = "ask")]
+    Ask,
+    #[serde(rename = "reply")]
+    Reply,
+    #[serde(rename = "escalate")]
+    Escalate,
+    #[serde(rename = "notify")]
+    Notify,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRoomSuccessEntrieDecision {
+    #[serde(rename = "_tag")]
+    pub tag: TaskRoomSuccessEntrieDecisionTag,
+    pub seq: i64,
+    pub task: String,
+    pub at: String,
+    pub id: String,
+    pub text: String,
+    pub actor: TaskRoomSuccessEntrieDecisionActor,
+    pub about: Vec<String>,
+    pub thread: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TaskRoomSuccessEntrieDecisionTag {
+    #[serde(rename = "Decision")]
+    Decision,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRoomSuccessEntrieDecisionActor {
+    pub by: String,
+    pub kind: TaskRoomSuccessEntrieDecisionActorKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TaskRoomSuccessEntrieDecisionActorKind {
+    #[serde(rename = "human")]
+    Human,
+    #[serde(rename = "agent")]
+    Agent,
+    #[serde(rename = "host")]
+    Host,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpecRevision {
+    #[serde(rename = "_tag")]
+    pub tag: SpecRevisionTag,
+    pub seq: i64,
+    pub task: String,
+    pub at: String,
+    pub revision: i64,
+    pub actor: String,
+    pub rationale: Option<String>,
+    #[serde(rename = "ticketCount")]
+    pub ticket_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SpecRevisionTag {
+    #[serde(rename = "SpecRevision")]
+    SpecRevision,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunMilestone {
+    #[serde(rename = "_tag")]
+    pub tag: RunMilestoneTag,
+    pub seq: i64,
+    pub task: String,
+    pub at: String,
+    pub id: String,
+    pub kind: RunMilestoneKind,
+    pub run: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RunMilestoneTag {
+    #[serde(rename = "RunMilestone")]
+    RunMilestone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RunMilestoneKind {
+    #[serde(rename = "run_started")]
+    RunStarted,
+    #[serde(rename = "run_ended")]
+    RunEnded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenItem {
+    pub id: String,
+    pub subject: Option<String>,
+    pub status: ThreadMessageThreadStatus,
+    pub owner: String,
+    #[serde(rename = "ownerRung")]
+    pub owner_rung: OwnerRung,
+    pub asker: String,
+    pub question: String,
+    pub turn: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadReplyPayload {
+    pub installation: String,
+    pub thread: String,
+    pub answer: String,
+    pub request: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadReplySuccess {
+    pub thread: String,
+    pub woke: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChatFlushSuccessItem {
+    pub thread: String,
+    pub text: String,
+    pub from: Option<String>,
+    pub at: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -61,7 +61,21 @@ import {
   flockArtefacts,
   flockRunPage,
   asksArtefactOwner,
+  askThread,
+  delegateThread,
+  escalateThread,
+  notifyThread,
+  replyThread,
+  listThreads,
 } from "./lifecycle";
+import {
+  encodeAskResult,
+  encodeDelegateResult,
+  encodeEscalateResult,
+  encodeNotifyResult,
+  encodeReplyResult,
+  encodeThreadsResult,
+} from "./collaboration-model";
 import type { Door } from "./lifecycle";
 import { listAsked } from "./run-list";
 import { readArtefactLines, readRunLines } from "./run-read";
@@ -589,6 +603,76 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             evidence: input.evidence,
           }).pipe(Effect.map((result) => (result.ok ? result.human : result.error.message)));
           return `Request: ${requestId}\n${done}`;
+        }),
+      ),
+    collie_ask: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const request = input.request_id ?? (yield* newRequestId());
+          const result = yield* askThread(env, {
+            ...input,
+            door: yield* toolDoor(env),
+            request,
+          });
+          return result.ok ? encodeAskResult(result.value) : result.error.message;
+        }),
+      ),
+    collie_reply: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const request = input.request_id ?? (yield* newRequestId());
+          const result = yield* replyThread(env, {
+            ...input,
+            door: yield* toolDoor(env),
+            request,
+          });
+          return result.ok ? encodeReplyResult(result.value) : result.error.message;
+        }),
+      ),
+    collie_escalate: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const request = input.request_id ?? (yield* newRequestId());
+          const result = yield* escalateThread(env, {
+            ...input,
+            door: yield* toolDoor(env),
+            request,
+          });
+          return result.ok ? encodeEscalateResult(result.value) : result.error.message;
+        }),
+      ),
+    collie_notify: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const request = input.request_id ?? (yield* newRequestId());
+          const result = yield* notifyThread(env, {
+            ...input,
+            door: yield* toolDoor(env),
+            request,
+          });
+          return result.ok ? encodeNotifyResult(result.value) : result.error.message;
+        }),
+      ),
+    collie_threads: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const result = yield* listThreads(env, {
+            ...input,
+            door: yield* toolDoor(env),
+          });
+          return result.ok ? encodeThreadsResult(result.value) : result.error.message;
+        }),
+      ),
+    collie_delegate: (input) =>
+      answer(
+        Effect.gen(function* () {
+          const request = input.request_id ?? (yield* newRequestId());
+          const result = yield* delegateThread(env, {
+            ...input,
+            door: yield* toolDoor(env),
+            request,
+          });
+          return result.ok ? encodeDelegateResult(result.value) : result.error.message;
         }),
       ),
   });

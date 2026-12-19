@@ -741,6 +741,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly workspace: string | null;
     /** This Run, then the Runs it was started from or builds a plan of, and so on: whose agents it may ask. */
     readonly lineage: ReadonlyArray<string>;
+    /** The Run this one heals, where it is a Heal. */
+    readonly heals?: string;
     /** What its workflow does, fixed when it started; absent from an older host. */
     readonly features?: {
       readonly review_delta?: boolean;
@@ -2202,11 +2204,16 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       names: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyMap<string, string>>;
     /**
-     * What an agent is told about asking for a decision its work does not cover: its
-     * Task's live Task chat, then the pane of whoever is live in that role in this lineage, and otherwise to decide and
-     * record it under \`assumptions\` in its Output, which that Output's schema has to have.
+     * What an agent is told about asking for a decision its work does not cover: to ask its Task
+     * with collie_ask, naming its live Task chat and whoever is live in that role in this lineage,
+     * and to record what the answer leaves open under \`records\`, the field its Output keeps for it.
      */
-    readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
+    readonly askRoute: (
+      role: string,
+      lineage: ReadonlyArray<string>,
+      task?: string,
+      records?: "assumed" | "summary" | null,
+    ) => Effect.Effect<string>;
     readonly lastLaunch: (runId: string, agent: string) => Effect.Effect<Launched | null>;
     readonly launch: (ask: AgentAsk) => Effect.Effect<Launched, AgentUncertain | AgentParked>;
     /** This work's agent started again with its prompt, where it is gone and wrote nothing. */
@@ -6030,13 +6037,17 @@ export const hostLayer: (options: {
                           return returned;
                         }),
                         Effect.flatMap((admitted) => optionsNow(dir, runId, admitted)),
-                        Effect.map((options) => ({
-                          options,
-                          task: row.task,
-                          placed: placedOf(row, options),
-                          started: Option.getOrUndefined(decodePlacing(row.placing ?? ""))?.started,
-                          project: row.project,
-                        })),
+                        Effect.map((options) => {
+                          const placing = Option.getOrUndefined(decodePlacing(row.placing ?? ""));
+                          return {
+                            options,
+                            task: row.task,
+                            placed: placedOf(row, options),
+                            started: placing?.started,
+                            heals: placing?.heals,
+                            project: row.project,
+                          };
+                        }),
                       ),
                 ),
                 // WARNING: a Run with no row has no checkout; asking about one never started must leave nothing behind.
@@ -6062,6 +6073,7 @@ export const hostLayer: (options: {
                       options: admitted?.options ?? {},
                       task: admitted?.task ?? null,
                       workspace: admitted?.placed.workspace ?? null,
+                      ...(admitted?.heals !== undefined && { heals: admitted.heals }),
                       authority,
                     }),
                   ),
@@ -13138,7 +13150,7 @@ const makeRegistry: (
         refused.set(offer.id, `${unread} is still being read from its forge; offered once it is`);
       }
     }
-    const readings = new Map<ConnectionId, ConnectionReading>();
+    const readings = new Map<ConnectionId, ConnectionReading | null>();
     for (const offer of generation.offers) {
       const ids = yield* connectionIds(
         offer.connections ?? [],
@@ -13150,19 +13162,24 @@ const makeRegistry: (
       for (const id of ids) {
         const cwd = offerCwd;
         // WARNING: taking an offer reads the Connection now; a listing reads only what the syncer kept.
-        const reading =
-          readings.get(id) ??
-          (request !== undefined
-            ? yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
-                Effect.tap((read) =>
-                  Effect.flatMap(Clock.currentTimeMillis, (at) =>
-                    Context.get(bun, ConnectionRows).put({ id, cwd }, read, at),
+        let reading: ConnectionReading | null;
+        if (readings.has(id)) {
+          reading = readings.get(id) ?? null;
+        } else {
+          reading =
+            request !== undefined
+              ? yield* connectionOnMachine({ ...placing.env, cwd }, id).pipe(
+                  Effect.tap((read) =>
+                    Effect.flatMap(Clock.currentTimeMillis, (at) =>
+                      Context.get(bun, ConnectionRows).put({ id, cwd }, read, at),
+                    ),
                   ),
-                ),
-                Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
-                Effect.provideContext(bun),
-              )
-            : yield* Context.get(bun, ConnectionRows).of({ id, cwd }));
+                  Effect.tap((read) => recordHostConnectionNews(placing.env, id, read)),
+                  Effect.provideContext(bun),
+                )
+              : yield* Context.get(bun, ConnectionRows).of({ id, cwd });
+          readings.set(id, reading);
+        }
         if (reading === null) {
           if (!refused.has(offer.id)) {
             pending.add(offer.id);
@@ -13170,7 +13187,6 @@ const makeRegistry: (
           }
           continue;
         }
-        readings.set(id, reading);
         if (reading.state !== "ok" && !refused.has(offer.id)) {
           refused.set(offer.id, `needs ${id}: ${reading.detail}. Fix: ${reading.fix}`);
         }

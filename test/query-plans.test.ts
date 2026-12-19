@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Layer } from "effect";
+import { Effect, FileSystem, Layer, Option, Stream } from "effect";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as ShardingConfig from "effect/cluster/ShardingConfig";
@@ -22,6 +22,14 @@ import { ManagerLog, managerLogLayer } from "../src/manager-log";
 import { Tasks, tasksLayer, writeTask } from "../src/task";
 import { projectsLayer, writeProject } from "../src/project";
 import { applyInverse, claimActs, logManagerAct } from "../src/run-actions";
+import {
+  Collaboration,
+  collaborationLayer,
+  helperChainDepth,
+  stoppedRunIds,
+  threadWaits,
+} from "../src/collaboration";
+import { appendEvent, editSpec, taskContextLayer } from "../src/task-context";
 import { readEnv } from "../src/env";
 
 interface PlanRow {
@@ -1060,6 +1068,476 @@ test("collie_release_claims lookups use indexed plans without table scans", () =
             ["run-1", "auto-release:task-1:mr-1"],
           ),
         );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("collie_threads and collie_thread_messages hot queries use indexed plans without scans or TEMP B-TREE", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const layer = storeLayer().pipe(
+        Layer.provideMerge(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+        Layer.provide(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assertIndexed(
+          "Threads.openByStatus",
+          yield* explain(
+            sql,
+            `SELECT id, task, project, subject, status, delivery_state, owner, requester_origin, requester_name, requester_run, requester_agent, waiting_run, waiting_agent, turn_count, hop_count, last_seq, created_at, updated_at
+             FROM collie_threads
+             WHERE status = ? AND last_seq > ?
+             ORDER BY last_seq ASC, id ASC
+             LIMIT ?`,
+            ["open", 0, 50],
+          ),
+          { requireSubstrings: ["collie_threads_status_last_seq"] },
+        );
+        assertIndexed(
+          "Threads.byTaskAndStatus",
+          yield* explain(
+            sql,
+            `SELECT id, task, project, subject, status, delivery_state, owner, requester_origin, requester_name, requester_run, requester_agent, waiting_run, waiting_agent, turn_count, hop_count, last_seq, created_at, updated_at
+             FROM collie_threads
+             WHERE task = ? AND status = ? AND last_seq > ?
+             ORDER BY last_seq ASC
+             LIMIT ?`,
+            ["task-1", "waiting", 0, 50],
+          ),
+          { requireSubstrings: ["collie_threads_task_status"] },
+        );
+        assertIndexed(
+          "Threads.byProjectAndStatus",
+          yield* explain(
+            sql,
+            `SELECT id, task, project, subject, status, delivery_state, owner, requester_origin, requester_name, requester_run, requester_agent, waiting_run, waiting_agent, turn_count, hop_count, last_seq, created_at, updated_at
+             FROM collie_threads
+             WHERE project = ? AND status = ? AND last_seq > ?
+             ORDER BY last_seq ASC
+             LIMIT ?`,
+            ["project-1", "open", 0, 50],
+          ),
+          { requireSubstrings: ["collie_threads_project_status"] },
+        );
+        assertIndexed(
+          "Threads.deltaByLastSeq",
+          yield* explain(
+            sql,
+            `SELECT id, task, project, subject, status, delivery_state, owner, requester_origin, requester_name, requester_run, requester_agent, waiting_run, waiting_agent, turn_count, hop_count, last_seq, created_at, updated_at
+             FROM collie_threads
+             WHERE last_seq > ?
+             ORDER BY last_seq ASC, id ASC
+             LIMIT ?`,
+            [10, 50],
+          ),
+          { requireSubstrings: ["collie_threads_last_seq"] },
+        );
+        assertIndexed(
+          "Threads.boardWaits",
+          yield* explain(
+            sql,
+            `SELECT task, owner, owner_rung
+             FROM collie_threads
+             WHERE status IN ('open', 'waiting', 'escalated') AND task IS NOT NULL`,
+          ),
+          { requireSubstrings: ["collie_threads_status_last_seq"] },
+        );
+        assertIndexed(
+          "Threads.waitingByRunAgent",
+          yield* explain(
+            sql,
+            `SELECT id, owner FROM collie_threads WHERE waiting_run = ? AND waiting_agent = ? LIMIT 1`,
+            ["run-1", "run-1-build-r1"],
+          ),
+          { requireSubstrings: ["collie_threads_waiting_run"] },
+        );
+        assertIndexed(
+          "ThreadMessages.batchedDelta",
+          yield* explain(
+            sql,
+            `SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent, to_target, body, request, decision, spec_revision, at
+             FROM collie_thread_messages
+             WHERE thread IN (?, ?) AND seq > ?
+             ORDER BY thread ASC, seq ASC`,
+            ["thread-1", "thread-2", 5],
+          ),
+          { requireSubstrings: ["collie_thread_messages_thread_seq"] },
+        );
+        assertIndexed(
+          "ThreadMessages.byRequest",
+          yield* explain(
+            sql,
+            `SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent, to_target, body, request, decision, spec_revision, at
+             FROM collie_thread_messages
+             WHERE request = ? AND kind = 'ask' AND from_origin = ? AND from_name = ? AND from_run IS ? AND from_agent IS ?
+             LIMIT 1`,
+            ["req-1", "agent", "a1", "run-1", "a1"],
+          ),
+          { requireSubstrings: ["collie_thread_messages_request"] },
+        );
+        assertIndexed(
+          "Threads.nextSeq",
+          yield* explain(
+            sql,
+            `SELECT COALESCE(MAX(last_seq), 0) + 1 AS next_seq FROM collie_threads`,
+          ),
+          { requireSubstrings: ["collie_threads_last_seq"] },
+        );
+        assertIndexed(
+          "Threads.byOwnerAgentIdle",
+          yield* explain(
+            sql,
+            `SELECT id, updated_at FROM collie_threads
+             WHERE owner_agent = ? AND delivery_state = 'delivered' AND status IN ('open', 'waiting', 'escalated')
+             ORDER BY updated_at ASC`,
+            ["task-1-chat"],
+          ),
+          {
+            allowTempOrder: true,
+            requireSubstrings: ["collie_threads_owner_agent_delivery"],
+          },
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("Collaboration.threads reads multiple threads and incremental deltas with batched SQL statements", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer = {
+        deliver: (opts: { readonly target: string }) =>
+          Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      };
+      const layer = collaborationLayer(deliverer).pipe(
+        Layer.provideMerge(runRecordsLayer),
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provideMerge(Reactivity.layer),
+      );
+      yield* Effect.gen(function* () {
+        const collab = yield* Collaboration;
+        const first = yield* collab.ask(
+          { to: "run:run-2", question: "Q1", task: "task-1", waitSeconds: 0 },
+          { request: "qp-1", actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" } },
+        );
+        yield* collab.ask(
+          { to: "run:run-3", question: "Q2", task: "task-1", waitSeconds: 0 },
+          { request: "qp-2", actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" } },
+        );
+        yield* collab.ask(
+          { to: "run:run-4", question: "Q3", task: "task-1", waitSeconds: 0 },
+          { request: "qp-3", actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" } },
+        );
+
+        const initial = yield* issued(collab.threads({ task: "task-1", status: ["waiting"] }));
+        expect(initial.value.threads).toHaveLength(3);
+        expect(initial.statements).toBe(2);
+
+        const cursor = initial.value.lastSeq;
+        yield* collab.reply(
+          { thread: first.thread, answer: "A1" },
+          { request: "qp-4", actor: { origin: "agent", name: "a2", run: "run-2", agent: "a2" } },
+        );
+
+        const delta = yield* issued(collab.threads({ lastSeq: cursor }));
+        expect(delta.value.threads).toHaveLength(1);
+        expect(delta.value.threads[0]!.messages).toHaveLength(1);
+        expect(delta.statements).toBe(2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("collie_task_room_events and Collaboration.taskRoom use indexed plans and batched SQL without N+1", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const deliverer = {
+        deliver: (opts: { readonly target: string }) =>
+          Effect.succeed({ delivered: true, resolvedTarget: opts.target }),
+      };
+      const base = Layer.mergeAll(runRecordsLayer, taskContextLayer).pipe(
+        Layer.provideMerge(storeLayer()),
+        Layer.provideMerge(sqlite),
+        Layer.provide(Reactivity.layer),
+      );
+      const layer = collaborationLayer(deliverer).pipe(Layer.provideMerge(base));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const collab = yield* Collaboration;
+
+        assertIndexed(
+          "TaskRoom.eventsByTaskSeq",
+          yield* explain(
+            sql,
+            `SELECT seq, task, kind, ref_id, ref_seq, at
+             FROM collie_task_room_events
+             WHERE task = ? AND seq > ?
+             ORDER BY seq ASC
+             LIMIT ?`,
+            ["task-tr", 0, 100],
+          ),
+          { requireSubstrings: ["collie_task_room_events_task_seq"] },
+        );
+        assertIndexed(
+          "TaskRoom.threadsBatched",
+          yield* explain(
+            sql,
+            `SELECT id, task, project, subject, status, delivery_state, owner,
+                    owner_rung, owner_agent, reminded_turn, decision, grant_kind,
+                    requester_origin, requester_name, requester_run, requester_agent,
+                    waiting_run, waiting_agent, turn_count, hop_count, last_seq,
+                    created_at, updated_at
+             FROM collie_threads
+             WHERE id IN (?, ?)`,
+            ["thread-1", "thread-2"],
+          ),
+        );
+        assertIndexed(
+          "TaskRoom.messagesBatched",
+          yield* explain(
+            sql,
+            `SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                    to_target, body, request, decision, spec_revision, at
+             FROM collie_thread_messages
+             WHERE seq IN (?, ?)`,
+            [1, 2],
+          ),
+        );
+        assertIndexed(
+          "TaskRoom.postsBatched",
+          yield* explain(
+            sql,
+            `SELECT seq, record
+             FROM collie_task_posts
+             WHERE task = ? AND seq IN (?, ?)`,
+            ["task-tr", 1, 2],
+          ),
+        );
+        assertIndexed(
+          "TaskRoom.specsBatched",
+          yield* explain(
+            sql,
+            `SELECT revision, record
+             FROM collie_task_specs
+             WHERE task = ? AND revision IN (?, ?)`,
+            ["task-tr", 1, 2],
+          ),
+        );
+
+        const task = "task-tr";
+        yield* appendEvent({
+          task,
+          id: "run:run-1",
+          kind: "run_started",
+          text: "Run run-1 started",
+          source: { kind: "run", run: "run-1" },
+        });
+        yield* appendEvent({
+          task,
+          id: "run:run-2",
+          kind: "run_started",
+          text: "Run run-2 started",
+          source: { kind: "run", run: "run-2" },
+        });
+        yield* editSpec({
+          task,
+          text: "# Spec\n\n## Tickets\n\n### 01: One\n**Repo:** .\n**Domain:** backend\n- [ ] One",
+          actor: "planner",
+          expected: 0,
+        });
+        const t1 = yield* collab.ask(
+          { to: "run:run-2", question: "Q1", task, waitSeconds: 0 },
+          { request: "tr-qp-1", actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" } },
+        );
+        const t2 = yield* collab.ask(
+          { to: "run:run-2", question: "Q2", task, waitSeconds: 0 },
+          { request: "tr-qp-2", actor: { origin: "agent", name: "a1", run: "run-1", agent: "a1" } },
+        );
+        yield* collab.reply(
+          {
+            thread: t1.thread,
+            answer: "A1",
+            decision: "Decision 1",
+            spec_revision: {
+              text: "# Spec\n\n## Tickets\n\n### 01: One\n**Repo:** .\n**Domain:** backend\n- [ ] One v2",
+              expected: 1,
+            },
+          },
+          { request: "tr-qp-3", actor: { origin: "agent", name: "a2", run: "run-2", agent: "a2" } },
+        );
+        yield* collab.reply(
+          { thread: t2.thread, answer: "A2", decision: "Decision 2" },
+          { request: "tr-qp-4", actor: { origin: "agent", name: "a2", run: "run-2", agent: "a2" } },
+        );
+
+        const full = yield* issued(collab.taskRoom({ task, lastSeq: 0 }));
+        expect(full.value.entries.length).toBe(10);
+        expect(full.statements).toBe(5);
+
+        const empty = yield* issued(collab.taskRoom({ task, lastSeq: full.value.lastSeq }));
+        expect(empty.value.entries).toHaveLength(0);
+        expect(empty.statements).toBe(1);
+
+        const opened = yield* issued(Stream.runHead(collab.taskRoomFeed({ task })));
+        expect(Option.getOrThrow(opened.value).entries).toHaveLength(10);
+        expect(opened.statements).toBe(5);
+
+        const paged = yield* issued(Stream.runHead(collab.taskRoomFeed({ task, limit: 4 })));
+        expect(Option.getOrThrow(paged.value).entries).toHaveLength(10);
+        expect(paged.statements).toBe(14);
+
+        const waits = yield* issued(threadWaits);
+        expect(waits.statements).toBe(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("collie_thread_outbox and collie_thread_routes hot queries use indexed plans without scans or TEMP B-TREE", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const layer = storeLayer().pipe(Layer.provideMerge(sqlite), Layer.provide(Reactivity.layer));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assertIndexed(
+          "ThreadOutbox.pendingForPeer",
+          yield* explain(
+            sql,
+            `SELECT seq, request, peer_installation, peer_name, operation, thread, task,
+                    sender_origin, sender_run, sender_agent, payload, status, attempts,
+                    next_attempt_at, last_error, created_at, updated_at
+             FROM collie_thread_outbox
+             WHERE status = 'pending' AND peer_installation = ?
+             ORDER BY seq ASC`,
+            ["inst-b"],
+          ),
+          { requireSubstrings: ["collie_thread_outbox_status_peer_seq"] },
+        );
+        assertIndexed(
+          "ThreadOutbox.duePending",
+          yield* explain(
+            sql,
+            `SELECT seq, request, peer_installation, peer_name, operation, thread, task,
+                    sender_origin, sender_run, sender_agent, payload, status, attempts,
+                    next_attempt_at, last_error, created_at, updated_at
+             FROM collie_thread_outbox
+             WHERE status = 'pending' AND next_attempt_at <= ?
+             ORDER BY next_attempt_at ASC, seq ASC`,
+            ["2026-12-18T00:00:00.000Z"],
+          ),
+          { requireSubstrings: ["collie_thread_outbox_status_next_seq"] },
+        );
+        assertIndexed(
+          "ThreadOutbox.nextWaitMs",
+          yield* explain(
+            sql,
+            `SELECT next_attempt_at
+             FROM collie_thread_outbox
+             WHERE status = 'pending'
+             ORDER BY next_attempt_at ASC, seq ASC
+             LIMIT 1`,
+            [],
+          ),
+          { requireSubstrings: ["collie_thread_outbox_status_next_seq"] },
+        );
+        assertIndexed(
+          "ThreadOutbox.byRequest",
+          yield* explain(sql, `SELECT seq FROM collie_thread_outbox WHERE request = ? LIMIT 1`, [
+            "req-1",
+          ]),
+        );
+        assertIndexed(
+          "ThreadRoutes.lookup",
+          yield* explain(
+            sql,
+            `SELECT peer_installation, peer_name
+             FROM collie_thread_routes
+             WHERE kind = ? AND target_id = ?
+             LIMIT 1`,
+            ["task", "task-1"],
+          ),
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
+  ));
+
+test("delegation reconciliation and depth queries use indexed plans with O(1) statement counts", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sqlite = Layer.orDie(SqliteClient.layer({ filename: ":memory:" }));
+      const layer = storeLayer().pipe(Layer.provideMerge(sqlite), Layer.provide(Reactivity.layer));
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        assertIndexed(
+          "Delegation.stoppedRunIds",
+          yield* explain(
+            sql,
+            `SELECT run
+             FROM collie_controls
+             WHERE control = 'stop'
+               AND run IN (?, ?, ?, ?)
+               AND key = ''`,
+            ["run-p1", "run-p2", "run-p3", "run-p4"],
+          ),
+          { requireSubstrings: ["collie_controls"] },
+        );
+        assertIndexed(
+          "Delegation.helperChainDepth",
+          yield* explain(
+            sql,
+            `WITH RECURSIVE chain(run, workflow, parent, depth) AS (
+               SELECT run, workflow, parent, 0
+               FROM collie_runs
+               WHERE run = ?
+               UNION ALL
+               SELECT r.run, r.workflow, r.parent, c.depth + 1
+               FROM collie_runs r
+               JOIN chain c ON r.run = c.parent
+               WHERE c.depth < 16
+             )
+             SELECT COUNT(*) AS helper_depth
+             FROM chain
+             WHERE workflow = 'helper'`,
+            ["run-h2"],
+          ),
+          { allowScanTables: ["chain", "c"], requireSubstrings: ["collie_runs"] },
+        );
+        assertIndexed(
+          "Delegation.requestLookup",
+          yield* explain(
+            sql,
+            `SELECT seq, thread, turn, kind, from_origin, from_name, from_run, from_agent,
+                    to_target, body, request, decision, spec_revision, at
+             FROM collie_thread_messages
+             WHERE request = ? AND request IS NOT NULL
+             LIMIT 1`,
+            ["req-del-1"],
+          ),
+          { requireSubstrings: ["collie_thread_messages_request"] },
+        );
+
+        const now = "2026-12-19T00:00:00.000Z";
+        yield* sql`
+          INSERT INTO collie_runs (run, request, workflow, project, input, generation, execution, admitted, task, parent)
+          VALUES
+            (${"run-root"}, ${"req-root"}, ${"implement"}, ${"/p"}, ${"{}"}, ${"g"}, ${"e"}, ${now}, ${"task-1"}, ${null}),
+            (${"run-h1"}, ${"req-h1"}, ${"helper"}, ${"/p"}, ${"{}"}, ${"g"}, ${"e"}, ${now}, ${"task-1"}, ${"run-root"}),
+            (${"run-h2"}, ${"req-h2"}, ${"helper"}, ${"/p"}, ${"{}"}, ${"g"}, ${"e"}, ${now}, ${"task-1"}, ${"run-h1"})
+        `;
+        yield* sql`
+          INSERT INTO collie_controls (control, run, key, data)
+          VALUES (${"stop"}, ${"run-p2"}, ${""}, ${"{}"})
+        `;
+
+        const stopped = yield* issued(stoppedRunIds(["run-p1", "run-p2", "run-p3", "run-p4"]));
+        expect(stopped.statements).toBe(1);
+        expect([...stopped.value]).toEqual(["run-p2"]);
+
+        const depth = yield* issued(helperChainDepth("run-h2"));
+        expect(depth.statements).toBe(1);
+        expect(depth.value).toBe(2);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.scoped),
   ));

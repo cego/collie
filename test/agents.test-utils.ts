@@ -8137,11 +8137,13 @@ export const register = (share: number) => {
         const route = yield* session(asked(["r-plan.implement", "r-plan"]));
         expect(route).toContain("`plan-grill`");
         expect(route).not.toContain("other-grill");
-        expect(route).toContain("collie_do deliver to r-plan, agent plan-grill");
-        expect(route).toContain("collie run steer r-plan --operation plan-grill");
+        expect(route).toContain('collie_ask {"to":"task"');
+        expect(route).not.toContain("collie_do deliver");
         expect(route).not.toContain("herdr agent prompt");
         expect(route).not.toContain("herdr agent read");
-        expect(yield* session(asked(["r-lonely"]))).toContain("There is no planner live");
+        expect(yield* session(asked(["r-lonely"]))).toContain(
+          'collie_ask {"to":"task","question":',
+        );
 
         const handed = (lineage: ReadonlyArray<string>) =>
           Agents.pipe(
@@ -10593,7 +10595,7 @@ export const register = (share: number) => {
         expect(env.COLLIE_TOOLS_ROLE).toBe("reviewer");
         expect(env.COLLIE_RUN).toBe("r1");
         expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
-          "Collie tools: the reviewer's 3",
+          "Collie tools: the reviewer's 9",
         );
       }),
     ));
@@ -10734,7 +10736,7 @@ export const register = (share: number) => {
           expect(settings.permissions).toEqual({ deny: ["Agent"] });
           expect(settings.autoMode).toBeDefined();
           expect(settings.disableClaudeAiConnectors).toBe(true);
-          expect(settings.promptCacheTtl).toBeUndefined();
+          expect(settings.promptCacheTtl).toBe("1h");
           if (compactAtTokens > 0) {
             expect(settings.statusLine).toBeDefined();
             expect(settings.hooks).toBeDefined();

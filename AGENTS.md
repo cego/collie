@@ -61,6 +61,18 @@ here are in [`src/README.md`](src/README.md).
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,
   `src/reports.ts`, `requestedBy` in `src/engine.ts`, `src/agent-start.ts`, `workflows/investigate.workflow.ts`,
   `test/agent-origin.test.ts`, `test/mcp.test.ts`, `test/reports.test.ts`.
+- **Collaboration Threads** (`collie ask`, `collie reply`, `collie escalate`, `collie notify`, `collie threads`, `collie delegate`) → [ADR-draft-agents-collaborate-on-threads](docs/adr/draft-agents-collaborate-on-threads.md),
+  [`docs/cli.md`](docs/cli.md#collaboration-threads), where a Run's agent is told to ask: `src/handoff.ts`,
+  `renderBriefing` in `src/task-context.ts`, `test/handoff.test.ts`; `helper` delegation:
+  `workflows/helper.workflow.ts`, `personas/helper.md`; the `cache_ttl` policy
+  ([`docs/using.md`](docs/using.md#your-defaults)): `src/cache-ttl-model.ts`, `src/cache-ttl.ts`,
+  `test/cache-ttl.test.ts`, `test/cache-ttl-host.test.ts`, `test/delegation-host.test.ts`,
+  `src/collaboration-model.ts`, `src/collaboration.ts`, `src/commands/thread.ts`,
+  `src/thread-outbox.ts`, `src/syncers/thread-outbox.ts`,
+  the Task Room and held Task chat questions: `src/task-chat-inbox.ts`, `desktop/src/shared/task-room.ts`,
+  `desktop/board/src/record/room.rs`, `test/task-chat-inbox.test.ts`,
+  `test/collaboration.test.ts`, `test/collaboration-host.test.ts`,
+  `test/thread-outbox.test.ts`, `test/collaboration-peers.test.ts`, `test/query-plans.test.ts`.
 - **Machine to Machine** → [ADR-0057](docs/adr/0057-a-machine-reaches-another-over-a-paired-link.md),
   [`docs/internals.md`](docs/internals.md#reaching-another-machine), `src/peers.ts`, `src/peers-model.ts`,
   `src/channel.ts`, `connectPeer` in `src/host.ts`, `test/peers.test.ts`, `test/support/peers.ts`;

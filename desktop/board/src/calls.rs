@@ -252,6 +252,7 @@ pub mod testing {
         answers: Mutex<HashMap<String, VecDeque<Result<Value, Failure>>>>,
         waiting: Mutex<Vec<(String, Answer)>>,
         streams: Mutex<Vec<Subscriber>>,
+        stream_payloads: Mutex<Vec<Value>>,
     }
 
     impl Fake {
@@ -333,6 +334,19 @@ pub mod testing {
             }
         }
 
+        /// The payloads of the streams of `tag` still open.
+        pub fn open_of(&self, tag: &str) -> Vec<Value> {
+            let payloads = self.stream_payloads.lock().unwrap();
+            self.streams
+                .lock()
+                .unwrap()
+                .iter()
+                .zip(payloads.iter())
+                .filter(|((t, each), _)| t == tag && each.lock().unwrap().is_some())
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        }
+
         pub fn asked_of(&self, tag: &str) -> Vec<Value> {
             let asked = self.asked.lock().unwrap();
             asked
@@ -359,7 +373,11 @@ pub mod testing {
         }
 
         fn stream(&self, tag: &str, payload: Value, each: Each, ended: Ended) -> Stop {
-            self.asked.lock().unwrap().push((tag.into(), payload));
+            self.asked
+                .lock()
+                .unwrap()
+                .push((tag.into(), payload.clone()));
+            self.stream_payloads.lock().unwrap().push(payload);
             let each = Arc::new(Mutex::new(Some((each, ended))));
             self.streams
                 .lock()

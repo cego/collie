@@ -32,6 +32,7 @@ pub struct Out {
     pub menu: bool,
     /// A Task chat's attach command, which its menu copies.
     pub attach: Option<String>,
+    pub chat_task: Option<String>,
 }
 
 /// What the app asks of a pop-out window.
@@ -277,5 +278,18 @@ pub fn window(n: usize, title: &str) -> rune::SharedWindowSpec<App> {
     rune::SharedWindowSpec::new(format!("pane-{n}"), title, (960.0, 640.0), popped)
         .min_size((560.0, 320.0))
         .on_key(popped_key)
+        .on_focus(popped_focus)
         .on_close(popped_closed)
+}
+
+fn popped_focus(app: &mut App, focused: bool, tx: &mut rune::Tx) {
+    let Some(n) = popped_slot(tx.window_key()) else {
+        return;
+    };
+    if focused {
+        app.popped_focus = Some(n);
+    } else if app.popped_focus == Some(n) {
+        app.popped_focus = None;
+    }
+    app.task_chat_keys();
 }

@@ -83,6 +83,23 @@ import type {
   NewsReceipt,
   Metrics,
 } from "./board-model";
+import type {
+  AskInput,
+  AskResult,
+  CollaborationError,
+  DelegateInput,
+  DelegateResult,
+  EscalateInput,
+  EscalateResult,
+  NotifyInput,
+  NotifyResult,
+  ReplyInput,
+  ReplyResult,
+  TaskRoomInput,
+  TaskRoomResult,
+  ThreadsInput,
+  ThreadsResult,
+} from "./collaboration-model";
 import type { Action, Escalate } from "./actions";
 import { HOLD, NEEDS_INPUT, REFUSED_INPUT, runDir, terminalStatus } from "./engine";
 import type { Given, OpenDecision, RunView } from "./engine";
@@ -166,6 +183,7 @@ type HostFailure =
   | StaleAct
   | ProposalRefused
   | RequestConflict
+  | CollaborationError
   | HostUnavailable
   | HostVersionMismatch
   | MachineUnreachable
@@ -204,6 +222,30 @@ const refused: (cause: HostFailure) => Failure = (cause) => {
       return err("invalid_state", cause.reason, { run: cause.run, step: cause.step });
     case "RequestConflict":
       return err("invalid_input", cause.reason, { request: cause.request });
+    case "ThreadNotFound":
+      return err("invalid_input", `No Thread "${cause.thread}" here.`, { thread: cause.thread });
+    case "ThreadInvalidInput":
+      return err("invalid_input", cause.reason);
+    case "ThreadTargetUnavailable":
+      return err("invalid_state", cause.reason, { target: cause.target });
+    case "ThreadConflict":
+      return err("invalid_state", cause.reason, { thread: cause.thread });
+    case "ThreadCrossProject":
+      return err("invalid_input", cause.reason, {
+        fromProject: cause.fromProject,
+        targetProject: cause.targetProject,
+        target: cause.target,
+      });
+    case "ThreadTargetSettled":
+      return err("invalid_state", cause.reason, { target: cause.target, status: cause.status });
+    case "ThreadGrantLocked":
+      return err("invalid_input", cause.reason, { grant: cause.grant, target: cause.target });
+    case "DelegationConcurrencyLimit":
+      return err("invalid_state", cause.reason, {
+        task: cause.task,
+        active: cause.active,
+        limit: cause.limit,
+      });
     case "HostVersionMismatch":
       return err("operation_failed", cause.restart, { host: cause.host, pid: cause.pid });
     case "HostUnavailable":
@@ -1417,6 +1459,20 @@ export const endAgentRun: (
     ),
   );
 
+const steeringFailure = (message: string) => {
+  const refused: Failure = { ok: false, error: { code: "invalid_state", message, details: {} } };
+  return refused;
+};
+
+export const steeringRefused = (door: Door) =>
+  isFrontDoor(door)
+    ? null
+    : door.origin === "agent" && door.from?.run !== undefined
+      ? steeringFailure(
+          'a Run\'s agent asks another with collie_ask {"to":"run:<run>","question":"..."} or tells it with collie_notify; deliver and run steer are the human\'s and the Project Manager\'s',
+        )
+      : null;
+
 export const steerRun: (
   env: PluginEnv,
   options: {
@@ -1848,6 +1904,66 @@ export const seeRun: (
     (client) => client.seen({ runId: options.runId, request: options.request }),
     options.door,
   );
+
+export const askThread: (
+  env: PluginEnv,
+  options: AskInput & { readonly door: Door; readonly request: string },
+) => Effect.Effect<{ readonly ok: true; readonly value: AskResult } | Failure, never, Client> = (
+  env,
+  { door, ...payload },
+) => asks(env, (client) => client.threadAsk(payload), door);
+
+export const replyThread: (
+  env: PluginEnv,
+  options: ReplyInput & { readonly door: Door; readonly request: string },
+) => Effect.Effect<{ readonly ok: true; readonly value: ReplyResult } | Failure, never, Client> = (
+  env,
+  { door, ...payload },
+) => asks(env, (client) => client.threadReply(payload), door);
+
+export const escalateThread: (
+  env: PluginEnv,
+  options: EscalateInput & { readonly door: Door; readonly request: string },
+) => Effect.Effect<
+  { readonly ok: true; readonly value: EscalateResult } | Failure,
+  never,
+  Client
+> = (env, { door, ...payload }) => asks(env, (client) => client.threadEscalate(payload), door);
+
+export const notifyThread: (
+  env: PluginEnv,
+  options: NotifyInput & { readonly door: Door; readonly request: string },
+) => Effect.Effect<{ readonly ok: true; readonly value: NotifyResult } | Failure, never, Client> = (
+  env,
+  { door, ...payload },
+) => asks(env, (client) => client.threadNotify(payload), door);
+
+export const delegateThread: (
+  env: PluginEnv,
+  options: DelegateInput & { readonly door: Door; readonly request: string },
+) => Effect.Effect<
+  { readonly ok: true; readonly value: DelegateResult } | Failure,
+  never,
+  Client
+> = (env, { door, ...payload }) => asks(env, (client) => client.threadDelegate(payload), door);
+
+export const listThreads: (
+  env: PluginEnv,
+  options: ThreadsInput & { readonly door?: Door },
+) => Effect.Effect<
+  { readonly ok: true; readonly value: ThreadsResult } | Failure,
+  never,
+  Client
+> = (env, { door, ...payload }) => asks(env, (client) => client.threadList(payload), door ?? "cli");
+
+export const readTaskRoom: (
+  env: PluginEnv,
+  options: TaskRoomInput & { readonly door?: Door },
+) => Effect.Effect<
+  { readonly ok: true; readonly value: TaskRoomResult } | Failure,
+  never,
+  Client
+> = (env, { door, ...payload }) => asks(env, (client) => client.taskRoom(payload), door ?? "cli");
 
 export const setSharedSetting = (
   env: PluginEnv,

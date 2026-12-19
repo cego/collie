@@ -5,6 +5,8 @@ import { pipe } from "effect/Function";
 import { Option, Schema } from "effect";
 import { GITLAB_HOST, isHostName } from "./gitlab-token";
 import { NOTIFICATION_KINDS } from "./notify";
+import { parseCacheTtl } from "./cache-ttl-model";
+import type { CacheTtlPolicy } from "./cache-ttl-model";
 import { parseProfile } from "./profile";
 import { parseSubagents } from "./subagents";
 import { isString } from "./schema";
@@ -72,6 +74,7 @@ export interface Defaults {
   proactive: boolean;
   gitlabHost: string;
   agentProfile: string;
+  cacheTtl: CacheTtlPolicy;
 }
 
 export const FALLBACK_DEFAULTS: Defaults = {
@@ -101,6 +104,7 @@ export const FALLBACK_DEFAULTS: Defaults = {
   proactive: true,
   gitlabHost: GITLAB_HOST,
   agentProfile: "",
+  cacheTtl: {},
 };
 
 export type SettingKind = "choice" | "number" | "text" | "boolean" | "list" | "json";
@@ -325,6 +329,12 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     label: "Claude subagents",
     description:
       "Claude's nested agents: enabled, model, forceModel, cacheTtl (5m or 1h), maxDepth and maxConcurrent. Empty keeps native behavior.",
+  }),
+  of("cache_ttl", "json", "", {
+    group: "Agents",
+    label: "Prompt cache TTL policy",
+    description:
+      'Per-role and per-harness prompt cache TTL tier ("short" or "long"). Defaults to long for pm, task_chat, and run, and short for helper Runs.',
   }),
   of("worktrees_directory", "text", WORKTREES_DIRECTORY, {
     group: "Runs",
@@ -620,7 +630,9 @@ export function parseSetting(key: string, typed: string) {
           ? parseSubagents(said)
           : key === "role_models"
             ? parseRoleModels(said)
-            : parseProfile(said);
+            : key === "cache_ttl"
+              ? parseCacheTtl(said)
+              : parseProfile(said);
       return "refused" in parsed ? parsed : { value: said };
     }
     case "text": {

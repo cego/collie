@@ -229,7 +229,7 @@ _Avoid_: stuck, failed, gave up.
 **Task note** — What a human says about a **Task** while its Run works. It is read by the next agent at its **Hand-over**, never typed into a running agent's pane.
 _Avoid_: steering a pane, injecting a message.
 
-**Task chat** — A conversation about one **Task**: Claude Code's own TUI in a core terminal on the Task's Machine, started by the Task's host when asked and found again while it lives, at most one per Task. Opened with a `workspace` (ADR-draft-a-task-is-planned-in-its-own-chat), it plans before any Run: at the Projects root, or in a planning checkout of the named checkout when the Task has no Run checkout on disk, a worktree detached at its default branch's head in the Task's folder. Opened without one, it runs in the Task's worktree, or a folder of its own when none is on disk. It is seeded from its **Task context**, and keeps each message the human sends as a Task note. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed. Against a host that cannot start one, Desktop draws the conversation itself. It writes its plan to the **Task spec**. Questions from the Task's build are delivered to it while it lives.
+**Task chat** — A conversation about one **Task**: Claude Code's own TUI in a core terminal on the Task's Machine, started by the Task's host when asked and found again while it lives, at most one per Task. Opened with a `workspace` (ADR-draft-a-task-is-planned-in-its-own-chat), it plans before any Run: at the Projects root, or in a planning checkout of the named checkout when the Task has no Run checkout on disk, a worktree detached at its default branch's head in the Task's folder. Opened without one, it runs in the Task's worktree, or a folder of its own when none is on disk. It is seeded from its **Task context**, and keeps each message the human sends as a Task note. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed. Against a host that cannot start one, Desktop draws the conversation itself. It writes its plan to the **Task spec**. Questions from the Task's build reach it as **Collaboration Threads**, answered with `collie_reply`.
 _Avoid_: takeover, resuming a Run's agent, loop agent.
 
 **Flock chat** — Desktop's conversation about the **Flock**: one live conversation per scope
@@ -339,7 +339,8 @@ _Avoid_: the Project chat as the Manager where a host serves one.
 record: `routine` `warm` (the default) or `next`, optional quiet hours, and a check-in
 `off`, `30m` or `2h`. Urgent **News** (a decision or consequential item, a Run ending
 included) wakes it at once, or when its turn ends; routine News only when `warm`, outside
-quiet hours, while it is idle and its last turn ended under 5 minutes ago. Anything else is
+quiet hours, while it is idle and its last turn ended within its dynamic warm cache window
+(`0.85 ×` effective cache TTL, or `COLLIE_MANAGER_WARM` when explicitly set). Anything else is
 held, and every wake carries everything held. Decided only when the host learns something,
 never polled. Pause stops its wakes and sends its Project's News to the **Flock chat**
 ([ADR-draft-news-wakes-the-project-that-owns-it](docs/adr/draft-news-wakes-the-project-that-owns-it.md)).
@@ -530,6 +531,14 @@ stamped by the entrypoint that serves Collie tools, because it runs inside a har
 and the CLI would otherwise read its terminal as a person. Attribution is audit, never a
 gate, except for an **Escalation** or **Guidance**, which no agent can approve for the operator. No action
 kind confirms anything, so a Proposal can never contain its own.
+
+**Collaboration Thread** — One question between agents, or between an agent and the human, that the Task's owner host keeps in `host.db` (`collie_threads`, `collie_thread_messages`) until it is answered. Opened with `collie_ask` to a logical target — `task`, `pm`, `human` — or a same-Project peer `run:<id>`; answered with `collie_reply`, which may record a **Decision** or a **Task spec** revision in the same write; handed up the **Authority ladder** with `collie_escalate`; told without waiting with `collie_notify`; read from a `lastSeq` with `collie_threads`. The asker waits inline for up to two minutes, then its step is `waiting_on_thread`, which pauses its Output reminder and idle clock until the reply wakes it with a **Delivery**. A Thread holds at most 6 turns and 2 hops. It is how an agent asks: a `deliver` steers a Run and is the human's, a chat's and the Project Manager's, and no agent types into a Task chat ([ADR-draft-agents-collaborate-on-threads](docs/adr/draft-agents-collaborate-on-threads.md)).
+
+**Authority ladder** — Who answers a **Collaboration Thread** when its owner cannot: `task` (the Task chat, else a live planner in the asker's lineage, else a closed Task chat resumed), then `pm` (the **Project Manager**, woken at once unless `paused`), then `human` (a **Decision** linked to the Thread). A Task in no Project skips `pm`. A recipient that goes idle owning an unanswered Thread is reminded once; idle again, the Thread climbs one rung, and a peer's times out back to its asker. Locked grants (`merge_default`, `release`, `stage`) are only ever the human's.
+
+**Helper** — A lightweight child Run `collie_delegate` starts inside the caller's Task, on a **Collaboration Thread** with its parent: `read-only` by default, in a detached worktree seeded with the caller's uncommitted changes, or `isolated-worktree` for edits. It runs on the `short` **Cache TTL**, reports with `collie_reply` or its Output, and closes once it has reported or its parent settles. A Task runs at most 4 at once, nested at most 2 deep.
+
+**Cache TTL** — How long a harness keeps an agent's prompt cache warm: `long` (1 hour) for the Project Manager, Task chats and Runs, `short` (5 minutes) for **Helpers**, by the `cache_ttl` setting, applied at launch to Claude, Pi and OpenCode and never over an operator's own setting. An agent's effective TTL is what its usage telemetry observed, else what was configured, else 5 minutes; warm batching and resuming a closed Task chat use 0.85 of it.
 
 **Delivery** — One message to one live agent incarnation, with states `queued` (a boundary
 delivery an older Collie held for the agent's next prompt), `reserved`, `deferred` (core answered that the
@@ -927,12 +936,15 @@ workspace or a choice of terminal backend. Every live Incarnation is core's.
 parent, or the Run whose `runs/<id>/plan` an `implement` builds, however it was started. The only Runs whose agents
 a Run's agents are pointed at.
 
-**Hand-off** — What one Run's agent is told about where to ask: its Task's live **Task chat**,
-which belongs to no Run, or a live agent of a Run in its **Lineage**. The implementer's prompt names its Task's **Task chat** while one is live, then the pane of the
-planner of the plan it was started from, and tells it to ask there rather than stop; with
-neither live, it decides and records the decision under `assumptions` in its Output. The
-Task chat is reached with `task_chat` and a `text`, and answers with `collie_do deliver`
-(ADR-draft-a-task-is-planned-in-its-own-chat). Another Run's agent in the same
+**Hand-off** — What one Run's agent in a Task is told about where to ask: `collie_ask` to
+`task`, which opens a **Collaboration Thread** the host takes up the **Authority ladder**. The
+prompt names its Task's live **Task chat** and the live planner of the plan in its
+**Lineage**, each only while it is live, and tells it to ask rather than stop; the answer comes
+back as a `collie_reply` on the Thread, and the builder builds from it, since an amendment the
+reply carries never rewrites the ticket being built. What the answer leaves open it decides
+and records under `assumed`, or `summary` where its Output has no `assumed`; an Output with
+neither is told only to decide. A Heal gets no Hand-off, since it may ask only the Run it heals
+([ADR-draft-agents-collaborate-on-threads](docs/adr/draft-agents-collaborate-on-threads.md)). Another Run's agent in the same
 role is never named, however recently it was started from the same place. Nothing is typed
 into another Run's pane on its behalf.
 

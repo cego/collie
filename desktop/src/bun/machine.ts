@@ -1,6 +1,7 @@
 // WARNING: never Collie's host client: over a channel it would start a host here or signal a foreign pid.
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
+import type { LazyArg } from "effect/Function";
 import * as Arr from "effect/Array";
 import { uploadArtefact, withArtefacts } from "../../../src/artefact-client";
 import type {
@@ -75,6 +76,9 @@ import type {
   NotLive,
 } from "../shared/flock";
 import { CREDENTIAL_SAID } from "../shared/in-sync";
+import { foldTaskRoom } from "../shared/task-room";
+import type { TaskRoomView } from "../shared/task-room";
+import { CollaborationError } from "../../../src/collaboration-model";
 import type { Lag } from "../shared/in-sync";
 import { UPGRADE_SAID } from "../shared/usage";
 import { SCHEDULES_UPGRADE_SAID } from "../shared/schedules";
@@ -2223,6 +2227,41 @@ export const taskRunsOn = (door: Reached, task: string, before: string | undefin
 
 export const taskChangesOn = (door: Reached, task: string) =>
   over(door, door.desktop.taskChanges({ task }));
+
+const threadRefusal = (request?: string) => (error: Refused | CollaborationError) =>
+  Schema.is(CollaborationError)(error)
+    ? new ActionFailed({
+        request,
+        reason: "reason" in error ? error.reason : `Thread ${error.thread} was not found`,
+        refused: true,
+      })
+    : refusal(request)(error);
+
+const unfolded: LazyArg<TaskRoomView | null> = () => null;
+
+export const taskRoomOn = (door: Reached, task: string) =>
+  door.desktop
+    .taskRoomFeed({ task })
+    .pipe(
+      Stream.mapError(threadRefusal()),
+      Stream.scan(unfolded, foldTaskRoom),
+      Stream.filter(Predicate.isNotNull),
+    );
+
+export const threadReplyOn = (
+  door: Reached,
+  reply: { readonly thread: string; readonly answer: string; readonly request: string },
+) =>
+  door.desktop.threadReply(reply).pipe(
+    Effect.map(({ thread, woke }) => ({ thread, woke })),
+    Effect.mapError(threadRefusal(reply.request)),
+  );
+
+export const taskChatFocusOn = (door: Reached, task: string) =>
+  door.desktop.taskChatFocus({ task }).pipe(Stream.mapError(threadRefusal()));
+
+export const taskChatFlushOn = (door: Reached, task: string) =>
+  over(door, door.desktop.taskChatFlush({ task }));
 
 export const checkoutsOn = (door: Reached) => over(door, door.desktop.projectRepositories());
 

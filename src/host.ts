@@ -7,6 +7,7 @@ import { Artefact } from "./artefact-model";
 import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
 import * as Predicate from "effect/Predicate";
 import type { ExecutionResult } from "./executors";
 import { branchMovement } from "./recovery";
@@ -113,6 +114,46 @@ import {
 import { Host } from "./sdk";
 import * as Scheduler from "effect/Scheduler";
 import {
+  Collaboration,
+  collaborationLayer,
+  helperChainDepth,
+  stoppedRunIds,
+  threadWaits,
+} from "./collaboration";
+import { THREADS } from "./collaboration-model";
+import type {
+  DelegationHooks,
+  DeliveryOutcome,
+  RecoveredDelegation,
+  ThreadDeliverer,
+} from "./collaboration";
+import {
+  AskInput,
+  CollaborationError,
+  EscalateInput,
+  NotifyInput,
+  ReplyInput,
+  THREAD_WAIT,
+  ThreadCrossProject,
+  ThreadInvalidInput,
+  ThreadTargetSettled,
+  ThreadTargetUnavailable,
+  decodeThreadWait,
+  encodeThreadWait,
+} from "./collaboration-model";
+import type {
+  AskResult,
+  EscalateResult,
+  NotifyResult,
+  ReplyResult,
+  ThreadActor,
+} from "./collaboration-model";
+import { ThreadOutbox, threadOutboxLayer } from "./thread-outbox";
+import type { OutboxEntry, OutboxSendOutcome } from "./thread-outbox";
+import { promptManager, promptTaskChat } from "./dispatcher";
+import { managerTerminal } from "./manager";
+import { managerWarmWindowMs, wakeManagerDetailed } from "./manager-wake";
+import {
   EntryError,
   REFUSED_INPUT,
   Registrations,
@@ -134,7 +175,8 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate, Tending } from "./engine";
 import { changingFindings, findingsWithStatus, setFinding } from "./finding-status";
-import { FindingDisposition, RequestedBy, sortBoard } from "./board-model";
+import { FindingDisposition, RequestedBy, heldOver, sortBoard, waitingOver } from "./board-model";
+import { TaskChatInbox, taskChatInboxLayer } from "./task-chat-inbox";
 import { TaskContext } from "./task-context";
 import { readinessKeeper, withHandOvers } from "./task-hand-over";
 import { CardRows, writeCards } from "./card-rows";
@@ -160,7 +202,10 @@ import { REQUESTABLE } from "./outcome";
 import { OutcomeRecords, outcomeRecordsOf } from "./outcomes";
 import { trialRecordsOf } from "./trial";
 import { TrialRecords } from "./trial-model";
-import { descendantsOf, UsageEntry } from "./usage-ledger-model";
+import { descendantsOf, observedCacheTtlOf, readSource, UsageEntry } from "./usage-ledger-model";
+import { CacheTtlResolver, hostCacheTtlResolverLayer } from "./cache-ttl";
+import { decideTaskChatReopen, readSmallTranscriptBytesConfig } from "./cache-ttl-model";
+import { readTaskChatSession, taskChatTranscriptFile, touchTaskChatSession } from "./chat";
 import { readUsage } from "./usage-ledger";
 import { removedNotice, scrub, scrubJson } from "./redact";
 import { readMetrics } from "./metrics";
@@ -254,6 +299,7 @@ import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
 import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
+import type { AgentStatus } from "./herdr";
 import type { AgentInfo, ManagerTerminal, TaskChatTerminal } from "./herdr";
 import { managerFace } from "./manager";
 import { managerMemo, managerReport, managersMoved, wakeManager } from "./manager-wake";
@@ -373,6 +419,7 @@ import {
   Proposals,
   proposalsOf,
   raisedByManagers,
+  isHuman,
   speaksForHuman,
   everyProposal,
   read as readProposals,
@@ -399,6 +446,7 @@ import {
   followUpField,
   startIn,
   taskChatWhere,
+  openTaskChat,
   handOverReady,
   planningSource,
   sourceMarkOf,
@@ -413,6 +461,7 @@ import { VerifySpecSchema } from "./verify-spec";
 import {
   AgentEntrySchema,
   everyRegistered,
+  lineageAgent,
   registeredForRuns,
   registeredNamed,
   REGISTERED,
@@ -432,7 +481,7 @@ import {
   PROJECTS,
 } from "./project";
 import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
-import { isString } from "./schema";
+import { isJsonObject, isString } from "./schema";
 import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
@@ -449,6 +498,7 @@ import {
   SETTINGS_MOVED,
   sharedSettings,
   takeShared,
+  worktreesDirectory,
 } from "./config";
 import { coreSocket } from "./hc";
 import { decodeAnswer, machineName, peersOf, relayOf, runShell, startPeers } from "./peers";
@@ -471,6 +521,11 @@ import {
   readLaunches,
   runAgents,
 } from "./launches";
+import { readCheckpoints } from "./cards";
+import { planDirOf } from "./run-detail";
+import { workSourceOf } from "./strategies";
+import { plansOf, syncPlanDirTickets } from "./task-hand-over";
+import type { TaskSpec } from "./task-context";
 import { factsOfView, newestFirst, settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { migrate, RUNS, Store } from "./store";
@@ -635,10 +690,133 @@ const isCommitIn = (cwd: string, head: string) =>
     return read.code === 0 && Str.trim(read.stdout) === head;
   });
 
+export const snapshotReadOnlyWorktree = Effect.fn("Host.snapshotReadOnlyWorktree")(function* (
+  gitRoot: string,
+  worktreePath: string,
+  patchPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const diffRes = yield* shell(
+    "git",
+    [
+      "-c",
+      "diff.relative=false",
+      "diff",
+      "--binary",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      "HEAD",
+    ],
+    gitRoot,
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ThreadInvalidInput({
+          reason: `could not snapshot working tree at ${gitRoot}: ${String(cause)}`,
+        }),
+    ),
+  );
+  if (diffRes.code !== 0) {
+    return yield* new ThreadInvalidInput({
+      reason: `could not snapshot working tree at ${gitRoot}: ${Str.trim(diffRes.stderr || diffRes.stdout)}`,
+    });
+  }
+  if (diffRes.stdout !== "") {
+    const applied = yield* Effect.ensuring(
+      fs.writeFileString(patchPath, diffRes.stdout).pipe(
+        Effect.andThen(
+          shell("git", ["apply", "--binary", "--whitespace=nowarn", patchPath], worktreePath),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new ThreadInvalidInput({
+              reason: `could not apply working-tree snapshot to ${worktreePath}: ${String(cause)}`,
+            }),
+        ),
+      ),
+      fs.remove(patchPath, { force: true }).pipe(Effect.ignore),
+    );
+    if (applied.code !== 0) {
+      return yield* new ThreadInvalidInput({
+        reason: `could not apply working-tree snapshot to ${worktreePath}: ${Str.trim(applied.stderr || applied.stdout)}`,
+      });
+    }
+  }
+  const untrackedRes = yield* shell(
+    "git",
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    gitRoot,
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ThreadInvalidInput({
+          reason: `could not list untracked files at ${gitRoot}: ${String(cause)}`,
+        }),
+    ),
+  );
+  if (untrackedRes.code !== 0) {
+    return yield* new ThreadInvalidInput({
+      reason: `could not list untracked files at ${gitRoot}: ${Str.trim(untrackedRes.stderr || untrackedRes.stdout)}`,
+    });
+  }
+  if (untrackedRes.stdout !== "") {
+    const relPaths = Arr.filter(
+      Str.split("\0")(untrackedRes.stdout),
+      (rel) => rel !== "" && !Str.endsWith("/")(rel),
+    );
+    for (const rel of relPaths) {
+      const src = path.join(gitRoot, rel);
+      const dest = path.join(worktreePath, rel);
+      const linkTarget = yield* fs.readLink(src).pipe(Effect.option);
+      if (Option.isSome(linkTarget)) {
+        yield* fs.makeDirectory(path.dirname(dest), { recursive: true }).pipe(
+          Effect.andThen(fs.symlink(linkTarget.value, dest)),
+          Effect.mapError(
+            (cause) =>
+              new ThreadInvalidInput({
+                reason: `could not copy untracked symlink ${rel} into ${worktreePath}: ${String(cause)}`,
+              }),
+          ),
+        );
+        continue;
+      }
+      const info = yield* fs.stat(src).pipe(Effect.option);
+      if (Option.isNone(info) || info.value.type !== "File") {
+        continue;
+      }
+      yield* fs.makeDirectory(path.dirname(dest), { recursive: true }).pipe(
+        Effect.andThen(fs.copyFile(src, dest)),
+        Effect.mapError(
+          (cause) =>
+            new ThreadInvalidInput({
+              reason: `could not copy untracked file ${rel} into ${worktreePath}: ${String(cause)}`,
+            }),
+        ),
+      );
+    }
+  }
+});
+
 export const ProfileRpc = Rpc.make("profile", {
   payload: { forMs: Schema.Finite, top: Schema.Int },
   success: HostProfile,
   error: HostRefused,
+});
+
+const ThreadWakeSender = Schema.Struct({
+  origin: Schema.Literals(["cli", "agent", "desktop", "chat", "host"]),
+  run: Schema.NullOr(Schema.String),
+  agent: Schema.NullOr(Schema.String),
+  machine: Schema.optionalKey(
+    Schema.Struct({
+      installation: Schema.String,
+      name: Schema.String,
+    }),
+  ),
 });
 
 export const HostRpcs = RpcGroup.make(
@@ -646,6 +824,21 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("linkNotice", {
     payload: { notice: RunLinkNotice, request: Schema.String },
     success: Schema.Boolean,
+    error: Schema.Union([HostRefused, RequestConflict]),
+  }),
+  Rpc.make("threadWake", {
+    payload: {
+      thread: Schema.String,
+      runId: Schema.String,
+      agent: Schema.NullOr(Schema.String),
+      text: Schema.String,
+      request: Schema.String,
+      sender: Schema.optionalKey(ThreadWakeSender),
+    },
+    success: Schema.Struct({
+      cleared: Schema.Boolean,
+      delivered: Schema.Boolean,
+    }),
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
   // WARNING: a peer's News for a Project kept here; answers how many items were new.
@@ -1033,6 +1226,18 @@ const HEALER_READS = new Set([
   "agentRun",
 ]);
 const TargetsOne = Schema.Struct({ runId: Schema.String });
+const decodeTells = Schema.decodeOption(
+  Schema.Struct({
+    to: Schema.String,
+    thread: Schema.optionalKey(Schema.String),
+    preferredThread: Schema.optionalKey(Schema.String),
+    task: Schema.optionalKey(Schema.String),
+    project: Schema.optionalKey(Schema.String),
+    grant: Schema.optionalKey(Schema.String),
+  }),
+);
+const runTold = (to: string) =>
+  Str.split(Str.startsWith("run:")(to) ? Str.slice(4)(to) : to, ":")[0];
 const RegistersReport = Schema.Struct({
   runId: Schema.String,
   path: Schema.String,
@@ -1099,17 +1304,27 @@ const healerBound =
                     name === "act"
                       ? Option.map(Schema.decodeOption(ActsOn)(payload), (asked) =>
                           Arr.map(asked.actions, (one) =>
-                            one.kind === "deliver" || one.kind === "resume" ? one.run : undefined,
+                            one.kind === "resume" ? one.run : undefined,
                           ),
                         )
-                      : name === "steer" || name === "resume"
+                      : name === "resume"
                         ? Option.map(Schema.decodeOption(TargetsOne)(payload), (one) => [one.runId])
-                        : Option.none();
+                        : name === "threadNotify" || name === "threadAsk"
+                          ? Option.map(decodeTells(payload), (one) =>
+                              one.thread === undefined &&
+                              one.preferredThread === undefined &&
+                              one.task === undefined &&
+                              one.project === undefined &&
+                              one.grant === undefined
+                                ? [runTold(one.to)]
+                                : [undefined],
+                            )
+                          : Option.none();
                   if (Option.isSome(targets) && Arr.every(targets.value, (run) => run === heals)) {
                     return;
                   }
                   return yield* new HostRefused({
-                    reason: `${who.from.run} is a Heal of ${heals}: its agents may only deliver to ${heals}'s agents, resume it, or register Markdown reports in their own Run's handoffs`,
+                    reason: `${who.from.run} is a Heal of ${heals}: its agents may only notify or ask ${heals}'s agents on a Thread of their own, resume it, or register Markdown reports in their own Run's handoffs`,
                   });
                 });
                 const answer = handler(payload, options);
@@ -1545,6 +1760,74 @@ const handlers = (
                 }),
               ),
             );
+          }).pipe(Effect.provideContext(bun)),
+        threadWake: ({ thread, runId, agent, text, request, sender: wakeSender }, { client }) =>
+          Effect.gen(function* () {
+            const actor = stampIn(declared, client);
+            const sender = actor.from?.machine;
+            const peer =
+              sender === undefined
+                ? undefined
+                : Option.getOrUndefined(
+                    Arr.findFirst(
+                      yield* peersOf(dir),
+                      (one) => one.installation === sender.installation,
+                    ),
+                  );
+            if (peer === undefined) {
+              return yield* new HostRefused({
+                reason: "only a paired Machine can wake a waiting Thread asker",
+              });
+            }
+            const runRecords = yield* RunRecords;
+            const existingWaits = yield* runRecords.controlsOf(THREAD_WAIT, runId);
+            let cleared = false;
+            const targetKey = agent ?? "";
+            for (const row of existingWaits) {
+              const decoded = decodeThreadWait(row.data);
+              if (
+                (Option.isSome(decoded) && decoded.value.thread === thread) ||
+                row.key === targetKey
+              ) {
+                yield* runRecords.setControl(THREAD_WAIT, runId, null, row.key);
+                cleared = true;
+              }
+            }
+            const steerActor: Asker =
+              wakeSender?.origin === "agent" && wakeSender.run !== null && wakeSender.agent !== null
+                ? {
+                    origin: "agent",
+                    from: {
+                      run: wakeSender.run,
+                      agent: wakeSender.agent,
+                      machine: wakeSender.machine ?? {
+                        installation: peer.installation,
+                        name: peer.name,
+                      },
+                    },
+                  }
+                : wakeSender !== undefined
+                  ? {
+                      origin: wakeSender.origin,
+                      ...(actor.from !== undefined && { from: actor.from }),
+                    }
+                  : {
+                      origin: actor.origin,
+                      ...(actor.from !== undefined && { from: actor.from }),
+                    };
+            const steered = yield* registry
+              .steer({
+                runId,
+                ...(agent !== null && { agent }),
+                text,
+                request,
+                actor: steerActor,
+              })
+              .pipe(Effect.result);
+            const delivered =
+              Result.isSuccess(steered) &&
+              (steered.success.delivered || steered.success.queued === true);
+            return { cleared, delivered };
           }).pipe(Effect.provideContext(bun)),
         managerGrants: ({ project }, { client }) =>
           Effect.gen(function* () {
@@ -2292,6 +2575,18 @@ const hostBoard = (dir: string) =>
     const checks = yield* CheckProcesses;
     const bun = yield* Effect.context<PlatformServices | Records>();
     const hosted = yield* Effect.context<HostServices>();
+    const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+    const inbox = Option.getOrUndefined(yield* Effect.serviceOption(TaskChatInbox));
+    const boardReactivity = Option.getOrUndefined(
+      yield* Effect.serviceOption(Reactivity.Reactivity),
+    );
+    let waitsCached: ReadonlyMap<string, string> | undefined;
+    if (boardReactivity !== undefined) {
+      const unwatchThreads = boardReactivity.registerUnsafe([THREADS], () => {
+        waitsCached = undefined;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unwatchThreads));
+    }
     const env = yield* servingEnv(dir);
     const herdr = new Herdr(env);
     let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
@@ -2353,6 +2648,26 @@ const hostBoard = (dir: string) =>
             const chat = chatsRead.get(view.id);
             return chat === undefined ? view : { ...view, chat };
           });
+    const withThreads = (views: ReadonlyArray<TaskView>) =>
+      Effect.gen(function* () {
+        const waits =
+          sql === undefined
+            ? new Map<string, string>()
+            : waitsCached !== undefined
+              ? waitsCached
+              : yield* threadWaits.pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                  Effect.tap((read) =>
+                    Effect.sync(() => {
+                      if (boardReactivity !== undefined) {
+                        waitsCached = read;
+                      }
+                    }),
+                  ),
+                );
+        const held = inbox === undefined ? new Map<string, number>() : yield* inbox.held;
+        return heldOver(waitingOver(views, waits), held);
+      });
     const readinessKept = readinessKeeper();
     let boardProposals: ReadonlyArray<ProposalLine> = [];
     const handOversOn = (
@@ -2700,7 +3015,9 @@ const hostBoard = (dir: string) =>
       ).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
-        const finalViews = withChats(yield* handOversOn(built.views, built.run));
+        const finalViews = yield* withThreads(
+          withChats(yield* handOversOn(built.views, built.run)),
+        );
         yield* recordBoardBuild((yield* Clock.currentTimeMillis) - started, {
           liveRuns: built.runs().length,
           tasks: finalViews.length,
@@ -2725,7 +3042,7 @@ const hostBoard = (dir: string) =>
           `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
-      const finalViews = withChats(yield* handOversOn(views, built.run));
+      const finalViews = yield* withThreads(withChats(yield* handOversOn(views, built.run)));
       yield* recordBoardBuild(took, {
         liveRuns: built.runs().length,
         tasks: finalViews.length,
@@ -2966,6 +3283,7 @@ class SharedBoard extends Context.Service<
 >()("collie/SharedBoard") {}
 
 const BOARD_TABLES = [
+  THREADS,
   MANAGER_LOG,
   SETTINGS_MOVED,
   DELIVERIES,
@@ -3392,6 +3710,74 @@ export const newsOwner = Effect.fn("Host.newsOwner")(function* (runId: string) {
   return task?.project ?? null;
 });
 
+const OutboxAskPayload = Schema.Struct({
+  ...AskInput.fields,
+  request: Schema.String,
+  preferredThread: Schema.optionalKey(Schema.String),
+});
+const OutboxReplyPayload = Schema.Struct({
+  ...ReplyInput.fields,
+  request: Schema.String,
+});
+const OutboxEscalatePayload = Schema.Struct({
+  ...EscalateInput.fields,
+  request: Schema.String,
+});
+const OutboxNotifyPayload = Schema.Struct({
+  ...NotifyInput.fields,
+  request: Schema.String,
+  preferredThread: Schema.optionalKey(Schema.String),
+});
+const OutboxWakePayload = Schema.Struct({
+  thread: Schema.String,
+  runId: Schema.String,
+  agent: Schema.NullOr(Schema.String),
+  text: Schema.String,
+  request: Schema.String,
+  sender: Schema.optionalKey(ThreadWakeSender),
+});
+const encodeOutboxAsk = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxAskPayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxAsk = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxAskPayload));
+const encodeOutboxReply = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxReplyPayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxReply = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxReplyPayload));
+const encodeOutboxEscalate = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxEscalatePayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxEscalate = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OutboxEscalatePayload),
+);
+const encodeOutboxNotify = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxNotifyPayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxNotify = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxNotifyPayload));
+const encodeOutboxWake = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(OutboxWakePayload)),
+  Result.getOrThrow,
+);
+const decodeOutboxWake = Schema.decodeUnknownOption(Schema.fromJsonString(OutboxWakePayload));
+
+const isTransientPeerError = (cause: unknown) =>
+  Schema.is(MachineUnreachable)(cause) ||
+  cause instanceof HostUnavailable ||
+  Predicate.isTagged(cause, "RpcClientError");
+
+const newPreferredThreadId = Effect.sync(() => {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  let hex = "";
+  for (const byte of bytes) {
+    hex += Str.padStart(2, "0")(byte.toString(16));
+  }
+  return `thread-${hex}`;
+});
+
 export const frontDoorHandlers = (
   dir: string,
   installation: string,
@@ -3402,6 +3788,7 @@ export const frontDoorHandlers = (
   toasted: PubSub.PubSub<Toasted>,
   reconnects: Effect.Effect<number>,
   userDirMoved: Effect.Effect<void>,
+  outboxLinked?: Queue.Dequeue<Peer>,
 ) =>
   ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
@@ -4279,6 +4666,1577 @@ export const frontDoorHandlers = (
           host: Context.get(hosted, Host),
         }).pipe(Effect.provideContext(hosted)),
       );
+      const threadActorOf: (client: { readonly id: number }) => ThreadActor = (client) => {
+        const stamp = stampIn(declared, client);
+        const run = stamp.from?.run ?? null;
+        const agent = stamp.from?.agent ?? null;
+        const fromMachine = stamp.from?.machine?.installation;
+        const machine =
+          fromMachine !== undefined && fromMachine !== installation ? fromMachine : null;
+        return {
+          origin: stamp.origin,
+          name: agent ?? run ?? stamp.origin,
+          run,
+          agent,
+          ...(machine !== null && { machine }),
+        };
+      };
+      const relayHeaderForActor = (actor: ThreadActor) => {
+        const as: FrontDoor =
+          actor.origin === "agent" ||
+          actor.origin === "cli" ||
+          actor.origin === "desktop" ||
+          actor.origin === "chat"
+            ? actor.origin
+            : "host";
+        const header: RelayHeader = {
+          as,
+          client: machineName(),
+          ...(actor.run !== null &&
+            actor.agent !== null && { sender: { run: actor.run, agent: actor.agent } }),
+          ...(as === "host" && { stamp }),
+        };
+        return header;
+      };
+      const runRecords = yield* RunRecords;
+      const peerByInstallation = (peerInstallation: string) =>
+        Effect.map(peersOf(dir), (list) =>
+          Option.getOrUndefined(
+            Arr.findFirst(list, (one) => one.installation === peerInstallation),
+          ),
+        ).pipe(Effect.provideContext(hosted));
+      const sendOutboxEntry = Effect.fn("Host.sendOutboxEntry")(function* (entry: OutboxEntry) {
+        const peer = yield* peerByInstallation(entry.peerInstallation);
+        if (peer === undefined) {
+          const permanent: OutboxSendOutcome = {
+            _tag: "permanent",
+            reason: `Peer ${entry.peerName} (${entry.peerInstallation}) is no longer paired.`,
+          };
+          return permanent;
+        }
+        const header = relayHeaderForActor({
+          origin: entry.senderOrigin,
+          name: entry.senderAgent ?? entry.senderRun ?? entry.senderOrigin,
+          run: entry.senderRun,
+          agent: entry.senderAgent,
+        });
+        const attempted = yield* Effect.scoped(
+          connectPeer(dir, peer.name, header).pipe(
+            Effect.flatMap((remote) => {
+              switch (entry.operation) {
+                case "ask": {
+                  const decoded = decodeOutboxAsk(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(new HostRefused({ reason: "invalid outbox ask payload" }));
+                  }
+                  return remote.threadAsk({ ...decoded.value, waitSeconds: 0 }).pipe(Effect.asVoid);
+                }
+                case "reply": {
+                  const decoded = decodeOutboxReply(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(new HostRefused({ reason: "invalid outbox reply payload" }));
+                  }
+                  return remote.threadReply(decoded.value).pipe(Effect.asVoid);
+                }
+                case "escalate": {
+                  const decoded = decodeOutboxEscalate(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(
+                      new HostRefused({ reason: "invalid outbox escalate payload" }),
+                    );
+                  }
+                  return remote.threadEscalate(decoded.value).pipe(Effect.asVoid);
+                }
+                case "notify": {
+                  const decoded = decodeOutboxNotify(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(
+                      new HostRefused({ reason: "invalid outbox notify payload" }),
+                    );
+                  }
+                  return remote.threadNotify(decoded.value).pipe(Effect.asVoid);
+                }
+                case "wake": {
+                  const decoded = decodeOutboxWake(entry.payload);
+                  if (Option.isNone(decoded)) {
+                    return Effect.fail(new HostRefused({ reason: "invalid outbox wake payload" }));
+                  }
+                  return remote.threadWake(decoded.value).pipe(Effect.asVoid);
+                }
+              }
+            }),
+          ),
+        ).pipe(Effect.provideContext(hosted), Effect.result);
+        if (Result.isSuccess(attempted)) {
+          const ok: OutboxSendOutcome = { _tag: "delivered" };
+          return ok;
+        }
+        if (isTransientPeerError(attempted.failure)) {
+          const transient: OutboxSendOutcome = {
+            _tag: "transient",
+            reason: reason(attempted.failure),
+          };
+          return transient;
+        }
+        const permanent: OutboxSendOutcome = {
+          _tag: "permanent",
+          reason: reason(attempted.failure),
+        };
+        return permanent;
+      });
+      const handleOutboxPermanentFailure = (entry: OutboxEntry, reasonText: string) =>
+        entry.operation !== "ask" || entry.senderRun === null
+          ? Effect.void
+          : Effect.gen(function* () {
+              const existingWaits = yield* runRecords.controlsOf(THREAD_WAIT, entry.senderRun!);
+              const targetKey = entry.senderAgent ?? "";
+              for (const row of existingWaits) {
+                const decoded = decodeThreadWait(row.data);
+                if (
+                  (entry.thread !== null &&
+                    Option.isSome(decoded) &&
+                    decoded.value.thread === entry.thread) ||
+                  row.key === targetKey
+                ) {
+                  yield* runRecords.setControl(THREAD_WAIT, entry.senderRun!, null, row.key);
+                }
+              }
+              const threadLabel = entry.thread ?? entry.request;
+              const notice = `[Collie Thread ${threadLabel} refused by ${entry.peerName}] Queued collie_ask failed: ${reasonText} — wait cleared.`;
+              yield* registry
+                .steer({
+                  runId: entry.senderRun!,
+                  text: notice,
+                  request: `outbox-failed:${entry.request}`,
+                  ...(entry.senderAgent !== null && { agent: entry.senderAgent }),
+                  actor: { origin: "host" },
+                })
+                .pipe(Effect.ignore);
+            }).pipe(Effect.provideContext(hosted));
+      const threadOutbox = Context.get(
+        yield* Layer.buildWithScope(
+          threadOutboxLayer({
+            send: sendOutboxEntry,
+            onPermanentFailure: handleOutboxPermanentFailure,
+            ...(outboxLinked !== undefined && { linked: outboxLinked }),
+          }),
+          layerScope,
+        ).pipe(Effect.provideContext(hosted)),
+        ThreadOutbox,
+      );
+      const projectIdOfTask = (taskId: string | null | undefined) =>
+        taskId === null || taskId === undefined || taskId === ""
+          ? Effect.succeed("")
+          : Effect.map(readTask(taskId), (taskRecord) => taskRecord?.project?.id ?? "");
+
+      const platform = yield* Effect.context<PlatformServices>();
+      const hostStore = yield* Store;
+      const threadDecisionOf = (decision: string | null) => {
+        if (decision === null || !Str.startsWith("thread:")(decision)) {
+          return null;
+        }
+        const parts = Str.split(":")(Str.slice(7)(decision));
+        const thread = parts[0] ?? "";
+        if (thread === "") {
+          return null;
+        }
+        const turnPart = parts[1];
+        const turn =
+          turnPart !== undefined && /^t\d+$/.test(turnPart)
+            ? Number.parseInt(Str.slice(1)(turnPart), 10)
+            : null;
+        return { thread, turn };
+      };
+      const taskChatIdleAt = new Map<string, number>();
+      const readTaskChatObservedTtl = Effect.fn("Host.readTaskChatObservedTtl")(function* (
+        taskId: string,
+      ) {
+        const prior = yield* readTaskChatSession(env.stateDir, taskId).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (prior === null) {
+          return null;
+        }
+        const transcript = yield* taskChatTranscriptFile(env, taskId, prior).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (transcript === null) {
+          return null;
+        }
+        const fs = yield* FileSystem.FileSystem;
+        const rawTranscript = yield* fs
+          .readFileString(transcript.path)
+          .pipe(Effect.orElseSucceed(() => ""));
+        if (rawTranscript === "") {
+          return null;
+        }
+        return observedCacheTtlOf(
+          readSource(
+            { path: transcript.path, format: transcript.format, parent: null },
+            rawTranscript,
+          ).requests,
+        );
+      });
+      const cacheTtlResolver = yield* CacheTtlResolver.pipe(
+        Effect.provide(
+          hostCacheTtlResolverLayer({
+            env,
+            observedTtlFor: (key) => {
+              if (key.role === "pm") {
+                const observedMs = managerMemo(key.id)?.observedCacheTtlMs;
+                return Effect.succeed(
+                  observedMs !== undefined ? Duration.millis(observedMs) : null,
+                );
+              }
+              if (key.role === "task_chat") {
+                return readTaskChatObservedTtl(key.id);
+              }
+              return Effect.succeed(null);
+            },
+          }),
+        ),
+      );
+      const taskChatWarmWindowMs = Effect.fn("Host.taskChatWarmWindowMs")(function* (
+        taskId: string,
+        harness: string,
+      ) {
+        const resolved = yield* cacheTtlResolver.resolve({
+          id: taskId,
+          harness,
+          role: "task_chat",
+        });
+        return Duration.toMillis(resolved.warmWindow);
+      });
+      const enqueueOutbox = (input: Parameters<typeof threadOutbox.enqueue>[0]) =>
+        threadOutbox
+          .enqueue(input)
+          .pipe(
+            Effect.catchTag("OutboxRequestConflict", (conflict) =>
+              Effect.fail(
+                new RequestConflict({ request: conflict.request, reason: conflict.reason }),
+              ),
+            ),
+          );
+      const resolveRemoteRunPeer = Effect.fn("Host.resolveRemoteRunPeer")(function* (
+        runId: string,
+      ) {
+        const paired = yield* peersOf(dir);
+        if (paired.length === 0) {
+          return null;
+        }
+        const cached = yield* threadOutbox.routeOf("run", runId);
+        if (cached !== null) {
+          const found = yield* peerByInstallation(cached.peerInstallation);
+          return found !== undefined
+            ? { installation: found.installation, name: found.name }
+            : { installation: cached.peerInstallation, name: cached.peerName };
+        }
+        for (const peer of paired) {
+          const probed = yield* Effect.scoped(
+            connectPeer(dir, peer.name, {
+              as: "host",
+              client: machineName(),
+              stamp,
+            }).pipe(Effect.flatMap((remote) => remote.run({ runId }))),
+          ).pipe(Effect.result);
+          if (Result.isSuccess(probed) && probed.success !== null) {
+            yield* threadOutbox.rememberRoute("run", runId, peer.installation, peer.name);
+            return { installation: peer.installation, name: peer.name };
+          }
+        }
+        return null;
+      });
+      const inbox = yield* Effect.flatMap(
+        Effect.serviceOption(TaskChatInbox),
+        Option.match({
+          onSome: Effect.succeed,
+          onNone: () => Effect.provide(Effect.service(TaskChatInbox), taskChatInboxLayer),
+        }),
+      );
+      const threadDeliverer: ThreadDeliverer = {
+        deliver: ({
+          target,
+          text,
+          request,
+          actor,
+          thread,
+          turn,
+          hopCount,
+          task,
+          project,
+          grant,
+          requesterRun,
+          requesterAgent,
+          requesterMachine,
+          isReminder,
+          allowFallback,
+          warmOnly,
+        }) =>
+          Effect.gen(function* () {
+            const herdr = new Herdr(env);
+            const senderPeer =
+              actor.machine !== undefined &&
+              actor.machine !== null &&
+              actor.machine !== installation
+                ? yield* peerByInstallation(actor.machine)
+                : undefined;
+            const senderMachine =
+              actor.machine !== undefined &&
+              actor.machine !== null &&
+              actor.machine !== installation
+                ? { installation: actor.machine, name: senderPeer?.name ?? actor.machine }
+                : { installation, name: machineName() };
+            const asker: Asker =
+              actor.origin === "agent" && actor.run !== null && actor.agent !== null
+                ? {
+                    origin: "agent",
+                    from: {
+                      run: actor.run,
+                      agent: actor.agent,
+                      machine: senderMachine,
+                    },
+                  }
+                : { origin: "host" };
+
+            const deliverHuman = Effect.gen(function* () {
+              if (warmOnly === true) {
+                const out: DeliveryOutcome = {
+                  delivered: false,
+                  resolvedTarget: "human",
+                  ownerRung: "human",
+                  ownerAgent: null,
+                  why: "human target does not accept warm background notifications",
+                };
+                return out;
+              }
+              let decisionRun = requesterRun ?? actor.run;
+              if (decisionRun !== null && (yield* hostStore.run(decisionRun)) === null) {
+                decisionRun = null;
+              }
+              if (decisionRun === null && task !== null && task !== undefined) {
+                const taskRuns = yield* hostStore.runs;
+                decisionRun =
+                  Option.getOrUndefined(Arr.findLast(taskRuns, (one) => one.task === task))?.run ??
+                  null;
+              }
+              let decisionName: string | null = null;
+              if (decisionRun !== null) {
+                const baseName = `thread:${thread}:t${turn ?? 0}:h${hopCount ?? 0}`;
+                const existingDecisions = yield* hostStore.asked(decisionRun);
+                let candidate = baseName;
+                let suffix = 2;
+                while (
+                  Arr.some(
+                    existingDecisions,
+                    (one) => one.decision === candidate && one.answer !== null,
+                  )
+                ) {
+                  candidate = `${baseName}:${suffix}`;
+                  suffix += 1;
+                }
+                decisionName = candidate;
+                const humansSay =
+                  grant === "merge_default" || grant === "release" || grant === "stage"
+                    ? grant
+                    : undefined;
+                yield* hostStore.asking({
+                  run: decisionRun,
+                  decision: decisionName,
+                  prompt: text,
+                  options: [],
+                  asker: requesterAgent ?? actor.agent ?? actor.name,
+                  ...(humansSay !== undefined && { humansSay }),
+                });
+              }
+              const out: DeliveryOutcome = {
+                delivered: true,
+                resolvedTarget: "human",
+                ownerRung: "human",
+                ownerAgent: null,
+                decision: decisionName,
+              };
+              return out;
+            });
+
+            const deliverPm = (pmProject: string | null | undefined, fallbackToHuman: boolean) =>
+              Effect.gen(function* () {
+                const inferred =
+                  pmProject !== undefined && pmProject !== null && pmProject !== ""
+                    ? pmProject
+                    : yield* projectIdOfTask(task);
+                const projectId = inferred !== "" ? inferred : null;
+                if (projectId === null) {
+                  return yield* deliverHuman;
+                }
+                const record = yield* readProject(projectId);
+                if (record === null || isArchived(record)) {
+                  return yield* deliverHuman;
+                }
+                const terminal = managerTerminal(projectId);
+                if (warmOnly === true) {
+                  const live = yield* herdr
+                    .manager(projectId)
+                    .pipe(Effect.orElseSucceed(() => undefined));
+                  if (live === undefined) {
+                    const out: DeliveryOutcome = {
+                      delivered: false,
+                      resolvedTarget: `pm:${projectId}`,
+                      ownerRung: "pm",
+                      why: `Project Manager for ${projectId} is sleeping.`,
+                    };
+                    return out;
+                  }
+                  const warmMs = yield* managerWarmWindowMs(env, projectId, live).pipe(
+                    Effect.provideService(CacheTtlResolver, cacheTtlResolver),
+                  );
+                  const ended = managerMemo(projectId)?.lastTurnEnded;
+                  const now = yield* Clock.currentTimeMillis;
+                  if (
+                    live.status !== "working" &&
+                    (warmMs === 0 || (ended !== undefined && now - epochMs(ended) >= warmMs))
+                  ) {
+                    const out: DeliveryOutcome = {
+                      delivered: false,
+                      resolvedTarget: `pm:${projectId}`,
+                      ownerRung: "pm",
+                      why: `Project Manager for ${projectId} is past its warm cache window.`,
+                    };
+                    return out;
+                  }
+                  const sent = yield* promptManager(herdr, live.terminal, text, request).pipe(
+                    Effect.result,
+                  );
+                  const out: DeliveryOutcome = {
+                    delivered: Result.isSuccess(sent),
+                    resolvedTarget: `pm:${projectId}`,
+                    ownerRung: "pm",
+                    ownerAgent: live.terminal,
+                    ...(Result.isFailure(sent) && { why: reason(sent.failure) }),
+                  };
+                  return out;
+                }
+                if (isReminder === true) {
+                  const sent = yield* promptManager(herdr, terminal, text, request).pipe(
+                    Effect.result,
+                  );
+                  const out: DeliveryOutcome = {
+                    delivered: Result.isSuccess(sent),
+                    resolvedTarget: `pm:${projectId}`,
+                    ownerRung: "pm",
+                    ownerAgent: terminal,
+                    ...(Result.isFailure(sent) && { why: reason(sent.failure) }),
+                  };
+                  return out;
+                }
+                const outcome = yield* wakeManagerDetailed(env, projectId, "tell", text).pipe(
+                  Effect.provideService(CacheTtlResolver, cacheTtlResolver),
+                );
+                if (outcome === "woke") {
+                  const out: DeliveryOutcome = {
+                    delivered: true,
+                    resolvedTarget: `pm:${projectId}`,
+                    ownerRung: "pm",
+                    ownerAgent: terminal,
+                  };
+                  return out;
+                }
+                if (outcome === "gone" || fallbackToHuman) {
+                  return yield* deliverHuman;
+                }
+                const out: DeliveryOutcome = {
+                  delivered: false,
+                  resolvedTarget: `pm:${projectId}`,
+                  ownerRung: "pm",
+                  why:
+                    outcome === "paused"
+                      ? `Project Manager for ${projectId} is paused.`
+                      : `Project Manager for ${projectId} could not be woken (${outcome}).`,
+                };
+                return out;
+              });
+
+            const deliverTask = (taskId: string | null | undefined) =>
+              Effect.gen(function* () {
+                const resolvedTask =
+                  taskId !== undefined && taskId !== null && taskId !== "" ? taskId : null;
+                if (resolvedTask !== null) {
+                  const inquiry = {
+                    thread,
+                    text,
+                    from: actor.name,
+                    at: yield* Clock.currentTimeMillis,
+                  };
+                  const typedInto = (terminal: string) =>
+                    inbox.deliver(
+                      resolvedTask,
+                      inquiry,
+                      promptTaskChat(herdr, terminal, text, asker).pipe(Effect.asVoid),
+                    );
+                  const liveChat = yield* herdr
+                    .taskChat(resolvedTask)
+                    .pipe(Effect.orElseSucceed(() => undefined));
+                  if (liveChat !== undefined) {
+                    if (warmOnly === true && liveChat.status !== "working") {
+                      const warmMs = yield* taskChatWarmWindowMs(
+                        resolvedTask,
+                        liveChat.harness || "claude",
+                      );
+                      let lastIdle = taskChatIdleAt.get(resolvedTask);
+                      if (lastIdle === undefined) {
+                        const prior = yield* readTaskChatSession(env.stateDir, resolvedTask).pipe(
+                          Effect.orElseSucceed(() => null),
+                        );
+                        if (prior !== null) {
+                          const parsed = epochMs(prior.lastActiveAt);
+                          if (Number.isFinite(parsed)) {
+                            lastIdle = parsed;
+                          }
+                        }
+                      }
+                      const now = yield* Clock.currentTimeMillis;
+                      if (warmMs === 0 || (lastIdle !== undefined && now - lastIdle >= warmMs)) {
+                        const out: DeliveryOutcome = {
+                          delivered: false,
+                          resolvedTarget: `task:${resolvedTask}`,
+                          ownerRung: "task",
+                          why: `Task chat for ${resolvedTask} is past its warm cache window.`,
+                        };
+                        return out;
+                      }
+                    }
+                    const sent = yield* typedInto(liveChat.terminal).pipe(Effect.result);
+                    if (Result.isSuccess(sent)) {
+                      const out: DeliveryOutcome = {
+                        delivered: true,
+                        resolvedTarget: `task:${resolvedTask}`,
+                        ownerRung: "task",
+                        ownerAgent: liveChat.terminal,
+                        held: sent.success === "held",
+                      };
+                      return out;
+                    }
+                  }
+                  const lineage: Array<string> = [];
+                  let cur = requesterRun ?? actor.run;
+                  while (cur !== null && !lineage.includes(cur)) {
+                    lineage.push(cur);
+                    const row = yield* hostStore.run(cur);
+                    cur = row?.parent ?? null;
+                  }
+                  const liveTaskRuns = Arr.filter(
+                    yield* hostStore.live,
+                    (one) => one.task === resolvedTask,
+                  );
+                  for (const one of liveTaskRuns) {
+                    if (!lineage.includes(one.run)) {
+                      lineage.push(one.run);
+                    }
+                  }
+                  if (lineage.length > 0) {
+                    const alive = yield* herdr.agentList().pipe(Effect.orElseSucceed(() => []));
+                    const planner = yield* lineageAgent(alive, "planner", lineage).pipe(
+                      Effect.orElseSucceed(() => null),
+                    );
+                    if (planner !== null) {
+                      const steered = yield* registry
+                        .steer({
+                          runId: planner.runId,
+                          agent: planner.agent,
+                          text,
+                          request,
+                          actor: asker,
+                        })
+                        .pipe(Effect.result);
+                      if (
+                        Result.isSuccess(steered) &&
+                        (steered.success.delivered || steered.success.queued === true)
+                      ) {
+                        const out: DeliveryOutcome = {
+                          delivered: true,
+                          resolvedTarget: `run:${planner.runId}`,
+                          ownerRung: "task",
+                          ownerAgent: planner.agent,
+                        };
+                        return out;
+                      }
+                    }
+                  }
+                  if (warmOnly === true) {
+                    const out: DeliveryOutcome = {
+                      delivered: false,
+                      resolvedTarget: `task:${resolvedTask}`,
+                      ownerRung: "task",
+                      why: `Task chat for ${resolvedTask} is sleeping.`,
+                    };
+                    return out;
+                  }
+                  const fs = yield* FileSystem.FileSystem;
+                  const path = yield* Path.Path;
+                  const priorChatDir = path.join(env.stateDir, "task-chats", resolvedTask);
+                  if (yield* fs.exists(priorChatDir).pipe(Effect.orElseSucceed(() => false))) {
+                    const prior = yield* readTaskChatSession(env.stateDir, resolvedTask).pipe(
+                      Effect.orElseSucceed(() => null),
+                    );
+                    let transcriptBytes: number | null = null;
+                    if (prior !== null) {
+                      const transcript = yield* taskChatTranscriptFile(
+                        env,
+                        resolvedTask,
+                        prior,
+                      ).pipe(Effect.orElseSucceed(() => null));
+                      if (transcript !== null) {
+                        const info = yield* fs
+                          .stat(transcript.path)
+                          .pipe(Effect.option, Effect.orElseSucceed(Option.none));
+                        if (Option.isSome(info)) {
+                          transcriptBytes = Number(info.value.size);
+                        }
+                      }
+                    }
+                    const chatHarness = prior?.harness ?? "claude";
+                    yield* cacheTtlResolver.invalidate({
+                      id: resolvedTask,
+                      harness: chatHarness,
+                      role: "task_chat",
+                    });
+                    const warmWindowMs = yield* taskChatWarmWindowMs(resolvedTask, chatHarness);
+                    const now = yield* Clock.currentTimeMillis;
+                    const lastActiveMs =
+                      prior !== null
+                        ? epochMs(prior.lastActiveAt)
+                        : (taskChatIdleAt.get(resolvedTask) ?? Number.NaN);
+                    const idleMs = Number.isFinite(lastActiveMs)
+                      ? Math.max(0, now - lastActiveMs)
+                      : Number.POSITIVE_INFINITY;
+                    const maxSmallTranscriptBytes = yield* readSmallTranscriptBytesConfig;
+                    const decision = decideTaskChatReopen({
+                      idleMs,
+                      warmWindowMs,
+                      transcriptBytes,
+                      maxSmallTranscriptBytes,
+                    });
+                    const reopened = yield* openTaskChat(
+                      env,
+                      resolvedTask,
+                      null,
+                      decision === "resume" && prior !== null
+                        ? { resumeSession: prior.session }
+                        : { compactThreadContext: text },
+                    ).pipe(Effect.result);
+                    if (Result.isSuccess(reopened)) {
+                      const sent = yield* typedInto(reopened.success.terminal).pipe(Effect.result);
+                      if (Result.isSuccess(sent)) {
+                        const out: DeliveryOutcome = {
+                          delivered: true,
+                          resolvedTarget: `task:${resolvedTask}`,
+                          ownerRung: "task",
+                          ownerAgent: reopened.success.terminal,
+                          held: sent.success === "held",
+                        };
+                        return out;
+                      }
+                    }
+                  }
+                }
+                return yield* deliverPm(project, true);
+              });
+
+            if (target === "human") {
+              return yield* deliverHuman;
+            }
+            if (target === "pm" || Str.startsWith("pm:")(target)) {
+              const explicit = Str.startsWith("pm:")(target) ? Str.slice(3)(target) : project;
+              return yield* deliverPm(explicit, allowFallback === true);
+            }
+            if (target === "task" || Str.startsWith("task:")(target)) {
+              const explicit = Str.startsWith("task:")(target) ? Str.slice(5)(target) : task;
+              return yield* deliverTask(explicit);
+            }
+
+            let runId: string | null = null;
+            let agentName: string | undefined = undefined;
+            if (Str.startsWith("run:")(target)) {
+              const rest = Str.slice(4)(target);
+              const colon = Str.indexOf(":")(rest);
+              if (Option.isSome(colon)) {
+                runId = Str.slice(0, colon.value)(rest);
+                agentName = Str.slice(colon.value + 1)(rest);
+              } else {
+                runId = rest;
+              }
+            } else if (Str.startsWith("agent:")(target)) {
+              const wanted = Str.slice(6)(target);
+              const found = (yield* registeredNamed([wanted])).at(-1);
+              if (found !== undefined) {
+                runId = found.runId;
+                agentName = found.agent;
+              }
+            } else if (Str.startsWith("run-")(target)) {
+              runId = target;
+            }
+            if (runId === null) {
+              return { delivered: false, resolvedTarget: target, why: `unknown target ${target}` };
+            }
+            const resolvedTarget = `run:${runId}`;
+            const targetView = yield* registry.view(runId);
+            const isReplyWake =
+              Str.includes(":wake:")(request) || Str.startsWith("timeout-wake:")(request);
+            if (
+              isReplyWake &&
+              requesterMachine !== undefined &&
+              requesterMachine !== null &&
+              requesterMachine !== installation
+            ) {
+              const peer = yield* peerByInstallation(requesterMachine);
+              if (peer === undefined) {
+                return {
+                  delivered: false,
+                  resolvedTarget,
+                  ownerRung: "peer" as const,
+                  why: `Remote asker Machine ${requesterMachine} is no longer paired.`,
+                };
+              }
+              const wakeOrigin: (typeof ThreadWakeSender.Type)["origin"] =
+                actor.origin === "agent" ||
+                actor.origin === "cli" ||
+                actor.origin === "desktop" ||
+                actor.origin === "chat"
+                  ? actor.origin
+                  : "host";
+              const wakeSender =
+                wakeOrigin === "agent" && actor.run !== null && actor.agent !== null
+                  ? {
+                      origin: "agent" as const,
+                      run: actor.run,
+                      agent: actor.agent,
+                      machine: senderMachine,
+                    }
+                  : {
+                      origin: wakeOrigin,
+                      run: actor.run,
+                      agent: actor.agent,
+                    };
+              const wakePayload = {
+                thread,
+                runId,
+                agent: agentName ?? null,
+                text,
+                request,
+                sender: wakeSender,
+              };
+              const woken = yield* Effect.scoped(
+                connectPeer(dir, peer.name, {
+                  as: "host",
+                  client: machineName(),
+                  stamp,
+                }).pipe(Effect.flatMap((remote) => remote.threadWake(wakePayload))),
+              ).pipe(Effect.result);
+              if (Result.isSuccess(woken)) {
+                return {
+                  delivered: woken.success.delivered || woken.success.cleared,
+                  resolvedTarget,
+                  ownerRung: "peer" as const,
+                  ownerAgent: agentName ?? null,
+                };
+              }
+              if (isTransientPeerError(woken.failure)) {
+                yield* threadOutbox
+                  .enqueue({
+                    request,
+                    peerInstallation: peer.installation,
+                    peerName: peer.name,
+                    operation: "wake",
+                    thread,
+                    task: task ?? null,
+                    senderOrigin: "host",
+                    payload: encodeOutboxWake(wakePayload),
+                  })
+                  .pipe(Effect.catchTag("OutboxRequestConflict", () => Effect.void));
+                return {
+                  delivered: true,
+                  resolvedTarget,
+                  ownerRung: "peer" as const,
+                  ownerAgent: agentName ?? null,
+                };
+              }
+              return {
+                delivered: false,
+                resolvedTarget,
+                ownerRung: "peer" as const,
+                why: reason(woken.failure),
+              };
+            }
+            if (!isReplyWake && targetView === null) {
+              const remotePeer = yield* resolveRemoteRunPeer(runId);
+              if (remotePeer !== null) {
+                const remoteSteered = yield* Effect.scoped(
+                  connectPeer(dir, remotePeer.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) =>
+                      remote.steer({
+                        runId,
+                        text,
+                        request,
+                        ...(agentName !== undefined && { agent: agentName }),
+                      }),
+                    ),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteSteered)) {
+                  const ok =
+                    remoteSteered.success.delivered || remoteSteered.success.queued === true;
+                  return {
+                    delivered: ok,
+                    resolvedTarget,
+                    ownerRung: "peer" as const,
+                    ownerAgent: agentName ?? null,
+                    ...(!ok && { why: remoteSteered.success.detail }),
+                  };
+                }
+                return {
+                  delivered: false,
+                  resolvedTarget,
+                  ownerRung: "peer" as const,
+                  why: reason(remoteSteered.failure),
+                };
+              }
+            }
+            if (!isReplyWake && isReminder !== true && targetView !== null) {
+              const callerView = actor.run !== null ? yield* registry.view(actor.run) : null;
+              const callerProject =
+                callerView !== null ? yield* projectIdOfTask(callerView.task) : null;
+              if (
+                callerProject !== null &&
+                project !== null &&
+                project !== undefined &&
+                project !== "" &&
+                project !== callerProject
+              ) {
+                return yield* new ThreadCrossProject({
+                  fromProject: callerProject || "unsorted",
+                  targetProject: project,
+                  target,
+                  reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                });
+              }
+              const fromProject =
+                callerProject !== null
+                  ? callerProject
+                  : project !== null && project !== undefined && project !== ""
+                    ? project
+                    : "";
+              const targetProject = yield* projectIdOfTask(targetView.task);
+              if (
+                (actor.origin === "agent" || fromProject !== "") &&
+                (fromProject !== "" || targetProject !== "") &&
+                fromProject !== targetProject
+              ) {
+                return yield* new ThreadCrossProject({
+                  fromProject: fromProject || "unsorted",
+                  targetProject: targetProject || "unsorted",
+                  target,
+                  reason: `Cross-Project inquiry refused: Project "${fromProject || "unsorted"}" cannot ask target in Project "${targetProject || "unsorted"}".`,
+                });
+              }
+              if (terminalStatus(targetView.status)) {
+                return yield* new ThreadTargetSettled({
+                  target,
+                  status: targetView.status.status,
+                  reason: `Target Run ${runId} has already settled (${targetView.status.status}).`,
+                });
+              }
+            }
+            const steered = yield* registry
+              .steer({
+                runId,
+                text,
+                request,
+                ...(agentName !== undefined && { agent: agentName }),
+                actor: asker,
+              })
+              .pipe(Effect.result);
+            if (Result.isFailure(steered)) {
+              return {
+                delivered: false,
+                resolvedTarget,
+                ownerRung: "peer" as const,
+                why: steered.failure.reason,
+              };
+            }
+            const delivered = steered.success.delivered || steered.success.queued === true;
+            const ownerAgent =
+              agentName ?? (yield* registeredForRuns([runId])).at(-1)?.agent ?? null;
+            return {
+              delivered,
+              resolvedTarget,
+              ownerRung: "peer" as const,
+              ownerAgent,
+              ...(!delivered && { why: steered.success.detail }),
+            };
+          }).pipe(
+            Effect.provideContext(hosted),
+            Effect.provideContext(platform),
+            Effect.catchDefect((defect) =>
+              Effect.fail(
+                new ThreadTargetUnavailable({
+                  target,
+                  reason: reason(defect),
+                }),
+              ),
+            ),
+          ),
+      };
+      const syncTaskSpec = (task: string, spec: TaskSpec) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const liveRuns = Arr.filter(yield* hostStore.live, (one) => one.task === task);
+          for (const one of liveRuns) {
+            const view = yield* registry.view(one.run);
+            if (view === null || terminalStatus(view.status)) {
+              continue;
+            }
+            const facts = factsOfView(env.stateDir, view);
+            const workSource = workSourceOf(facts.settled);
+            if (
+              workSource === null ||
+              !Str.startsWith(`${plansOf(env.stateDir, task)}/`)(workSource.value)
+            ) {
+              continue;
+            }
+            const sourcePlanDir = yield* planDirOf(facts).pipe(Effect.orElseSucceed(() => null));
+            if (sourcePlanDir === null) {
+              continue;
+            }
+            const hasIssues = yield* fs
+              .exists(path.join(sourcePlanDir, "issues"))
+              .pipe(Effect.orElseSucceed(() => false));
+            if (!hasIssues) {
+              continue;
+            }
+            const ownPlanDir = path.join(runDir(env.stateDir, one.run), "plan");
+            const checkpoints = yield* readCheckpoints(runDir(env.stateDir, one.run)).pipe(
+              Effect.orElseSucceed(() => []),
+            );
+            const launches = yield* readLaunches(one.run).pipe(Effect.orElseSucceed(() => []));
+            const started = new Set<string>([
+              ...Arr.map(checkpoints, (c) => c.checkpoint.ticket),
+              ...Arr.filterMap(launches, (l) =>
+                /^\d+/.test(l.operation) ? Result.succeed(l.operation) : Result.failVoid,
+              ),
+            ]);
+            yield* syncPlanDirTickets(
+              ownPlanDir,
+              spec,
+              started,
+              sourcePlanDir !== ownPlanDir ? sourcePlanDir : undefined,
+            ).pipe(Effect.ignore);
+          }
+        }).pipe(Effect.provideContext(hosted), Effect.provideContext(platform));
+      const isRunSettledView = (view: RunView) =>
+        view.status.status === "complete" ||
+        view.status.status === "failed" ||
+        view.status.status === "ended";
+
+      const helperAgents = yield* Agents;
+      const hostSql = yield* SqlClient.SqlClient;
+      const stopHelperRun = (runId: string, why: string) =>
+        Effect.gen(function* () {
+          const view: RunView | null = yield* registry.view(runId);
+          if (view !== null && !isRunSettledView(view)) {
+            yield* registry
+              .control({ runId, control: STOP, set: true, reason: why })
+              .pipe(Effect.ignore);
+          } else {
+            yield* helperAgents.halt(runId).pipe(Effect.provideContext(hosted), Effect.ignore);
+          }
+        }).pipe(Effect.provideContext(hosted));
+
+      const cleanupHelperWorktree = (wt: string | null, rootDir: string | null) =>
+        wt === null
+          ? Effect.void
+          : Effect.gen(function* () {
+              const fs = yield* FileSystem.FileSystem.pipe(Effect.provideContext(bun));
+              const path = yield* Path.Path.pipe(Effect.provideContext(bun));
+              let gitRoot = rootDir;
+              if (gitRoot === null) {
+                const common = yield* shell("git", ["rev-parse", "--git-common-dir"], wt).pipe(
+                  Effect.provideContext(bun),
+                  Effect.result,
+                );
+                if (Result.isSuccess(common) && common.success.code === 0) {
+                  const raw = Str.trim(common.success.stdout);
+                  if (raw !== "") {
+                    const resolved = path.isAbsolute(raw) ? raw : path.resolve(wt, raw);
+                    gitRoot = path.dirname(resolved);
+                  }
+                }
+              }
+              if (gitRoot !== null) {
+                yield* shell("git", ["worktree", "remove", "--force", wt], gitRoot).pipe(
+                  Effect.provideContext(bun),
+                  Effect.ignore,
+                );
+              }
+              yield* fs
+                .remove(wt, { recursive: true, force: true })
+                .pipe(Effect.provideContext(bun), Effect.ignore);
+            });
+
+      const delegationHooks: DelegationHooks = {
+        parentChainDepth: (runId) =>
+          helperChainDepth(runId).pipe(Effect.provideService(SqlClient.SqlClient, hostSql)),
+        closeHelper: (runId, why) => stopHelperRun(runId, why),
+        recoverActive: Effect.gen(function* () {
+          const path = yield* Path.Path.pipe(Effect.provideContext(bun));
+          const live = yield* registry.scoped({ _tag: "live" });
+          const helpers = Arr.filter(
+            live,
+            (view) => view.workflow === "helper" && !isRunSettledView(view),
+          );
+          if (helpers.length === 0) {
+            return [];
+          }
+          const stopped = yield* stoppedRunIds(Arr.map(helpers, (one) => one.runId)).pipe(
+            Effect.provideService(SqlClient.SqlClient, hostSql),
+          );
+          const wtBase = yield* worktreesDirectory(env).pipe(Effect.provideContext(bun));
+          const helpersDir = `${path.join(wtBase, "helpers")}${path.sep}`;
+          const liveById = new Map(Arr.map(live, (view) => [view.runId, view] as const));
+          const recovered: Array<RecoveredDelegation> = [];
+          for (const view of helpers) {
+            if (stopped.has(view.runId)) {
+              continue;
+            }
+            const inputObj = isJsonObject(view.input) ? view.input : null;
+            const thread =
+              inputObj !== null && isString(inputObj.thread) && inputObj.thread !== ""
+                ? inputObj.thread
+                : null;
+            if (thread === null) {
+              continue;
+            }
+            const mode =
+              inputObj !== null && inputObj.mode === "isolated-worktree"
+                ? ("isolated-worktree" as const)
+                : ("read-only" as const);
+            let depth = 0;
+            let cursor: string | null = view.runId;
+            const seen = new Set<string>();
+            while (cursor !== null && !seen.has(cursor)) {
+              seen.add(cursor);
+              const node = liveById.get(cursor);
+              if (node === undefined) {
+                break;
+              }
+              if (node.workflow === "helper") {
+                depth += 1;
+              }
+              cursor = node.parent ?? null;
+            }
+            if (depth === 0) {
+              depth = 1;
+            }
+            const worktreePath = Str.startsWith(helpersDir)(view.cwd) ? view.cwd : null;
+            const req = view.requestedBy;
+            const requester =
+              req !== undefined
+                ? {
+                    origin: "agent",
+                    name: req.agent ?? req.run,
+                    run: req.run,
+                    agent: req.agent ?? null,
+                  }
+                : {
+                    origin: "agent",
+                    name: view.parent ?? "host",
+                    run: view.parent ?? null,
+                    agent: null,
+                  };
+            const runId = view.runId;
+            recovered.push({
+              runId,
+              parentRunId: view.parent ?? null,
+              task: view.task ?? "",
+              project: view.project,
+              thread,
+              mode,
+              depth,
+              requester,
+              worktreePath,
+              teardown: Effect.forkIn(
+                Effect.yieldNow.pipe(
+                  Effect.andThen(stopHelperRun(runId, "helper closed")),
+                  Effect.andThen(cleanupHelperWorktree(worktreePath, null)),
+                ),
+                controls,
+              ).pipe(Effect.asVoid),
+            });
+          }
+          return recovered;
+        }).pipe(Effect.provideContext(hosted)),
+        spawnHelper: (spawnInput) =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem.pipe(Effect.provideContext(bun));
+            const path = yield* Path.Path.pipe(Effect.provideContext(bun));
+            let baseCwd = env.cwd;
+            if (spawnInput.parentRunId !== null) {
+              const parentView: RunView | null = yield* registry.view(spawnInput.parentRunId);
+              if (parentView !== null && parentView.cwd !== "") {
+                baseCwd = parentView.cwd;
+              } else if (parentView !== null && parentView.project !== "") {
+                baseCwd = parentView.project;
+              }
+            } else if (spawnInput.task !== "") {
+              const taskRunList = yield* registry.scoped({
+                _tag: "tasks",
+                tasks: [spawnInput.task],
+              });
+              const latestWithCwd = Arr.findLast(taskRunList, (one) => one.cwd !== "");
+              if (Option.isSome(latestWithCwd)) {
+                baseCwd = latestWithCwd.value.cwd;
+              }
+            }
+
+            let helperCwd = baseCwd;
+            let worktreePath: string | null = null;
+            let gitRoot: string | null = null;
+            const topResult = yield* shell("git", ["rev-parse", "--show-toplevel"], baseCwd).pipe(
+              Effect.provideContext(bun),
+              Effect.result,
+            );
+            const detectedRoot =
+              Result.isSuccess(topResult) &&
+              topResult.success.code === 0 &&
+              Str.trim(topResult.success.stdout) !== ""
+                ? Str.trim(topResult.success.stdout)
+                : null;
+
+            if (spawnInput.mode === "isolated-worktree" && detectedRoot === null) {
+              return yield* new ThreadInvalidInput({
+                reason: `isolated-worktree mode requires a git repository (not found at ${baseCwd}).`,
+              });
+            }
+
+            if (detectedRoot !== null) {
+              gitRoot = detectedRoot;
+              const wtBase = yield* worktreesDirectory(env).pipe(Effect.provideContext(bun));
+              const nowMs = yield* Clock.currentTimeMillis;
+              const token = Bun.hash(
+                `${spawnInput.request}:${spawnInput.thread}:${nowMs}`,
+              ).toString(16);
+              const prefix = spawnInput.mode === "read-only" ? "helper-ro" : "helper";
+              worktreePath = path.join(wtBase, "helpers", `${prefix}-${token}`);
+              yield* fs
+                .makeDirectory(path.dirname(worktreePath), { recursive: true })
+                .pipe(Effect.provideContext(bun), Effect.orDie);
+              const added = yield* shell(
+                "git",
+                ["worktree", "add", "--detach", worktreePath, "HEAD"],
+                gitRoot,
+              ).pipe(
+                Effect.provideContext(bun),
+                Effect.mapError(
+                  (cause) =>
+                    new ThreadInvalidInput({
+                      reason: `could not create isolated worktree at ${worktreePath}: ${String(cause)}`,
+                    }),
+                ),
+              );
+              if (added.code !== 0) {
+                return yield* new ThreadInvalidInput({
+                  reason: `could not create isolated worktree at ${worktreePath}: ${Str.trim(added.stderr || added.stdout)}`,
+                });
+              }
+              if (spawnInput.mode === "read-only") {
+                const patchPath = path.join(path.dirname(worktreePath), `.patch-${token}`);
+                yield* snapshotReadOnlyWorktree(gitRoot, worktreePath, patchPath).pipe(
+                  Effect.provideContext(bun),
+                  Effect.tapError(() => cleanupHelperWorktree(worktreePath, gitRoot)),
+                );
+              }
+              helperCwd = worktreePath;
+            }
+
+            const generation = yield* registry.resolve({ project: helperCwd, id: "helper" }).pipe(
+              Effect.tapError(() => cleanupHelperWorktree(worktreePath, gitRoot)),
+              Effect.mapError(
+                (cause) =>
+                  new ThreadTargetUnavailable({
+                    target: "helper",
+                    reason: `could not resolve built-in helper workflow: ${reason(cause)}`,
+                  }),
+              ),
+            );
+
+            const requestedBy =
+              spawnInput.actor.run !== null
+                ? {
+                    run: spawnInput.actor.run,
+                    agent: spawnInput.actor.agent ?? spawnInput.actor.name,
+                    machine: { installation, name: machineName() },
+                  }
+                : undefined;
+
+            const started = yield* registry
+              .start({
+                generation,
+                by: spawnInput.actor.name,
+                caller: spawnInput.actor.origin,
+                requestedBy,
+                project: helperCwd,
+                request: `${spawnInput.request}:helper`,
+                input: {
+                  goal: spawnInput.goal,
+                  mode: spawnInput.mode,
+                  thread: spawnInput.thread,
+                  ...(spawnInput.parentRunId !== null && { parent: spawnInput.parentRunId }),
+                },
+                options: {
+                  ...(spawnInput.model !== undefined && { model: spawnInput.model }),
+                },
+                task: spawnInput.task,
+                parent: spawnInput.parentRunId ?? undefined,
+              })
+              .pipe(
+                Effect.tapError(() => cleanupHelperWorktree(worktreePath, gitRoot)),
+                Effect.mapError(
+                  (cause) =>
+                    new ThreadTargetUnavailable({
+                      target: "helper",
+                      reason: `could not start helper child Run: ${reason(cause)}`,
+                    }),
+                ),
+              );
+
+            const runId = started.runId;
+            return {
+              runId,
+              worktreePath,
+              teardown: Effect.forkIn(
+                Effect.yieldNow.pipe(
+                  Effect.andThen(stopHelperRun(runId, "helper closed")),
+                  Effect.andThen(cleanupHelperWorktree(worktreePath, gitRoot)),
+                ),
+                controls,
+              ).pipe(Effect.asVoid),
+            };
+          }).pipe(Effect.provideContext(hosted)),
+      };
+
+      const collaboration = Context.get(
+        yield* Layer.buildWithScope(
+          collaborationLayer(threadDeliverer, { syncTaskSpec, inbox, delegation: delegationHooks }),
+          layerScope,
+        ).pipe(Effect.provideContext(hosted)),
+        Collaboration,
+      );
+
+      const reconcileDelegations = Effect.gen(function* () {
+        const active = yield* collaboration.activeDelegationRuns;
+        if (active.length === 0) {
+          return;
+        }
+        const parentIds = Arr.dedupe(
+          Arr.filterMap(active, (entry) =>
+            entry.parentRunId !== null ? Result.succeed(entry.parentRunId) : Result.failVoid,
+          ),
+        );
+        const helperIds = Arr.map(active, (entry) => entry.runId);
+        const allRunIds = Arr.dedupe([...parentIds, ...helperIds]);
+        const views = yield* registry.scoped({ _tag: "runs", runs: allRunIds });
+        const viewById = new Map(Arr.map(views, (view) => [view.runId, view] as const));
+        const stoppedParents = yield* stoppedRunIds(parentIds).pipe(
+          Effect.provideService(SqlClient.SqlClient, hostSql),
+        );
+        const settledParents = new Set<string>();
+        for (const parentId of parentIds) {
+          const parentView = viewById.get(parentId) ?? null;
+          if (
+            stoppedParents.has(parentId) ||
+            (parentView !== null && isRunSettledView(parentView))
+          ) {
+            settledParents.add(parentId);
+            yield* collaboration.onRunSettled(parentId);
+          }
+        }
+        const remaining =
+          settledParents.size === 0 ? active : yield* collaboration.activeDelegationRuns;
+        for (const entry of remaining) {
+          const view = viewById.get(entry.runId) ?? null;
+          if (view !== null && isRunSettledView(view)) {
+            const summary =
+              view.status.status === "complete" &&
+              isJsonObject(view.status.value) &&
+              isString(view.status.value.summary)
+                ? view.status.value.summary
+                : null;
+            yield* collaboration.onRunSettled(entry.runId, summary);
+          }
+        }
+      });
+
+      yield* Effect.forkScoped(
+        reconcileDelegations.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("startup delegation reconciliation failed", cause),
+          ),
+        ),
+      );
+
+      yield* Effect.forkScoped(
+        Stream.runForEach(writes, () =>
+          reconcileDelegations.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("delegation reconciliation failed", cause),
+            ),
+          ),
+        ),
+      );
+      const parseRunTargetId = (target: string | undefined) => {
+        if (target === undefined) {
+          return null;
+        }
+        if (Str.startsWith("run:")(target)) {
+          const rest = Str.slice(4)(target);
+          const colon = Str.indexOf(":")(rest);
+          return Option.isSome(colon) ? Str.slice(0, colon.value)(rest) : rest;
+        }
+        if (Str.startsWith("run-")(target)) {
+          return target;
+        }
+        return null;
+      };
+      const peerFromRoute = (peerInstallation: string, peerName: string) =>
+        Effect.map(peerByInstallation(peerInstallation), (found) =>
+          found !== undefined
+            ? { installation: found.installation, name: found.name }
+            : { installation: peerInstallation, name: peerName },
+        );
+      const resolveRemoteOwner = Effect.fn("Host.resolveRemoteOwner")(function* (opts: {
+        readonly thread?: string;
+        readonly task?: string;
+        readonly run?: string;
+        readonly target?: string;
+        readonly project?: string;
+      }) {
+        const paired = yield* peersOf(dir);
+        if (paired.length === 0) {
+          return null;
+        }
+        const unreachable = new Map<
+          string,
+          { readonly installation: string; readonly name: string }
+        >();
+        const noteProbeFailure = (peer: Peer, cause: unknown) => {
+          if (isTransientPeerError(cause)) {
+            unreachable.set(peer.installation, {
+              installation: peer.installation,
+              name: peer.name,
+            });
+          }
+        };
+        if (opts.thread !== undefined && opts.thread !== "") {
+          const local = yield* collaboration
+            .threads({ thread: opts.thread, limit: 1 })
+            .pipe(Effect.orElseSucceed(() => ({ threads: [], lastSeq: 0 })));
+          if (local.threads.length > 0) {
+            return null;
+          }
+          const cached = yield* threadOutbox.routeOf("thread", opts.thread);
+          if (cached !== null) {
+            return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
+          }
+          for (const peer of paired) {
+            const probed = yield* Effect.scoped(
+              connectPeer(dir, peer.name, {
+                as: "host",
+                client: machineName(),
+                stamp,
+              }).pipe(
+                Effect.flatMap((remote) => remote.threadList({ thread: opts.thread, limit: 1 })),
+              ),
+            ).pipe(Effect.result);
+            if (Result.isSuccess(probed)) {
+              if (probed.success.threads.length > 0) {
+                yield* threadOutbox.rememberRoute(
+                  "thread",
+                  opts.thread,
+                  peer.installation,
+                  peer.name,
+                );
+                return { installation: peer.installation, name: peer.name };
+              }
+            } else {
+              noteProbeFailure(peer, probed.failure);
+            }
+          }
+        }
+        if (opts.task !== undefined && opts.task !== "") {
+          const localTask = yield* readTask(opts.task).pipe(Effect.provideContext(hosted));
+          if (localTask !== null) {
+            return null;
+          }
+          const cached = yield* threadOutbox.routeOf("task", opts.task);
+          if (cached !== null) {
+            return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
+          }
+          for (const peer of paired) {
+            const probed = yield* Effect.scoped(
+              connectPeer(dir, peer.name, {
+                as: "host",
+                client: machineName(),
+                stamp,
+              }).pipe(Effect.flatMap((remote) => remote.tasks())),
+            ).pipe(Effect.result);
+            if (Result.isSuccess(probed)) {
+              if (Arr.some(probed.success, (one) => one.id === opts.task)) {
+                yield* threadOutbox.rememberRoute("task", opts.task, peer.installation, peer.name);
+                return { installation: peer.installation, name: peer.name };
+              }
+            } else {
+              noteProbeFailure(peer, probed.failure);
+            }
+          }
+        }
+        const targetRun = opts.run ?? parseRunTargetId(opts.target);
+        if (targetRun !== null && targetRun !== "") {
+          if ((yield* registry.view(targetRun)) !== null) {
+            return null;
+          }
+          const cached = yield* threadOutbox.routeOf("run", targetRun);
+          if (cached !== null) {
+            return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
+          }
+          for (const peer of paired) {
+            const probed = yield* Effect.scoped(
+              connectPeer(dir, peer.name, {
+                as: "host",
+                client: machineName(),
+                stamp,
+              }).pipe(Effect.flatMap((remote) => remote.run({ runId: targetRun }))),
+            ).pipe(Effect.result);
+            if (Result.isSuccess(probed)) {
+              if (probed.success !== null) {
+                yield* threadOutbox.rememberRoute("run", targetRun, peer.installation, peer.name);
+                return { installation: peer.installation, name: peer.name };
+              }
+            } else {
+              noteProbeFailure(peer, probed.failure);
+            }
+          }
+        }
+        if (opts.project !== undefined && opts.project !== "") {
+          const localProject = yield* readProject(opts.project).pipe(Effect.provideContext(hosted));
+          if (localProject !== null) {
+            return null;
+          }
+          const cached = yield* threadOutbox.routeOf("project", opts.project);
+          if (cached !== null) {
+            return yield* peerFromRoute(cached.peerInstallation, cached.peerName);
+          }
+          for (const peer of paired) {
+            const probed = yield* Effect.scoped(
+              connectPeer(dir, peer.name, {
+                as: "host",
+                client: machineName(),
+                stamp,
+              }).pipe(Effect.flatMap((remote) => remote.projects())),
+            ).pipe(Effect.result);
+            if (Result.isSuccess(probed)) {
+              if (Arr.some(probed.success, (one) => one.id === opts.project)) {
+                yield* threadOutbox.rememberRoute(
+                  "project",
+                  opts.project,
+                  peer.installation,
+                  peer.name,
+                );
+                return { installation: peer.installation, name: peer.name };
+              }
+            } else {
+              noteProbeFailure(peer, probed.failure);
+            }
+          }
+        }
+        if (unreachable.size === 1) {
+          const [only] = unreachable.values();
+          return only ?? null;
+        }
+        return null;
+      });
+      const recordRemoteWait = (actor: ThreadActor, thread: string, waitingOn: string) =>
+        actor.run === null
+          ? Effect.void
+          : Effect.gen(function* () {
+              const since = yield* nowIso;
+              yield* runRecords.setControl(
+                THREAD_WAIT,
+                actor.run!,
+                encodeThreadWait({ thread, waitingOn, since }),
+                actor.agent ?? "",
+              );
+            });
+      const idleHerdr = new Herdr(env);
+      const wasBusy = (status: AgentStatus | undefined) =>
+        status === "working" || status === "blocked";
+      const watchIdle = <A>(
+        stream: Stream.Stream<ReadonlyArray<A>, never, PlatformServices>,
+        keyOf: (item: A) => string,
+        statusOf: (item: A) => AgentStatus,
+        onIdle?: (item: A) => Effect.Effect<void, never, PlatformServices>,
+      ) => {
+        const previous = new Map<string, AgentStatus>();
+        return Stream.runForEach(stream, (items) =>
+          Effect.forEach(
+            items,
+            (item) => {
+              const key = keyOf(item);
+              const next = statusOf(item);
+              const before = previous.get(key);
+              previous.set(key, next);
+              if (wasBusy(before) && next === "idle") {
+                return Effect.andThen(
+                  onIdle === undefined ? Effect.void : onIdle(item).pipe(Effect.ignore),
+                  collaboration.onAgentIdle(key).pipe(Effect.ignore),
+                );
+              }
+              return Effect.void;
+            },
+            { discard: true },
+          ),
+        ).pipe(Effect.provideContext(platform), Effect.ignore, Effect.forkIn(layerScope));
+      };
+      yield* watchIdle(
+        idleHerdr.agentRoster(),
+        (a) => a.name,
+        (a) => a.status,
+      );
+      yield* watchIdle(
+        idleHerdr.taskChats(),
+        (c) => c.terminal,
+        (c) => c.status,
+        (c) =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            taskChatIdleAt.set(c.task, now);
+            yield* touchTaskChatSession(env.stateDir, c.task, yield* nowIso).pipe(Effect.ignore);
+            yield* cacheTtlResolver.invalidate({
+              id: c.task,
+              harness: c.harness || "claude",
+              role: "task_chat",
+            });
+          }),
+      );
+      yield* watchIdle(
+        idleHerdr.managers(),
+        (m) => m.terminal,
+        (m) => m.status,
+        (m) =>
+          cacheTtlResolver.invalidate({
+            id: m.project,
+            harness: m.harness || "claude",
+            role: "pm",
+          }),
+      );
       return ServedFrontDoorRpcs.of({
         declare: (
           { frontDoor, session: _herdrSession, from, stamp: stamped, step, ...voice },
@@ -4474,18 +6432,61 @@ export const frontDoorHandlers = (
         },
         answer: ({ runId, decision, value: given, request }, { client }) => {
           const { text: value, removed } = scrub(given);
+          const caller = whoOf(client);
           return serve(
             fresh(
               () => runId,
               {
                 operation: "answer",
                 request,
-                ...whoOf(client),
+                ...caller,
                 result: Answered,
               },
-              registry
-                .answer({ runId, decision, value, request, by: whoOf(client) })
-                .pipe(Effect.map(saying(removed))),
+              Effect.gen(function* () {
+                if (!isHuman(caller)) {
+                  const asked = yield* hostStore.asked(runId);
+                  const open = Arr.filter(
+                    asked,
+                    (row) => row.answer === null && row.superseded === null,
+                  );
+                  const target =
+                    decision !== null
+                      ? Option.getOrUndefined(
+                          Arr.findFirst(asked, (row) => row.decision === decision),
+                        )
+                      : open.length === 1
+                        ? open[0]
+                        : undefined;
+                  if (
+                    target !== undefined &&
+                    target.humans_say !== null &&
+                    Str.startsWith("thread:")(target.decision)
+                  ) {
+                    return yield* new HostRefused({
+                      reason: `Grant "${target.humans_say}" on decision "${target.decision}" is locked to human approval and cannot be answered from origin "${caller.origin}".`,
+                    });
+                  }
+                }
+                return yield* registry.answer({ runId, decision, value, request, by: caller }).pipe(
+                  Effect.tap((answered) => {
+                    const linked = threadDecisionOf(answered.decision);
+                    return linked !== null
+                      ? collaboration
+                          .reply(
+                            { thread: linked.thread, answer: value },
+                            {
+                              request: `${request}:thread-decision`,
+                              actor: threadActorOf(client),
+                              expectedTurn: linked.turn,
+                              expectedDecision: answered.decision,
+                            },
+                          )
+                          .pipe(Effect.ignore)
+                      : Effect.void;
+                  }),
+                  Effect.map(saying(removed)),
+                );
+              }),
             ),
           );
         },
@@ -6222,6 +8223,741 @@ export const frontDoorHandlers = (
               ([report, log]) => ({ ...report, log }),
             ),
           ),
+        threadAsk: ({ request, preferredThread, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            let task = input.task;
+            let project = input.project;
+            if (actor.run !== null) {
+              const view = yield* registry.view(actor.run);
+              if (view !== null) {
+                const callerTask = view.task;
+                const callerTaskRecord =
+                  callerTask === null
+                    ? null
+                    : yield* readTask(callerTask).pipe(Effect.provideContext(hosted));
+                if (callerTaskRecord !== null || callerTask === null) {
+                  const callerProject = callerTaskRecord?.project?.id ?? "";
+                  if (project !== undefined && project !== "" && project !== callerProject) {
+                    return yield* new ThreadCrossProject({
+                      fromProject: callerProject || "unsorted",
+                      targetProject: project,
+                      target: input.to,
+                      reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                    });
+                  }
+                  if (task !== undefined && task !== "") {
+                    const suppliedTaskRecord = yield* readTask(task).pipe(
+                      Effect.provideContext(hosted),
+                    );
+                    if (suppliedTaskRecord !== null) {
+                      const suppliedTaskProject = suppliedTaskRecord.project?.id ?? "";
+                      if (suppliedTaskProject !== callerProject) {
+                        return yield* new ThreadCrossProject({
+                          fromProject: callerProject || "unsorted",
+                          targetProject: suppliedTaskProject || "unsorted",
+                          target: input.to,
+                          reason: `Cross-Project inquiry refused: Project "${callerProject || "unsorted"}" cannot ask under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                        });
+                      }
+                    }
+                  } else if (callerTask !== null) {
+                    task = callerTask;
+                  }
+                  if (project === undefined && (task === undefined || task === callerTask)) {
+                    project = callerProject;
+                  }
+                } else if (task === undefined || task === "") {
+                  task = callerTask;
+                }
+              } else if (project === undefined && task !== undefined) {
+                const taskProject = yield* projectIdOfTask(task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (taskProject !== "") {
+                  project = taskProject;
+                }
+              }
+            } else if (project === undefined && task !== undefined) {
+              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
+              if (taskProject !== "") {
+                project = taskProject;
+              }
+            }
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({
+                ...(input.thread !== undefined && { thread: input.thread }),
+                ...(task !== undefined && { task }),
+                target: input.to,
+              });
+              if (remoteOwner !== null) {
+                const autoThread = input.thread === undefined && preferredThread === undefined;
+                const chosenThread =
+                  input.thread ?? preferredThread ?? (yield* newPreferredThreadId);
+                yield* threadOutbox.rememberRoute(
+                  "thread",
+                  chosenThread,
+                  remoteOwner.installation,
+                  remoteOwner.name,
+                );
+                if (task !== undefined && task !== "") {
+                  yield* threadOutbox.rememberRoute(
+                    "task",
+                    task,
+                    remoteOwner.installation,
+                    remoteOwner.name,
+                  );
+                }
+                const payload = {
+                  ...input,
+                  ...(task !== undefined && { task }),
+                  ...(project !== undefined && { project }),
+                  request,
+                  ...(input.thread === undefined && { preferredThread: chosenThread }),
+                };
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadAsk(payload)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  const res = remoteRes.success;
+                  yield* threadOutbox.rememberRoute(
+                    "thread",
+                    res.thread,
+                    remoteOwner.installation,
+                    remoteOwner.name,
+                  );
+                  if (res.status === "waiting") {
+                    yield* recordRemoteWait(actor, res.thread, res.waitingOn);
+                  }
+                  return res;
+                }
+                if (isTransientPeerError(remoteRes.failure)) {
+                  const enqueued = yield* enqueueOutbox({
+                    request,
+                    peerInstallation: remoteOwner.installation,
+                    peerName: remoteOwner.name,
+                    operation: "ask",
+                    thread: chosenThread,
+                    autoThread,
+                    task: task ?? null,
+                    senderOrigin: actor.origin,
+                    senderRun: actor.run,
+                    senderAgent: actor.agent,
+                    payload: encodeOutboxAsk(payload),
+                  });
+                  const queuedThread = enqueued.thread ?? chosenThread;
+                  yield* recordRemoteWait(actor, queuedThread, input.to);
+                  const queued: AskResult = {
+                    status: "waiting",
+                    thread: queuedThread,
+                    seq: 0,
+                    turn: 1,
+                    waitingOn: input.to,
+                  };
+                  return queued;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure) ||
+                  Schema.is(RequestConflict)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            return yield* collaboration.ask(
+              {
+                ...input,
+                ...(task !== undefined && { task }),
+                ...(project !== undefined && { project }),
+              },
+              {
+                request,
+                actor,
+                ...(preferredThread !== undefined && { preferredThread }),
+              },
+            );
+          }),
+        threadReply: ({ request, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({ thread: input.thread });
+              if (remoteOwner !== null) {
+                const payload = { ...input, request };
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadReply(payload)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (isTransientPeerError(remoteRes.failure)) {
+                  yield* enqueueOutbox({
+                    request,
+                    peerInstallation: remoteOwner.installation,
+                    peerName: remoteOwner.name,
+                    operation: "reply",
+                    thread: input.thread,
+                    senderOrigin: actor.origin,
+                    senderRun: actor.run,
+                    senderAgent: actor.agent,
+                    payload: encodeOutboxReply(payload),
+                  });
+                  const queued: ReplyResult = {
+                    status: "answered",
+                    thread: input.thread,
+                    seq: 0,
+                    turn: 0,
+                    woke: false,
+                  };
+                  return queued;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure) ||
+                  Schema.is(RequestConflict)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            return yield* collaboration.reply(input, { request, actor }).pipe(
+              Effect.tap((replied) =>
+                Effect.gen(function* () {
+                  const listed = yield* collaboration.threads({ thread: replied.thread, limit: 1 });
+                  const record = listed.threads[0]?.thread;
+                  const decisionName = record?.decision ?? null;
+                  if (
+                    record === undefined ||
+                    decisionName === null ||
+                    !Str.startsWith("thread:")(decisionName)
+                  ) {
+                    return;
+                  }
+                  const candidates: Array<string> = [];
+                  if (record.requester.run !== null) {
+                    candidates.push(record.requester.run);
+                  }
+                  if (record.task !== null) {
+                    const allRuns = yield* hostStore.runs;
+                    for (const one of allRuns) {
+                      if (one.task === record.task && !Arr.contains(candidates, one.run)) {
+                        candidates.push(one.run);
+                      }
+                    }
+                  }
+                  const answerer = actorOf(whoOf(client), request);
+                  for (const candidateRun of candidates) {
+                    const asked = yield* hostStore.asked(candidateRun);
+                    if (
+                      Arr.some(
+                        asked,
+                        (row) =>
+                          row.decision === decisionName &&
+                          row.answer === null &&
+                          row.superseded === null,
+                      )
+                    ) {
+                      yield* hostStore.settle({
+                        run: candidateRun,
+                        decision: decisionName,
+                        value: input.answer,
+                        request: `${request}:thread-reply`,
+                        answerer,
+                      });
+                      break;
+                    }
+                  }
+                }).pipe(Effect.ignore),
+              ),
+            );
+          }),
+        threadEscalate: ({ request, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({ thread: input.thread });
+              if (remoteOwner !== null) {
+                const payload = { ...input, request };
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadEscalate(payload)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (isTransientPeerError(remoteRes.failure)) {
+                  yield* enqueueOutbox({
+                    request,
+                    peerInstallation: remoteOwner.installation,
+                    peerName: remoteOwner.name,
+                    operation: "escalate",
+                    thread: input.thread,
+                    senderOrigin: actor.origin,
+                    senderRun: actor.run,
+                    senderAgent: actor.agent,
+                    payload: encodeOutboxEscalate(payload),
+                  });
+                  const queued: EscalateResult = {
+                    status: "escalated",
+                    thread: input.thread,
+                    seq: 0,
+                    turn: 0,
+                    hopCount: 0,
+                    owner: input.to,
+                    decision: null,
+                  };
+                  return queued;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure) ||
+                  Schema.is(RequestConflict)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            return yield* collaboration.escalate(input, { request, actor });
+          }),
+        threadNotify: ({ request, preferredThread, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            let task = input.task;
+            let project = input.project;
+            if (actor.run !== null) {
+              const view = yield* registry.view(actor.run);
+              if (view !== null) {
+                const callerTask = view.task;
+                const callerTaskRecord =
+                  callerTask === null
+                    ? null
+                    : yield* readTask(callerTask).pipe(Effect.provideContext(hosted));
+                if (callerTaskRecord !== null || callerTask === null) {
+                  const callerProject = callerTaskRecord?.project?.id ?? "";
+                  if (project !== undefined && project !== "" && project !== callerProject) {
+                    return yield* new ThreadCrossProject({
+                      fromProject: callerProject || "unsorted",
+                      targetProject: project,
+                      target: input.to,
+                      reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                    });
+                  }
+                  if (task !== undefined && task !== "") {
+                    const suppliedTaskRecord = yield* readTask(task).pipe(
+                      Effect.provideContext(hosted),
+                    );
+                    if (suppliedTaskRecord !== null) {
+                      const suppliedTaskProject = suppliedTaskRecord.project?.id ?? "";
+                      if (suppliedTaskProject !== callerProject) {
+                        return yield* new ThreadCrossProject({
+                          fromProject: callerProject || "unsorted",
+                          targetProject: suppliedTaskProject || "unsorted",
+                          target: input.to,
+                          reason: `Cross-Project notification refused: Project "${callerProject || "unsorted"}" cannot notify under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                        });
+                      }
+                    }
+                  } else if (callerTask !== null) {
+                    task = callerTask;
+                  }
+                  if (project === undefined && (task === undefined || task === callerTask)) {
+                    project = callerProject;
+                  }
+                } else if (task === undefined || task === "") {
+                  task = callerTask;
+                }
+              } else if (project === undefined && task !== undefined) {
+                const taskProject = yield* projectIdOfTask(task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (taskProject !== "") {
+                  project = taskProject;
+                }
+              }
+            } else if (project === undefined && task !== undefined) {
+              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
+              if (taskProject !== "") {
+                project = taskProject;
+              }
+            }
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({
+                ...(input.thread !== undefined && { thread: input.thread }),
+                ...(task !== undefined && { task }),
+                target: input.to,
+              });
+              if (remoteOwner !== null) {
+                const autoThread = input.thread === undefined && preferredThread === undefined;
+                const chosenThread =
+                  input.thread ?? preferredThread ?? (yield* newPreferredThreadId);
+                yield* threadOutbox.rememberRoute(
+                  "thread",
+                  chosenThread,
+                  remoteOwner.installation,
+                  remoteOwner.name,
+                );
+                if (task !== undefined && task !== "") {
+                  yield* threadOutbox.rememberRoute(
+                    "task",
+                    task,
+                    remoteOwner.installation,
+                    remoteOwner.name,
+                  );
+                }
+                const payload = {
+                  ...input,
+                  ...(task !== undefined && { task }),
+                  ...(project !== undefined && { project }),
+                  request,
+                  ...(input.thread === undefined && { preferredThread: chosenThread }),
+                };
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadNotify(payload)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (isTransientPeerError(remoteRes.failure)) {
+                  const enqueued = yield* enqueueOutbox({
+                    request,
+                    peerInstallation: remoteOwner.installation,
+                    peerName: remoteOwner.name,
+                    operation: "notify",
+                    thread: chosenThread,
+                    autoThread,
+                    task: task ?? null,
+                    senderOrigin: actor.origin,
+                    senderRun: actor.run,
+                    senderAgent: actor.agent,
+                    payload: encodeOutboxNotify(payload),
+                  });
+                  const queued: NotifyResult = {
+                    status: "notified",
+                    thread: enqueued.thread ?? chosenThread,
+                    seq: 0,
+                    queued: true,
+                  };
+                  return queued;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure) ||
+                  Schema.is(RequestConflict)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            const fromProject = project ?? "";
+            let peerRunId: string | null = null;
+            if (Str.startsWith("run:")(input.to)) {
+              const rest = Str.slice(4)(input.to);
+              const colon = Str.indexOf(":")(rest);
+              peerRunId = Option.isSome(colon) ? Str.slice(0, colon.value)(rest) : rest;
+            } else if (Str.startsWith("agent:")(input.to)) {
+              const wanted = Str.slice(6)(input.to);
+              const found = (yield* registeredNamed([wanted]).pipe(
+                Effect.provideContext(hosted),
+              )).at(-1);
+              peerRunId = found?.runId ?? null;
+            } else if (Str.startsWith("run-")(input.to)) {
+              peerRunId = input.to;
+            }
+            if (peerRunId !== null) {
+              const targetView = yield* registry.view(peerRunId);
+              if (targetView !== null) {
+                const targetProject = yield* projectIdOfTask(targetView.task).pipe(
+                  Effect.provideContext(hosted),
+                );
+                if (
+                  (actor.origin === "agent" || fromProject !== "") &&
+                  (fromProject !== "" || targetProject !== "") &&
+                  fromProject !== targetProject
+                ) {
+                  return yield* new ThreadCrossProject({
+                    fromProject: fromProject || "unsorted",
+                    targetProject: targetProject || "unsorted",
+                    target: input.to,
+                    reason: `Cross-Project notification refused: Project "${fromProject || "unsorted"}" cannot notify target in Project "${targetProject || "unsorted"}".`,
+                  });
+                }
+              }
+            }
+            return yield* collaboration.notify(
+              {
+                ...input,
+                ...(task !== undefined && { task }),
+                ...(project !== undefined && { project }),
+              },
+              {
+                request,
+                actor,
+                ...(preferredThread !== undefined && { preferredThread }),
+              },
+            );
+          }),
+        threadDelegate: ({ request, ...input }, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            let task = input.task;
+            let project = input.project;
+            if (actor.run !== null) {
+              const view = yield* registry.view(actor.run);
+              if (view !== null) {
+                const callerTask = view.task;
+                const callerTaskRecord =
+                  callerTask === null
+                    ? null
+                    : yield* readTask(callerTask).pipe(Effect.provideContext(hosted));
+                if (callerTaskRecord !== null || callerTask === null) {
+                  const callerProject = callerTaskRecord?.project?.id ?? "";
+                  if (project !== undefined && project !== "" && project !== callerProject) {
+                    return yield* new ThreadCrossProject({
+                      fromProject: callerProject || "unsorted",
+                      targetProject: project,
+                      target: "helper",
+                      reason: `Cross-Project delegation refused: Project "${callerProject || "unsorted"}" cannot claim Project "${project}".`,
+                    });
+                  }
+                  if (task !== undefined && task !== "") {
+                    const suppliedTaskRecord = yield* readTask(task).pipe(
+                      Effect.provideContext(hosted),
+                    );
+                    if (suppliedTaskRecord !== null) {
+                      const suppliedTaskProject = suppliedTaskRecord.project?.id ?? "";
+                      if (suppliedTaskProject !== callerProject) {
+                        return yield* new ThreadCrossProject({
+                          fromProject: callerProject || "unsorted",
+                          targetProject: suppliedTaskProject || "unsorted",
+                          target: "helper",
+                          reason: `Cross-Project delegation refused: Project "${callerProject || "unsorted"}" cannot delegate under Task "${task}" in Project "${suppliedTaskProject || "unsorted"}".`,
+                        });
+                      }
+                    }
+                  } else if (callerTask !== null) {
+                    task = callerTask;
+                  }
+                  if (project === undefined && (task === undefined || task === callerTask)) {
+                    project = callerProject;
+                  }
+                } else if (task === undefined || task === "") {
+                  task = callerTask;
+                }
+              }
+            } else if (project === undefined && task !== undefined) {
+              const taskProject = yield* projectIdOfTask(task).pipe(Effect.provideContext(hosted));
+              if (taskProject !== "") {
+                project = taskProject;
+              }
+            }
+            return yield* collaboration.delegate(
+              {
+                ...input,
+                ...(task !== undefined && { task }),
+                ...(project !== undefined && { project }),
+              },
+              { request, actor },
+            );
+          }),
+        threadList: (input, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (
+              !fromRemote &&
+              (input.thread !== undefined ||
+                input.task !== undefined ||
+                input.run !== undefined ||
+                input.project !== undefined)
+            ) {
+              const remoteOwner = yield* resolveRemoteOwner({
+                ...(input.thread !== undefined && { thread: input.thread }),
+                ...(input.task !== undefined && { task: input.task }),
+                ...(input.run !== undefined && { run: input.run }),
+                ...(input.project !== undefined && { project: input.project }),
+              });
+              if (remoteOwner !== null) {
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.threadList(input)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            if (
+              fromRemote ||
+              input.thread !== undefined ||
+              input.task !== undefined ||
+              input.run !== undefined ||
+              input.project !== undefined
+            ) {
+              return yield* collaboration.threads(input);
+            }
+            const paired = yield* peersOf(dir);
+            if (paired.length === 0) {
+              return yield* collaboration.threads(input);
+            }
+            if ((input.lastSeq ?? 0) > 0 && input.cursors === undefined) {
+              return yield* new ThreadInvalidInput({
+                reason:
+                  "Unfiltered incremental reads across paired Machines require per-host `cursors` (from result.cursors) or a scope filter (`thread`, `task`, `run`, or `project`).",
+              });
+            }
+            const { cursors: inputCursors, ...restInput } = input;
+            const localCursor = inputCursors?.[installation] ?? 0;
+            const local = yield* collaboration.threads({ ...restInput, lastSeq: localCursor });
+            const nextCursors = {
+              [installation]: Math.max(localCursor, local.lastSeq),
+            };
+            const byId = new Map<
+              string,
+              { readonly entry: (typeof local.threads)[number]; readonly host: string }
+            >(
+              Arr.map(
+                local.threads,
+                (entry) => [entry.thread.id, { entry, host: installation }] as const,
+              ),
+            );
+            for (const peer of paired) {
+              const peerCursor = inputCursors?.[peer.installation] ?? 0;
+              const remoteRes = yield* Effect.scoped(
+                connectPeer(dir, peer.name, relayHeaderForActor(actor)).pipe(
+                  Effect.flatMap((remote) =>
+                    remote.threadList({ ...restInput, lastSeq: peerCursor }),
+                  ),
+                ),
+              ).pipe(Effect.result);
+              if (Result.isSuccess(remoteRes)) {
+                nextCursors[peer.installation] = Math.max(peerCursor, remoteRes.success.lastSeq);
+                for (const entry of remoteRes.success.threads) {
+                  const prev = byId.get(entry.thread.id);
+                  if (
+                    prev === undefined ||
+                    epochMs(entry.thread.updatedAt) > epochMs(prev.entry.thread.updatedAt)
+                  ) {
+                    byId.set(entry.thread.id, { entry, host: peer.installation });
+                  }
+                }
+              } else {
+                nextCursors[peer.installation] = peerCursor;
+              }
+            }
+            const ascending = inputCursors !== undefined;
+            type MergedItem = {
+              readonly entry: (typeof local.threads)[number];
+              readonly host: string;
+            };
+            const timeOrder = Order.combine(
+              Order.mapInput(Order.Number, (item: MergedItem) =>
+                epochMs(item.entry.thread.updatedAt),
+              ),
+              Order.mapInput(Order.String, (item: MergedItem) => item.entry.thread.id),
+            );
+            const merged = Arr.sort(
+              Arr.fromIterable(byId.values()),
+              ascending ? timeOrder : Order.flip(timeOrder),
+            );
+            const kept =
+              input.limit !== undefined && merged.length > input.limit
+                ? Arr.take(merged, input.limit)
+                : merged;
+            if (kept.length < merged.length) {
+              const dropped = Arr.drop(merged, kept.length);
+              const minDropped = new Map<string, number>();
+              for (const item of dropped) {
+                const current = minDropped.get(item.host);
+                if (current === undefined || item.entry.thread.lastSeq < current) {
+                  minDropped.set(item.host, item.entry.thread.lastSeq);
+                }
+              }
+              const bounded = {
+                [installation]: minDropped.has(installation)
+                  ? localCursor
+                  : (nextCursors[installation] ?? localCursor),
+              };
+              for (const peer of paired) {
+                const peerCursor = inputCursors?.[peer.installation] ?? 0;
+                bounded[peer.installation] = minDropped.has(peer.installation)
+                  ? peerCursor
+                  : (nextCursors[peer.installation] ?? peerCursor);
+              }
+              for (const item of kept) {
+                const floor = minDropped.get(item.host);
+                if (floor === undefined) {
+                  continue;
+                }
+                const prev = bounded[item.host] ?? 0;
+                if (item.entry.thread.lastSeq < floor && item.entry.thread.lastSeq > prev) {
+                  bounded[item.host] = item.entry.thread.lastSeq;
+                }
+              }
+              return {
+                threads: Arr.map(kept, (item) => item.entry),
+                lastSeq: bounded[installation] ?? localCursor,
+                cursors: bounded,
+              };
+            }
+            return {
+              threads: Arr.map(kept, (item) => item.entry),
+              lastSeq: nextCursors[installation] ?? local.lastSeq,
+              cursors: nextCursors,
+            };
+          }),
+        taskRoomFeed: (input) => collaboration.taskRoomFeed(input),
+        taskChatFocus: ({ task }) => collaboration.taskChatFocus(task),
+        taskChatFlush: ({ task }) => collaboration.taskChatFlush(task),
+        taskRoom: (input, { client }) =>
+          Effect.gen(function* () {
+            const actor = threadActorOf(client);
+            const fromRemote = actor.machine !== undefined && actor.machine !== null;
+            if (!fromRemote) {
+              const remoteOwner = yield* resolveRemoteOwner({ task: input.task });
+              if (remoteOwner !== null) {
+                const remoteRes = yield* Effect.scoped(
+                  connectPeer(dir, remoteOwner.name, relayHeaderForActor(actor)).pipe(
+                    Effect.flatMap((remote) => remote.taskRoom(input)),
+                  ),
+                ).pipe(Effect.result);
+                if (Result.isSuccess(remoteRes)) {
+                  return remoteRes.success;
+                }
+                if (
+                  Schema.is(CollaborationError)(remoteRes.failure) ||
+                  Schema.is(HostRefused)(remoteRes.failure)
+                ) {
+                  return yield* remoteRes.failure;
+                }
+                return yield* new HostRefused({ reason: reason(remoteRes.failure) });
+              }
+            }
+            return yield* collaboration.taskRoom(input);
+          }),
         news: ({ herd, conversation, as, request, keys }, { client }) =>
           plainly(
             Effect.gen(function* () {
@@ -7352,6 +10088,7 @@ const own = (
     const reconnects = yield* Ref.make(0);
     // WARNING: Kept until the reports layer takes them, so a link up before it starts is not missed.
     const linked = yield* Queue.unbounded<Peer>();
+    const outboxLinked = yield* Queue.unbounded<Peer>();
     const peers = yield* syncer(
       startPeers({
         reconnected: Ref.update(reconnects, (count) => count + 1),
@@ -7383,7 +10120,11 @@ const own = (
           Effect.orElseSucceed(() => null),
           Effect.provideContext(bun),
         ),
-        linked: (peer) => Queue.offer(linked, peer).pipe(Effect.asVoid),
+        linked: (peer) =>
+          Queue.offer(linked, peer).pipe(
+            Effect.andThen(Queue.offer(outboxLinked, peer)),
+            Effect.asVoid,
+          ),
         tell: (peer) =>
           Effect.scoped(
             connectPeer(dir, peer.name, {
@@ -7419,6 +10160,7 @@ const own = (
                   toasted,
                   Ref.get(reconnects),
                   peers.userDirMoved,
+                  outboxLinked,
                 ),
                 sideJobsLayer(panels, peers, dir, installation, stamp),
                 doorFeedLayer(door, panels),
@@ -7472,6 +10214,7 @@ const own = (
                       ),
                     ),
                     Layer.succeed(Usage, usage),
+                    taskChatInboxLayer,
                     Layer.succeed(HarnessCatalogues, harnesses),
                   ),
                 ),

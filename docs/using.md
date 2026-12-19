@@ -331,12 +331,17 @@ write, so a value an agent prints there stays in it.
 ### Agents talking to each other
 
 Every Run's agent has Collie's tools and knows its own Run, agent name and Machine.
-To ask another agent, use `collie_do` with a `deliver` action naming its Run, agent and
-words. From a shell, use `collie run steer <run> --operation <agent> "<words>"`.
-The Run id finds the Machine that has it; no Machine prefix is needed.
+To ask another agent, it opens a Collaboration Thread with `collie_ask`, naming `task`,
+`pm`, `human` or `run:<id>`; `collie_notify` tells one without waiting, and the one asked
+answers with `collie_reply` or hands the Thread up with `collie_escalate`
+([Collaboration Threads](cli.md#collaboration-threads),
+[ADR-draft-agents-collaborate-on-threads](adr/draft-agents-collaborate-on-threads.md)).
+An implementer asks its live Task chat or planner with `collie_ask` to `task`. The Run id
+finds the Machine that has it; no Machine prefix is needed.
 
-The message names its sender and gives the reply address. The answer is another recorded
-Delivery. An implementer asks its live planner this way, using the address in its prompt.
+`deliver` (`collie run steer <run> --operation <agent> "<words>"` from a shell) stays how a
+human or a Project Manager steers a live Run's agent: the message names its sender, and it is
+a recorded Delivery, not a question waiting for its answer.
 `collie run show <run>` lists the agent names that both routes take. `collie run list`
 lists local and live peers' Runs, and says which peers were away. Native chat can read
 another Machine's Run the same way, and `collie_herd` can name a `machine`.
@@ -3830,14 +3835,32 @@ when the Task no longer needs it.
 
 **A build's questions come back to the Task chat.** While a Task's chat is live, every
 agent of a Run in that Task is told, in its prompt, to ask it a question the plan does not
-cover with `collie_do task_chat` and a `text`, and that the answer comes back as a
-Delivery to its Run. Where a workflow names a live planner too (`askRoute`), the Task chat
-comes first and the planner after it; with neither live, the prompt reads as before. An
-agent's question arrives in the Task chat under its sender line, and the chat answers with
-`collie_do deliver` to that Run and agent. Words you send it yourself
-(`collie task chat <task> --text …`) arrive with no sender line. If the chat is not live,
-it is started first. A question an agent asks with its harness's own question tool is still
+cover with `collie_ask` to `task`, and that the answer comes back inline or as a Delivery
+to its Run. The host takes such a Thread to the live Task chat, else a live planner in the
+Run's lineage (`askRoute` names both), else a closed Task chat resumed, else the Project
+Manager; with neither live, the prompt reads as before. The question arrives in the Task chat
+as `[Collie Thread <thread> …]`, and the chat answers with `collie_reply` on that Thread.
+A Run's agent that sends `task_chat` with a `text` is refused and pointed at `collie_ask`.
+Words you send it yourself (`collie task chat <task> --text …`) arrive as typed. If the
+chat is not live, it is started first. A question an agent asks with its harness's own question tool is still
 a Decision on its Run.
+
+**A Task waits on its agents without asking you.** While a Task's Thread waits on an agent (its
+Task chat, its Project Manager or another Run) the card stays in Working and says so in place
+of "Working": "Waiting on Task chat", "Waiting on Project Manager" or "Waiting on <run>". Only a
+Thread that reaches you moves the card to Needs You. The Overview's **Task Room** lists the
+Task's open Threads, each with a box to answer it yourself, then its Threads, Decisions, spec
+revisions and Run starts and ends as one timeline that grows as they happen. Your answer settles
+the Thread, wakes the agent that asked, and tells the agent it was waiting on that you answered,
+if that agent was already shown the question and is still running.
+
+**Agent questions wait while you type in the Task chat.** While the Task chat is the pane taking
+your keys, on **Agents**, on **Plan & chat** or in its own window, an agent's question to it is
+held rather than typed over what you are writing, and the pane's strip shows "N agent questions
+waiting". Pressing it types them in, in the order they came; so does leaving the pane, a dialog
+over it, the window losing focus, or Desktop losing its link to the host. A held question counts
+as not yet delivered, so its asker is not reminded meanwhile; one you answer in the Task Room
+first is never typed. A Thread that times out says so in the Task Room.
 
 **Hand to Collie builds the spec you read.** The Task's card says what its current spec
 revision still lacks: tickets, acceptance criteria, a ticket's repository, an answer to a
@@ -4187,7 +4210,9 @@ entries, with how many older ones were left out and which were undone.
 News item about one of the Project's Runs is journaled, the Manager's turn ends, someone tells
 it, or its check-in fires; nothing polls. A Decision or a consequential item is urgent: it
 wakes the Manager at once, or at the end of the turn it is in. A routine or try-it item wakes
-it only while it is warm (idle, its last turn ended under 5 minutes ago, routine set to
+it only while it is warm (idle, its last turn ended within its dynamic warm cache window of
+`0.85 ×` effective cache TTL — roughly 51 minutes for a 1-hour cache or 4 minutes 15 seconds for
+a 5-minute cache, unless `COLLIE_MANAGER_WARM` sets an explicit duration — routine set to
 `warm`, and outside quiet hours); otherwise the item is held until the next wake. Each wake
 carries everything held, up to a News batch with the count left out, starts the Manager first
 if no terminal is live, and marks the items read for `manager:<project>` once core confirms
@@ -4367,14 +4392,16 @@ edited since is built as it reads now, and one removed is not built at all. It i
 about an edit while it is building a ticket. Each reading is recorded, so a replay after a
 restart follows the lists that were read rather than reading them again.
 
-**A decision the plan does not cover.** The implementer's prompt names the live planner's
-agent and pane and tells it to ask there rather than stopping. Which planner is live is read
-again for each ticket, so one that has gone is never named. Where nobody can answer, the
-same prompt tells it to decide and record the decision under `assumptions`. The reviewer is
-shown each one, and each is listed in the merge request for you. It asks for one authority:
-an answer in the pane, or the answer written into the ticket and the pane saying only that —
-because an implementer that builds a pane answer while the file says something wider
-believes it is done.
+**A decision the plan does not cover.** The implementer's prompt tells it to ask with
+`collie_ask` to `task` rather than stopping, and names the live Task chat and the live
+planner's agent. Which are live is read again for each ticket, so one that has gone is never
+named; with neither live, the host reopens the Task chat or takes the question to the Project
+Manager or you. What the answer leaves open, the implementer decides and records under
+`assumed`. The reviewer is shown each one, and each is listed in the merge request for
+you. The planner answers with one authority: a `collie_reply` that writes the requirement out,
+since an amendment never rewrites the ticket being built, with a `spec_revision` saying the
+same thing where the plan changes — because an implementer that builds a reply while the file
+says something wider believes it is done.
 
 **Each acceptance criterion answered.** A ticket's checkboxes under its Acceptance criteria
 heading are its acceptance criteria. The builder's Output says how each is met, by the test
@@ -4842,6 +4869,20 @@ See [What Collie's agents get](#what-collies-agents-get).
 `claude_subagents` controls native Claude delegation for managed Run agents.
 See [Claude subagents](#claude-subagents).
 
+`cache_ttl` configures prompt-cache TTL tiers (`short` 5m or `long` 1h) per role and harness.
+Long-lived roles (`pm`, `task_chat`, `run`) default to `long` and short-lived `helper` Runs
+default to `short`; a JSON policy object may override `default`, `roles` (`<role>` or
+`<role>:<harness>`), or `harnesses` (`claude`, `codex`, `opencode`, `pi`, `antigravity`), and
+`COLLIE_CACHE_TTL` overrides it from the environment without overriding explicit operator
+settings (`FORCE_PROMPT_CACHING_5M=1`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `~/.claude/settings.json`
+`promptCacheTtl`, `PI_CACHE_RETENTION`, or OpenCode `cacheControl`). Collie resolves each agent's
+effective TTL in strict priority — observed live usage telemetry, configured settings and
+environment, then a conservative 5-minute fallback — and sizes warm batching windows at
+`0.85 ×` effective TTL. When a closed Task chat receives `collie_ask`, Collie resumes its prior
+session only when its transcript exists and either idle time is within `0.85 ×` effective TTL
+or the transcript is small (`COLLIE_TASK_CHAT_SMALL_TRANSCRIPT_BYTES`, default `32768` bytes);
+otherwise it cold-starts a fresh session from the compact Task Spec, Decisions, and open Thread.
+
 `role_tools` says which of Collie's tools each agent is offered: `all`, the default, or
 `role`. See [Collie's tools per role](#collies-tools-per-role).
 
@@ -5004,12 +5045,13 @@ The shared **Collie tools per role** setting, `role_tools`, is `all` until you c
 every agent Collie launches is offered all of Collie's tools. Under `role`, an agent is
 offered only the tools its role uses:
 
-| Role                             | Collie tools                                                   |
-| -------------------------------- | -------------------------------------------------------------- |
-| `implementer` (builds and fixes) | `collie_run`, `collie_artefacts`, `collie_report`, `collie_do` |
-| `reviewer`                       | `collie_run`, `collie_artefacts`, `collie_report`              |
-| `healer`                         | `collie_do`, `collie_artefacts`, `collie_report`, `collie_run` |
-| any other role                   | every tool, as under `all`                                     |
+| Role                             | Collie tools                                                                                                                                                          |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `implementer` (builds and fixes) | `collie_run`, `collie_artefacts`, `collie_report`, `collie_do`, `collie_ask`, `collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, `collie_delegate` |
+| `reviewer`                       | `collie_run`, `collie_artefacts`, `collie_report`, `collie_ask`, `collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, `collie_delegate`              |
+| `healer`                         | `collie_do`, `collie_artefacts`, `collie_report`, `collie_run`, `collie_ask`, `collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, `collie_delegate` |
+| `helper`                         | `collie_run`, `collie_artefacts`, `collie_report`, `collie_ask`, `collie_reply`, `collie_escalate`, `collie_notify`, `collie_threads`, `collie_delegate`              |
+| any other role                   | every tool, as under `all`                                                                                                                                            |
 
 `collie_do` is offered whole: none of its actions is taken from a role that has it. The Home
 chat keeps every tool under both values. On Claude Code, Codex and OpenCode the role

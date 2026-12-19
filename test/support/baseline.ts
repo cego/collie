@@ -1,4 +1,5 @@
 import { Herdr, HerdrError } from "../../src/herdr";
+import { machineName } from "../../src/peers";
 import { isString } from "../../src/schema";
 import { hostRecords, hostRunRecords, launchesAt, overHost, sharedMoves } from "./records";
 
@@ -64,13 +65,13 @@ import type { FlowLane, MrForge } from "../../src/board-model";
 import { CONFLICTS } from "../../src/review-wait";
 import { laneFor } from "../../src/flow-read";
 import type { RunState } from "../../src/runs";
-import { harnessOf, registeredAt, runFacts } from "./records";
+import { harnessOf, runFacts } from "./records";
 import { readReplies } from "../../src/replies";
 import { disputesIn } from "../../src/proactive";
 import { AwaitingJson, awaitingLine } from "../../src/awaiting";
 import { installFakeSkills } from "./defs";
-import { Agents, agentsLayer } from "../../src/agents";
-import type { AgentHost } from "../../src/agents";
+import { agentsLayer } from "../../src/agents";
+import type { AgentHost, Agents } from "../../src/agents";
 import { agentName } from "../../src/naming";
 import { Children, Host, Run, WorkflowError, evidenceGapsOf } from "../../src/sdk";
 import type { ActionFacts, ChildAsk, Claimed, Issue } from "../../src/sdk";
@@ -123,7 +124,6 @@ import { Artefacts } from "../../src/artefacts";
 import type { Records } from "../../src/records";
 import { registerAgent, scopeFor } from "../../src/registry";
 import type { Registered } from "../../src/registry";
-import { deliveriesOf, SENT_STATES } from "../../src/steering";
 import { fixtures, until } from "./host";
 import { BUILD } from "../../src/host";
 import { readMetrics } from "../../src/metrics";
@@ -1016,60 +1016,6 @@ scenario("a plan at the Projects root is told the root is not a repository", () 
   ),
 );
 
-scenario("an implementer asks its live planner through a recorded Delivery", () =>
-  runEffect(
-    Effect.gen(function* () {
-      yield* rig.queueOutputs([SPEC, TICKETS]);
-      const rows = yield* parked({
-        entry: shipped("plan"),
-        runId: "r-plan",
-        input: GOAL,
-        decision: "next-1",
-      });
-      expect(recommendedOf(rows, "next-1")).toEqual({
-        recommended: "Implement now",
-        shortfall: null,
-      });
-      const planner = Option.getOrUndefined(
-        Arr.findFirst(yield* registeredAt(dir), (one) => one.runId === "r-plan"),
-      )!;
-      const route = yield* session(
-        Agents.pipe(Effect.flatMap((agents) => agents.askRoute("planner", ["r-impl", "r-plan"]))),
-      );
-      expect(route).toContain(`collie_do deliver to r-plan, agent ${planner.agent}`);
-      const sent = yield* session(
-        Agents.pipe(
-          Effect.flatMap((agents) =>
-            agents.steer({
-              runId: "r-plan",
-              agent: planner.agent,
-              text: "Which ticket first?",
-              request: "planner-question",
-              mode: "boundary",
-              actor: {
-                origin: "agent",
-                from: {
-                  run: "r-impl",
-                  agent: "implementer",
-                  machine: { name: "laptop", installation: "laptop-installation" },
-                },
-              },
-            }),
-          ),
-        ),
-      );
-      expect(sent.delivered).toBe(true);
-      expect((yield* prompts()).at(-1)).toContain("From implementer of r-impl on laptop.");
-      expect(
-        Arr.some(
-          yield* deliveriesOf("r-plan").pipe(Effect.provide(recordsAt(dir))),
-          (one) => one.cause.ref === "planner-question" && SENT_STATES.has(one.state),
-        ),
-      ).toBe(true);
-    }),
-  ),
-);
-
 scenario("plan writes the spec and cuts the tickets — one planner, its two skills started", () =>
   runEffect(
     Effect.gen(function* () {
@@ -1763,8 +1709,12 @@ const speedUp: (metrics: typeof BenchmarkPlan.Encoded.metrics) => typeof Benchma
 
 const unrooted = (prompt: string) =>
   pipe(
-    prompt,
-    Str.slice(Option.getOrElse(pipe(prompt, Str.indexOf("Work source")), () => 0)),
+    `${Option.getOrElse(
+      Arr.findFirst(Str.split(prompt, "\n"), (line) => pipe(line, Str.startsWith("You are "))),
+      () => "",
+    )}\n\n${pipe(prompt, Str.slice(Option.getOrElse(pipe(prompt, Str.indexOf("Work source")), () => 0)))}`,
+    Str.replace(/^You are \S+ of /, "You are <agent> of "),
+    Str.replaceAll(machineName(), "<machine>"),
     Str.replaceAll(dir, "<state>"),
     Str.replaceAll(rig.root, "<root>"),
     Str.replaceAll(/\bhead [0-9a-f]{12}\b/g, "head <head>"),

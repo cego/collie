@@ -194,7 +194,17 @@ test("the Collie server started for a reviewer under role_tools: role lists and 
           Arr.map(names.tools, (tool) => tool.name),
           Order.String,
         ),
-      ).toEqual(["collie_artefacts", "collie_report", "collie_run"]);
+      ).toEqual([
+        "collie_artefacts",
+        "collie_ask",
+        "collie_delegate",
+        "collie_escalate",
+        "collie_notify",
+        "collie_reply",
+        "collie_report",
+        "collie_run",
+        "collie_threads",
+      ]);
       const offered = yield* server.request("tools/call", {
         name: "collie_run",
         arguments: { run: "missing-run" },
@@ -385,15 +395,7 @@ test("a Run agent's stdio MCP records the launched address and refuses a forged 
             COLLIE_RUN: runId,
             COLLIE_AGENT: agent.agent,
           });
-          const actions = [
-            {
-              kind: "deliver",
-              run: runId,
-              agent: agent.agent,
-              text: "MCP words",
-              mode: "boundary",
-            },
-          ];
+          const actions = [{ kind: "answer", run: runId, choiceId: "go", answer: "yes" }];
           const forged = yield* server.request("tools/call", {
             name: "collie_do",
             arguments: { sender: "somebody else", actions },
@@ -403,18 +405,18 @@ test("a Run agent's stdio MCP records the launched address and refuses a forged 
             yield* readAudit(runDir(first.world.state, runId)).pipe(
               Effect.provide(recordsReadLayer(first.world.state)),
             ),
-            (one) => one.operation === "deliver",
+            (one) => one.operation === "answer",
           ).length;
           const answer = yield* server.request("tools/call", {
             name: "collie_do",
             arguments: { actions },
           });
-          expect(encodeValue(answer)).toContain("deliver: applied");
+          expect(encodeValue(answer)).toContain("answer: applied");
           const trail = Arr.filter(
             yield* readAudit(runDir(first.world.state, runId)).pipe(
               Effect.provide(recordsReadLayer(first.world.state)),
             ),
-            (one) => one.operation === "deliver",
+            (one) => one.operation === "answer",
           );
           expect(trail).toHaveLength(before + 1);
           expect(trail.at(-1)?.actor).toMatchObject({
