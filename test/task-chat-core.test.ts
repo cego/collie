@@ -911,6 +911,14 @@ test("only the human and the Project Manager steer a Run, and neither the Manage
         expect(
           yield* done({}, { kind: "task_chat", task, text: "Split ticket 02." }, "chat-types"),
         ).toStartWith("task_chat: failed");
+        const inTaskChat = { ...hostEnv, COLLIE_CHAT: "task" };
+        for (const typedInShell of [
+          ["run", "steer", runId, "Keep going.", "--operation", agent],
+          ["task", "chat", task, "--text", "Split ticket 02."],
+        ]) {
+          const shell = yield* collie(world, typedInShell, inTaskChat);
+          expect([typedInShell, shell.envelope.ok]).toEqual([typedInShell, false]);
+        }
         expect(yield* sentTo(core, opened?.terminal ?? "no terminal")).toEqual([]);
       }),
     ["attended.workflow.ts"],

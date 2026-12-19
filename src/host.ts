@@ -1226,7 +1226,16 @@ const HEALER_READS = new Set([
   "agentRun",
 ]);
 const TargetsOne = Schema.Struct({ runId: Schema.String });
-const decodeTells = Schema.decodeOption(Schema.Struct({ to: Schema.String }));
+const decodeTells = Schema.decodeOption(
+  Schema.Struct({
+    to: Schema.String,
+    thread: Schema.optionalKey(Schema.String),
+    preferredThread: Schema.optionalKey(Schema.String),
+    task: Schema.optionalKey(Schema.String),
+    project: Schema.optionalKey(Schema.String),
+    grant: Schema.optionalKey(Schema.String),
+  }),
+);
 const runTold = (to: string) =>
   Str.split(Str.startsWith("run:")(to) ? Str.slice(4)(to) : to, ":")[0];
 const RegistersReport = Schema.Struct({
@@ -1301,13 +1310,21 @@ const healerBound =
                       : name === "resume"
                         ? Option.map(Schema.decodeOption(TargetsOne)(payload), (one) => [one.runId])
                         : name === "threadNotify" || name === "threadAsk"
-                          ? Option.map(decodeTells(payload), (one) => [runTold(one.to)])
+                          ? Option.map(decodeTells(payload), (one) =>
+                              one.thread === undefined &&
+                              one.preferredThread === undefined &&
+                              one.task === undefined &&
+                              one.project === undefined &&
+                              one.grant === undefined
+                                ? [runTold(one.to)]
+                                : [undefined],
+                            )
                           : Option.none();
                   if (Option.isSome(targets) && Arr.every(targets.value, (run) => run === heals)) {
                     return;
                   }
                   return yield* new HostRefused({
-                    reason: `${who.from.run} is a Heal of ${heals}: its agents may only notify or ask ${heals}'s agents, resume it, or register Markdown reports in their own Run's handoffs`,
+                    reason: `${who.from.run} is a Heal of ${heals}: its agents may only notify or ask ${heals}'s agents on a Thread of their own, resume it, or register Markdown reports in their own Run's handoffs`,
                   });
                 });
                 const answer = handler(payload, options);

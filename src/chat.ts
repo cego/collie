@@ -27,6 +27,7 @@ import { redact } from "./redact";
 import { NATIVE, newsPath } from "./news";
 import { selfCommand } from "./env";
 import type { PluginEnv } from "./env";
+import type { Asker } from "./proposals";
 import {
   autoCompactWindowFor,
   HARNESSES,
@@ -507,7 +508,12 @@ const heardPath = Effect.fn("Chat.heardPath")(function* (stateDir: string, key: 
   return path.join(yield* chatDir(stateDir, key), "heard.json");
 });
 
+const inTaskChat = (env: PluginEnv) => env.raw.COLLIE_CHAT === "task";
+
 export const hear = Effect.fn("Chat.hear")(function* (env: PluginEnv, input: string) {
+  if (inTaskChat(env)) {
+    return;
+  }
   const key = yield* machineHerd(env).pipe(Effect.orElseSucceed(() => null));
   const given = Schema.decodeOption(HookInput)(input);
   if (key === null || given._tag === "None") {
@@ -552,6 +558,14 @@ export const heardVoice = Effect.fn("Chat.heardVoice")(function* (env: PluginEnv
   return heard._tag === "Some" && heard.value.session === current
     ? { conversation: NATIVE, said: heard.value.said }
     : { conversation: NATIVE };
+});
+
+// WARNING: a Task chat is never the Home chat's turn, so it carries none of the Home chat's words.
+export const chatDoor = Effect.fn("Chat.door")(function* (env: PluginEnv) {
+  const returned: Asker = inTaskChat(env)
+    ? { origin: "chat" }
+    : { origin: "chat", ...(yield* heardVoice(env)) };
+  return returned;
 });
 
 export interface PiTool {
@@ -784,7 +798,11 @@ export const taskChatLaunch = Effect.fn("Chat.taskChatLaunch")(function* (opts: 
   });
   const own = path.join(env.stateDir, "task-chats", task);
   const self = selfCommand();
-  const serverEnv = { COLLIE_STATE_DIR: env.stateDir, COLLIE_USER_DIR: env.userDir };
+  const serverEnv = {
+    COLLIE_STATE_DIR: env.stateDir,
+    COLLIE_USER_DIR: env.userDir,
+    COLLIE_CHAT: "task",
+  };
   const standing =
     harness === "claude"
       ? undefined
@@ -926,6 +944,7 @@ export const startChat = Effect.fn("Chat.start")(function* (
     COLLIE_STATE_DIR: env.stateDir,
     COLLIE_USER_DIR: env.userDir,
     COLLIE_CWD: cwd,
+    COLLIE_CHAT: "home",
   };
 
   const files = yield* writeLaunchFiles({

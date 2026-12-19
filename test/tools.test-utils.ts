@@ -103,13 +103,13 @@ export const register = (share: number) => {
 
   const aRun = (goal: string) => hostedRun(world, goal);
 
-  const call = (name: string, input: JsonObject = {}) =>
+  const call = (name: string, input: JsonObject = {}, caller?: PluginEnv) =>
     Effect.suspend(() => {
       const tool = toolNamed(name);
       if (tool === null) {
         throw new Error(`no tool ${name}`);
       }
-      return tool.call(env, input);
+      return tool.call(caller ?? env, input);
     });
 
   const inWorld = <A, E>(body: Effect.Effect<A, E, PlatformServices | Records | Scope.Scope>) =>
@@ -1708,6 +1708,28 @@ export const register = (share: number) => {
             Arr.some(trail, (line) => line.operation === "hold"),
           );
         expect(yield* Effect.forEach([first, second, other], heldIn)).toEqual([true, true, false]);
+      }),
+    ));
+
+  test("a Task chat neither steers a Run with the Home chat's words nor overwrites them", () =>
+    inWorld(
+      Effect.gen(function* () {
+        yield* chatting();
+        const run = yield* aRun("add a picker");
+        const taskChat = { ...env, raw: { ...env.raw, COLLIE_CHAT: "task" } };
+        yield* hear(env, hookInput("s-1", "list the projects"));
+        expect(
+          yield* call(
+            "collie_do",
+            { actions: [{ kind: "deliver", run: run.id, agent: "builder", text: "Carry on." }] },
+            taskChat,
+          ),
+        ).toContain("a chat steers a Run only with what the human said");
+        yield* hear(taskChat, hookInput("s-task", "carry on"));
+        yield* call("collie_do", {
+          actions: [{ kind: "disposition", run: run.id, became: "abandoned" }],
+        });
+        expect((yield* readAudit(run.dir)).at(-1)!.actor.said).toBe("list the projects");
       }),
     ));
 

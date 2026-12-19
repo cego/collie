@@ -199,7 +199,8 @@ import type { Verifying } from "./verify";
 import { agentName, launchedAs, legacyAgentName, reason, unsafePathComponent } from "./naming";
 import { machineName } from "./peers";
 import type { MachineCatalogue } from "./harness-choice";
-import { askRouteTo } from "./handoff";
+import { askRouteTo, recordsIn } from "./handoff";
+import type { DecisionField } from "./handoff";
 import { TaskContext, taskNotes } from "./task-context";
 import { epochMs, nowIso } from "./time";
 import { noteContext, noteReminder } from "./metrics";
@@ -469,6 +470,7 @@ export interface AgentsApi {
     role: string,
     lineage: ReadonlyArray<string>,
     task?: string,
+    records?: DecisionField,
   ) => Effect.Effect<string>;
   readonly pollMs: number;
   readonly untilStopped: (runId: string) => Effect.Effect<void>;
@@ -778,9 +780,9 @@ export const agentWork: <
       skills,
       cwd: work.cwd,
       asking:
-        place.task === null
+        place.task === null || place.heals !== undefined
           ? undefined
-          : yield* agents.askRoute("planner", place.lineage, place.task),
+          : yield* agents.askRoute("planner", place.lineage, place.task, recordsIn(work.output)),
       handover: admitted === null ? undefined : admitted.briefing,
       output,
       contract: plain ? null : jsonSchemaFor(work.output),
@@ -5475,7 +5477,7 @@ const makeAgents: (
       under(listAttachments(attachmentsDir(`${host.dir}/runs/${runId}`))).pipe(
         Effect.orElseSucceed(() => []),
       ),
-    askRoute: (role, lineage, task) =>
+    askRoute: (role, lineage, task, records = null) =>
       under(
         Effect.gen(function* () {
           const alive = yield* host.herdr.agentList();
@@ -5488,8 +5490,9 @@ const makeAgents: (
           return askRouteTo(
             entry !== null && verifyIncarnation(entry, alive).ok ? entry : null,
             taskOf === undefined ? null : ((yield* liveTaskChat(taskOf)) ?? null),
+            records,
           );
-        }).pipe(Effect.orElseSucceed(() => askRouteTo(null))),
+        }).pipe(Effect.orElseSucceed(() => askRouteTo(null, null, records))),
       ),
     pollMs: host.pollMs ?? DEFAULT_POLL_MS,
     collectMs: host.collectMs ?? DEFAULT_COLLECT_MS,

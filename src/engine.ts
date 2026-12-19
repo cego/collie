@@ -741,6 +741,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly workspace: string | null;
     /** This Run, then the Runs it was started from or builds a plan of, and so on: whose agents it may ask. */
     readonly lineage: ReadonlyArray<string>;
+    /** The Run this one heals, where it is a Heal. */
+    readonly heals?: string;
     /** What its workflow does, fixed when it started; absent from an older host. */
     readonly features?: {
       readonly review_delta?: boolean;
@@ -2204,13 +2206,13 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /**
      * What an agent is told about asking for a decision its work does not cover: to ask its Task
      * with collie_ask, naming its live Task chat and whoever is live in that role in this lineage,
-     * and to record what the answer leaves open under \`assumed\` in its Output, or in
-     * its summary where it has no \`assumed\`.
+     * and to record what the answer leaves open under \`records\`, the field its Output keeps for it.
      */
     readonly askRoute: (
       role: string,
       lineage: ReadonlyArray<string>,
       task?: string,
+      records?: "assumed" | "summary" | null,
     ) => Effect.Effect<string>;
     readonly lastLaunch: (runId: string, agent: string) => Effect.Effect<Launched | null>;
     readonly launch: (ask: AgentAsk) => Effect.Effect<Launched, AgentUncertain | AgentParked>;
@@ -6035,13 +6037,17 @@ export const hostLayer: (options: {
                           return returned;
                         }),
                         Effect.flatMap((admitted) => optionsNow(dir, runId, admitted)),
-                        Effect.map((options) => ({
-                          options,
-                          task: row.task,
-                          placed: placedOf(row, options),
-                          started: Option.getOrUndefined(decodePlacing(row.placing ?? ""))?.started,
-                          project: row.project,
-                        })),
+                        Effect.map((options) => {
+                          const placing = Option.getOrUndefined(decodePlacing(row.placing ?? ""));
+                          return {
+                            options,
+                            task: row.task,
+                            placed: placedOf(row, options),
+                            started: placing?.started,
+                            heals: placing?.heals,
+                            project: row.project,
+                          };
+                        }),
                       ),
                 ),
                 // WARNING: a Run with no row has no checkout; asking about one never started must leave nothing behind.
@@ -6067,6 +6073,7 @@ export const hostLayer: (options: {
                       options: admitted?.options ?? {},
                       task: admitted?.task ?? null,
                       workspace: admitted?.placed.workspace ?? null,
+                      ...(admitted?.heals !== undefined && { heals: admitted.heals }),
                       authority,
                     }),
                   ),

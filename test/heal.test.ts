@@ -325,6 +325,17 @@ test("a Heal whose agent asks the reviewer for its Output recovers an output-abs
         const healer = { ...(yield* launchOf(client, heals[0]!.runId)), runId: heals[0]!.runId };
         const parked = yield* client.run({ runId }).pipe(Effect.orDie);
         expect(parked?.park).toMatchObject({ cause: "output-absent", healing: healer.runId });
+        expect(parked?.task).toStartWith("task-");
+        const healerDir = Arr.join(Arr.dropRight(Str.split(healer.output, "/"), 1), "/");
+        const prompts = yield* Effect.forEach(
+          Arr.filter(yield* fs.readDirectory(healerDir), Str.endsWith(".prompt.md")),
+          (name) => fs.readFileString(`${healerDir}/${name}`),
+        );
+        expect(prompts.length).toBeGreaterThan(0);
+        for (const prompt of prompts) {
+          expect(prompt).toContain("collie_notify");
+          expect(prompt).not.toContain('collie_ask {"to":"task"');
+        }
         expect(
           yield* healerCalls(world, healer, "collie_notify", {
             to: `run:${runId}:${reviewer.agent}`,
@@ -436,19 +447,23 @@ test("a Heal's agent may notify and resume the Run it heals, and nothing else: s
           { kind: "deliver", run: other.runId, text: "Carry on." },
           { kind: "deliver", run: runId, text: "Carry on." },
         ];
-        for (const action of refused) {
-          expect(yield* asHealer(world, healer, [action])).toContain(
-            `${healer.runId} is a Heal of ${runId}`,
-          );
+        const answers = yield* Effect.all(
+          [
+            ...Arr.map(refused, (action) => asHealer(world, healer, [action])),
+            ...Arr.map(
+              [
+                { to: `run:${other.runId}`, message: "Carry on." },
+                { to: `run:${runId}`, message: "Carry on.", thread: "thread-of-another-run" },
+                { to: `run:${runId}`, message: "Carry on.", task: "task-of-another-run" },
+              ],
+              (told) => Effect.map(healerCalls(world, healer, "collie_notify", told), asJson),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        for (const answer of answers) {
+          expect(answer).toContain(`${healer.runId} is a Heal of ${runId}`);
         }
-        expect(
-          asJson(
-            yield* healerCalls(world, healer, "collie_notify", {
-              to: `run:${other.runId}`,
-              message: "Carry on.",
-            }),
-          ),
-        ).toContain(`${healer.runId} is a Heal of ${runId}`);
         const controls = client.run({ runId }).pipe(
           Effect.map((view) => view?.controls),
           Effect.orDie,

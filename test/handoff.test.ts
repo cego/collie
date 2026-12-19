@@ -1,6 +1,7 @@
 import * as Str from "effect/String";
+import { Schema } from "effect";
 import { expect, test } from "bun:test";
-import { askRouteTo } from "../src/handoff";
+import { askRouteTo, recordsIn } from "../src/handoff";
 import { SliceBuilt } from "../workflows/slicing";
 import { addressedIn } from "./collaboration-calls.test-utils";
 
@@ -39,7 +40,11 @@ test("the Hand-off names the live Task chat's terminal and the live planner, eac
   }
 });
 
-test("the Hand-off records an unsettled decision under a field the build Output has", () => {
-  const field = /under `(\w+)` in your Output/.exec(askRouteTo(null))?.[1] ?? "no field named";
-  expect(SliceBuilt.fields).toHaveProperty(field);
+test("the Hand-off records an unsettled decision only under a field the agent's Output keeps", () => {
+  const recorded = (output: Schema.Top) =>
+    /under `(\w+)` in your Output/.exec(askRouteTo(null, null, recordsIn(output)))?.[1];
+  expect(recorded(SliceBuilt)).toBe("assumed");
+  expect(recorded(Schema.Struct({ summary: Schema.String, ok: Schema.Boolean }))).toBe("summary");
+  expect(recorded(Schema.Struct({ issues_dir: Schema.String }))).toBeUndefined();
+  expect(recorded(Schema.String)).toBeUndefined();
 });
