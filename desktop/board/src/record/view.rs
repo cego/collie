@@ -1560,40 +1560,6 @@ const SIDE_BY_SIDE: f32 = 520.0;
 /// The Step's details column, beside its work.
 const CONTEXT_W: f32 = 320.0;
 
-fn shown_glyph(shown: model::Shown) -> GlyphState {
-    model::glyph_of(shown)
-}
-
-fn shown_word(shown: model::Shown) -> &'static str {
-    match shown {
-        model::Shown::Done | model::Shown::Ready => "done",
-        model::Shown::Running => "running",
-        model::Shown::NeedsYou => "needs you",
-        model::Shown::Failed => "failed",
-        model::Shown::Held => "held",
-        model::Shown::Queued => "queued",
-        model::Shown::Skipped => "skipped",
-        model::Shown::Stopped => "stopped",
-    }
-}
-
-fn shown_colors(shown: model::Shown, k: &Kit) -> rune_kit::StateColors {
-    match shown {
-        model::Shown::NeedsYou | model::Shown::Held => k.c.warning,
-        model::Shown::Failed => k.c.danger,
-        model::Shown::Running | model::Shown::Ready => k.c.info,
-        model::Shown::Done => k.c.success,
-        model::Shown::Queued | model::Shown::Skipped | model::Shown::Stopped => {
-            rune_kit::StateColors {
-                bg: k.c.layer_01,
-                fg: k.c.text_muted,
-                border: k.c.border_weak,
-                icon: k.c.icon_faint,
-            }
-        }
-    }
-}
-
 fn flow_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El {
     let Some(map) = &app.flow else {
         return quiet("This Run has no Flow.", k);
@@ -2190,11 +2156,15 @@ fn micro_button(
     let spot = phase.spot.clone();
     let entry = change.entry.clone();
     let id = step.id.clone();
-    let colors = shown_colors(step.shown, k);
+    let colors = crate::flow::glyph::colors(step.shown, k);
     row()
         .key(format!("flow-micro-{}-{}", change.entry, step.id))
         .role("button")
-        .label(format!("{} · {}", step.label, shown_word(step.shown)))
+        .label(format!(
+            "{} · {}",
+            step.label,
+            crate::flow::glyph::word(step.shown)
+        ))
         .gap(4.0)
         .center_y()
         .px(6.0)
@@ -2216,7 +2186,7 @@ fn micro_button(
                 micro: Some(id.clone()),
             })
         })
-        .child(crate::flow::glyph::glyph(&shown_glyph(step.shown), 12.0, k))
+        .child(crate::flow::glyph::mark(step.shown, 12.0, k))
         .child(
             text(step.label.clone())
                 .font(k.ty.text_xsmall)
@@ -2251,8 +2221,13 @@ fn change_lane(
     );
     let spot = phase.spot.clone();
     let entry = change.entry.clone();
-    let colors = shown_colors(change.shown, k);
-    let label = format!("Change run {}, {}", change.name, shown_word(change.shown));
+    let colors = crate::flow::glyph::colors(change.shown, k);
+    let label = format!(
+        "Change run {}, {}",
+        change.name,
+        crate::flow::glyph::word(change.shown)
+    );
+    let open_key = format!("flow-change-open-{}", change.entry);
     let select = move |app: &mut App| {
         app.select(model::Target::Change {
             step: spot.clone(),
@@ -2282,11 +2257,7 @@ fn change_lane(
                 .gap(8.0)
                 .center_y()
                 .w_full()
-                .child(crate::flow::glyph::glyph(
-                    &shown_glyph(change.shown),
-                    16.0,
-                    k,
-                ));
+                .child(crate::flow::glyph::mark(change.shown, 16.0, k));
             header = header
                 .child(
                     text(change.name.clone())
@@ -2299,7 +2270,7 @@ fn change_lane(
                         .truncate(),
                 )
                 .child(
-                    text(shown_word(change.shown))
+                    text(crate::flow::glyph::word(change.shown))
                         .font(k.ty.text_xsmall_medium)
                         .color(colors.fg),
                 );
@@ -2371,7 +2342,7 @@ fn change_lane(
             col()
                 .key(format!("flow-change-{}", change.entry))
                 .role("group")
-                .label(label)
+                .label(label.clone())
                 .focusable(true)
                 .focus_selected(focused)
                 .gap(6.0)
@@ -2389,6 +2360,9 @@ fn change_lane(
                 )
                 .child(
                     col()
+                        .key(open_key)
+                        .role("button")
+                        .label(label)
                         .gap(6.0)
                         .w_full()
                         .on_press(select)
@@ -2399,7 +2373,7 @@ fn change_lane(
         model::Density::Compact => col()
             .key(format!("flow-change-{}", change.entry))
             .role("group")
-            .label(label)
+            .label(label.clone())
             .focusable(true)
             .focus_selected(focused)
             .padding(5.0)
@@ -2416,15 +2390,14 @@ fn change_lane(
             )
             .child(
                 row()
+                    .key(open_key)
+                    .role("button")
+                    .label(label)
                     .gap(6.0)
                     .center_y()
                     .w_full()
                     .on_press(select)
-                    .child(crate::flow::glyph::glyph(
-                        &shown_glyph(change.shown),
-                        14.0,
-                        k,
-                    ))
+                    .child(crate::flow::glyph::mark(change.shown, 14.0, k))
                     .child(
                         text(change.name.clone())
                             .font(k.ty.text_small_medium)
@@ -2469,8 +2442,12 @@ fn phase_block(
         );
     let said = phase.said.clone().filter(|said| !said.is_empty());
     let mut label = match &said {
-        Some(said) => format!("{}, {}, {said}", phase.title, shown_word(phase.shown)),
-        None => format!("{}, {}", phase.title, shown_word(phase.shown)),
+        Some(said) => format!(
+            "{}, {}, {said}",
+            phase.title,
+            crate::flow::glyph::word(phase.shown)
+        ),
+        None => format!("{}, {}", phase.title, crate::flow::glyph::word(phase.shown)),
     };
     if let Some(by) = &phase.pause {
         label = format!("{label}, pause armed by {by}");
@@ -2488,7 +2465,7 @@ fn phase_block(
     let key = format!("flow-{}-{}", phase.spot.run, phase.spot.node);
     let run = phase.spot.run.clone();
     let node = phase.spot.node.clone();
-    let colors = shown_colors(phase.shown, k);
+    let colors = crate::flow::glyph::colors(phase.shown, k);
     let mut step_row = row()
         .key(key.clone())
         .role("button")
@@ -2521,11 +2498,7 @@ fn phase_block(
                 node: node.clone(),
             }))
         })
-        .child(crate::flow::glyph::glyph(
-            &shown_glyph(phase.shown),
-            16.0,
-            k,
-        ))
+        .child(crate::flow::glyph::mark(phase.shown, 16.0, k))
         .child(
             col()
                 .gap(1.0)
@@ -2550,7 +2523,7 @@ fn phase_block(
         )
         .children(pause_badge)
         .child(
-            text(shown_word(phase.shown))
+            text(crate::flow::glyph::word(phase.shown))
                 .font(k.ty.text_xsmall)
                 .color(colors.fg),
         );
@@ -2687,7 +2660,7 @@ fn phase_block(
 }
 
 fn phase_connector(prev: &model::Phase, k: &Kit) -> El {
-    let colors = shown_colors(prev.shown, k);
+    let colors = crate::flow::glyph::colors(prev.shown, k);
     row()
         .key(format!(
             "flow-connector-{}-{}",
@@ -2870,13 +2843,14 @@ fn decision_card(record: &Record, node: &NodeRun, run: &str, acting: bool, k: &K
                 let pick = option.id.clone();
                 let bind_run = target_run.clone();
                 let bind_question = question.clone();
-                let label = if option.recommended == Some(true) {
+                let recommended = option.recommended == Some(true);
+                let label = if recommended {
                     format!("{} · Recommended", option.title)
                 } else {
                     option.title.clone()
                 };
                 let mut option_el = col().gap(2.0).w_full().child(
-                    Button::new(label)
+                    Button::new(option.title.clone())
                         .variant(if chosen {
                             ButtonVariant::Outline
                         } else {
@@ -2891,13 +2865,19 @@ fn decision_card(record: &Record, node: &NodeRun, run: &str, acting: bool, k: &K
                             }
                         })
                         .build(k)
-                        .key(format!("decision-option-{}", option.id)),
+                        .key(format!("decision-option-{}", option.id))
+                        .label(label),
                 );
-                if let Some(subtitle) = option
+                let subtitle = option
                     .subtitle
                     .clone()
-                    .filter(|said| !said.trim().is_empty())
-                {
+                    .filter(|said| !said.trim().is_empty());
+                let subtitle = match (recommended, subtitle) {
+                    (true, Some(said)) => Some(format!("Recommended · {said}")),
+                    (true, None) => Some("Recommended".to_string()),
+                    (false, said) => said,
+                };
+                if let Some(subtitle) = subtitle {
                     option_el = option_el.child(
                         text(subtitle)
                             .font(k.ty.text_xsmall)
@@ -3156,7 +3136,7 @@ fn step_context(
     let acting = app.record_archived().is_none() && app.flow_return.is_none();
     let writable = acting && live;
     let can_tell = writable && app.flow_agent(node, &spot.run).is_some();
-    let now = now();
+    let now = app.board.now();
     let entries = if show_entries {
         inspector::entries_of(parent)
     } else {
@@ -3390,7 +3370,7 @@ fn orchestrator_inspector_view(
                     .map_or(change.shown, |step| step.shown),
                 None => phase.shown,
             };
-            let colors = shown_colors(shown, k);
+            let colors = crate::flow::glyph::colors(shown, k);
             let key = entry.unwrap_or_else(|| slug(&item.title));
             let target = item.target.clone();
             let said = item.said.clone().unwrap_or_default();
@@ -3431,7 +3411,7 @@ fn orchestrator_inspector_view(
                     .border(1.0, colors.border)
                     .hover(k.c.surface_hover)
                     .on_press(move |app: &mut App| app.select(target.clone()))
-                    .child(crate::flow::glyph::glyph(&shown_glyph(shown), 14.0, k))
+                    .child(crate::flow::glyph::mark(shown, 14.0, k))
                     .child(
                         col()
                             .gap(2.0)
@@ -3503,14 +3483,14 @@ fn orchestrator_inspector_view(
                 entry: change.entry.clone(),
                 micro: None,
             };
-            let colors = shown_colors(change.shown, k);
+            let colors = crate::flow::glyph::colors(change.shown, k);
             let mut top = row()
                 .key(format!("orchestrator-row-{}", change.entry))
                 .role("button")
                 .label(format!(
                     "{} {}, {}",
                     change.name,
-                    shown_word(change.shown),
+                    crate::flow::glyph::word(change.shown),
                     change_elapsed(change, now).map_or_else(String::new, model::duration)
                 ))
                 .focusable(true)
@@ -3523,11 +3503,7 @@ fn orchestrator_inspector_view(
                 .border(1.0, k.c.border_weak)
                 .hover(k.c.surface_hover)
                 .on_press(move |app: &mut App| app.select(target.clone()))
-                .child(crate::flow::glyph::glyph(
-                    &shown_glyph(change.shown),
-                    14.0,
-                    k,
-                ))
+                .child(crate::flow::glyph::mark(change.shown, 14.0, k))
                 .child(
                     text(change.name.clone())
                         .font(k.ty.text_small_medium)
@@ -3535,7 +3511,7 @@ fn orchestrator_inspector_view(
                         .truncate(),
                 )
                 .child(
-                    text(shown_word(change.shown))
+                    text(crate::flow::glyph::word(change.shown))
                         .font(k.ty.text_xsmall_medium)
                         .color(colors.fg),
                 );
@@ -3543,10 +3519,14 @@ fn orchestrator_inspector_view(
                 .and_then(|id| change.steps.iter().find(|step| step.id == id))
             {
                 top = top.child(
-                    text(format!("{} · {}", step.label, shown_word(step.shown)))
-                        .key(format!("orchestrator-active-{}", change.entry))
-                        .font(k.ty.text_xsmall)
-                        .color(shown_colors(step.shown, k).fg),
+                    text(format!(
+                        "{} · {}",
+                        step.label,
+                        crate::flow::glyph::word(step.shown)
+                    ))
+                    .key(format!("orchestrator-active-{}", change.entry))
+                    .font(k.ty.text_xsmall)
+                    .color(crate::flow::glyph::colors(step.shown, k).fg),
                 );
             }
             if let Some(mr) = &change.mr {
@@ -3595,7 +3575,7 @@ fn orchestrator_inspector_view(
                 );
             } else {
                 for step in &change.steps {
-                    let step_colors = shown_colors(step.shown, k);
+                    let step_colors = crate::flow::glyph::colors(step.shown, k);
                     let target = model::Target::Change {
                         step: phase.spot.clone(),
                         entry: change.entry.clone(),
@@ -3609,7 +3589,7 @@ fn orchestrator_inspector_view(
                                 "{} {} {}",
                                 change.name,
                                 step.label,
-                                shown_word(step.shown)
+                                crate::flow::glyph::word(step.shown)
                             ))
                             .focusable(true)
                             .grow(1.0)
@@ -3671,7 +3651,7 @@ fn orchestrator_inspector_view(
                         "{} › {} · {}",
                         change.name,
                         step.label,
-                        shown_word(step.shown)
+                        crate::flow::glyph::word(step.shown)
                     ),
                 );
             }
@@ -3960,7 +3940,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
         .key("inspector-crumbs")
         .gap(4.0)
         .center_y()
-        .wrap()
+        .flex_wrap()
         .w_full();
     for (at, crumb) in model::crumbs(&graph, target).into_iter().enumerate() {
         if at > 0 {
@@ -3986,7 +3966,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
             }
         }
     }
-    let colors = shown_colors(change.shown, k);
+    let colors = crate::flow::glyph::colors(change.shown, k);
     let mut meta_rows = Vec::new();
     if let Some(branch) = &change.branch {
         meta_rows.push(
@@ -4044,11 +4024,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
         .gap(10.0)
         .center_y()
         .w_full()
-        .child(crate::flow::glyph::glyph(
-            &shown_glyph(change.shown),
-            18.0,
-            k,
-        ))
+        .child(crate::flow::glyph::mark(change.shown, 18.0, k))
         .child(
             col()
                 .gap(1.0)
@@ -4062,10 +4038,13 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
                         .truncate(),
                 )
                 .child(
-                    text(format!("Change run · {}", shown_word(change.shown)))
-                        .key("inspector-status")
-                        .font(k.ty.text_xsmall)
-                        .color(colors.fg),
+                    text(format!(
+                        "Change run · {}",
+                        crate::flow::glyph::word(change.shown)
+                    ))
+                    .key("inspector-status")
+                    .font(k.ty.text_xsmall)
+                    .color(colors.fg),
                 ),
         );
     let micros = (!change.steps.is_empty()).then(|| {
@@ -4081,7 +4060,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
                 };
                 let entry = change.entry.clone();
                 let id = step.id.clone();
-                let step_colors = shown_colors(step.shown, k);
+                let step_colors = crate::flow::glyph::colors(step.shown, k);
                 row()
                     .key(format!("inspector-micro-{}", step.id))
                     .gap(6.0)
@@ -4105,7 +4084,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
                             micro: Some(id.clone()),
                         })
                     })
-                    .child(crate::flow::glyph::glyph(&shown_glyph(step.shown), 12.0, k))
+                    .child(crate::flow::glyph::mark(step.shown, 12.0, k))
                     .child(
                         text(step.label.clone())
                             .font(k.ty.text_xsmall)
@@ -4114,7 +4093,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
                             .min_w(0.0),
                     )
                     .child(
-                        text(shown_word(step.shown))
+                        text(crate::flow::glyph::word(step.shown))
                             .font(k.ty.text_xsmall)
                             .color(step_colors.fg),
                     )
@@ -4122,7 +4101,7 @@ fn child_inspector_view(app: &App, target: &model::Target, width: f32, k: &Kit) 
     });
     let acting = app.record_archived().is_none() && app.flow_return.is_none();
     let writable = acting && app.record_live();
-    let now = now();
+    let now = app.board.now();
     let live = run
         .as_deref()
         .is_some_and(|run| app.flow_agent(&node, run).is_some());

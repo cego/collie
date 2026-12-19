@@ -11,6 +11,7 @@ mod comments;
 mod evidence;
 mod finished;
 mod flow_child;
+mod flow_glyph;
 mod flow_inspector;
 mod flow_model;
 mod flow_shell;

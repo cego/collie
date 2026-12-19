@@ -115,6 +115,7 @@ cargo run -p collie-desktop-board --example scenes -- --scene plan-not-ready --s
 cargo run -p collie-desktop-board --example scenes -- --scene plan-sent --snap plan-sent.png --size 1720x1000   # its plan after comments were sent, one ticket revised
 cargo run -p collie-desktop-board --example scenes -- --scene review-test --snap review-test.png --size 1180x1000 --at 0.6   # Review & test: the gate, criteria, an unproved Check and the diff; `review-test-release` opens Release's warning, `review-test-tray` and `review-test-send-back` the tray and Send back (below 1400 points the form sits below the fold until `--script` taps `review-send-back`, which scrolls to it)
 cargo run -p collie-desktop-board --example scenes -- --scene usage --snap usage.png --size 1180x1100   # the Usage page with one agent on a fallback
+cargo run -p collie-desktop-board --example scenes -- --scene flow-parallel-waves --size 1600x1000 --snap flow.png   # the Flow design's scenarios, drawn from `tests/integration/support/flow_scenes.rs`; also flow-superseded-decision and flow-simple-linear
 cargo run -p collie-desktop-chat --bin record-say -- --out x.ndjson --say 'hello'   # record a turn
 cargo run -p collie-desktop-chat --bin corpus -- <dir of .md> [--png <dir>]  # the corpus table
 cargo run --release -p collie-desktop-chat --example highlight-cost -- <dir of .md>
@@ -473,7 +474,10 @@ pinned control bar, conditional attention strip and standalone Run overflow menu
 on the right draws the selected Step or Change summary and work. Below about 900 points the
 Inspector stacks under the graph. `board/src/flow/model.rs` owns rollup, filter, density, Wave,
 history and keyboard state, and `board/tests/integration/flow_shell.rs` drives the shell
-headless.
+headless. Each Step state draws its own shape in `board/src/flow/glyph.rs` (`shape`), so it
+reads without its hue, and is said in words of its own (`word`), as each swimlane's name is;
+`board/tests/integration/flow_glyph.rs` holds both, the marks' contrast in Ink and Paper, and
+the names and fit of every control in the design's three scenarios.
 
 A workflow fan-out Step selected in the graph gets the orchestrator Inspector: an open form or
 command row when present, a Needs-attention rollup, a per-Wave Progress matrix of Change rows
