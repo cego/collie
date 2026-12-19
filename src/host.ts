@@ -690,6 +690,100 @@ const isCommitIn = (cwd: string, head: string) =>
     return read.code === 0 && Str.trim(read.stdout) === head;
   });
 
+export const snapshotReadOnlyWorktree = Effect.fn("Host.snapshotReadOnlyWorktree")(function* (
+  gitRoot: string,
+  worktreePath: string,
+  patchPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const diffRes = yield* shell(
+    "git",
+    [
+      "-c",
+      "diff.relative=false",
+      "diff",
+      "--binary",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      "HEAD",
+    ],
+    gitRoot,
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ThreadInvalidInput({
+          reason: `could not snapshot working tree at ${gitRoot}: ${String(cause)}`,
+        }),
+    ),
+  );
+  if (diffRes.code !== 0) {
+    return yield* new ThreadInvalidInput({
+      reason: `could not snapshot working tree at ${gitRoot}: ${Str.trim(diffRes.stderr || diffRes.stdout)}`,
+    });
+  }
+  if (diffRes.stdout !== "") {
+    const applied = yield* Effect.ensuring(
+      fs.writeFileString(patchPath, diffRes.stdout).pipe(
+        Effect.andThen(
+          shell("git", ["apply", "--binary", "--whitespace=nowarn", patchPath], worktreePath),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new ThreadInvalidInput({
+              reason: `could not apply working-tree snapshot to ${worktreePath}: ${String(cause)}`,
+            }),
+        ),
+      ),
+      fs.remove(patchPath, { force: true }).pipe(Effect.ignore),
+    );
+    if (applied.code !== 0) {
+      return yield* new ThreadInvalidInput({
+        reason: `could not apply working-tree snapshot to ${worktreePath}: ${Str.trim(applied.stderr || applied.stdout)}`,
+      });
+    }
+  }
+  const untrackedRes = yield* shell(
+    "git",
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    gitRoot,
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ThreadInvalidInput({
+          reason: `could not list untracked files at ${gitRoot}: ${String(cause)}`,
+        }),
+    ),
+  );
+  if (untrackedRes.code !== 0) {
+    return yield* new ThreadInvalidInput({
+      reason: `could not list untracked files at ${gitRoot}: ${Str.trim(untrackedRes.stderr || untrackedRes.stdout)}`,
+    });
+  }
+  if (untrackedRes.stdout !== "") {
+    const relPaths = Arr.filter(
+      Str.split("\0")(untrackedRes.stdout),
+      (rel) => rel !== "" && !Str.endsWith("/")(rel),
+    );
+    for (const rel of relPaths) {
+      const src = path.join(gitRoot, rel);
+      const dest = path.join(worktreePath, rel);
+      yield* fs.makeDirectory(path.dirname(dest), { recursive: true }).pipe(
+        Effect.andThen(fs.copyFile(src, dest)),
+        Effect.mapError(
+          (cause) =>
+            new ThreadInvalidInput({
+              reason: `could not copy untracked file ${rel} into ${worktreePath}: ${String(cause)}`,
+            }),
+        ),
+      );
+    }
+  }
+});
+
 export const ProfileRpc = Rpc.make("profile", {
   payload: { forMs: Schema.Finite, top: Schema.Int },
   success: HostProfile,
@@ -5694,59 +5788,11 @@ export const frontDoorHandlers = (
                 });
               }
               if (spawnInput.mode === "read-only") {
-                const diffRes = yield* shell("git", ["diff", "--binary", "HEAD"], gitRoot).pipe(
+                const patchPath = path.join(path.dirname(worktreePath), `.patch-${token}`);
+                yield* snapshotReadOnlyWorktree(gitRoot, worktreePath, patchPath).pipe(
                   Effect.provideContext(bun),
-                  Effect.result,
+                  Effect.tapError(() => cleanupHelperWorktree(worktreePath, gitRoot)),
                 );
-                if (
-                  Result.isSuccess(diffRes) &&
-                  diffRes.success.code === 0 &&
-                  diffRes.success.stdout !== ""
-                ) {
-                  const patchPath = path.join(path.dirname(worktreePath), `.patch-${token}`);
-                  yield* Effect.ensuring(
-                    fs
-                      .writeFileString(patchPath, diffRes.success.stdout)
-                      .pipe(
-                        Effect.provideContext(bun),
-                        Effect.andThen(
-                          shell("git", ["apply", "--binary", patchPath], worktreePath).pipe(
-                            Effect.provideContext(bun),
-                          ),
-                        ),
-                        Effect.ignore,
-                      ),
-                    fs
-                      .remove(patchPath, { force: true })
-                      .pipe(Effect.provideContext(bun), Effect.ignore),
-                  );
-                }
-                const untrackedRes = yield* shell(
-                  "git",
-                  ["ls-files", "--others", "--exclude-standard", "-z"],
-                  gitRoot,
-                ).pipe(Effect.provideContext(bun), Effect.result);
-                if (
-                  Result.isSuccess(untrackedRes) &&
-                  untrackedRes.success.code === 0 &&
-                  untrackedRes.success.stdout !== ""
-                ) {
-                  const relPaths = Arr.filter(
-                    Str.split("\0")(untrackedRes.success.stdout),
-                    (rel) => rel !== "",
-                  );
-                  for (const rel of relPaths) {
-                    const src = path.join(gitRoot, rel);
-                    const dest = path.join(worktreePath, rel);
-                    yield* fs
-                      .makeDirectory(path.dirname(dest), { recursive: true })
-                      .pipe(
-                        Effect.provideContext(bun),
-                        Effect.andThen(fs.copyFile(src, dest).pipe(Effect.provideContext(bun))),
-                        Effect.ignore,
-                      );
-                  }
-                }
               }
               helperCwd = worktreePath;
             }

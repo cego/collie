@@ -2,13 +2,13 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Path, Schema } from "effect";
+import { Effect, FileSystem, Path, Result, Schema } from "effect";
 import {
   DelegateResult,
   MAX_CONCURRENT_DELEGATIONS,
   MAX_DELEGATION_DEPTH,
 } from "../src/collaboration-model";
-import { connect } from "../src/host";
+import { connect, snapshotReadOnlyWorktree } from "../src/host";
 import { stringifyJson } from "../src/json";
 import { CollieTools, ROLE_TOOLS, describeTool } from "../src/toolkit";
 import { act, hostEnvOf, sendsTo } from "./manager.test-utils";
@@ -177,6 +177,8 @@ test("end-to-end read-only delegation: short (5m) cache TTL, mid-flight Q&A on s
           path.join(world.project, "caller-untracked.txt"),
           untrackedContent,
         );
+        yield* exec(["git", "config", "diff.noprefix", "true"], { cwd: world.project });
+        yield* exec(["git", "config", "color.ui", "always"], { cwd: world.project });
 
         const delegatedTool = yield* collie(
           world,
@@ -596,4 +598,39 @@ test("end-to-end host restart recovers active helpers (preserving caps, collie_r
         );
       }),
     ["attended.workflow.ts"],
+  ));
+
+test("snapshotReadOnlyWorktree fails with ThreadInvalidInput and cleans up patch when git apply fails", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const base = yield* fs.makeTempDirectoryScoped({ prefix: "collie-ro-snap-" });
+        const repo = path.join(base, "repo");
+        const worktree = path.join(base, "wt");
+        const patchPath = path.join(base, ".patch-fail");
+        yield* fs.makeDirectory(repo, { recursive: true });
+        yield* exec(["git", "init", "-q"], { cwd: repo });
+        yield* exec(["git", "config", "user.email", "test@example.com"], { cwd: repo });
+        yield* exec(["git", "config", "user.name", "Test User"], { cwd: repo });
+        yield* fs.writeFileString(path.join(repo, "README.md"), "line 1\nline 2\n");
+        yield* exec(["git", "add", "README.md"], { cwd: repo });
+        yield* exec(["git", "commit", "-q", "-m", "initial"], { cwd: repo });
+        yield* exec(["git", "worktree", "add", "--detach", worktree, "HEAD"], { cwd: repo });
+
+        yield* fs.writeFileString(path.join(repo, "README.md"), "line 1\ncaller edit\n");
+        yield* fs.writeFileString(path.join(worktree, "README.md"), "conflicting content\n");
+
+        const result = yield* snapshotReadOnlyWorktree(repo, worktree, patchPath).pipe(
+          Effect.result,
+        );
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure._tag).toBe("ThreadInvalidInput");
+          expect(result.failure.reason).toContain("could not apply working-tree snapshot");
+        }
+        expect(yield* fs.exists(patchPath)).toBe(false);
+      }),
+    ),
   ));
