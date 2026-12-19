@@ -942,7 +942,7 @@ prompt names its Task's live **Task chat** and the live planner of the plan in i
 **Lineage**, each only while it is live, and tells it to ask rather than stop; the answer comes
 back as a `collie_reply` on the Thread, and the builder builds from it, since an amendment the
 reply carries never rewrites the ticket being built. What the answer leaves open it decides
-and records under `assumptions` in its Output
+and records under `assumed` in its Output
 ([ADR-draft-agents-collaborate-on-threads](docs/adr/draft-agents-collaborate-on-threads.md)). Another Run's agent in the same
 role is never named, however recently it was started from the same place. Nothing is typed
 into another Run's pane on its behalf.

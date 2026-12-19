@@ -24,6 +24,7 @@ import { herdOf, SENT_STATES } from "../src/steering";
 import { newsPath, pending, read as readNews } from "../src/news";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
+import type { NotifyInput } from "../src/collaboration-model";
 import { until } from "./support/host";
 import { hostRecords } from "./support/records";
 import { NOTIFIED, RunRecords } from "../src/run-records";
@@ -254,6 +255,17 @@ test("a Heal that says resumed while the Run is still parked is a false recovery
     ["parks-for.workflow.ts", "mender.workflow.ts"],
   ));
 
+const healerCalls = (
+  world: World,
+  heal: { runId: string; agent: string },
+  tool: string,
+  input: NotifyInput,
+) =>
+  collie(world, ["tools", "call", tool, "--input", asJson(input)], {
+    COLLIE_RUN: heal.runId,
+    COLLIE_AGENT: heal.agent,
+  }).pipe(Effect.map((said) => said.envelope));
+
 const asHealer = (
   world: World,
   heal: { runId: string; agent: string },
@@ -314,15 +326,11 @@ test("a Heal whose agent asks the reviewer for its Output recovers an output-abs
         const parked = yield* client.run({ runId }).pipe(Effect.orDie);
         expect(parked?.park).toMatchObject({ cause: "output-absent", healing: healer.runId });
         expect(
-          yield* asHealer(world, healer, [
-            {
-              kind: "deliver",
-              run: runId,
-              agent: reviewer.agent,
-              text: `Your verdict is in chat, not in your Output. Write it.\nOUTPUT_PATH: ${reviewer.output}`,
-            },
-          ]),
-        ).toContain("deliver: applied");
+          yield* healerCalls(world, healer, "collie_notify", {
+            to: `run:${runId}:${reviewer.agent}`,
+            message: `Your verdict is in chat, not in your Output. Write it.\nOUTPUT_PATH: ${reviewer.output}`,
+          }),
+        ).toMatchObject({ ok: true });
         const done = yield* until(
           () => client.run({ runId }).pipe(Effect.orDie),
           (view) => view?.status.status === "complete",
@@ -376,7 +384,7 @@ test("a Heal whose agent asks the reviewer for its Output recovers an output-abs
     ["silent-review.workflow.ts", "mender.workflow.ts"],
   ));
 
-test("a Heal's agent may deliver to and resume the Run it heals, and nothing else: answering, releasing, stopping, taking an offer and another Run are refused", () =>
+test("a Heal's agent may notify and resume the Run it heals, and nothing else: steering it, answering, releasing, stopping, taking an offer and another Run are refused", () =>
   proves(
     "collie-heal-authority-",
     (world) =>
@@ -426,12 +434,21 @@ test("a Heal's agent may deliver to and resume the Run it heals, and nothing els
           { kind: "stop", run: runId },
           { kind: "take_offer", run: runId, offer: "carry-on" },
           { kind: "deliver", run: other.runId, text: "Carry on." },
+          { kind: "deliver", run: runId, text: "Carry on." },
         ];
         for (const action of refused) {
           expect(yield* asHealer(world, healer, [action])).toContain(
             `${healer.runId} is a Heal of ${runId}`,
           );
         }
+        expect(
+          asJson(
+            yield* healerCalls(world, healer, "collie_notify", {
+              to: `run:${other.runId}`,
+              message: "Carry on.",
+            }),
+          ),
+        ).toContain(`${healer.runId} is a Heal of ${runId}`);
         const controls = client.run({ runId }).pipe(
           Effect.map((view) => view?.controls),
           Effect.orDie,

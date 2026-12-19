@@ -1226,6 +1226,9 @@ const HEALER_READS = new Set([
   "agentRun",
 ]);
 const TargetsOne = Schema.Struct({ runId: Schema.String });
+const decodeTells = Schema.decodeOption(Schema.Struct({ to: Schema.String }));
+const runTold = (to: string) =>
+  Str.split(Str.startsWith("run:")(to) ? Str.slice(4)(to) : to, ":")[0];
 const RegistersReport = Schema.Struct({
   runId: Schema.String,
   path: Schema.String,
@@ -1292,17 +1295,19 @@ const healerBound =
                     name === "act"
                       ? Option.map(Schema.decodeOption(ActsOn)(payload), (asked) =>
                           Arr.map(asked.actions, (one) =>
-                            one.kind === "deliver" || one.kind === "resume" ? one.run : undefined,
+                            one.kind === "resume" ? one.run : undefined,
                           ),
                         )
-                      : name === "steer" || name === "resume"
+                      : name === "resume"
                         ? Option.map(Schema.decodeOption(TargetsOne)(payload), (one) => [one.runId])
-                        : Option.none();
+                        : name === "threadNotify" || name === "threadAsk"
+                          ? Option.map(decodeTells(payload), (one) => [runTold(one.to)])
+                          : Option.none();
                   if (Option.isSome(targets) && Arr.every(targets.value, (run) => run === heals)) {
                     return;
                   }
                   return yield* new HostRefused({
-                    reason: `${who.from.run} is a Heal of ${heals}: its agents may only deliver to ${heals}'s agents, resume it, or register Markdown reports in their own Run's handoffs`,
+                    reason: `${who.from.run} is a Heal of ${heals}: its agents may only notify or ask ${heals}'s agents, resume it, or register Markdown reports in their own Run's handoffs`,
                   });
                 });
                 const answer = handler(payload, options);

@@ -1660,7 +1660,7 @@ const runSteer = Command.make(
             return resolved.result;
           }
           const door = yield* cliDoor(resolved.env);
-          const refused = yield* steeringRefused(resolved.env, door, runId);
+          const refused = steeringRefused(door);
           if (refused !== null) {
             return refused;
           }

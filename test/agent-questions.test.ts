@@ -271,7 +271,7 @@ test("a question from a succeeded Run's agent after a steer is a Choice, and its
               mode: "boundary",
             },
           ],
-          { origin: "chat", requestId: "chat-steer" },
+          { origin: "chat", requestId: "chat-steer", said: "test the merge request" },
         );
         expect(steered).toMatchObject({ kind: "deliver", state: "applied" });
         const printed = yield* recordClaudeEvent(

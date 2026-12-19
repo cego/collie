@@ -82,10 +82,14 @@ an outbox and replayed when the link returns; the owner's replies wake the remot
 Task chat's prompt and the Manager's prompt name the Thread tools. An agent, the Project
 Manager included, that sends `task_chat` with `text` is refused and pointed at
 `collie_ask`; a human's text still goes as typed. `deliver` and `run steer` remain how a
-human or the Project Manager steers a live Run; a Run's agent is refused them and pointed at
-`collie_ask` and `collie_notify`, except a Heal's, which steers only the Run it heals. A
-Thread's turn still reaches its recipient under ADR-0058's sender line, which names the sender
-and no longer tells the recipient to answer with a `deliver`.
+human or the Project Manager steers a live Run. A Run's agent, a Heal's included, is refused
+them and pointed at `collie_ask` and `collie_notify`; a Heal tells the Run it heals with
+`collie_notify` and may ask or notify no other Run. A chat that has no human's words for the
+turn is refused `deliver` and `task_chat` text too, since only the human's words may be
+typed into a working agent's pane. Collie's own Thread and notify prompts in a Task chat are
+never kept as the human's notes. A Thread's turn still reaches its recipient under
+ADR-0058's sender line, which names the sender and no longer tells the recipient to answer
+with a `deliver`.
 
 **D11. Built on what Collie already runs.** The `Collaboration` service is an Effect
 `Context.Service` over `@effect/sql-sqlite-bun`, with `Deferred` and `Effect.timeoutOption`

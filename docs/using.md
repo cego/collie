@@ -4397,7 +4397,7 @@ restart follows the lists that were read rather than reading them again.
 planner's agent. Which are live is read again for each ticket, so one that has gone is never
 named; with neither live, the host reopens the Task chat or takes the question to the Project
 Manager or you. What the answer leaves open, the implementer decides and records under
-`assumptions`. The reviewer is shown each one, and each is listed in the merge request for
+`assumed`. The reviewer is shown each one, and each is listed in the merge request for
 you. The planner answers with one authority: a `collie_reply` that writes the requirement out,
 since an amendment never rewrites the ticket being built, with a `spec_revision` saying the
 same thing where the plan changes — because an implementer that builds a reply while the file

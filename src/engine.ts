@@ -2204,8 +2204,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /**
      * What an agent is told about asking for a decision its work does not cover: to ask its Task
      * with collie_ask, naming its live Task chat and whoever is live in that role in this lineage,
-     * and to record what the answer leaves open under \`assumptions\` in its Output, which that
-     * Output's schema has to have.
+     * and to record what the answer leaves open under \`assumed\` in its Output, or in
+     * its summary where it has no \`assumed\`.
      */
     readonly askRoute: (
       role: string,

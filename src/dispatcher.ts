@@ -80,7 +80,7 @@ const senderLine = (actor: Asker | undefined, at: number) => {
 };
 
 export const typedByCollie = (typed: string) =>
-  /^(?:From \S+ of \S+ on [^\n]+\.\n|\[Collie Thread )/.test(typed);
+  /^(?:From \S+ of run-\S+ on [^\n]+\.\n)?\[Collie (?:Thread|Notify) /.test(typed);
 
 export const deliveryText = (
   words: string,

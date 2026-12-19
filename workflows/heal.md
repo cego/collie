@@ -6,10 +6,10 @@ started you before telling a person.
 1. **Get the Run moving through its own agents.** Read its record (`collie_run` with run
    `{{run}}`), its review and open findings (`collie_run` with `{"run":"{{run}}","ref":"review"}`),
    its agents' panes and transcripts, its checks and its pipeline. Then tell the agent that
-   can act what it missed: `collie_do` with
-   `{"kind":"deliver","run":"{{run}}","to":"<role or agent>","text":"..."}`. When steering
-   an agent to address open findings, name each finding by id, its `file:line` and the
-   concrete fix. Once the fact the park waits for is there, `collie_do` with
+   can act what it missed: `collie_notify` with
+   `{"to":"run:{{run}}:<agent>","message":"..."}`, or `collie_ask` with a `question` where you
+   need its answer. When telling an agent to address open findings, name each finding by
+   id, its `file:line` and the concrete fix. Once the fact the park waits for is there, `collie_do` with
    `{"kind":"resume","run":"{{run}}"}`. Your resume addresses this park on `{{run}}` only;
    if a child Run is blocked behind a suspended or stopped root that needs a routine root
    resume, escalate (`result: escalate`) naming the root Run to resume. Collie refuses

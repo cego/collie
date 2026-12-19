@@ -1,6 +1,7 @@
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { askRouteTo } from "../src/handoff";
+import { SliceBuilt } from "../workflows/slicing";
 import { addressedIn } from "./collaboration-calls.test-utils";
 
 const chat = { task: "task-1", terminal: "task-1-chat" };
@@ -36,4 +37,9 @@ test("the Hand-off names the live Task chat's terminal and the live planner, eac
     expect(route).not.toContain("re-read that ticket");
     expect(route).toContain("Build from the answer itself");
   }
+});
+
+test("the Hand-off records an unsettled decision under a field the build Output has", () => {
+  const field = /under `(\w+)` in your Output/.exec(askRouteTo(null))?.[1] ?? "no field named";
+  expect(SliceBuilt.fields).toHaveProperty(field);
 });

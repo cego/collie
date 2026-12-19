@@ -286,7 +286,7 @@ const Opened = Schema.Struct({
   pushed: Schema.Boolean,
 });
 
-const SliceBuilt = Schema.Struct({
+export const SliceBuilt = Schema.Struct({
   changed: Schema.String.annotate({ description: "what this Slice changed, in one line" }),
   fixed_on_the_way: Schema.Array(Schema.String).annotate({
     description: "what you fixed that the ticket did not ask for, one line each",

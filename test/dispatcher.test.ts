@@ -105,8 +105,8 @@ test("each door's Delivery names its sender on its first line, and Collie's own 
   ).toBe(`From source-agent of r-source on this Machine.\nmerge it`);
 });
 
-test("a Thread's message, under an agent's sender line or bare, is told apart from the human's words", () => {
-  const agent = { origin: "agent" as const, from: { run: "r-source", agent: "source-agent" } };
+test("a Thread's message or notification, under an agent's sender line or bare, is told apart from the human's words", () => {
+  const agent = { origin: "agent" as const, from: { run: "run-source", agent: "source-agent" } };
   const question =
     '[Collie Thread th-1 · turn 1] Which index? (Reply with collie_reply thread "th-1" or escalate with collie_escalate)';
   expect(typedByCollie(deliveryText(question, agent, AT))).toBe(true);
@@ -115,8 +115,17 @@ test("a Thread's message, under an agent's sender line or bare, is told apart fr
       "[Collie Thread th-1 · reminder] You went idle while owning unanswered Thread th-1 (turn 1).",
     ),
   ).toBe(true);
+  const notified = "[Collie Notify · Thread th-2 #3] pm: The index is chosen.";
+  expect(typedByCollie(deliveryText(notified, { origin: "host" }, AT))).toBe(true);
+  expect(typedByCollie(deliveryText(notified, agent, AT))).toBe(true);
+  expect(
+    typedByCollie(
+      "[Collie Notify · 2 updates]\n- [Thread th-2 #3] pm: One.\n- [Thread th-3 #1] pm: Two.",
+    ),
+  ).toBe(true);
   expect(typedByCollie("Refunds live in the ledger.")).toBe(false);
   expect(typedByCollie("From the planning notes: refunds live in the ledger.")).toBe(false);
+  expect(typedByCollie("From notes of meeting on Tuesday.\nUse the ledger.")).toBe(false);
 });
 
 test("a fallback that is itself over the paste budget is still typed, and its receipt says so", () =>
