@@ -50,6 +50,7 @@ test("the Step's evidence excludes other Steps and narrows to a picked Slice", (
     result: "pass",
     expect: "pass",
     exit: 0,
+    seconds: 1,
     at: "then",
     by: "agent",
     step,

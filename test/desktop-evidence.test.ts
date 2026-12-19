@@ -19,6 +19,7 @@ describe("whether a Run has evidence to show", () => {
       result: "pass",
       expect: "pass",
       exit: 0,
+      seconds: 1,
       at: "2026-10-19T10:00:00Z",
       by: "collie",
     } as const;

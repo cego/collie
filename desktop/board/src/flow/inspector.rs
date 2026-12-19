@@ -5,7 +5,8 @@
 use super::model::duration;
 use crate::record::when::epoch_ms;
 use collie_desktop_protocol::generated::{
-    Agent, GlyphState, Node, NodeKind, NodeRun, Note, Place, Produces, Review, Verification, Wait,
+    Agent, Detail, DetailMr, FlowLinkMr, GlyphState, Node, NodeKind, NodeRun, Note, Place,
+    Produces, Review, Verification, VerificationResult, Wait,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,10 @@ pub enum Part {
     Evidence,
     Log,
     Details,
+    Checks,
+    Slices,
+    Rounds,
+    Outputs,
 }
 
 fn open_question(node: &NodeRun) -> bool {
@@ -98,6 +103,94 @@ pub fn shown_part(chosen: Part, parts: &[PartTab]) -> Part {
     } else {
         parts.first().map_or(chosen, |p| p.value)
     }
+}
+
+pub fn flow_parts(
+    node: &NodeRun,
+    live: bool,
+    logs: usize,
+    checks: usize,
+    slices: usize,
+    rounds: usize,
+    outputs: usize,
+) -> Vec<PartTab> {
+    let mut parts = Vec::new();
+    if live {
+        parts.push(PartTab {
+            value: Part::Terminal,
+            label: "Terminal".into(),
+        });
+    }
+    if checks > 0 {
+        parts.push(PartTab {
+            value: Part::Checks,
+            label: format!("Checks · {checks}"),
+        });
+    }
+    if slices > 0 {
+        parts.push(PartTab {
+            value: Part::Slices,
+            label: format!("Slices · {slices}"),
+        });
+    }
+    if rounds > 0 {
+        parts.push(PartTab {
+            value: Part::Rounds,
+            label: format!("Rounds · {rounds}"),
+        });
+    }
+    if outputs > 0 {
+        parts.push(PartTab {
+            value: Part::Outputs,
+            label: format!("Outputs · {outputs}"),
+        });
+    }
+    if node.log.flatten().is_some() {
+        parts.push(PartTab {
+            value: Part::Log,
+            label: format!("Log · {logs}"),
+        });
+    }
+    if parts.is_empty() {
+        parts.extend(
+            inspector_parts(node, live, logs, checks)
+                .into_iter()
+                .filter(|part| part.value != Part::Evidence),
+        );
+    }
+    parts
+}
+
+pub fn flow_default_part(node: &NodeRun, live: bool, checks: usize) -> Part {
+    match inspector_part(node, live) {
+        Part::Evidence if checks > 0 => Part::Checks,
+        other => other,
+    }
+}
+
+/// A child Run's node, or a stand-in with the summary's own words when its record has not
+/// sent a Flow yet.
+pub fn bare_run(id: &str, title: &str, state: GlyphState) -> NodeRun {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "title": title,
+        "kind": "agent",
+        "description": "",
+        "role": null,
+        "declared": true,
+        "state": state,
+        "said": null,
+        "wait": null,
+        "produces": null,
+        "offPath": false,
+        "place": null,
+        "started": null,
+        "ended": null,
+        "attempts": [],
+        "ranOn": null,
+        "questions": []
+    }))
+    .expect("a bare run is a run")
 }
 
 pub fn quiet_work(node: &NodeRun) -> &'static str {
@@ -315,4 +408,163 @@ pub fn entries_of(node: &Node) -> Vec<NodeRun> {
         .cloned()
         .chain(node.links.clone().flatten().unwrap_or_default())
         .collect()
+}
+
+/// A check's glyph, as the Evidence tab draws it.
+pub fn check_glyph(v: &Verification) -> GlyphState {
+    if crate::record::evidence::proved(v) {
+        GlyphState::Done
+    } else if v.result == VerificationResult::Unstable {
+        GlyphState::NeedsYou
+    } else {
+        GlyphState::Failed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SliceRow {
+    pub id: String,
+    pub state: GlyphState,
+    pub name: String,
+}
+
+/// The Slices a Step's checks name, in the order first seen.
+pub fn slices_of(checks: &[&Verification]) -> Vec<SliceRow> {
+    let mut rows: Vec<SliceRow> = Vec::new();
+    for check in checks {
+        let Some(Place::Place1(place)) = check.place.clone().flatten() else {
+            continue;
+        };
+        let state = check_glyph(check);
+        for item in place.items {
+            if let Some(seen) = rows.iter_mut().find(|row| row.id == item) {
+                if state == GlyphState::Failed {
+                    seen.state = GlyphState::Failed;
+                }
+            } else {
+                rows.push(SliceRow {
+                    id: item,
+                    state: state.clone(),
+                    name: check.name.clone(),
+                });
+            }
+        }
+    }
+    rows
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoundRow {
+    pub round: i64,
+    pub of: Option<i64>,
+    pub state: GlyphState,
+    pub checks: usize,
+    pub seconds: f64,
+}
+
+/// The Rounds a Step's checks name, grouped by round.
+pub fn rounds_of(checks: &[&Verification]) -> Vec<RoundRow> {
+    let mut rows: Vec<RoundRow> = Vec::new();
+    for check in checks {
+        let Some(Place::Place0(place)) = check.place.clone().flatten() else {
+            continue;
+        };
+        let state = check_glyph(check);
+        match rows.iter_mut().find(|row| row.round == place.round) {
+            Some(seen) => {
+                seen.checks += 1;
+                seen.seconds += check.seconds;
+                seen.of = seen.of.or(place.of);
+                if state == GlyphState::Failed
+                    || (state == GlyphState::NeedsYou && seen.state == GlyphState::Done)
+                {
+                    seen.state = state.clone();
+                }
+            }
+            None => rows.push(RoundRow {
+                round: place.round,
+                of: place.of,
+                state,
+                checks: 1,
+                seconds: check.seconds,
+            }),
+        }
+    }
+    rows
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputRow {
+    pub name: String,
+    pub detail: String,
+    pub state: GlyphState,
+}
+
+/// A Step's outputs and merge request, as the Outputs part lists them.
+pub fn outputs_of(
+    detail: Option<&Detail>,
+    step: &str,
+    change_mr: Option<&FlowLinkMr>,
+) -> Vec<OutputRow> {
+    let mut rows: Vec<OutputRow> = Vec::new();
+    if let Some(detail) = detail {
+        for out in &detail.outputs {
+            if !step.is_empty() && out.step != step {
+                continue;
+            }
+            rows.push(OutputRow {
+                name: out.r#where.clone(),
+                detail: out.text.clone(),
+                state: match out.state {
+                    collie_desktop_protocol::generated::OutputState::Recorded => GlyphState::Done,
+                    collie_desktop_protocol::generated::OutputState::Missing => GlyphState::Failed,
+                    collie_desktop_protocol::generated::OutputState::Unreadable => {
+                        GlyphState::NeedsYou
+                    }
+                },
+            });
+        }
+        if let Some(DetailMr::Details(mr)) = &detail.mr {
+            let name = format!("MR !{}", mr.iid.trim_start_matches('!'));
+            if !rows.iter().any(|row| row.name == name) {
+                rows.push(OutputRow {
+                    name,
+                    detail: mr.title.clone(),
+                    state: GlyphState::Done,
+                });
+            }
+        }
+    }
+    if let Some(mr) = change_mr {
+        let name = format!("MR {}", mr.id);
+        if !rows.iter().any(|row| row.name == name) {
+            rows.push(OutputRow {
+                name,
+                detail: mr
+                    .url
+                    .clone()
+                    .or_else(|| mr.state.clone().map(|state| format!("{state:?}")))
+                    .unwrap_or_default(),
+                state: GlyphState::Done,
+            });
+        }
+    }
+    rows
+}
+
+/// A child Run's Step lines of its own log, from its node's start to the next Step's.
+pub fn child_log(
+    detail: Option<&Detail>,
+    node: &NodeRun,
+    lane: Option<&collie_desktop_protocol::generated::Lane>,
+) -> StepLog {
+    let starts: Vec<i64> = lane
+        .map(|lane| lane.nodes.iter().filter_map(|n| n.log.flatten()).collect())
+        .unwrap_or_default();
+    step_lines(
+        detail.and_then(|d| d.tail.as_ref()),
+        detail.and_then(|d| d.log_start.flatten()).unwrap_or(0),
+        node.log.flatten(),
+        &starts,
+    )
 }

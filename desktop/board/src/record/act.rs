@@ -247,11 +247,11 @@ impl App {
                 .collect(),
             None => Vec::new(),
         };
+        let revision = self.flow_revision();
         let Some(record) = &mut self.record.open else {
             return;
         };
         let installation = record.installation.clone();
-        let revision = record.detail().and_then(|d| d.revision.clone());
         match effect {
             Effect::Write(write) => {
                 let write = actions::shown_at(write, revision.as_ref());
@@ -275,6 +275,7 @@ impl App {
                     write,
                     retry,
                     withdraw,
+                    revision: revision.clone(),
                     edit: rune::edit::TextEdit::new(initial.unwrap_or_default()),
                 });
             }
@@ -649,6 +650,7 @@ impl App {
 
     /// Edits a note already sent: it is withdrawn, and the new words delivered in its place.
     pub fn edit_note(&mut self, run: String, step: String, note: String, text: String) {
+        let revision = self.flow_revision();
         let Some(record) = &mut self.record.open else {
             return;
         };
@@ -658,8 +660,122 @@ impl App {
             write: actions::deliver(&run, Some(step), None, None, ""),
             retry: None,
             withdraw: Some(note),
+            revision,
             edit: rune::edit::TextEdit::new(text),
         });
+    }
+
+    /// Opens a fresh steering note for the selected Step or Change run.
+    pub fn attach_note(&mut self) {
+        let child = self.child_work().map(|work| {
+            (
+                work.run.clone(),
+                work.node.id.clone(),
+                work.node.title.clone(),
+            )
+        });
+        let parent = if child.is_none() {
+            self.step_work().map(|work| {
+                (
+                    work.spot.run.clone(),
+                    work.parent.id.clone(),
+                    work.parent.title.clone(),
+                )
+            })
+        } else {
+            None
+        };
+        let Some((run, step, title)) = child.or(parent) else {
+            return;
+        };
+        let revision = self.flow_revision();
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        record.form = Some(Form::Text {
+            title: format!("Note for {title}"),
+            installation: record.installation.clone(),
+            write: actions::deliver(&run, Some(step), None, None, ""),
+            retry: None,
+            withdraw: None,
+            revision,
+            edit: rune::edit::TextEdit::default(),
+        });
+    }
+
+    /// Sends the inline message to the selected Step's or Change run's agent.
+    pub fn send_tell(&mut self) {
+        let Some(record) = self.record.open.as_ref() else {
+            return;
+        };
+        let text = record.tell.text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let installation = record.installation.clone();
+        let child = self.child_work().map(|work| {
+            let agent = self
+                .flow_agent(&work.node, &work.run)
+                .or(work.change.agent.clone());
+            (work.run.clone(), agent)
+        });
+        let parent = if child.is_none() {
+            self.step_work().map(|work| {
+                let agent = work
+                    .node
+                    .agent
+                    .clone()
+                    .flatten()
+                    .or_else(|| self.flow_agent(&work.node, &work.spot.run));
+                (work.spot.run.clone(), agent)
+            })
+        } else {
+            None
+        };
+        let Some((run, agent)) = child.or(parent) else {
+            return;
+        };
+        let revision = self.flow_revision();
+        let action = actions::shown_at(
+            actions::deliver(&run, None, agent, None, &text),
+            revision.as_ref(),
+        );
+        if let Some(record) = &mut self.record.open {
+            record.tell = rune::edit::TextEdit::default();
+        }
+        self.act_in_record(installation, action, After::Nothing);
+    }
+
+    /// Answers the inline decision of `run` with the option picked or typed.
+    pub fn answer_inline(&mut self, run: String, decision: String, value: String) {
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        let installation = record.installation.clone();
+        record.decision = None;
+        self.act_in_record(
+            installation,
+            actions::answer(&run, &decision, &value),
+            After::Nothing,
+        );
+    }
+
+    /// Confirms or declines a Step's open proposal inline.
+    pub fn answer_proposal(
+        &mut self,
+        proposal: collie_desktop_protocol::generated::Proposal,
+        yes: bool,
+    ) {
+        let Some(record) = self.record.open.as_ref() else {
+            return;
+        };
+        let installation = record.installation.clone();
+        let action = if yes {
+            actions::confirm(&proposal)
+        } else {
+            actions::decline(&proposal)
+        };
+        self.act_in_record(installation, action, After::Nothing);
     }
 
     pub fn withdraw_note(&mut self, run: String, note: String) {
@@ -726,10 +842,10 @@ impl App {
 
     /// Sends the open form; `retry` sends the note and then resumes the Run.
     pub fn send_form(&mut self, value: Option<String>) {
+        let revision = self.flow_revision();
         let Some(record) = &mut self.record.open else {
             return;
         };
-        let revision = record.detail().and_then(|d| d.revision.clone());
         let Some(form) = record.form.take() else {
             return;
         };
@@ -739,6 +855,7 @@ impl App {
                 write,
                 retry,
                 withdraw,
+                revision: given,
                 edit,
                 ..
             } => {
@@ -750,11 +867,13 @@ impl App {
                         write,
                         retry,
                         withdraw,
+                        revision,
                         edit,
                     });
                     return;
                 }
-                let write = actions::shown_at(actions::with_text(&write, &said), revision.as_ref());
+                let shown = given.as_ref().or(revision.as_ref());
+                let write = actions::shown_at(actions::with_text(&write, &said), shown);
                 let after = match retry {
                     Some(run) => After::Then(Box::new((actions::resume(&run), After::Nothing))),
                     None => After::Nothing,

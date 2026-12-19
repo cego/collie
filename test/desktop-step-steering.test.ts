@@ -90,3 +90,25 @@ test("a note on an inspected round addresses its Step rather than its round key"
     write: { step: "review" },
   });
 });
+
+test("a running workflow Step with a queued later Wave pauses before that Wave", () => {
+  const lane = mainFlow().lanes[1]!;
+  const changes = flowNode("changes", {
+    title: "Change runs",
+    kind: "workflow",
+    state: "running",
+    actions: ["pause"],
+    pauseTarget: "changes",
+    runs: [
+      flowNode("c-one", { state: "running", wave: 1 }),
+      flowNode("c-two", { state: "expected", wave: 2 }),
+      flowNode("c-three", { state: "expected", wave: 3 }),
+    ],
+  });
+  expect(
+    desktopFlowAction("pause", changes, { ...lane, nodes: [changes] }, "vm-id", true),
+  ).toMatchObject({
+    label: "Pause before Wave 2",
+    effect: { write: { _tag: "Control", before: "changes", set: true } },
+  });
+});

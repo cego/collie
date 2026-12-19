@@ -458,7 +458,16 @@ test("a TaskView and a RunDetail survive a round trip through JSON", () => {
     mr: { _tag: "Unavailable", reason: "no glab" },
     findings: [{ severity: "major", title: "Off by one", file: "a.ts", line: 3, detail: null }],
     verifications: [
-      { id: "v1", name: "test", result: "pass", expect: "pass", exit: 0, at: "t", by: "collie" },
+      {
+        id: "v1",
+        name: "test",
+        result: "pass",
+        expect: "pass",
+        exit: 0,
+        seconds: 1,
+        at: "t",
+        by: "collie",
+      },
     ],
     steering: [],
     evidence: [{ name: "shot.png", bytes: 3 }],

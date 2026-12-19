@@ -72,6 +72,7 @@ pub struct Change {
     pub shown: Shown,
     pub branch: Option<String>,
     pub model: Option<String>,
+    pub agent: Option<String>,
     pub heartbeat: Option<String>,
     pub attention: Option<String>,
     pub mr: Option<FlowLinkMr>,
@@ -243,6 +244,7 @@ pub fn change_of(entry: &NodeRun) -> Change {
         shown,
         branch: link.branch,
         model: link.model,
+        agent: link.agent,
         heartbeat: link.heartbeat,
         attention: link.attention,
         mr,
@@ -262,6 +264,30 @@ pub fn change_of(entry: &NodeRun) -> Change {
         started: link.started,
         ended: link.ended,
     }
+}
+
+/// The host glyph a refined Change or micro-step state came from.
+pub fn glyph_of(shown: Shown) -> GlyphState {
+    match shown {
+        Shown::Done | Shown::Ready => GlyphState::Done,
+        Shown::Running => GlyphState::Running,
+        Shown::NeedsYou => GlyphState::NeedsYou,
+        Shown::Failed => GlyphState::Failed,
+        Shown::Held => GlyphState::Waiting,
+        Shown::Queued => GlyphState::Expected,
+        Shown::Skipped => GlyphState::NotRun,
+        Shown::Stopped => GlyphState::Stopped,
+    }
+}
+
+/// The first Wave of `node`'s Change entries still waiting to start.
+pub fn queued_wave(node: &Node) -> Option<u32> {
+    node.runs
+        .iter()
+        .filter(|entry| entry.state == GlyphState::Expected)
+        .filter_map(|entry| entry.wave.flatten())
+        .map(|wave| wave.max(1.0) as u32)
+        .min()
 }
 
 fn phase_of(run: &str, node: &Node) -> Phase {
@@ -395,7 +421,7 @@ pub fn filtered(graph: &Graph, filter: Filter) -> Graph {
 }
 
 /// The micro-step a Change opens on: what needs the human, failed, runs, or last finished.
-fn best_micro(change: &Change) -> Option<String> {
+pub fn best_micro(change: &Change) -> Option<String> {
     let first = |wanted: Shown| change.steps.iter().find(|s| s.shown == wanted);
     first(Shown::NeedsYou)
         .or_else(|| first(Shown::Failed))

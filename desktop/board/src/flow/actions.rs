@@ -225,20 +225,26 @@ pub fn flow_action(kind: &Primary, node: &NodeRun, lane: &Lane, live: bool) -> O
                 one.id == wanted.clone().unwrap_or_else(|| step_id.clone())
                     || one.runs.iter().any(|r| Some(&r.id) == wanted.as_ref())
             });
-            let (id, title, paused) = match target {
+            let (id, title, paused, wave) = match target {
                 Some(t) => (
                     t.id.clone(),
                     t.title.clone(),
                     t.pause.clone().flatten().is_some(),
+                    (t.kind == collie_desktop_protocol::generated::NodeKind::Workflow)
+                        .then(|| super::model::queued_wave(t))
+                        .flatten(),
                 ),
                 None => (
                     node.id.clone(),
                     node.title.clone(),
                     node.pause.clone().flatten().is_some(),
+                    None,
                 ),
             };
             let label = if paused {
                 "Don't pause".into()
+            } else if let Some(wave) = wave {
+                format!("Pause before Wave {wave}")
             } else {
                 format!("Pause before {title}")
             };

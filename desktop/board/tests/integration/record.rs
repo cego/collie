@@ -660,7 +660,7 @@ fn a_steps_evidence_leaves_out_other_steps_and_narrows_to_a_picked_slice() {
     let check = |id: &str, step: &str, place: Value| -> Verification {
         serde_json::from_value(
             json!({"id": id, "step": step, "place": place, "name": "test", "result": "pass",
-            "expect": "pass", "exit": 0, "at": "2026-11-04T08:00:00Z", "by": "collie"}),
+            "expect": "pass", "exit": 0, "seconds": 1.0, "at": "2026-11-04T08:00:00Z", "by": "collie"}),
         )
         .unwrap()
     };

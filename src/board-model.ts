@@ -1215,6 +1215,7 @@ export const VerificationView = Schema.Struct({
   result: Schema.Literals(["pass", "fail", "unstable"]),
   expect: Schema.Literals(["pass", "fail"]),
   exit: Schema.Int,
+  seconds: VerificationSchema.fields.seconds,
   at: Schema.String,
   by: Schema.Literals(["agent", "collie"]),
 });

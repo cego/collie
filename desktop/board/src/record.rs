@@ -30,7 +30,7 @@ use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
     Activity, CardDetailSuccess, Detail, DetailAgent, DetailFlow, Encoding, KeptRecord, Lane, Node,
-    NodeRun, Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
+    NodeRun, Review, Revision, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
     TaskChatSuccessOpenedChat, TaskContextSuccess, TaskRunsSuccess, TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
@@ -80,6 +80,8 @@ pub enum Form {
         retry: Option<String>,
         /// The note this one replaces, withdrawn first.
         withdraw: Option<String>,
+        /// The revision the target Run was shown at when the form opened.
+        revision: Option<Revision>,
         edit: TextEdit,
     },
     /// A Step's open questions, each answered on its own by an option or in words, one at a time.
@@ -169,6 +171,10 @@ pub struct Record {
     pub raw: bool,
     /// A followed location the diff does not show, read-only.
     pub source: Option<Landing>,
+    /// The inline message typed for the selected Step's or Change's agent.
+    pub tell: TextEdit,
+    /// The open decision's option picked inline on Flow.
+    pub decision: Option<String>,
     /// The agent picked on Terminal.
     pub picked: Option<String>,
     /// The agent drawn beside it while Terminal is split.
@@ -279,6 +285,8 @@ impl Record {
             spec_file: None,
             raw: false,
             source: None,
+            tell: TextEdit::default(),
+            decision: None,
             picked: None,
             split: None,
             focus: Side::Shown,
@@ -1322,7 +1330,8 @@ impl App {
         let agents = self
             .task_of_record()
             .map_or(&[][..], |t| t.agents.as_slice());
-        let live = inspector::step_live(&node, self.record_live(), agents);
+        let live = inspector::step_live(&node, self.record_live(), agents)
+            || self.flow_agent(&node, &spot.run).is_some();
         let detail = record.detail();
         let starts: Vec<i64> = map
             .flow
@@ -1340,10 +1349,21 @@ impl App {
         let checks = detail.map(|d| d.verifications.as_slice()).unwrap_or(&[]);
         let picked = record.entry.as_ref().map(|_| &node);
         let proofs = inspector::step_evidence(checks, &parent.id, picked);
-        let parts = inspector::inspector_parts(&node, live, log.count, proofs.len());
+        let slices = inspector::slices_of(&proofs);
+        let rounds = inspector::rounds_of(&proofs);
+        let outputs = inspector::outputs_of(detail, &node.id, None);
+        let parts = inspector::flow_parts(
+            &node,
+            live,
+            log.count,
+            proofs.len(),
+            slices.len(),
+            rounds.len(),
+            outputs.len(),
+        );
         let chosen = record
             .part
-            .unwrap_or_else(|| inspector::inspector_part(&node, live));
+            .unwrap_or_else(|| inspector::flow_default_part(&node, live, proofs.len()));
         let part = inspector::shown_part(chosen, &parts);
         Some(StepWork {
             spot,
@@ -1361,15 +1381,64 @@ impl App {
     /// The agent whose pane the Flow draws in its Step's Terminal part, while that Step works;
     /// on Plan & chat, the Task chat.
     pub fn step_pane(&self) -> Option<String> {
+        self.step_pane_identity().map(|(agent, _)| agent)
+    }
+
+    /// The agent and Run whose pane the Flow draws in the selected Step's or Change's Terminal
+    /// part, while that work is under way.
+    pub fn step_pane_identity(&self) -> Option<(String, String)> {
         match self.record_tab().as_str() {
-            "plan" => return self.chat_tab().map(|chat| chat.name),
+            "plan" => {
+                return self.chat_tab().map(|chat| {
+                    (
+                        chat.name,
+                        self.record
+                            .open
+                            .as_ref()
+                            .map_or(String::new(), |r| r.run.clone()),
+                    )
+                });
+            }
             "flow" => {}
             _ => return None,
+        }
+        if self.child_work().is_some() {
+            let part = self.child_parts().map(|(_, part)| part)?;
+            let child = self.child_work()?;
+            let live = self.flow_agent(&child.node, &child.run);
+            let drawn = part == inspector::Part::Terminal && inspector::at_work(&child.node);
+            return live.filter(|_| drawn).map(|agent| (agent, child.run));
         }
         let work = self.step_work()?;
         let drawn =
             work.part == inspector::Part::Terminal && work.live && inspector::at_work(&work.node);
-        work.node.agent.flatten().filter(|_| drawn)
+        let live = self.flow_agent(&work.node, &work.spot.run);
+        let agent = work.node.agent.clone().flatten().or(live);
+        agent.filter(|_| drawn).map(|agent| (agent, work.spot.run))
+    }
+
+    /// The agent a Step or Change run is working as now, named by the Task card's agents.
+    pub fn flow_agent(&self, node: &NodeRun, run: &str) -> Option<String> {
+        if !self.record_live() {
+            return None;
+        }
+        let agents = self
+            .task_of_record()
+            .map(|t| t.agents.as_slice())
+            .unwrap_or(&[]);
+        let live: Vec<_> = agents
+            .iter()
+            .filter(|a| a.status != agents::ENDED)
+            .collect();
+        if let Some(name) = node.agent.clone().flatten()
+            && live.iter().any(|a| a.name == name)
+        {
+            return Some(name);
+        }
+        live.iter()
+            .find(|a| a.run == run && a.status == "working")
+            .or_else(|| live.iter().find(|a| a.run == run))
+            .map(|a| a.name.clone())
     }
 
     /// Whether a pane is shown: on the Terminal tab, in a Flow Step's Terminal part, or on Plan & chat.
@@ -1409,14 +1478,14 @@ impl App {
         }
         self.give_back(Side::Beside);
         self.give_back(Side::Shown);
-        let Some(agent) = self.step_pane() else {
+        let Some((agent, run)) = self.step_pane_identity() else {
             self.give_back(Side::Step);
             return;
         };
-        let same = self
-            .step
-            .as_ref()
-            .is_some_and(|held| held.agent.as_deref() == Some(agent.as_str()));
+        let same = self.step.as_ref().is_some_and(|held| {
+            held.agent.as_deref() == Some(agent.as_str())
+                && held.run.as_deref() == Some(run.as_str())
+        });
         if !same {
             self.attach_pane(Side::Step);
         }
@@ -1496,7 +1565,7 @@ impl App {
         if !self.pane_shown() || self.go_to.is_none() {
             return;
         }
-        let step = self.step_pane();
+        let step = self.step_pane_identity();
         let Some(record) = &self.record.open else {
             return;
         };
@@ -1506,11 +1575,17 @@ impl App {
                 Some(agent) => Some(agent),
                 None => return,
             },
-            Side::Step => match step.as_deref() {
-                Some(agent) => Some(agent),
+            Side::Step => match step.as_ref() {
+                Some((agent, _)) => Some(agent.as_str()),
                 None => return,
             },
             Side::Popped(_) | Side::Manager => return,
+        };
+        let pane_run = match side {
+            Side::Step => step
+                .as_ref()
+                .map_or(record.run.as_str(), |(_, run)| run.as_str()),
+            _ => record.run.as_str(),
         };
         let tabs = self.terminal_tabs();
         let popped = |name: &str| self.popped_at(&record.installation, name).is_some();
@@ -1520,10 +1595,10 @@ impl App {
             .filter(|chat| Some(chat.name.as_str()) == picked)
             .or_else(|| {
                 self.task_of_record()
-                    .and_then(|task| agents::asked_for(&task.agents, &record.run, picked))
+                    .and_then(|task| agents::asked_for(&task.agents, pane_run, picked))
             })
             .or_else(|| {
-                let own = tabs.iter().filter(|tab| tab.run == record.run);
+                let own = tabs.iter().filter(|tab| tab.run == pane_run);
                 let free = own.clone().rev().find(|tab| !popped(&tab.name));
                 free.or_else(|| own.clone().find(|tab| popped(&tab.name)))
                     .cloned()
@@ -1558,7 +1633,7 @@ impl App {
             run_id: chat.is_none().then(|| {
                 asked
                     .as_ref()
-                    .map_or_else(|| record.run.clone(), |tab| tab.run.clone())
+                    .map_or_else(|| pane_run.to_string(), |tab| tab.run.clone())
             }),
             agent: asked
                 .as_ref()
@@ -1592,6 +1667,7 @@ impl App {
                 .into_iter()
                 .filter_map(|held| held.as_ref().and_then(|held| held.run.clone()))
                 .filter(|run| *run != record.run)
+                .filter(|run| self.child.as_ref().is_none_or(|child| child.run != *run))
                 .map(|run| (run, record.installation.clone()))
                 .collect(),
             None => Vec::new(),
@@ -2050,12 +2126,20 @@ impl App {
             return;
         }
         record.items.insert(item.into(), Item::Reading);
-        let (installation, run, serial) = (
+        let (installation, record_run, serial) = (
             record.installation.clone(),
             record.run.clone(),
             record.serial,
         );
-        self.read_part(installation, run, serial, item.to_string(), Vec::new());
+        let (run, r#ref) = item_target(&record_run, item);
+        self.read_part(
+            installation,
+            run,
+            serial,
+            item.to_string(),
+            r#ref,
+            Vec::new(),
+        );
     }
 
     /// Opens `item` under its Evidence row, read the first time, or closes it.
@@ -2090,6 +2174,7 @@ impl App {
         run: String,
         serial: u64,
         item: String,
+        r#ref: String,
         bytes: Vec<u8>,
     ) {
         let Some(core) = self.core.clone() else {
@@ -2098,21 +2183,32 @@ impl App {
         let payload = RunFilePayload {
             installation: installation.clone(),
             run_id: run.clone(),
-            r#ref: item.clone(),
+            r#ref: r#ref.clone(),
             offset: Some(Some(bytes.len() as i64)),
         };
+        let open_run = self
+            .record
+            .open
+            .as_ref()
+            .map_or(run.clone(), |r| r.run.clone());
         core.request(
             "runFile",
             payload,
             move |app: &mut App, part: Result<RunFile, _>| {
-                if app.record.open.as_ref().is_none_or(|r| {
-                    r.serial != serial || r.run != run || r.installation != installation
-                }) {
+                if app
+                    .record
+                    .open
+                    .as_ref()
+                    .is_none_or(|r| r.serial != serial || r.installation != installation)
+                {
                     return;
                 }
+                let _ = &open_run;
                 match part_read(bytes, part.map_err(|e| e.to_string())) {
                     Part::Whole(whole) => app.item_read(&item, whole),
-                    Part::More(bytes) => app.read_part(installation, run, serial, item, bytes),
+                    Part::More(bytes) => {
+                        app.read_part(installation, run, serial, item, r#ref, bytes)
+                    }
                 }
             },
         );
@@ -2148,6 +2244,17 @@ impl App {
         }
         self.opened_aside(item);
     }
+}
+
+/// The Run and `runFile` ref an item key names: `run:{run}:{ref}` for another Run's item,
+/// else the open record's Run and the key itself.
+pub fn item_target(record_run: &str, key: &str) -> (String, String) {
+    if let Some(rest) = key.strip_prefix("run:")
+        && let Some((run, r#ref)) = rest.split_once(':')
+    {
+        return (run.into(), r#ref.into());
+    }
+    (record_run.into(), key.into())
 }
 
 /// Each plan file's stamp as a record gives it, past which a copy of the file read is stale.
@@ -2282,6 +2389,15 @@ pub struct ChildDetail<'a> {
     pub detail: Option<&'a Detail>,
 }
 
+/// The selected Change run's node, with its own record's Flow lane where it has arrived.
+pub struct ChildWork<'a> {
+    pub change: flow::model::Change,
+    pub run: String,
+    pub node: NodeRun,
+    pub detail: Option<&'a Detail>,
+    pub lane: Option<&'a Lane>,
+}
+
 /// The one read of a chosen Change run's record, beside the parent Run's.
 pub struct ChildRead {
     run: String,
@@ -2291,6 +2407,67 @@ pub struct ChildRead {
 }
 
 impl App {
+    /// Opens the Flock chat beside Flow scoped to the open record's Task and about the
+    /// selected Step's or Change run's breadcrumb.
+    pub fn discuss_in_flock(&mut self) {
+        let Some(record) = self.record.open.as_ref() else {
+            return;
+        };
+        let installation = record.installation.clone();
+        let record_run = record.run.clone();
+        let record_task = record.task.clone();
+        let record_machine = record.machine.clone();
+        let task_id = record_task.or_else(|| self.task_of_record().map(|task| task.id.clone()));
+        let Some(task_id) = task_id else {
+            return;
+        };
+        let task_name = self.task_of_record().map(|task| task.name.clone());
+        let target = self.flow_target();
+        let context = match (&self.flow, target.as_ref()) {
+            (Some(map), Some(target)) => {
+                let graph = flow::model::graph(&map.flow, &record_run);
+                let labels: Vec<String> = flow::model::crumbs(&graph, target)
+                    .into_iter()
+                    .map(|crumb| crumb.label)
+                    .collect();
+                if labels.is_empty() {
+                    record_machine
+                } else {
+                    labels.join(" › ")
+                }
+            }
+            _ => record_machine,
+        };
+        let run = match &target {
+            Some(flow::model::Target::Change { .. }) => self
+                .child_detail()
+                .and_then(|shown| shown.change.run)
+                .unwrap_or_else(|| record_run.clone()),
+            _ => record_run,
+        };
+        let machine = overview::machine_of(self, &installation);
+        let scope = collie_desktop_protocol::generated::Scope {
+            installation,
+            id: task_id.clone(),
+            kind: Some(collie_desktop_protocol::generated::ScopeKind::Task),
+        };
+        collie_desktop_chat::chat::scope_to(self, Some(scope), task_name);
+        self.chat
+            .choose(Some(collie_desktop_protocol::generated::About {
+                machine,
+                task: task_id,
+                run,
+                name: context,
+            }));
+        if self.chat.popped {
+            if let Some(front) = &self.nav.chat_window {
+                front();
+            }
+        } else if !self.nav.chat.is_open() {
+            self.toggle_chat();
+        }
+    }
+
     /// Shows an earlier standalone Run in Flow, remembering the current one to return to.
     pub fn flow_previous(&mut self, run: String) {
         if self.record.open.as_ref().is_some_and(|r| r.run == run) {
@@ -2375,6 +2552,8 @@ impl App {
         if let Some(record) = &mut self.record.open {
             record.entry = entry;
             record.micro = micro;
+            record.tell = TextEdit::default();
+            record.decision = None;
         }
         self.step_chosen();
     }
@@ -2397,6 +2576,117 @@ impl App {
             .filter(|read| Some(&read.run) == change.run.as_ref())
             .and_then(|read| read.kept.as_ref()?.detail.as_ref());
         Some(ChildDetail { change, detail })
+    }
+
+    pub fn child_work(&self) -> Option<ChildWork<'_>> {
+        let target = self.flow_target()?;
+        let flow::model::Target::Change { micro, .. } = target else {
+            return None;
+        };
+        let child = self.child_detail()?;
+        let change = child.change;
+        let run = change.run.clone()?;
+        let detail = child.detail;
+        let flow = detail
+            .and_then(|d| d.flow.as_ref())
+            .and_then(|f| f.as_ref());
+        let lane = flow.and_then(|f| {
+            f.lanes
+                .iter()
+                .find(|l| l.run == run)
+                .or_else(|| f.lanes.first())
+        });
+        let wanted = micro.or_else(|| flow::model::best_micro(&change));
+        let node = wanted
+            .as_deref()
+            .and_then(|id| {
+                lane.and_then(|l| l.nodes.iter().find(|n| n.id == id))
+                    .map(flow::actions::as_run)
+            })
+            .or_else(|| {
+                wanted.as_deref().and_then(|id| {
+                    change.steps.iter().find(|step| step.id == id).map(|step| {
+                        inspector::bare_run(
+                            &step.id,
+                            &step.label,
+                            flow::model::glyph_of(step.shown),
+                        )
+                    })
+                })
+            })
+            .unwrap_or_else(|| {
+                inspector::bare_run(
+                    &change.name,
+                    &change.name,
+                    flow::model::glyph_of(change.shown),
+                )
+            });
+        Some(ChildWork {
+            change,
+            run,
+            node,
+            detail,
+            lane,
+        })
+    }
+
+    /// The checks of the selected Change run's Step, from its own record.
+    pub fn child_checks<'a>(&self, child: &ChildWork<'a>) -> Vec<&'a Verification> {
+        let Some(detail) = child.detail else {
+            return Vec::new();
+        };
+        inspector::step_evidence(&detail.verifications, &child.node.id, None)
+    }
+
+    /// The parts of the selected Change run's Step work, and which is shown.
+    pub fn child_parts(&self) -> Option<(Vec<inspector::PartTab>, inspector::Part)> {
+        let child = self.child_work()?;
+        let record = self.record.open.as_ref()?;
+        let agents = self
+            .task_of_record()
+            .map_or(&[][..], |t| t.agents.as_slice());
+        let live = inspector::step_live(&child.node, self.record_live(), agents)
+            || self.flow_agent(&child.node, &child.run).is_some();
+        let checks = self.child_checks(&child);
+        let slices = inspector::slices_of(&checks);
+        let rounds = inspector::rounds_of(&checks);
+        let outputs = inspector::outputs_of(child.detail, &child.node.id, child.change.mr.as_ref());
+        let log = inspector::child_log(child.detail, &child.node, child.lane);
+        let parts = inspector::flow_parts(
+            &child.node,
+            live,
+            log.count,
+            checks.len(),
+            slices.len(),
+            rounds.len(),
+            outputs.len(),
+        );
+        let chosen = record
+            .part
+            .unwrap_or_else(|| inspector::flow_default_part(&child.node, live, checks.len()));
+        let part = inspector::shown_part(chosen, &parts);
+        Some((parts, part))
+    }
+
+    /// The parts of whichever work the Inspector shows: the selected Step's or Change run's.
+    pub fn target_parts(&self) -> Vec<inspector::PartTab> {
+        if let Some((parts, _)) = self.child_parts() {
+            return parts;
+        }
+        self.step_work().map_or_else(Vec::new, |work| work.parts)
+    }
+
+    /// The revision the selected target's Run is shown at.
+    pub fn flow_revision(&self) -> Option<Revision> {
+        let record = self.record.open.as_ref()?;
+        if self
+            .flow_target()
+            .is_some_and(|t| matches!(t, flow::model::Target::Change { .. }))
+            && let Some(detail) = self.child_work().and_then(|work| work.detail)
+        {
+            return detail.revision.clone();
+        }
+        record.detail().and_then(|d| d.revision.clone())
     }
 
     /// Reads the chosen Change run's record, and no other: a read of one no longer chosen stops.

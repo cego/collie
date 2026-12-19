@@ -292,16 +292,18 @@ app, and nothing is typed into a pane under a dialog. `examples/terminal-tab.rs`
 from a recording in each state (`STATE=connecting|ended|failed|nopane`, snapped with `--at 0.6`
 so the recording has arrived), b1's builder and reviewer with their launches, `SPLIT=1` side by side, and `TAB=flow` draws it in a Flow Step instead.
 
-**A Step's terminal on Flow** (`step_work`, `step_pane` and `sync_pane` in `record.rs`,
-`step_terminal` in `record/view.rs`): a working Step's Terminal part draws its agent's pane
-right there, under the same bar as the Agents tab, at a steady 420 points tall, with Open in
-Agents tab, which keeps the same pane. The part is offered as stable's `StepWork.vue` offers
-it: the Machine reached and the card listing the Step's agent. A Step that has finished says
-so calmly instead of drawing an empty grid. A pane is held exactly while it is drawn, on the
-Agents tab or in a Step's part, the Step's in a slot of its own (`App::step`) so it never
-takes the Agents tab's choice; Open in Agents tab hands that pane over: choosing another part, Step, tab or record gives it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
-keys once it is focused (a click on it); unfocused, Flow's keys stay Flow's. Files pasted or
-dropped while it is shown are given to it as on the Agents tab.
+**A Step's or Change's terminal on Flow** (`step_work`, `step_pane_identity` and `sync_pane` in
+`record.rs`, `step_terminal` in `record/view.rs`): a working Step's or child Change's Terminal
+part draws its active agent's pane right there, under the bar shared with the Agents tab, and
+Go to pane switches to the Terminal tab keeping the same pane. The part is offered when the
+Machine is reached and the card lists the Step's or Change's active agent; a Step or Change that
+has finished says so calmly instead of drawing an empty grid. A pane is held exactly while it is
+drawn, on the Agents tab or in a Step's/Change's part, the Step's in a slot of its own
+(`App::step`) so it never takes the Agents tab's choice: choosing another part, Step, Change, tab
+or record gives it back. Choosing another Step or Change opens it on its own part. The inline
+pane takes keys once it is focused (a click on it); unfocused, Flow's keys stay Flow's, and the
+inline Tell field also keeps Flow's navigation and `1`–`5` shortcuts while focused. Files pasted
+or dropped while it is shown are given to it as on the Agents tab.
 
 **Files given to the pane** (`board/src/shell/files.rs`): a paste carrying files or an image
 (Ctrl+Shift+V, or Ctrl+V while the clipboard holds them), or files dropped on the window
@@ -470,7 +472,29 @@ pinned control bar, conditional attention strip and standalone Run overflow menu
 on the right draws the selected Step or Change summary and work. Below about 900 points the
 Inspector stacks under the graph. `board/src/flow/model.rs` owns rollup, filter, density, Wave,
 history and keyboard state, and `board/tests/integration/flow_shell.rs` drives the shell
-headless. A Step's open questions are answered one at a time,
+headless.
+
+A workflow fan-out Step selected in the graph gets the orchestrator Inspector: a Needs-attention
+rollup, a Wave Progress matrix of Change rows with segmented micro-step bars and MR/elapsed/
+model fields, and a chronological Live wave feed, all selectable to jump into a Change or
+micro-step. Selecting a Change or micro-step keeps the parent Execution Graph mounted and loads
+its summary and scoped child `runDetail` in the Inspector, with clickable breadcrumbs
+(`Change runs › Wave 1 › <change> › <step>`) that return to the orchestrator. Open Decisions and
+Proposals render inline with Answer, Confirm and Decline through host `act`; the Step and
+Change work parts offer Terminal, Checks (status, duration and inline failure output read from
+`runFile`), Slices, Rounds, Outputs (artefacts and merge request) and Log. The Terminal part
+attaches the live core terminal to the active agent of the parent Step or child Change, with
+inline Tell (`Deliver`), Go to pane, and Discuss in Flock chat scoping the chat to the selected
+Task, Run and breadcrumb context while leaving a closed chat closed until asked. Checks are the
+Flow's `flow_parts`/`flow_default_part` views in `board/src/flow/inspector.rs`; pause
+checkpoints dispatch `Control` hold/release with `before` (and graph badges), notes attach,
+edit by withdrawing then delivering, withdraw and show pending versus delivered, and host-offered
+Retry/Resume/Hold/Stop actions stay surfaced. `board/tests/integration/flow_inspector.rs` drives
+the orchestrator, child drill-in, inline decisions/proposals, terminal/Tell/chat handoff, checks,
+slices/rounds/outputs/log, notes and checkpoints headless against the fake core; `flow_child.rs`,
+`flow_terminal.rs` and `flow_shell.rs` cover child reads, panes and the shell the same way.
+
+A Step's open questions are answered one at a time,
 "Question k of n", each its own `Answer`. A question the board also has is answered through the
 board's questionnaire, as `FlowDecision.vue` does: Hold the Run among its options, words for the
 agent instead, a status line, and the next question once the host takes the answer. Its Start asks the Run what it `offers` now and sends

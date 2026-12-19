@@ -1918,9 +1918,21 @@ each Wave in place under it (**Wave 1 — N parallel**, **Wave 2 — queued · d
 1**): its Change swimlanes have a clean name, state, branch, model, one-line heartbeat, merge
 request, elapsed time and armed pause badge, and clickable micro-steps for that Change's own
 Steps joined by `›`. A queued Wave header also carries the workflow Step's armed pause badge
-when a checkpoint holds before it. Selecting a Change or micro-step keeps the parent graph
-in place and loads that Change's summary and record in the Inspector, with a breadcrumb back
-through Wave and Step.
+when a checkpoint holds before it.
+
+Selecting a workflow Step that fanned out parallel Change runs opens the orchestrator
+Inspector beside the graph. It shows a **Needs attention** rollup naming blocked or failing
+Changes, with one press selecting the Change or its best micro-step; a per-Wave **Progress
+matrix** with each Change's state, elapsed time, model, merge request, heartbeat and a segmented
+mini-pipeline, whose row opens the Change and whose segments open its micro-steps; and a
+**Live wave feed** of heartbeats, transitions, checks, merge request activity and queued-Wave
+notes. The rollup takes no space when nothing needs attention.
+
+Selecting any Change swimlane or micro-step keeps the parent Execution Graph mounted on the
+left and loads that Change's summary and record in the Inspector, showing the summary's fields
+at once while the scoped child `runDetail` streams in. The breadcrumb names the path
+(`Change runs › Wave 1 › <change> › <step>`); selecting a parent segment returns to its Wave or
+the orchestrator.
 
 Genuine earlier standalone Runs collapse into an expandable history rail above the graph:
 **N earlier runs**, with **· Superseded** when any was superseded. Opening it lists them
@@ -1955,14 +1967,16 @@ picker on the Task's Flow; with none, it is recorded as before.
 
 Selecting a Step shows its name, status and time, its actions, what the Step is for, then its
 role, agent, model, start and end, later attempts and answers, and its Slices, rounds and Repo
-runs; a fact a Step lacks is left out. The rest of the Inspector is the Step's work. Drag the
-divider between the graph and the Inspector to resize them, or focus the line and use the
-arrow keys; the ratio and the bar's choices hold as tabs and Runs of the Task change. Repo runs
-stay grouped under their Wave headings.
-A completed prefix of Slices or rounds folds into a counted entry that can be expanded. **Open
-in** follows the selected Step's work to Plan, Review, Evidence, the merge request, Terminal or
-Log. Selecting an earlier Run keeps the same Task's Flow in view; the header names that Run
-and the control bar returns to the leading one.
+runs; a fact a Step lacks is left out. Host-offered **Retry**, **Resume**, **Hold** and **Stop**
+actions for the selected Step or Change run sit with its other actions. An open Decision with
+options or a Proposal is answered inline for a parent Step or child Change: pick an option and
+**Submit answer** to dispatch `Answer`, or **Confirm**/**Decline** to dispatch `Confirm` or
+`Decline` for the Proposal. A question without options still opens the board's questionnaire.
+The rest of the Inspector is the Step's or Change's work. Drag the divider between the graph
+and the Inspector to resize them, or focus the line and use the arrow keys; the ratio and the
+bar's choices hold as tabs and Runs of the Task change. Repo runs stay grouped under their Wave
+headings. Selecting an earlier Run keeps the same Task's Flow in view; the header names that
+Run and the control bar returns to the leading one.
 
 On Flow, `j` and `k`, and Up and Down, move between Steps and Change swimlanes; Left and Right
 move between the micro-steps of the chosen Change; Enter opens a Change's best micro-step and
@@ -1981,16 +1995,16 @@ each item or round counted separately. Past twice that time, a running Step says
 **Longer than usual**, and the line above the Flow offers its current action beside
 the warning. The warning changes no card sentence or section.
 
-**Pause before Review** arms a pause on the edge before Review; **Don't pause**
-takes it back. A running workflow fan-out Step with later-Wave runs still queued
-also offers **Pause**, targeting itself so the Run holds cleanly before the next
-Wave enters. Reaching any armed pause holds every kind of Step before its work, and
-**Continue** releases it. The pause records who asked. **Note for Review…** leaves
-words for that Step's next prompt. Its unread count appears on the node, and the
-inspector lists authors, times and read status with Edit and Remove while unread.
-**Retry with a note…** starts with why the Step failed; **Send and retry** leaves
-the note and resumes the Run. The next prompt reads it, and a Step that makes no
-prompt keeps it unread.
+**Pause before Review** arms a checkpoint on the edge before Review; **Don't pause**
+dispatches the release. A running workflow fan-out Step with later-Wave runs still queued
+offers **Pause before Wave N**, targeting that Step so the Run holds cleanly before the next
+Wave enters; the graph's armed badge shows on the Step and its queued Wave. Reaching any armed
+pause holds every kind of Step before its work, and **Continue** releases it. The pause records
+who asked. **Attach note** leaves words for a parent Step or child Change run. The inspector
+lists each note's author, time and whether it is **pending** or **delivered**; Edit withdraws
+the old note and delivers its replacement, and Withdraw removes it. **Retry with a note…**
+starts with why the Step failed; **Send and retry** leaves the note and resumes the Run. The
+next prompt reads it, and a Step that makes no prompt keeps it pending.
 
 Each Flow node offers only what can work now. Its round button takes its first
 action: Watch the agent, Retry a resumable failed Step, Answer a question, Review a
@@ -2003,20 +2017,28 @@ focused node's first action; Shift+F10, the menu key and a right-click open its 
 The line above the map carries the current node's action too. Saved Flows offer no
 actions until their Machine is reached again.
 
-The work shows the selected Step's own **Terminal**, **Log** and **Evidence**,
-or the Slice or round picked in its list, under why it failed or its question where it
-has one. Its terminal is the same live core terminal as the Agents tab: typing reaches
-that agent, and selecting a Step of another agent switches to that agent's pane.
-Switching away releases the pane. The pane is resized once a resize of the record
-settles, not at every step of a drag. **Focus**, or Ctrl+Shift+F (Cmd+Shift+F on a Mac)
-even from inside the terminal, gives the work the whole record below its header;
-the same keys or Escape restore it. Neither reconnects the terminal.
-The Log is bounded by Step start markers; where its beginning is older than the
-tail shown, it says so and links to the full Log. Evidence lists only that Step's
-Verifications, narrowed to the picked Slice or round. Each part shows its count.
-A working agent opens on Terminal; a failed Step shows its failing command and the
-last output above Retry, with its Log below; a check opens on Evidence; other recorded work opens on
-Log. **Full Terminal**, **Full Log** and **Full Evidence** open the Run's whole tab.
+The work shows the selected Step's or Change's own **Terminal**, **Checks**, **Slices**,
+**Rounds**, **Outputs** and **Log**, offering only the sub-views that have data, each with its
+count; the parent Step and child Change share the same sub-views and shortcuts. Its terminal is
+the same live core terminal as the Agents tab, attached to the active agent of the parent Step
+or child Change run: typing reaches that agent, and selecting work of another agent switches to
+that agent's pane. Switching away releases the pane. The pane is resized once a resize of the
+record settles, not at every step of a drag. **Focus**, or Ctrl+Shift+F (Cmd+Shift+F on a Mac)
+even from inside the terminal, gives the work the whole record below its header; the same keys
+or Escape restore it. Neither reconnects the terminal. **Go to pane** opens the same pane in
+the Terminal tab. The inline **Tell** box submits words to that active agent as `Deliver`;
+**Discuss in Flock chat** scopes the Flock chat to the Task and Run with the selected
+breadcrumb context, opening the chat only when the human asks while it is closed. While typing
+in Tell or with the terminal focused, Flow's navigation keys and `1`–`5` stay with that field or
+terminal.
+
+**Checks** lists the selected Step's Verifications with status, exit code and duration;
+pressing a check reads its output inline from `runFile`, showing a failing check's output under
+its row. **Slices** lists the items checks named, **Rounds** groups checks by round with their
+count, checks and duration, **Outputs** lists the Step's recorded artefacts and the Change's
+merge request, and **Log** is bounded by Step start markers, says where its beginning is older
+than the shown tail and links to the full Log. A working agent opens on Terminal; a check opens
+on Checks; other recorded work opens on Log.
 
 Desktop is released with Collie, under the same tag and version. Install it for your user,
 on Linux with a desktop entry and on a Mac into `~/Applications`:

@@ -2569,6 +2569,7 @@ pub struct Verification {
     pub result: VerificationResult,
     pub expect: Expect,
     pub exit: i64,
+    pub seconds: f64,
     pub at: String,
     pub by: VerificationBy,
 }

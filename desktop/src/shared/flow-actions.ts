@@ -96,7 +96,7 @@ export const desktopFlowAction = (
   const role = node.role ?? "agent";
   switch (kind) {
     case "pause": {
-      const target =
+      const target: FlowRun & { readonly runs?: ReadonlyArray<FlowRun> } =
         Option.getOrUndefined(
           Arr.findFirst(
             lane.nodes,
@@ -105,8 +105,21 @@ export const desktopFlowAction = (
               Arr.some(one.runs, (run) => run.id === node.pauseTarget),
           ),
         ) ?? node;
+      const queued =
+        target.kind === "workflow" && target.runs !== undefined
+          ? Arr.reduce<FlowRun, number | undefined>(target.runs, undefined, (least, one) => {
+              if (one.state !== "expected" || one.wave == null) {
+                return least;
+              }
+              return least === undefined || one.wave < least ? one.wave : least;
+            })
+          : undefined;
       return shown(
-        target.pause == null ? `Pause before ${target.title}` : "Don't pause",
+        target.pause != null
+          ? "Don't pause"
+          : queued !== undefined
+            ? `Pause before Wave ${queued}`
+            : `Pause before ${target.title}`,
         "i-lucide-pause",
         {
           kind: "write",

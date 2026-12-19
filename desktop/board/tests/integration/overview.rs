@@ -1354,7 +1354,7 @@ fn the_overviews_rows_say_from_their_left() {
     let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
     let mut read = detail("r-review");
     read["detail"]["verifications"] = json!([{"id": "v1", "name": "test", "result": "fail",
-        "expect": "pass", "exit": 1, "at": "2026-11-11T11:00:00Z", "by": "collie"}]);
+        "expect": "pass", "exit": 1, "seconds": 1.0, "at": "2026-11-11T11:00:00Z", "by": "collie"}]);
     press(&mut runtime, "card-t1-name");
     harness.fake.push("runDetail", Ok(read));
     harness.fake.answer("taskContext", Ok(context(json!([]))));
@@ -2676,9 +2676,9 @@ fn refunds_read() -> Value {
             {"path": "refunds.rs", "status": "modified", "added": 1, "removed": 0}]},
         "verifications": [
             {"id": "v1", "name": "typecheck", "result": "pass", "expect": "pass", "exit": 0,
-                "at": "2026-11-11T11:00:00Z", "by": "collie"},
+                "seconds": 1.0, "at": "2026-11-11T11:00:00Z", "by": "collie"},
             {"id": "v2", "name": "tests", "result": "unstable", "expect": "pass", "exit": 1,
-                "at": "2026-11-11T11:00:00Z", "by": "collie"},
+                "seconds": 1.0, "at": "2026-11-11T11:00:00Z", "by": "collie"},
         ],
     });
     for (key, value) in more.as_object().into_iter().flatten() {
