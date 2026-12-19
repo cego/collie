@@ -82,7 +82,7 @@ fn polygon(points: &[[f32; 2]]) -> Path {
         .close()
 }
 
-/// The design's shape for `shown` in a 24-point box: its outline filled with `c.bg` and drawn in `c.icon`.
+/// The design's shape for `shown` in a 24-point view box.
 pub fn shape(shown: Shown, c: &StateColors) -> Shape {
     let (hue, round) = (c.icon, LineCap::Round);
     let badge = |outline: &Path| {

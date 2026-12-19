@@ -195,7 +195,6 @@ fn shown_of(state: &GlyphState, wait: Option<&FlowLinkWait>) -> Shown {
     }
 }
 
-/// What a Step's own run shows, held when it waits on a hold.
 pub fn step_shown(state: &GlyphState, wait: Option<&Wait>) -> Shown {
     shown_of(
         state,

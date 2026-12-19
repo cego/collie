@@ -1,7 +1,3 @@
-//! The Flow tab as the design draws it, past its glyphs: state marks in the Wave matrix, the
-//! Inspector saying what the graph says, text legible on the surface it sits on, the Running
-//! ring turning, the phase rail, selection, density and micro-step durations.
-
 use crate::support::flow_scenes::*;
 use collie_desktop_board::App;
 use collie_desktop_board::calls::testing::Harness;

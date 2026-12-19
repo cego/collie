@@ -49,7 +49,6 @@ fn record(app: &mut App) {
     record_with(app, "before");
 }
 
-/// One of the design's three Flow scenarios, open on its Task's Flow tab, its agents at work.
 fn flow_scenario(app: &mut App, which: &str) -> Harness<App> {
     let (_, run, answer, runs) = flow_scenes::scenarios()
         .into_iter()
@@ -88,7 +87,6 @@ fn flow_simple_linear(app: &mut App) {
     flow_scenario(app, "simple-linear");
 }
 
-/// Parallel Waves with its workflow Step chosen: what needs attention, the matrix and the feed.
 fn flow_wave_inspector(app: &mut App) {
     flow_scenario(app, "parallel-waves");
     app.select(collie_desktop_board::flow::model::Target::Step(
@@ -96,7 +94,6 @@ fn flow_wave_inspector(app: &mut App) {
     ));
 }
 
-/// Parallel Waves on desktop-rust's Review, its own Run asking the human inline.
 fn flow_child_decision(app: &mut App) {
     let harness = flow_scenario(app, "parallel-waves");
     harness
@@ -107,7 +104,6 @@ fn flow_child_decision(app: &mut App) {
     }
 }
 
-/// Simple Linear's running Build with its agent's pane Live beside Tell.
 fn flow_linear_live(app: &mut App) {
     use base64::Engine;
     use collie_desktop_terminal::view::Tab;
@@ -126,7 +122,6 @@ fn flow_linear_live(app: &mut App) {
     flow_scenario(app, "simple-linear");
 }
 
-/// Simple Linear's Build on its Checks, the failed typecheck expanded.
 fn flow_linear_checks(app: &mut App) {
     flow_scenario(app, "simple-linear");
     app.choose_part(collie_desktop_board::flow::inspector::Part::Checks);

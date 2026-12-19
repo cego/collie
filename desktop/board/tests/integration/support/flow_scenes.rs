@@ -499,7 +499,6 @@ pub fn flow_scene(
     flow_scene_of(harness, open, detail(open, flow), runs, changes, size)
 }
 
-/// As `flow_scene`, with `open`'s whole `runDetail` answer.
 pub fn flow_scene_of(
     harness: &Harness<App>,
     open: &str,
@@ -511,7 +510,6 @@ pub fn flow_scene_of(
     flow_scene_in(harness, open, answer, runs, changes, size, vec![], true)
 }
 
-/// As `flow_scene_of`, with `agents` at work on the Task, in Ink when `dark` and Paper otherwise.
 #[allow(clippy::too_many_arguments)]
 pub fn flow_scene_in(
     harness: &Harness<App>,
@@ -603,7 +601,6 @@ pub fn decision_flow() -> Value {
     )
 }
 
-/// `run`'s `runDetail` answer with `flow`, its detail's fields `extra` names replaced.
 pub fn detail_with(run: &str, flow: Value, extra: Value) -> Value {
     let mut answer = detail(run, flow);
     for (key, value) in extra.as_object().into_iter().flatten() {
@@ -625,7 +622,6 @@ pub fn linear_detail() -> Value {
     )
 }
 
-/// Parallel Waves as the design draws it: one Change failed its checks and one skipped its review.
 pub fn parallel_scenario_flow() -> Value {
     let mut flow = parallel_flow();
     let started = NOW - 3_000_000.0;
@@ -666,7 +662,6 @@ pub fn scenario_agents() -> Vec<Value> {
     ]
 }
 
-/// desktop-rust's own Run, its Review asking the human and its checks recorded.
 pub fn rust_child_detail() -> Value {
     let flow = json!({"lanes": [{"run": "r-rust", "workflow": "implement", "title": "Implement",
         "machine": "mk-pc", "requestedBy": null, "execution": "running", "declared": true,
@@ -703,7 +698,6 @@ pub fn rust_child_detail() -> Value {
     )
 }
 
-/// The design's three scenarios: name, the Run shown, its `runDetail` answer and its Task's Runs.
 pub fn scenarios() -> [(&'static str, &'static str, Value, Value); 3] {
     [
         (

@@ -1,6 +1,3 @@
-//! Each state Flow draws as a shape of its own, named in words, legible in Ink and Paper, and
-//! every Flow control in the design's three scenarios named in the accessibility tree.
-
 use crate::support::flow_scenes::*;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::flow::glyph;

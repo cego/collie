@@ -2721,8 +2721,6 @@ fn phase_block(
     block
 }
 
-/// The spine beside a Step: its dot, joined to the Step before and run on to the next, dashed
-/// toward one still queued.
 fn phase_rail(
     prev: Option<&model::Phase>,
     phase: &model::Phase,
