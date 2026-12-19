@@ -218,26 +218,53 @@ export const register = (share: number) => {
             yield* first.lists([second]);
             expect((yield* first.cli(["run", "show", successor])).envelope.ok).toBe(true);
             const door = yield* frontDoor(socketOf(first.world.state)).pipe(Effect.orDie);
-            const initial = yield* Stream.runHead(door.board()).pipe(Effect.orDie);
-            if (Option.isNone(initial) || initial.value._tag !== "Snapshot") {
-              return yield* Effect.die("no initial board");
-            }
-            const before = initial.value;
-            const card = Option.getOrThrow(
-              Arr.findFirst(before.tasks, (one) => one.runs.includes(runId)),
-            );
-            expect(card.landed).toBe(false);
+            const subscribed = yield* Deferred.make<TaskView>();
+            let machine: { installation: string; profile: string; name: string } | null = null;
+            let flock = EMPTY_FLOCK;
+            let landedUpsert: TaskView | null = null;
             const visible = yield* door.board().pipe(
-              Stream.filter(
-                (message) =>
-                  message._tag === "Upsert" &&
-                  message.task.runs.includes(runId) &&
-                  message.task.landed,
+              Stream.mapEffect((message) =>
+                Effect.gen(function* () {
+                  if (machine === null) {
+                    if (message._tag !== "Snapshot") {
+                      return yield* Effect.die("no initial board");
+                    }
+                    machine = {
+                      installation: message.installation,
+                      profile: "local",
+                      name: "first",
+                    };
+                    const card = Option.getOrThrow(
+                      Arr.findFirst(message.tasks, (one) => one.runs.includes(runId)),
+                    );
+                    yield* Deferred.succeed(subscribed, card);
+                  }
+                  flock = applyItem(flock, { machine, message });
+                  if (
+                    message._tag === "Upsert" &&
+                    message.task.runs.includes(runId) &&
+                    message.task.landed
+                  ) {
+                    landedUpsert = message.task;
+                  }
+                  return { flock, landedUpsert };
+                }),
               ),
+              Stream.filter(({ flock: current, landedUpsert: seen }) => {
+                if (seen === null) {
+                  return false;
+                }
+                const matching = Arr.filter(flockCards(current).tasks, (one) =>
+                  one.runs.includes(runId),
+                );
+                return matching.length > 0 && Arr.every(matching, (one) => one.landed);
+              }),
               Stream.runHead,
               Effect.timeout("20 seconds"),
               Effect.forkScoped,
             );
+            const card = yield* Deferred.await(subscribed);
+            expect(card.landed).toBe(false);
             const args = [
               "run",
               "disposition",
@@ -262,22 +289,15 @@ export const register = (share: number) => {
               },
             });
             const changed = yield* Fiber.join(visible).pipe(Effect.orDie);
-            if (Option.isNone(changed) || changed.value._tag !== "Upsert") {
+            if (Option.isNone(changed) || changed.value.landedUpsert === null) {
               return yield* Effect.die("handoff never became visible");
             }
-            expect(sectionOf(changed.value.task)).toBe("finished");
-            const machine = {
-              installation: before.installation,
-              profile: "local",
-              name: "first",
-            };
-            const flock = applyItem(applyItem(EMPTY_FLOCK, { machine, message: before }), {
-              machine,
-              message: changed.value,
-            });
+            expect(sectionOf(changed.value.landedUpsert)).toBe("finished");
             expect(
               Option.getOrUndefined(
-                Arr.findFirst(flockCards(flock).tasks, (one) => one.runs.includes(runId)),
+                Arr.findFirst(flockCards(changed.value.flock).tasks, (one) =>
+                  one.runs.includes(runId),
+                ),
               )?.landed,
             ).toBe(true);
             const printed = yield* first.cli(["board"]);
