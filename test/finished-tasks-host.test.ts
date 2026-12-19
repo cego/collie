@@ -324,7 +324,7 @@ for (const [by, nextState] of [
       (world, core) =>
         Effect.gen(function* () {
           const { client } = yield* hostedOver(world, core, [{ verdict: "built" }]);
-          const door = yield* frontDoor(socketOf(world.state));
+          let door = yield* frontDoor(socketOf(world.state));
           const [created] = yield* door.act({
             actions: [{ kind: "create_task", instruction: "Handle duplicate refunds" }],
             request: `create-${by}-${nextState}`,
@@ -368,9 +368,12 @@ for (const [by, nextState] of [
             });
             expect(done?.state).toBe("applied");
           } else {
+            yield* stopHost(world.state);
             yield* CardRows.use((rows) => rows.write([], [], [{ task, at: 1000 }])).pipe(
               Effect.provide(recordsAt(world.state)),
             );
+            yield* connect(world.state).pipe(Effect.orDie);
+            door = yield* frontDoor(socketOf(world.state));
           }
           yield* until(boardIds, (ids) => !ids.includes(task));
           expect(Arr.map((yield* door.finishedTasks({})).tasks, (one) => one.task)).toContain(task);
