@@ -14,6 +14,7 @@ import {
   TaskRoomResult,
   ThreadsInput,
   ThreadsResult,
+  QueuedInquiry,
 } from "./collaboration-model";
 import {
   Artefact,
@@ -2683,7 +2684,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   Rpc.make("taskChatFlush", {
     payload: { task: Schema.String },
-    success: Schema.Int,
+    success: Schema.Array(QueuedInquiry),
     error: HostRefused,
   }),
   Rpc.make("focus", {

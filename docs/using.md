@@ -3839,6 +3839,19 @@ agent's question arrives in the Task chat under its sender line, and the chat an
 it is started first. A question an agent asks with its harness's own question tool is still
 a Decision on its Run.
 
+**A Task waits on its agents without asking you.** While a Task's Thread waits on an agent (its
+Task chat, its Project Manager or another Run) the card stays in Working and says so in place
+of "Working": "Waiting on Task chat", "Waiting on Project Manager" or "Waiting on <run>". Only a
+Thread that reaches you moves the card to Needs You. The Overview's **Task Room** lists the
+Task's open Threads, each with a box to answer it yourself, then its Threads, Decisions, spec
+revisions and Run starts and ends as one timeline that grows as they happen. Your answer settles
+the Thread, wakes the agent that asked, and tells the agent it was waiting on that you answered.
+
+**Agent questions wait while you type in the Task chat.** While the Task chat is the pane taking
+your keys on **Agents**, an agent's question to it is held rather than typed over what you are
+writing, and the strip shows "N agent questions waiting". Pressing it, or leaving the pane, types
+them in, in the order they came.
+
 **Hand to Collie builds the spec you read.** The Task's card says what its current spec
 revision still lacks: tickets, acceptance criteria, a ticket's repository, an answer to a
 challenge or an open decision. Once nothing is missing, `collie task start <task>` (or

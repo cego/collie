@@ -346,6 +346,7 @@ impl App {
         }
         self.nav.returns_to = None;
         self.nav.page = page;
+        self.task_chat_keys();
         match page {
             Page::Board | Page::Unsorted | Page::Suggested => {}
             Page::Backlog => pages::backlog::Backlog::opened(self),

@@ -22,7 +22,7 @@ test("a Task chat the human has focused holds agent inquiries, counts them, and 
         "sent",
       );
       expect(typed).toEqual(["unfocused", "other chat"]);
-      expect(Object.fromEntries(yield* inbox.held)).toEqual({ "task-1": 2 });
+      expect([...(yield* inbox.held)]).toEqual([["task-1", 2]]);
 
       yield* inbox.focus("task-1", false);
       expect(typed).toEqual(["unfocused", "other chat", "first", "second"]);
@@ -30,9 +30,9 @@ test("a Task chat the human has focused holds agent inquiries, counts them, and 
 
       yield* inbox.focus("task-1", true);
       yield* inbox.deliver("task-1", inquiry("third"), send("third"));
-      expect(yield* inbox.flush("task-1")).toBe(1);
+      expect(yield* inbox.flush("task-1")).toEqual([inquiry("third")]);
       expect(typed).toEqual(["unfocused", "other chat", "first", "second", "third"]);
-      expect(yield* inbox.flush("task-1")).toBe(0);
+      expect(yield* inbox.flush("task-1")).toEqual([]);
       expect(yield* inbox.deliver("task-1", inquiry("still focused"), send("still focused"))).toBe(
         "held",
       );

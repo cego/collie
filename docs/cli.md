@@ -4491,7 +4491,9 @@ human-only grants (`merge_default`, `release`, `stage`) restricted to human appr
 links its id on the Thread message. Passing `--spec-file` / `--spec-expected` / `--spec-rationale`
 (or MCP `spec_revision`) validates and persists the new Task Spec revision, embeds the `compareSpecs`
 diff summary in the delivered reply, and re-syncs unread upcoming tickets into each live Implement Run's own `plan/` directory without mutating already-started tickets or the Task's frozen `plans/<revision>` folder. Answering a `thread:*` Collie Decision via
-`collie run answer` settles its linked Thread the same way.
+`collie run answer` settles its linked Thread the same way. When the human answers a Thread an
+agent owned (from the CLI on a terminal, the board or Desktop), that agent is also told the human
+answered it, so it stops working on the question.
 
 `collie notify` appends a non-blocking notification to an existing Thread or Task Room and enqueues
 it on an Effect `Queue` for warm-batched delivery without blocking the caller or forcing a cold

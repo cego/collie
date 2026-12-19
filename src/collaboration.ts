@@ -2653,7 +2653,6 @@ export const collaborationLayer = (deliverer: ThreadDeliverer, hooks?: Collabora
 
       const events = Stream.fromPubSub(bus);
 
-      // ponytail: any Thread or Task write rereads every open feed once; key invalidation by Task if many rooms stay open.
       const taskRoomFeed = (input: TaskRoomInput) =>
         Stream.unwrap(
           Effect.gen(function* () {

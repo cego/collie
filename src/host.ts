@@ -4784,13 +4784,7 @@ export const frontDoorHandlers = (
         Effect.serviceOption(TaskChatInbox),
         Option.match({
           onSome: Effect.succeed,
-          onNone: () =>
-            Effect.provide(
-              Effect.gen(function* () {
-                return yield* TaskChatInbox;
-              }),
-              taskChatInboxLayer,
-            ),
+          onNone: () => Effect.provide(Effect.service(TaskChatInbox), taskChatInboxLayer),
         }),
       );
       const threadDeliverer: ThreadDeliverer = {

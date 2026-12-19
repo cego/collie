@@ -64,6 +64,8 @@ here are in [`src/README.md`](src/README.md).
 - **Collaboration Threads** (`collie ask`, `collie reply`, `collie escalate`, `collie notify`, `collie threads`) → [`docs/cli.md`](docs/cli.md#collaboration-threads),
   `src/collaboration-model.ts`, `src/collaboration.ts`, `src/commands/thread.ts`,
   `src/thread-outbox.ts`, `src/syncers/thread-outbox.ts`,
+  the Task Room and held Task chat questions: `src/task-chat-inbox.ts`, `desktop/src/shared/task-room.ts`,
+  `desktop/board/src/record/room.rs`, `test/task-chat-inbox.test.ts`,
   `test/collaboration.test.ts`, `test/collaboration-host.test.ts`,
   `test/thread-outbox.test.ts`, `test/collaboration-peers.test.ts`, `test/query-plans.test.ts`.
 - **Machine to Machine** → [ADR-0057](docs/adr/0057-a-machine-reaches-another-over-a-paired-link.md),

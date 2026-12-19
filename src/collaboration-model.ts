@@ -601,6 +601,13 @@ export const TaskRoomResult = Schema.Struct({
 });
 export type TaskRoomResult = typeof TaskRoomResult.Type;
 
+export const QueuedInquiry = Schema.Struct({
+  text: Schema.String,
+  from: Schema.NullOr(Schema.String),
+  at: Schema.Finite,
+});
+export type QueuedInquiry = typeof QueuedInquiry.Type;
+
 export const ThreadWaitControl = Schema.Struct({
   thread: Schema.String,
   waitingOn: Schema.String,

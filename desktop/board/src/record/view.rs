@@ -5329,6 +5329,18 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
                     })
             }))
     });
+    let strip = match (strip, super::room::held_badge(app, k)) {
+        (Some(strip), Some(badge)) => Some(
+            row()
+                .gap(8.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(strip)
+                .child(badge),
+        ),
+        (strip, _) => strip,
+    };
     let title_of = |side: Side| {
         let name = app.pane(side).and_then(|held| held.agent.as_deref());
         let label = tabs

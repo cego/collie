@@ -468,6 +468,7 @@ impl App {
         }
         self.keep_focus(seen);
         self.settle_task_chats();
+        self.task_chat_keys();
         self.settle_answers();
         self.read_credentials();
         let notices = self.board.flock.notices.len();

@@ -1800,7 +1800,10 @@ test("an agent's question to a Task chat the human has focused waits behind a ba
         );
         expect(card!.chat!.held).toBe(1);
 
-        expect(yield* door.taskChatFlush({ task })).toBe(1);
+        const letIn = yield* door.taskChatFlush({ task });
+        expect(Arr.map(letIn, (one) => one.text)).toEqual([
+          expect.stringContaining("Which tenant key?"),
+        ]);
         expect(yield* typedQuestion).toBe(true);
       }),
     ["attended.workflow.ts"],

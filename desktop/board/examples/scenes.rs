@@ -194,6 +194,91 @@ fn cards(app: &mut App) {
     }
 }
 
+/// A working Task whose agent waits on its Task chat: its Overview's Task Room with the open
+/// Thread, and its Task chat holding two agent questions while the human types.
+fn task_room(app: &mut App) {
+    use base64::Engine;
+    use collie_desktop_terminal::view::Tab;
+    const NOW: f64 = 1_789_560_000_000.0;
+    let asker = json!({"origin": "agent", "name": "r-room-build-r1", "run": "r-room",
+        "agent": "r-room-build-r1"});
+    let thread = |status: &str| {
+        json!({"id": "thread-7", "task": "room", "project": "collie",
+        "subject": "Retry window", "status": status, "deliveryState": "delivered",
+        "owner": "task:room", "ownerRung": "task", "ownerAgent": null, "remindedTurn": 0,
+        "decision": null, "grant": null, "requester": asker, "waitingRun": "r-room",
+        "waitingAgent": "r-room-build-r1", "turnCount": 1, "hopCount": 0, "lastSeq": 3,
+        "createdAt": "2026-09-16T09:10:00Z", "updatedAt": "2026-09-16T09:10:00Z"})
+    };
+    let task = json!({"id": "room", "name": "Retry refunds the gateway dropped",
+        "project": "collie", "state": "active", "steps": [], "sentence": "Building ticket 02.",
+        "age": "40m", "drift": null, "held": null, "heldBy": null, "decision": null,
+        "agents": [{"name": "r-room-build-r1", "role": "build", "status": "waiting",
+            "now": null, "run": "r-room"}],
+        "children": [], "mr": null, "branch": "mk/retry", "disposition": null, "landed": false,
+        "ended": null, "mrState": null, "planReady": false, "offer": null, "run": "r-room",
+        "runs": ["r-room"], "at": NOW - 40.0 * 60_000.0, "phase": "building",
+        "waiting": "Waiting on Task chat",
+        "chat": {"terminal": "room-chat", "harness": "claude", "model": "opus",
+            "status": "working", "held": 2},
+        "projectId": {"installation": "inst-local", "id": "collie"}});
+    app.board.clock = Some(NOW);
+    for item in [
+        json!({"_tag": "Routed", "machine": {"profile": "local", "name": "Local"}}),
+        json!({"machine": {"installation": "inst-local", "profile": "local", "name": "Local"},
+            "message": {"_tag": "Snapshot", "installation": "inst-local", "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [{"id": "h1"}], "tasks": [task], "seq": 1,
+                "projects": [{"installation": "inst-local", "id": "collie", "name": "Collie",
+                    "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}]}}),
+    ] {
+        app.apply(serde_json::from_value(item).unwrap());
+    }
+    let harness = Harness::<App>::new();
+    app.core = Some(harness.core.clone());
+    app.go_to = Some(Box::new(|_, machine, _| {
+        let mut tab = Tab::new(None, machine, 100, 30);
+        tab.shown(
+            serde_json::from_value(json!({"_tag": "Opened", "at": {
+            "session": null, "workspace": "Task chat", "tab": null, "pane": "room-chat"}}))
+            .unwrap(),
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .encode("> Keep the retry window to one hour unless the gateway says otherwise");
+        tab.shown(serde_json::from_value(json!({"_tag": "Frame", "bytes": bytes})).unwrap());
+        tab
+    }));
+    app.open_card("inst-local:room");
+    harness.fake.push("runDetail", Ok(detail(&json!(null))));
+    let message = |seq: i64, kind: &str, body: &str| {
+        json!({"seq": seq, "thread": "thread-7",
+        "turn": 1, "kind": kind, "from": asker, "to": "task:room", "body": body,
+        "request": null, "decision": null, "specRevision": null,
+        "at": "2026-09-16T09:10:00Z"})
+    };
+    harness.fake.push(
+        "taskRoom",
+        Ok(json!({"task": "room", "lastSeq": 3, "entries": [
+            {"_tag": "SpecRevision", "seq": 1, "task": "room", "at": "2026-09-16T09:00:00Z",
+                "revision": 3, "actor": "task-chat", "rationale": null, "ticketCount": 3},
+            {"_tag": "RunMilestone", "seq": 2, "task": "room", "at": "2026-09-16T09:02:00Z",
+                "id": "m-1", "kind": "run_started", "run": "r-room",
+                "text": "implement started from spec revision 3"},
+            {"_tag": "ThreadMessage", "seq": 3, "task": "room", "at": "2026-09-16T09:10:00Z",
+                "thread": thread("waiting"),
+                "message": message(30, "ask", "Should a dropped refund wait an hour before its retry?")},
+        ], "open": [{"id": "thread-7", "subject": "Retry window", "status": "waiting",
+            "owner": "task:room", "ownerRung": "task", "asker": "r-room-build-r1",
+            "question": "Should a dropped refund wait an hour before its retry?", "turn": 1}]})),
+    );
+    harness.settle(app);
+    app.show_tab("overview");
+}
+
+fn task_room_chat(app: &mut App) {
+    task_room(app);
+    app.show_tab("terminal");
+}
+
 /// A planning Task's page, opened on Plan & chat with its Overview beside it.
 fn planning(app: &mut App) {
     cards(app);
@@ -1274,6 +1359,8 @@ const SCENES: &[Scene] = &[
     ("step", step),
     ("cards", cards),
     ("planning", planning),
+    ("task-room", task_room),
+    ("task-room-chat", task_room_chat),
     ("plan-not-ready", plan_not_ready),
     ("plan-ready", plan_ready),
     ("plan-decision", plan_decision),

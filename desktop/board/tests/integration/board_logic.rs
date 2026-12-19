@@ -6,7 +6,7 @@ use collie_desktop_board::board::answers::{
     Answering, Condition, Now, Sitting, answer_key, card_question,
 };
 use collie_desktop_board::board::cards::{
-    CardAction, card_actions, card_flow, mr_foot, needs_why, primary_action,
+    CardAction, card_actions, card_flow, card_state_label, mr_foot, needs_why, primary_action,
 };
 use collie_desktop_board::board::model::{
     Column, Flock, Scope, Shown, apply_item, column_of, fallback_of, needs_of, needs_you, placed,
@@ -1018,4 +1018,17 @@ fn a_card_strip_names_each_steps_state() {
         strip.name,
         "Flow: no Step under way. 1 of 4 Steps done. Steps: done Done, stopped Stopped, not-run Not run, waiting Waiting, CI Waiting."
     );
+}
+
+#[test]
+fn a_working_card_says_whom_its_agent_only_thread_waits_on() {
+    let waiting: Task = serde_json::from_value(task(
+        "t-wait",
+        "active",
+        json!({"phase": "building", "waiting": "Waiting on Project Manager"}),
+    ))
+    .unwrap();
+    assert_eq!(card_state_label(&waiting), "Waiting on Project Manager");
+    let working: Task = serde_json::from_value(task("t-work", "active", json!({}))).unwrap();
+    assert_eq!(card_state_label(&working), "Working");
 }

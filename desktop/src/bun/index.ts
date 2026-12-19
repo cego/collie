@@ -141,6 +141,10 @@ import {
   workflowsIn,
   taskContextOn,
   taskRunsOn,
+  taskRoomOn,
+  threadReplyOn,
+  taskChatFocusOn,
+  taskChatFlushOn,
   taskRunEvidenceIn,
   taskChangesOn,
   finishedTasksOn,
@@ -1494,6 +1498,16 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task, before))),
     taskRuns: ({ installation, task, before }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskRunsOn(door, task, before))),
+    taskRoom: ({ installation, task }) =>
+      Stream.unwrap(Effect.map(doorTo(doors, installation), (door) => taskRoomOn(door, task))),
+    threadReply: ({ installation, ...reply }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => threadReplyOn(door, reply))),
+    taskChatFocus: ({ installation, task, focused }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => taskChatFocusOn(door, task, focused)),
+      ),
+    taskChatFlush: ({ installation, task }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChatFlushOn(door, task))),
     taskRunEvidence: ({ installation, runs }) => taskRunEvidenceIn(doors, installation, runs),
     taskChanges: ({ installation, task }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),

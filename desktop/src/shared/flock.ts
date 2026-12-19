@@ -27,6 +27,8 @@ import {
   HeldConversation,
 } from "./chat-view";
 import { Drawn } from "./scale";
+import { TaskRoomView } from "./task-room";
+import { QueuedInquiry } from "../../../src/collaboration-model";
 import { FlockSetting, FlockSettings } from "./flock-settings";
 import { CleanupListing } from "./machine-cleanup";
 import { MachineSchedules } from "./schedules";
@@ -1071,6 +1073,31 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("taskChanges", {
     payload: { installation: Schema.String, task: Schema.String },
     success: Schema.NullOr(TaskChangesRead),
+    error: ActionFailed,
+  }),
+  Rpc.make("taskRoom", {
+    payload: { installation: Schema.String, task: Schema.String },
+    success: TaskRoomView,
+    error: ActionFailed,
+    stream: true,
+  }),
+  Rpc.make("threadReply", {
+    payload: {
+      installation: Schema.String,
+      thread: Schema.String,
+      answer: Schema.String,
+      request: Schema.String,
+    },
+    success: Schema.Struct({ thread: Schema.String, woke: Schema.Boolean }),
+    error: ActionFailed,
+  }),
+  Rpc.make("taskChatFocus", {
+    payload: { installation: Schema.String, task: Schema.String, focused: Schema.Boolean },
+    error: ActionFailed,
+  }),
+  Rpc.make("taskChatFlush", {
+    payload: { installation: Schema.String, task: Schema.String },
+    success: Schema.Array(QueuedInquiry),
     error: ActionFailed,
   }),
   Rpc.make("finishedTasks", {

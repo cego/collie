@@ -2447,14 +2447,22 @@ test("threadWaits labels Tasks waiting on an agent and leaves a Task with a huma
   runEffect(
     Effect.gen(function* () {
       const deliveries: Array<RecordedDelivery> = [];
-      const owners: Record<string, DeliveryOutcome> = {
-        task: { delivered: true, resolvedTarget: "task:t", ownerRung: "task", ownerAgent: "chat" },
-        pm: { delivered: true, resolvedTarget: "pm:p", ownerRung: "pm", ownerAgent: "pm" },
-        human: { delivered: true, resolvedTarget: "human", ownerRung: "human", ownerAgent: null },
-      };
+      const owners = new Map<string, DeliveryOutcome>([
+        [
+          "task",
+          { delivered: true, resolvedTarget: "task:t", ownerRung: "task", ownerAgent: "chat" },
+        ],
+        ["pm", { delivered: true, resolvedTarget: "pm:p", ownerRung: "pm", ownerAgent: "pm" }],
+        [
+          "human",
+          { delivered: true, resolvedTarget: "human", ownerRung: "human", ownerAgent: null },
+        ],
+      ]);
       const layer = makeTestLayer(deliveries, {
         deliver: (opts) =>
-          Effect.succeed(owners[opts.target] ?? { delivered: true, resolvedTarget: opts.target }),
+          Effect.succeed(
+            owners.get(opts.target) ?? { delivered: true, resolvedTarget: opts.target },
+          ),
       });
       yield* Effect.gen(function* () {
         const collab = yield* Collaboration;
@@ -2483,11 +2491,13 @@ test("threadWaits labels Tasks waiting on an agent and leaves a Task with a huma
           { request: "r7", actor: { origin: "agent", name: "chat", run: null, agent: "chat" } },
         );
         const waits = yield* threadWaits;
-        expect(Object.fromEntries(waits)).toEqual({
-          "task-chat": "Waiting on Task chat",
-          "task-pm": "Waiting on Project Manager",
-          "task-peer": "Waiting on run-z",
-        });
+        expect(new Map(waits)).toEqual(
+          new Map([
+            ["task-chat", "Waiting on Task chat"],
+            ["task-pm", "Waiting on Project Manager"],
+            ["task-peer", "Waiting on run-z"],
+          ]),
+        );
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(TestClock.layer()), Effect.scoped),
   ));

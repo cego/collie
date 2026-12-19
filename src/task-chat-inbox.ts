@@ -1,13 +1,8 @@
-import { Context, Effect, Layer, Option, Queue, Schema, Semaphore } from "effect";
+import * as Arr from "effect/Array";
+import { Context, Effect, Layer, Option, Queue, Semaphore } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { THREADS } from "./collaboration-model";
-
-export const QueuedInquiry = Schema.Struct({
-  text: Schema.String,
-  from: Schema.NullOr(Schema.String),
-  at: Schema.Finite,
-});
-export type QueuedInquiry = typeof QueuedInquiry.Type;
+import type { QueuedInquiry } from "./collaboration-model";
 
 interface Held {
   readonly inquiry: QueuedInquiry;
@@ -26,7 +21,7 @@ export interface TaskChatInboxApi {
     send: Effect.Effect<void, E, R>,
   ) => Effect.Effect<"held" | "sent", E, R>;
   readonly focus: (task: string, focused: boolean) => Effect.Effect<void>;
-  readonly flush: (task: string) => Effect.Effect<number>;
+  readonly flush: (task: string) => Effect.Effect<ReadonlyArray<QueuedInquiry>>;
   readonly held: Effect.Effect<ReadonlyMap<string, number>>;
 }
 
@@ -57,7 +52,7 @@ export const taskChatInboxLayer = Layer.effect(TaskChatInbox)(
       if (held.length > 0) {
         yield* moved;
       }
-      return held.length;
+      return Arr.map(held, (one) => one.inquiry);
     });
     const api: TaskChatInboxApi = {
       deliver: <E, R>(task: string, inquiry: QueuedInquiry, send: Effect.Effect<void, E, R>) =>
